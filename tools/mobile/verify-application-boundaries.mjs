@@ -1,0 +1,283 @@
+#!/usr/bin/env node
+// Source ownership and placement; native package resolution and runtime proof remain separate.
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
+import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+
+const apps = ["customer", "merchant", "captain", "control-panel"];
+const services = ["identity", "dsh", "wlt"];
+const rendererPackages = ["design-system", "tamagui-config"];
+const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
+const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx", "dist", "coverage"]);
+const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
+const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
+const serverTiers = new Set(["auth", "clients", "transport"]);
+const aliases = new Set(["partner", "partners"]);
+const tiers = new Set(["screens", "components", "hooks", "queries", "mappers", "state", "tests"]);
+const kebab = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+function literal(node) {
+  if (node?.type === "StringLiteral") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0].value.cooked;
+  return null;
+}
+
+function member(node) {
+  return ["MemberExpression", "OptionalMemberExpression"].includes(node?.type);
+}
+
+function property(node) {
+  return node.computed ? literal(node.property) : node.property?.name;
+}
+
+function loader(node) {
+  if (node?.type === "Identifier" && node.name === "require") return true;
+  if (!member(node)) return false;
+  const obj = node.object;
+  return (obj.type === "Identifier" && (
+    (obj.name === "require" && property(node) === "resolve") ||
+    (obj.name === "module" && property(node) === "require")
+  )) || (obj.type === "MetaProperty" && obj.meta.name === "import" && obj.property.name === "meta" && property(node) === "resolve");
+}
+
+export function moduleReferences(source, filename) {
+  const references = [];
+  const issues = [];
+  const extension = extname(filename).toLowerCase();
+  const ts = [".ts", ".tsx", ".mts", ".cts"].includes(extension);
+  const plugins = ts ? ["typescript"] : [];
+  if (!ts || extension === ".tsx") plugins.push("jsx");
+  let tree;
+  try {
+    tree = parse(source, { sourceType: "unambiguous", plugins, createImportExpressions: true });
+  } catch (error) {
+    return { references, issues: ["invalid syntax: " + error.message] };
+  }
+  function record(node, at) {
+    const specifier = literal(node);
+    const line = at.loc?.start.line ?? 0;
+    if (typeof specifier !== "string" || !specifier.length) issues.push("line " + line + ": computed or empty module reference");
+    else {
+      references.push({ specifier, line });
+      if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
+    }
+  }
+  function visit(node, parent) {
+    if (!node || typeof node.type !== "string" || node.type.startsWith("Comment")) return;
+    if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
+      record(node.source, node);
+    } else if (node.type === "ImportExpression") record(node.source, node);
+    else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
+    else if (node.type === "TSExternalModuleReference") record(node.expression, node);
+    else if (["CallExpression", "OptionalCallExpression"].includes(node.type) && loader(node.callee)) {
+      record(node.arguments[0], node);
+    }
+    if (loader(node)) {
+      const direct = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
+      const base = member(parent) && parent.object === node && loader(parent);
+      const key = parent?.type === "ObjectProperty" && parent.key === node && !parent.computed && !parent.shorthand;
+      if (!direct && !base && !key) issues.push("line " + (node.loc?.start.line ?? 0) + ": indirect module loader");
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (["loc", "extra", "errors", "tokens", "comments", "leadingComments", "trailingComments", "innerComments"].includes(key)) continue;
+      if (Array.isArray(value)) for (const child of value) visit(child, node);
+      else if (value && typeof value === "object") visit(value, node);
+    }
+  }
+  visit(tree, null);
+  return { references, issues };
+}
+
+const inside = (base, target) => {
+  const rel = relative(base, target);
+  return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel);
+};
+const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/|@tamagui\/|tamagui(?:\/|$))/;
+const webRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+
+export function verifyApplicationBoundaries(checkout) {
+  const root = resolve(checkout);
+  const issues = [];
+  const owners = new Map();
+  const consumers = new Map();
+  let scanned = 0;
+  const label = path => relative(root, path).replaceAll("\\", "/");
+  const report = (path, reason) => issues.push(label(path) + ": " + reason);
+  function directory(path, required = true) {
+    try {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat && !required) return false;
+      if (!stat?.isDirectory() || stat.isSymbolicLink() || !samePath(realpathSync(path), resolve(path))) throw new Error("unsafe or missing directory");
+      return true;
+    } catch (error) {
+      report(path, error.message);
+      return false;
+    }
+  }
+  function text(path) {
+    try {
+      return decoder.decode(readVerifiedFile(path, 16 * 1024 * 1024).bytes);
+    } catch (error) {
+      report(path, "unsafe or unreadable source: " + error.message);
+      return null;
+    }
+  }
+  function manifest(path) {
+    const raw = text(path);
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (error) {
+      report(path, "invalid manifest: " + error.message);
+      return null;
+    }
+  }
+  function exportsOf(owner, value) {
+    const keys = new Set();
+    const file = join(owner.path, "package.json");
+    function target(value, key) {
+      if (typeof value === "string") {
+        const full = resolve(owner.path, value);
+        const local = value.startsWith("./") && !value.includes("*") && !value.includes("\\") && !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
+        const allowed = owner.kind === "services"
+          ? key === "." && value === "./clients/index.ts"
+          : value.startsWith("./src/") || (owner.name === "design-system" && value === "./theme.css");
+        if (!local || !allowed || text(full) === null) {
+          report(file, "invalid public export " + key + " -> " + value);
+          return false;
+        }
+        return true;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const conditions = Object.entries(value);
+      return conditions.length > 0 && conditions.every(([name, child]) => !name.startsWith(".") && target(child, key));
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, dest] of Object.entries(value)) {
+        if ((key === "." || /^\.[/][a-z0-9][a-z0-9./-]*$/.test(key)) && !key.includes("..") && target(dest, key)) keys.add(key);
+        else report(file, "invalid explicit public export " + key);
+      }
+    }
+    if (!keys.has(".")) report(file, "missing root public export");
+    return keys;
+  }
+  for (const [kind, required] of [["apps", apps], ["services", services], ["packages", rendererPackages]]) {
+    const base = join(root, kind);
+    if (!directory(base)) continue;
+    const entries = readdirSync(base, { withFileTypes: true });
+    for (const name of required) if (!entries.some(entry => entry.name === name)) report(join(base, name), "missing owner");
+    for (const entry of entries) {
+      const path = join(base, entry.name);
+      if (!directory(path)) continue;
+      const name = entry.name;
+      if (!required.includes(name) && (kind !== "packages" || !kebab.test(name) || generic.has(name) || apps.includes(name) || services.includes(name))) {
+        report(path, "unapproved owner");
+        continue;
+      }
+      const pkg = manifest(join(path, "package.json"));
+      if (!pkg || pkg.name !== "@bthwani/" + name || pkg.private !== true) {
+        report(path, "owner requires matching private manifest");
+        continue;
+      }
+      const owner = { kind, name, path, exports: new Set() };
+      if (kind !== "apps") owner.exports = exportsOf(owner, pkg.exports);
+      owners.set(pkg.name, owner);
+      if (kind === "packages" && !rendererPackages.includes(name)) consumers.set(pkg.name, new Set());
+    }
+  }
+  function checkReference(owner, path, specifier, line, testOnly) {
+    const fail = why => report(path, "line " + line + ": " + why + " [" + specifier + "]");
+    if (specifier.startsWith(".")) {
+      const dest = resolve(dirname(path), specifier);
+      const config = owner.kind === "apps" && owner.name !== "control-panel" &&
+        samePath(path, join(owner.path, "app.config.ts")) &&
+        samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
+      if ((!inside(owner.path, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      return;
+    }
+    if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
+      fail("private or absolute module path");
+      return;
+    }
+    if (specifier.startsWith("@bthwani/")) {
+      const [, name, ...sub] = specifier.split("/");
+      const key = "@bthwani/" + name;
+      const target = owners.get(key);
+      const exported = sub.length ? "./" + sub.join("/") : ".";
+      if (!target || target.kind === "apps" || !target.exports.has(exported)) {
+        fail("not a public owner export");
+        return;
+      }
+      if (owner.kind === "packages" && target.kind === "services") fail("shared source cannot consume a business owner");
+      if (name === "tamagui-config" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
+      if (!testOnly && owner.path !== target.path) consumers.get(key)?.add(owner.path);
+    }
+    const native = nativeRenderer.test(specifier);
+    const web = webRenderer.test(specifier);
+    const expo = owner.kind === "apps" && owner.name !== "control-panel";
+    if ((expo && web) || (owner.kind === "apps" && !expo && native) ||
+      (owner.kind === "services" && (native || web)) ||
+      (owner.kind === "packages" && ((native && owner.name !== "tamagui-config") || web))) fail("incompatible renderer");
+  }
+  function scan(owner, folder, required = true, recursive = true) {
+    if (!directory(folder, required)) return;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (generated.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) { report(path, "linked source entry"); continue; }
+      if (entry.isDirectory()) {
+        const parts = relative(owner.path, path).replaceAll("\\", "/").split("/");
+        if (owner.kind === "apps" && ["app", "src"].includes(parts[0])) {
+          if (aliases.has(entry.name.toLowerCase())) report(path, "use Merchant/merchants naming, not Partner");
+          if (parts[0] === "src") {
+            const [, area, feature, tier] = parts;
+            if (parts.length === 2 && !["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "unapproved presentation root");
+            if (area === "features" && parts.length >= 3 && (!kebab.test(entry.name) || generic.has(entry.name) || aliases.has(entry.name) || (parts.length === 4 && !tiers.has(tier)))) report(path, "invalid feature directory");
+            if (area === "server" && parts.length >= 3 && (parts.length === 3 ? !serverTiers.has(feature) : !kebab.test(entry.name) || generic.has(entry.name))) report(path, "invalid Operator server directory");
+          }
+        }
+        if (recursive) scan(owner, path);
+        continue;
+      }
+      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || ["next-env.d.ts", "expo-env.d.ts"].includes(entry.name)) continue;
+      const rel = relative(owner.path, path).replaceAll("\\", "/").split("/");
+      if (owner.kind === "apps" && rel[0] === "src") {
+        const [, area, feature, ...rest] = rel;
+        if (!["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "misplaced app source");
+        else if (area === "features") {
+          if (!featureFile.test(entry.name)) report(path, "feature filename must be lowercase-kebab-case");
+          if (!rest.length || !kebab.test(feature) || generic.has(feature)) report(path, "invalid feature owner");
+          const folders = rest.slice(0, -1);
+          if (folders.some(part => !kebab.test(part) || generic.has(part)) || (folders.length && !tiers.has(folders[0]))) report(path, "invalid feature placement");
+        }
+      }
+      const raw = text(path);
+      if (raw === null) continue;
+      scanned++;
+      const { references, issues: syntaxIssues } = moduleReferences(raw, path);
+      for (const issue of syntaxIssues) report(path, issue);
+      const testOnly = rel.includes("tests") || rel.includes("__tests__") || /\.(?:test|spec)\.[^.]+$/.test(entry.name);
+      for (const { specifier, line } of references) checkReference(owner, path, specifier, line, testOnly);
+    }
+  }
+  for (const owner of owners.values()) {
+    if (owner.kind === "apps") {
+      scan(owner, owner.path, true, false);
+      scan(owner, join(owner.path, "app"));
+      scan(owner, join(owner.path, "src"), false);
+      scan(owner, join(owner.path, "tests"), false);
+    } else scan(owner, join(owner.path, owner.kind === "services" ? "clients" : "src"));
+  }
+  for (const [name, set] of consumers) if (set.size < 2) report(owners.get(name).path, "shared package requires two actual source-owner consumers");
+  return { scanned, issues };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const result = verifyApplicationBoundaries(fileURLToPath(new URL("../..", import.meta.url)));
+  for (const issue of result.issues) console.error(issue);
+  console.log("Application boundaries: " + result.scanned + " source files; " + result.issues.length + " findings");
+  if (result.issues.length) process.exitCode = 1;
+}

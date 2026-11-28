@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { moduleReferences, verifyApplicationBoundaries } from "./verify-application-boundaries.mjs";
+
+test("Babel extracts actual module references, not comments, strings or JSX text", () => {
+  const source = [
+    'import type { A } from "@bthwani/identity";',
+    'export { x } from "./x";',
+    'export * from "./y";',
+    'const p = import("expo-sharing");',
+    'const q = require("./q");',
+    'const r = require.resolve("./r");',
+    'const s = import.meta.resolve("./s");',
+    'type T = import("./t").T;',
+    'import U = require("./u");',
+    '// import x from "fake";',
+    'const str = "from fake";',
+  ].join("\n");
+  const { references, issues } = moduleReferences(source, "x.ts");
+  assert.deepEqual(references.map(x => x.specifier).sort(), ["@bthwani/identity","./x","./y","expo-sharing","./q","./r","./s","./t","./u"].sort());
+  assert.deepEqual(issues, []);
+});
+
+test("rejects computed and indirect module access without evaluating code", () => {
+  for (const source of [
+    "import(name)", "require(name)", "require.resolve(name)", "module.require(name)",
+    "import.meta.resolve(name)", "const alias = require; alias(name)",
+    "const alias = require.resolve; alias(name)", "import {createRequire} from 'node:module'",
+    "require[" + JSON.stringify("resolve") + "](name)",
+    "import(" + String.fromCharCode(96) + "pkg/" + "$" + "{name}" + String.fromCharCode(96) + ")",
+    "import {",
+  ]) {
+    assert.ok(moduleReferences(source, "x.ts").issues.length, source);
+  }
+});
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (path, content) => {
+    const file = join(root, path);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+  };
+  const pkg = (path, name, exports) => put(path + "/package.json", JSON.stringify({ name: "@bthwani/" + name, private: true, ...(exports ? { exports } : {}) }));
+  for (const app of ["customer", "merchant", "captain", "control-panel"]) {
+    pkg("apps/" + app, app);
+    put("apps/" + app + "/app/index.tsx", "export default function Screen(){return null}");
+  }
+  for (const service of ["identity", "dsh", "wlt"]) {
+    pkg("services/" + service, service, { ".": "./clients/index.ts" });
+    put("services/" + service + "/clients/index.ts", "export const client = 1;");
+  }
+  for (const name of ["design-system", "tamagui-config"]) {
+    pkg("packages/" + name, name, { ".": "./src/index.ts" });
+    put("packages/" + name + "/src/index.ts", "export const value = 1;");
+  }
+  put("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = {};");
+  return { root, put, pkg, check: () => verifyApplicationBoundaries(root) };
+}
+
+test("admits exact public exports, native config and legal feature placement", t => {
+  const { put, pkg, check } = fixture(t);
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./theme.css": "./theme.css" });
+  put("packages/design-system/theme.css", ":root {}");
+  put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
+  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/tamagui-config"; import "react-native";');
+  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "antd";');
+  assert.deepEqual(check().issues, []);
+});
+
+test("rejects all owner escapes, private subpaths, app aliases and renderer conflicts", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/app/index.tsx", [
+    'import "@bthwani/customer";', 'import "@bthwani/merchant";',
+    'import "@bthwani/identity/private";', 'import "../../../services/identity/clients/index";',
+    'import "../../../tools/mobile/define-bthwani-expo-app.cjs";',
+    'import "apps/merchant/app";', 'import "#private";', 'import "file:///tmp/a";',
+    'import "C:/private";', 'import "/tmp/private";', 'import "antd";', 'import "next/navigation";',
+  ].join("\n"));
+  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/tamagui-config"; import "expo-router";');
+  put("packages/design-system/src/index.ts", 'import "@bthwani/wlt"; import "react-native"; import "antd";');
+  put("services/dsh/clients/index.ts", 'import "@bthwani/identity/private"; import "react-native";');
+  const { issues } = check();
+  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/tamagui-config","expo-router","@bthwani/wlt"]) {
+    assert.ok(issues.some(x => x.includes(value)), value);
+  }
+});
+
+test("rejects duplicate route roots, generic feature buckets and misplaced source", t => {
+  const { put, check } = fixture(t);
+  for (const path of ["src/app/x.tsx", "src/features/common/x.ts", "src/features/Bad_Name/x.ts", "src/features/cart/features/x.ts", "src/features/cart/misc/x.ts", "src/random/x.ts", "src/features/cart/BadName.ts", "src/features/cart/partners/x.ts"]) {
+    put("apps/customer/" + path, "export {};");
+  }
+  const { issues } = check();
+  for (const value of ["src/app", "common", "Bad_Name", "cart/features", "cart/misc", "src/random", "BadName.ts", "cart/partners"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+
+test("checks shared package ownership and distinct non-test consumers", t => {
+  const { put, pkg, check } = fixture(t);
+  pkg("packages/money-format", "money-format", { ".": "./src/index.ts" });
+  put("packages/money-format/src/index.ts", "export const fmt = 1;");
+  put("apps/customer/app/index.tsx", 'import "@bthwani/money-format"');
+  put("apps/merchant/app/index.test.ts", 'import "@bthwani/money-format"');
+  assert.ok(check().issues.some(x => x.includes("money-format") && x.includes("consumer")));
+  put("apps/merchant/app/index.tsx", 'import "@bthwani/money-format"');
+  assert.deepEqual(check().issues, []);
+});
+
+test("rejects invalid exports, malformed manifests and linked or invalid UTF-8 source", t => {
+  const { root, put, pkg, check } = fixture(t);
+  pkg("packages/design-system", "design-system", { ".": "../escape.ts", "./abs": "./missing.ts" });
+  put("apps/captain/package.json", "{");
+  put("apps/customer/src/features/cart/bad.ts", Buffer.from([0xff, 0xfe]));
+  put("apps/customer/src/features/cart/target.ts", "export {};");
+  linkSync(join(root, "apps/customer/src/features/cart/target.ts"), join(root, "apps/customer/src/features/cart/duplicate.ts"));
+  symlinkSync(join(root, "apps/customer/src/features/cart"), join(root, "apps/merchant/src"), "junction");
+  const { issues } = check();
+  for (const value of ["design-system", "captain/package.json", "bad.ts", "duplicate.ts", "merchant/src"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+
+test("checks untracked TypeScript module variants and dangling owner links", t => {
+  const { root, put, check } = fixture(t);
+  put("apps/customer/src/features/cart/hidden.mts", 'import "@bthwani/wlt/private";');
+  put("apps/merchant/src/features/catalog/hidden.cts", 'require("@bthwani/customer");');
+  symlinkSync(join(root, "missing"), join(root, "apps/captain/src"), "junction");
+  const { issues } = check();
+  for (const value of ["hidden.mts", "hidden.cts", "captain/src"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+test("rejects dormant placement and malformed public contracts", t => {
+  const {root, put, pkg, check} = fixture(t);
+  mkdirSync(join(root, "apps/customer/src/features/cart/legacy"), {recursive:true});
+  mkdirSync(join(root, "apps/customer/src/app"), {recursive:true});
+  mkdirSync(join(root, "apps/control-panel/src/server/unknown"), {recursive:true});
+  mkdirSync(join(root, "apps/merchant/app/partners"), {recursive:true});
+  mkdirSync(join(root, "apps/unknown"), {recursive:true});
+  rmSync(join(root, "apps/captain"), {recursive:true});
+  pkg("packages/design-system", "design-system", {".": [], "./bad": {}, "./wild/*": "./src/index.ts", "./traverse": "./src/../package.json"});
+  put("apps/merchant/app/index.tsx", "require('node:module'); import('@rc-component/util')");
+  const {issues} = check();
+  for (const value of ["legacy", "src/app", "server/unknown", "app/partners", "apps/unknown", "apps/captain", "./wild/*", "./traverse", "indirect module loader", "@rc-component/util"]) {
+    assert.ok(issues.some(issue => issue.includes(value)), value);
+  }
+});
+test("literal template, JavaScript JSX and property labels are not computed loaders", () => {
+  const source = "const x = require(" + String.fromCharCode(96) + "expo" + String.fromCharCode(96) + "); const object = {require: 1}; const el = <div>import fake</div>;";
+  const result = moduleReferences(source, "x.jsx");
+  assert.deepEqual(result.references.map(ref => ref.specifier), ["expo"]);
+  assert.deepEqual(result.issues, []);
+});
+
+test("rejects missing roots, unapproved linked owners and conditional export escapes", t => {
+  const {root, put, pkg, check} = fixture(t);
+  rmSync(join(root, "services"), {recursive:true});
+  rmSync(join(root, "apps/merchant/package.json"));
+  symlinkSync(join(root, "apps/customer"), join(root, "apps/linked"), "junction");
+  pkg("packages/design-system", "design-system", {".": {".": "./src/index.ts"}});
+  put("apps/control-panel/src/server/auth/legacy/a.ts", "export {};");
+  put("apps/customer/src/features/cart/node_modules/hidden.ts", "import '@bthwani/merchant'");
+  const {issues} = check();
+  for (const value of ["services", "merchant/package.json", "apps/linked", "design-system/package.json", "auth/legacy"]) assert.ok(issues.some(issue => issue.includes(value)), value);
+  assert.ok(!issues.some(issue => issue.includes("hidden.ts")));
+});
