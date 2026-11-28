@@ -12,7 +12,6 @@ import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readPublicSear
 import { publicStorefrontPath } from "../sharing/store-share";
 import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
-import { resolvePublicStoreOrigin } from "./public-store-origin";
 import { type PublicStoreDetailState, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader";
 
 type Props = Readonly<{ storeID?: string; fullPage?: boolean }>;
@@ -22,7 +21,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const id = storeID ?? (typeof params.id === "string" ? params.id : "");
   const browse = readStoreBrowseScope(params, "");
   const { theme } = useMobileAppearance();
-  const api = resolvePublicStoreOrigin();
+  const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
   // Route q describes the Store directory, not an Offer search within this Store.
   const [search, setSearch] = React.useState({ storeId: id, draft: "", query: "" });
   const query = search.storeId === id ? search.query : "";

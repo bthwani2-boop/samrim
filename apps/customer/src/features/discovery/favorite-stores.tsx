@@ -3,7 +3,6 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
-import { resolvePublicStoreOrigin } from "../stores/public-store-origin";
 import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport";
 
 type Detail = { kind: "detail"; actor: string; storeId: string; favorite: boolean; expiresAt: number };
@@ -17,7 +16,7 @@ function isLiveFavoriteView(view: ReadState | null): view is ReadState {
 }
 
 async function publicDetails(ids: readonly string[], signal: AbortSignal): Promise<PublicStore[]> {
-  const origin = resolvePublicStoreOrigin();
+  const origin = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
   const rows = await Promise.all(ids.map(async id => {
     try { return await getPublicStore(origin, id, signal); }
     catch (error) { if (error instanceof DshPublicError && error.status === 404) return null; throw error; }

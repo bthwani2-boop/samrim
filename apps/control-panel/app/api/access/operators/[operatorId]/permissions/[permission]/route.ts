@@ -1,3 +1,4 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 import { changeOriginalOperatorPermission, IdentityClientError, isOperatorActorId } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { isOperatorPermission } from "../../../../../../../src/features/session/operator-permissions";
@@ -7,11 +8,6 @@ import { boundedRequestBody } from "../../../../../../../src/server/operator-pas
 
 export const runtime = "nodejs";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-};
 const failure = (status: number, code: string) => Response.json({ code }, { status, headers: privateHeaders });
 const commandFields = ["state", "expectedVersion", "operationId", "reason"] as const;
 

@@ -5,8 +5,6 @@
 import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
-export { DshPublicError } from "./client-core.ts";
-
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
   id: string;

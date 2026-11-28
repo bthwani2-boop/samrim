@@ -12,7 +12,7 @@ DSH alone owns Store, catalog, commerce, fulfillment and its bounded employee fa
 
 ## Domain consumers
 
-[Public discovery](public-discovery.ts) validates Store, Vertical and Offer projections, unique IDs, advancing continuations and a consistent owner revision. Changed or rejected scope requires a fresh read. [Public Web ingress](public-discovery-web.ts) provides the shared server-only isolated Customer/Merchant adapter, with audience-specific allowed routes and explicit wire admission. It never mounts private owner operations.
+[Public discovery](public-discovery.ts) validates Store, Vertical and Offer projections, unique IDs, advancing continuations and a consistent owner revision. Changed or rejected scope requires a fresh read. Public reads use the native DSH owner directly; the owner admits canonical pagination selectors and controls public responses and CORS. No application relay is exported.
 
 Private domain modules are exposed only through the package entrypoint. They cover Store registration, relation and availability; city policies; catalog and import; Customer addresses, favorites, cart and checkout review; Captain standing and interest; and employee administration. Role/Store/actor permissions, mutation versions, receipt/replay semantics and monetary meaning remain at the canonical owners. Domain decoders must apply their operation-specific response bounds and cannot publish a stale account or Store reply into a newer context.
 

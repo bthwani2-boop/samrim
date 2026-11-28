@@ -143,21 +143,28 @@ export function openRepositoryReader(checkout) {
   return read;
 }
 
-function parseIndex(inventory, format) {
+function parseInventory(inventory, format, tree = false) {
   const entries = new Map();
   const oidLength = format === "sha256" ? 64 : 40;
-  const regular = new RegExp("^(100644|100755) ([a-f0-9]{" + oidLength + "}) 0\\t(.+)$");
-  for (const record of inventory.toString("utf8").split("\0").filter(Boolean)) {
+  const oid = "([a-f0-9]{" + oidLength + "})";
+  const regular = tree
+    ? new RegExp("^(100644|100755) blob " + oid + " +([0-9]+)\\t(.+)$")
+    : new RegExp("^(100644|100755) " + oid + " 0\\t(.+)$");
+  const records = new TextDecoder("utf-8", { fatal: true }).decode(inventory).split("\0");
+  assert.equal(records.pop(), "", "Unterminated Git inventory");
+  for (const record of records) {
     const match = regular.exec(record);
-    assert.ok(match, "Secret guard rejects unresolved or non-regular index entries");
-    const [, , oid, name] = match;
+    assert.ok(match, "Secret guard rejects unresolved or non-regular Git entries");
+    const name = match[tree ? 4 : 3];
     assert.ok(name.split("/").every(part => part && part !== "." && part !== ".." &&
       !/[\\:]/.test(part) && ![...part].some(char => char.charCodeAt(0) < 32)), "Unsafe tracked path");
     const key = comparable(name);
     assert.ok(!entries.has(key), "Ambiguous tracked path");
-    entries.set(key, { name, oid });
+    const size = tree ? Number(match[3]) : undefined;
+    if (tree) assert.ok(Number.isSafeInteger(size) && size >= 0 && size + 128 <= maxBytes, "Unsupported Git blob size");
+    entries.set(key, { name, oid: match[2], size });
   }
-  return entries.values();
+  return [...entries.values()];
 }
 
 export function gitBlobIdentity(bytes, format) {
@@ -170,44 +177,102 @@ export function readVerifiedGitBlob(git, oid, format) {
   return bytes;
 }
 
-function verifyTrackedSecrets() {
-  const git = openRepositoryReader(root);
-  const format = git("rev-parse", "--show-object-format").toString("ascii").trim();
-  assert.ok(["sha1", "sha256"].includes(format), "Unsupported Git object format");
+function admittedName(name, violations) {
+  const marked = containsLikelySecret(name);
+  if (forbiddenName(name) || marked) {
+    violations.push((marked ? "[redacted path]" : name) + ": forbidden tracked credential filename");
+    return false;
+  }
+  return true;
+}
+
+function scanBytes(name, bytes, version, violations) {
+  if (containsLikelySecretBytes(bytes)) violations.push(name + ": likely secret marker in " + version + " bytes (value redacted)");
+}
+
+function verifyTrackedSecrets(git, format) {
   const inventory = git("ls-files", "--stage", "-z");
   const violations = [];
   let staged = 0;
   let working = 0;
-  for (const { name, oid } of parseIndex(inventory, format)) {
-    const nameContainsMarker = containsLikelySecret(name);
-    const label = nameContainsMarker ? "[redacted path]" : name;
-    if (forbiddenName(name) || nameContainsMarker) {
-      violations.push(label + ": forbidden tracked credential filename");
-      continue;
-    }
+  for (const { name, oid } of parseInventory(inventory, format)) {
+    if (!admittedName(name, violations)) continue;
     let actual;
     try {
       actual = readVerifiedFile(resolve(root, name), maxBytes, { allowMissing: true });
     } catch {
-      violations.push(label + ": secret guard rejects redirected, changed or unsupported tracked file");
+      violations.push(name + ": secret guard rejects redirected, changed or unsupported tracked file");
       continue;
     }
     if (actual) {
       working++;
-      if (containsLikelySecretBytes(actual.bytes)) violations.push(label + ": likely secret marker in working bytes (value redacted)");
+      scanBytes(name, actual.bytes, "working", violations);
     }
-    // Exact blob identity allows one read to cover both versions; otherwise
-    // inspect the immutable staged object even if the working file is absent.
-    if (!actual || gitBlobIdentity(actual.bytes, format) !== oid) {
-      const indexed = readVerifiedGitBlob(git, oid, format);
-      if (containsLikelySecretBytes(indexed)) violations.push(label + ": likely secret marker in staged bytes (value redacted)");
-    }
+    // Exact identity allows one read to cover both versions.
+    if (!actual || gitBlobIdentity(actual.bytes, format) !== oid)
+      scanBytes(name, readVerifiedGitBlob(git, oid, format), "staged", violations);
     staged++;
   }
+  git.assertCheckout();
   assert.ok(inventory.equals(git("ls-files", "--stage", "-z")), "Index changed during secret verification");
   assert.deepEqual(violations, [], "Tracked source secret guard failed; inspect locally without printing values.");
   console.log("TRACKED_SECRET_MARKERS_PASS files=" + staged + " staged=" + staged +
     " working=" + working + " binary_markers_scanned=true full_history=NOT_SCANNED");
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) verifyTrackedSecrets();
+// The hook supplies an immutable tree or commit identity from Git itself.
+// Never accept a path, symbolic ref or caller-selected alternate object store.
+function verifyImmutableSecrets(git, format, object) {
+  const oidLength = format === "sha256" ? 64 : 40;
+  assert.ok(typeof object === "string" && new RegExp("^[a-f0-9]{" + oidLength + "}$").test(object), "Exact Git object required");
+  const type = git("cat-file", "-t", object).toString("ascii").trim();
+  assert.ok(type === "tree" || type === "commit", "Expected Git tree or commit");
+  const tree = type === "tree" ? object : git("rev-parse", object + "^{tree}").toString("ascii").trim();
+  const entries = parseInventory(git("ls-tree", "-r", "-l", "-z", "--full-tree", tree), format, true);
+  const violations = [];
+  let batch = [];
+  let bound = 0;
+  function verifyBatch() {
+    if (!batch.length) return;
+    const bytes = git.batchBlobs(batch.map(entry => entry.oid));
+    let offset = 0;
+    for (const { name, oid, size } of batch) {
+      const header = Buffer.from(oid + " blob " + size + "\n", "ascii");
+      assert.ok(bytes.subarray(offset, offset + header.length).equals(header), "Unexpected Git batch header");
+      offset += header.length;
+      const body = bytes.subarray(offset, offset + size);
+      offset += size;
+      assert.ok(body.length === size && bytes[offset] === 10, "Truncated Git blob");
+      offset++;
+      assert.equal(gitBlobIdentity(body, format), oid, "Git blob identity mismatch");
+      scanBytes(name, body, "immutable", violations);
+    }
+    assert.equal(offset, bytes.length, "Unexpected Git batch data");
+    batch = [];
+    bound = 0;
+  }
+  for (const entry of entries) {
+    if (!admittedName(entry.name, violations)) continue;
+    const cost = entry.size + 128;
+    if (bound + cost > maxBytes) verifyBatch();
+    batch.push(entry);
+    bound += cost;
+  }
+  verifyBatch();
+  git.assertCheckout();
+  assert.deepEqual(violations, [], "Immutable source secret guard failed; inspect locally without printing values.");
+  console.log("IMMUTABLE_SECRET_MARKERS_PASS object=" + object + " tree=" + tree +
+    " files=" + entries.length + " binary_markers_scanned=true full_history=NOT_SCANNED");
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const git = openRepositoryReader(root);
+  const format = git("rev-parse", "--show-object-format").toString("ascii").trim();
+  assert.ok(["sha1", "sha256"].includes(format), "Unsupported Git object format");
+  const args = process.argv.slice(2);
+  if (!args.length) verifyTrackedSecrets(git, format);
+  else {
+    assert.ok(args.length === 2 && args[0] === "--object", "Expected --object followed by an exact Git tree or commit identity");
+    verifyImmutableSecrets(git, format, args[1]);
+  }
+}

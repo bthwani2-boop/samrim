@@ -1,6 +1,6 @@
 -- Fresh, disposable DSH schema. Owner: Customer Cart, ownership, replay records.
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_carts (
+CREATE TABLE __SCHEMA__.customer_carts (
     actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND actor_id = trim(actor_id)),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id),
     version bigint NOT NULL DEFAULT 0 CHECK (version >= 0),
@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_carts (
     PRIMARY KEY (actor_id, store_id)
 );
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_cart_lines (
+CREATE TABLE __SCHEMA__.customer_cart_lines (
     actor_id text NOT NULL,
     store_id text NOT NULL,
     offer_id text NOT NULL,
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_cart_lines (
         REFERENCES __SCHEMA__.offers(id, store_id)
 );
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_cart_commands (
+CREATE TABLE __SCHEMA__.customer_cart_commands (
     actor_id text NOT NULL,
     store_id text NOT NULL,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),

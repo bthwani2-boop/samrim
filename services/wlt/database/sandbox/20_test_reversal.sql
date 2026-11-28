@@ -7,35 +7,7 @@ BEGIN
 END;
 $isolation$;
 
--- Sandbox-only reversal guarantees; the core ledger schema has no sandbox writer.
-ALTER TABLE wlt.customer_funding_journal
-    ADD CONSTRAINT customer_funding_reversal_provider
-        CHECK ((reverses_funding_id IS NOT NULL) = (provider_id = 'sandbox-reversal'));
-
-CREATE FUNCTION wlt.verify_sandbox_funding_reversal() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $verification$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM wlt.customer_funding_journal AS original
-        WHERE original.funding_id = NEW.reverses_funding_id
-          AND original.provider_id = 'sandbox'
-          AND original.provider_reference = NEW.provider_reference
-          AND original.actor_id = NEW.actor_id
-          AND original.amount_yer = NEW.amount_yer
-          AND original.currency = NEW.currency
-          AND original.posted_at <= NEW.posted_at
-    ) THEN
-        RAISE EXCEPTION 'Reversal must match the original sandbox posting' USING ERRCODE = '23514';
-    END IF;
-    RETURN NEW;
-END;
-$verification$;
-REVOKE ALL ON FUNCTION wlt.verify_sandbox_funding_reversal() FROM PUBLIC;
-CREATE TRIGGER customer_funding_reversal_matches_original
-BEFORE INSERT ON wlt.customer_funding_journal
-FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL)
-EXECUTE FUNCTION wlt.verify_sandbox_funding_reversal();
-
+-- Only the isolated sandbox command and its grant belong here.
 CREATE FUNCTION wlt.reverse_sandbox_customer_funding(reference text, customer text)
 RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $reversal$

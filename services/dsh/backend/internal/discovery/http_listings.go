@@ -36,6 +36,10 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
+	if !validPublicCursorParam(r) {
+		errorJSON(w, 400, "INVALID_CURSOR")
+		return
+	}
 	tx, err := s.Owner.viewTx(ctx, "public_revision", "stores", "service_cities", "verticals")
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -140,6 +144,10 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 	limit, ok := limitParam(r)
 	if !ok {
 		errorJSON(w, 400, "INVALID_LIMIT")
+		return
+	}
+	if !validPublicCursorParam(r) {
+		errorJSON(w, 400, "INVALID_CURSOR")
 		return
 	}
 	tx, err := s.storeViewTx(ctx)

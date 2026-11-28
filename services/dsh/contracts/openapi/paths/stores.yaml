@@ -8,6 +8,7 @@ paths:
       parameters:
         - name: limit
           in: query
+          description: Canonical decimal integer from 1 to 50 without sign, leading zero, or surrounding whitespace.
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
         - name: cursor
           in: query
@@ -39,6 +40,7 @@ paths:
         - name: limit
           in: query
           required: false
+          description: Canonical decimal integer from 1 to 50 without sign, leading zero, or surrounding whitespace.
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
         - name: cursor
           in: query
@@ -86,6 +88,7 @@ paths:
         - name: limit
           in: query
           required: false
+          description: Canonical decimal integer from 1 to 50 without sign, leading zero, or surrounding whitespace.
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
         - name: cursor
           in: query

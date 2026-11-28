@@ -1,0 +1,215 @@
+# Isolated development environment. Provision fresh owner databases and
+# trust material explicitly before starting any business owner.
+name: bthwani-dev
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-owner: &owner
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  user: "65532:65532"
+  logging: *logging
+  networks: [database, api]
+  pull_policy: never
+
+x-owner-build: &owner-build
+  dockerfile: backend/Dockerfile
+  args:
+    BTHWANI_BUILD_SHA: ${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+
+services:
+  postgres:
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    restart: "no"
+    logging: *logging
+    networks: [database]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - postgres_admin
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, postgres]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  identity:
+    <<: *owner
+    image: bthwani/identity:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    build:
+      <<: *owner-build
+      context: ../services/identity
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BTHWANI_ISOLATED_TEST_MODE: "true"
+      BTHWANI_ISOLATED_CONTAINER_MODE: "true"
+      IDENTITY_DB_SCHEMA: ${IDENTITY_DB_SCHEMA:-identity_test_dev}
+      IDENTITY_TEST_DATABASE_URL: ${IDENTITY_DATABASE_URL:-}
+      IDENTITY_DEV_LISTEN_ADDR: 0.0.0.0:3302
+      IDENTITY_ISOLATED_VERIFIER_TLS_CERT: /run/identity-trust/server.pem
+      IDENTITY_ISOLATED_VERIFIER_TLS_KEY: /run/identity-trust/server-key.pem
+      IDENTITY_SYNTHETIC_PHONE_AUTH: ${IDENTITY_SYNTHETIC_PHONE_AUTH:-false}
+      IDENTITY_SYNTHETIC_YEMEN_PHONES: ${IDENTITY_SYNTHETIC_YEMEN_PHONES:-}
+      IDENTITY_SYNTHETIC_PHONE_HMAC_KEY: ${IDENTITY_SYNTHETIC_PHONE_HMAC_KEY:-}
+      IDENTITY_SYNTHETIC_PHONE_SMTP: mailpit:1025
+      IDENTITY_SYNTHETIC_PHONE_SMTP_CA: /run/identity-trust/phone-ca.pem
+      IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH: ${IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH:-false}
+      IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP: ${IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP:-false}
+      IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR: ${IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR:-false}
+      IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY: ${IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY:-false}
+      IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN: ${IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN:-false}
+      IDENTITY_OPERATOR_PASSKEY_RPID: ${IDENTITY_OPERATOR_PASSKEY_RPID:-}
+      IDENTITY_OPERATOR_PASSKEY_ORIGINS: ${IDENTITY_OPERATOR_PASSKEY_ORIGINS:-}
+      IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION: ${IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION:-false}
+      IDENTITY_DSH_CAPTAIN_STANDING_URL: https://dsh:3344
+      IDENTITY_DSH_CAPTAIN_STANDING_CA: /run/identity-trust/dsh-ca.pem
+    volumes:
+      - type: volume
+        source: identity-trust
+        target: /run/identity-trust
+        read_only: true
+        volume:
+          nocopy: true
+    ports:
+      - "127.0.0.1:3201:3302"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3302/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  dsh:
+    <<: *owner
+    image: bthwani/dsh:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    build:
+      <<: *owner-build
+      context: ../services/dsh
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+    environment:
+      BTHWANI_ISOLATED_TEST_MODE: "true"
+      BTHWANI_ISOLATED_CONTAINER_MODE: "true"
+      REF_POSTGRES_DB: bthwani_dsh_dev
+      REF_POSTGRES_USER: bthwani_dsh_runtime
+      REF_POSTGRES_PASSWORD: ${DSH_DATABASE_PASSWORD:-}
+      DSH_DB_HOST: postgres
+      DSH_DB_SCHEMA: ${DSH_DB_SCHEMA:-dsh_test_dev}
+      DSH_LISTEN_ADDR: 0.0.0.0:8080
+      DSH_PUBLIC_CORS_ORIGINS: ${DSH_PUBLIC_CORS_ORIGINS:-}
+      DSH_IDENTITY_VERIFIER_URL: https://identity:3343
+      SSL_CERT_FILE: /run/dsh-trust/identity-ca.pem
+      DSH_ENABLE_ISOLATED_CUSTOMER_CART: ${DSH_ENABLE_ISOLATED_CUSTOMER_CART:-false}
+      DSH_ENABLE_ISOLATED_EMPLOYEES: ${DSH_ENABLE_ISOLATED_EMPLOYEES:-false}
+      DSH_ENABLE_ISOLATED_MERCHANT_STANDING: ${DSH_ENABLE_ISOLATED_MERCHANT_STANDING:-false}
+      DSH_ENABLE_ISOLATED_STORE_AVAILABILITY: ${DSH_ENABLE_ISOLATED_STORE_AVAILABILITY:-false}
+      DSH_ENABLE_ISOLATED_CAPTAIN_STANDING: ${DSH_ENABLE_ISOLATED_CAPTAIN_STANDING:-false}
+      DSH_ENABLE_ISOLATED_CAPTAIN_INTEREST: ${DSH_ENABLE_ISOLATED_CAPTAIN_INTEREST:-false}
+      DSH_ISOLATED_CAPTAIN_TLS_CERT: ${DSH_ISOLATED_CAPTAIN_TLS_CERT:-}
+      DSH_ISOLATED_CAPTAIN_TLS_KEY: ${DSH_ISOLATED_CAPTAIN_TLS_KEY:-}
+    volumes:
+      - type: volume
+        source: dsh-trust
+        target: /run/dsh-trust
+        read_only: true
+        volume:
+          nocopy: true
+    ports:
+      - "127.0.0.1:3202:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  wlt:
+    <<: *owner
+    image: bthwani/wlt:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    build:
+      <<: *owner-build
+      context: ../services/wlt
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity:
+        condition: service_healthy
+      dsh:
+        condition: service_healthy
+    environment:
+      BTHWANI_ISOLATED_TEST_MODE: "true"
+      BTHWANI_ISOLATED_CONTAINER_MODE: "true"
+      WLT_DEV_LISTEN_ADDR: 0.0.0.0:8080
+      WLT_TEST_DATABASE_URL: ${WLT_DATABASE_URL:-}
+      WLT_TEST_IDENTITY_ORIGIN: http://identity:3302
+      WLT_TEST_DSH_ORIGIN: http://dsh:8080
+    ports:
+      - "127.0.0.1:3203:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  mailpit:
+    profiles: [phone]
+    image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    restart: "no"
+    logging: *logging
+    networks: [api]
+    command:
+      - --smtp-require-tls
+      - --smtp-tls-cert=/run/mailpit-trust/server.pem
+      - --smtp-tls-key=/run/mailpit-trust/server-key.pem
+    volumes:
+      - type: volume
+        source: mailpit-trust
+        target: /run/mailpit-trust
+        read_only: true
+        volume:
+          nocopy: true
+    ports:
+      - "127.0.0.1:3226:8025"
+
+  payment-mock:
+    profiles: [payment-test]
+    image: bthwani/payment-mock:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    build:
+      context: ../tests/infra/payment-mock
+    restart: "no"
+    pull_policy: never
+    logging: *logging
+    networks: [payment-test]
+
+networks:
+  database:
+    internal: true
+  api:
+    driver: bridge
+  payment-test:
+    internal: true
+
+volumes:
+  postgres-data:
+  identity-trust:
+  dsh-trust:
+  mailpit-trust:
+
+secrets:
+  postgres_admin:
+    environment: POSTGRES_ADMIN_PASSWORD

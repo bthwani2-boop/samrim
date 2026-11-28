@@ -4,9 +4,8 @@ import { parseStoreAvailabilityQuery } from "../../../../src/features/operations
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { isolatedPublicDshOrigin } from "../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
-import { OPERATOR_COOKIE } from "../../../../src/server/operator-passkey-config";
+import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +22,7 @@ export default async function StoreOperationalInspector({
   }
 
   const storeId = parseStoreAvailabilityQuery(await searchParams);
-  const owner = isolatedPublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let snapshot: StoreOperationalAvailability | null = null;
   let message = "";
   if (storeId === null) {

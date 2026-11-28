@@ -1,0 +1,22 @@
+# check=error=true
+FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off
+WORKDIR /src
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download && go mod verify
+COPY backend/cmd/ ./cmd/
+COPY backend/internal/ ./internal/
+RUN go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/identity ./cmd/identity
+
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache --upgrade libcrypto3=3.5.9-r2 libssl3=3.5.9-r2
+ARG BTHWANI_BUILD_SHA
+RUN test "${#BTHWANI_BUILD_SHA}" -eq 40 && case "$BTHWANI_BUILD_SHA" in *[!0-9a-f]*) exit 1;; esac
+LABEL org.opencontainers.image.revision="$BTHWANI_BUILD_SHA" com.bthwani.source-sha="$BTHWANI_BUILD_SHA"
+WORKDIR /app
+COPY --from=build /out/identity /usr/local/bin/identity
+COPY --from=build /usr/local/go/lib/time/zoneinfo.zip /usr/share/zoneinfo.zip
+ENV ZONEINFO=/usr/share/zoneinfo.zip
+USER 65532:65532
+EXPOSE 3302 3343
+ENTRYPOINT ["/usr/local/bin/identity"]

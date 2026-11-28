@@ -8,7 +8,6 @@ import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from ".
 import ServiceCityScope from "../location/service-city-scope";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readPublicSearch, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
-import { resolvePublicStoreOrigin } from "./public-store-origin";
 
 const INITIAL_CITY = process.env.EXPO_PUBLIC_DSH_CITY_ID ?? "sanaa";
 type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicStore[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
@@ -29,7 +28,7 @@ type Props = Readonly<{ variant?: "home" | "directory" }>;
 
 export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const { theme } = useMobileAppearance();
-  const api = resolvePublicStoreOrigin();
+  const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
   const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; chooseCity?: string | string[] }>();
   const initial = readStoreBrowseScope(params, INITIAL_CITY);
   const [cityId, setCityId] = React.useState(initial.city);

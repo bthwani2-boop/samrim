@@ -1,3 +1,4 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../../src/server/request-security";
 import {
   type CityStoreOperationalPolicyChange, DshPublicError, getCityDeliveryPolicy, getCityStoreOperationalPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput,
   listCityStoreOperationalPolicyHistory, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityStoreOperationalPolicy,
@@ -5,19 +6,13 @@ import {
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
-import { isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../src/server/operator-passkey-transport";
 import { unavailableSessionResponse } from "../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  Pragma: "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 
 type Context = Readonly<{ params: Promise<{ cityid: string }> }>;
 const cityIdRule = /^[a-z0-9-]{1,64}$/;
@@ -26,18 +21,6 @@ function error(code: string, status: number) {
   return NextResponse.json({ code }, { status, headers: privateHeaders });
 }
 
-function isolatedDshOrigin(raw: string | undefined): string | null {
-  if (!raw?.startsWith("http://")) return null;
-  try {
-    const url = new URL(raw);
-    if (!["localhost", "127.0.0.1"].includes(url.hostname) ||
-        !url.port || url.username || url.password || url.pathname !== "/" ||
-        url.search || url.hash || raw !== url.origin) return null;
-    return raw;
-  } catch {
-    return null;
-  }
-}
 
 function trustedRequest(request: NextRequest, browserOrigin: string, mutation: boolean, preview: boolean) {
   const url = new URL(request.url);
@@ -64,7 +47,7 @@ async function forward(
   request: NextRequest, context: Context, mutation: boolean, preview = false,
 ): Promise<NextResponse> {
   const config = resolveIsolatedOperatorConfig(process.env);
-  const dshOrigin = isolatedDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   if (!config) return unavailableSessionResponse();
   if (!dshOrigin) return error("DSH_OWNER_UNAVAILABLE", 503);
   const { cityid: cityId } = await context.params;

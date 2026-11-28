@@ -33,12 +33,12 @@ paths:
     delete:
       operationId: revokeCurrentIdentitySession
       summary: Revoke the current authenticated Identity session
-      description: Atomically revoke only the presented active bearer digest through the canonical Identity owner. A stale, suspended, revoked, future-issued or expired session cannot log out another actor or change a different session. This does not revoke the entire session family or authorize admission.
+      description: Atomically revoke the presented valid access session at the canonical Identity owner. If that digest is the current access credential of a persistent device session family, revoke that family in the same transaction so no refresh credential from it can renew access. A non-persistent session revokes only its own credential. Stale, suspended, revoked, future-issued or expired access credentials cannot revoke another session or a rotated family. Unrelated actors, roles and device families are unaffected; this operation does not authorize admission.
       security:
         - OpaqueSession: []
       responses:
         '204':
-          description: The current bearer was durably revoked, with no response body
+          description: The current bearer and its matching persistent device family, when present, were durably revoked; no response body
           headers:
             Cache-Control:
               schema: { type: string, const: no-store }

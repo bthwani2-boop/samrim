@@ -180,8 +180,8 @@ func (s *Server) publicOrigin(r *http.Request) string {
 }
 
 func publicReadEnvelope(r *http.Request, route publicRoute) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-		(route.kind != publicStoreDetail || (r.URL.RawQuery == "" && !r.URL.ForceQuery))
+	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && !r.URL.ForceQuery &&
+		(route.kind != publicStoreDetail || r.URL.RawQuery == "")
 }
 
 // Preflight describes only an admitted public GET and its supported headers;
@@ -216,6 +216,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Vary", "Origin")
 	origin := s.publicOrigin(r)
 	bounded := len(r.URL.RawQuery) <= 4096 && len(path) <= 400
@@ -317,7 +318,25 @@ func limitParam(r *http.Request) (int, bool) {
 		return 0, false
 	}
 	n, e := strconv.Atoi(values[0])
-	return n, e == nil && n >= 1 && n <= 50
+	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
+}
+
+// Validate the public cursor wire contract before any owner transaction.
+// Semantic scope and revision validation remains in the canonical cursor decoder.
+func validPublicCursorParam(r *http.Request) bool {
+	values, present := r.URL.Query()["cursor"]
+	if !present {
+		return true
+	}
+	if len(values) != 1 || len(values[0]) < 1 || len(values[0]) > 512 {
+		return false
+	}
+	for _, ch := range values[0] {
+		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 func makeCursor(c pageCursor) string {
 	b, _ := json.Marshal(c)

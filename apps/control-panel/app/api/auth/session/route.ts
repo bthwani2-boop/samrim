@@ -1,3 +1,4 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../src/server/request-security";
 import {
   IdentityClientError,
   identityOperations,
@@ -16,12 +17,6 @@ import { unavailableSessionResponse } from "../../../../src/server/request-secur
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  Pragma: "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 
 // This endpoint is enabled only for isolated loopback HTTP.
 const cookieOptions = { path: "/", httpOnly: true, secure: false, sameSite: "strict" as const };

@@ -53,12 +53,12 @@ export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, 
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyActor, matchesOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
+export { DshPublicError } from "./client-core.ts";
 export type { PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicVertical } from "./public-discovery.ts";
 export {
-  DshPublicError, estimatePublicOffer, getPublicStore,
+  estimatePublicOffer, getPublicStore,
   isPublicId, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals,parseOfferEstimateQuantity, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
-export { servePublicDiscovery } from "./public-discovery-web.ts";
 export type { PendingRegistration } from "./registration-attempt.ts";
 export { matchingPendingRegistration, parsePendingRegistration } from "./registration-attempt.ts";
 export type {

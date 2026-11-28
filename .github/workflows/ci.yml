@@ -85,9 +85,9 @@ jobs:
       - name: Validate OpenAPI contracts and generated clients
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm check:contracts
-      - name: Reject orphaned source files
+      - name: Validate full dependency and source inventory
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm knip:files
+        run: pnpm knip:report
       - name: Validate design
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm check:design

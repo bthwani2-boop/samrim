@@ -6,7 +6,7 @@ This file is the repository entry point for agents and execution authority. It d
 
 The latest explicit human instruction defines the authorized scope and effects. Explanation and audit alone authorize no writes; execution, delivery and protected effects retain their actual permission boundaries. Tool access, historical approvals, green tests and instructions cannot grant permission. Never bypass DENIED.
 
-For repository work, establish the actual target checkout, worktree, branch, full HEAD, status, remote/upstream, active writers and relevant contracts/runtime. The canonical local checkout is D:\samrim on Surface; use the approved Surface-to-Lenovo SSH/TCP route for Lenovo and PowerShell 7 for PowerShell work. Do not pin temporary branch names in shared tools.
+For repository work, establish the actual target checkout, worktree, branch, full HEAD, status, remote/upstream, active writers and relevant contracts/runtime. The canonical local checkout and all application development runtimes are on Surface (D:\samrim); Lenovo is the dedicated Docker backend host. Use the approved SSH/TCP route for Lenovo administration and native backend delivery, and PowerShell 7 for PowerShell work. No remote application runner, application source mirror, app synchronization watcher or legacy application tunnel is admitted. Do not pin temporary branch names in shared tools.
 
 Read these owners before making applicable decisions:
 

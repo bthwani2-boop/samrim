@@ -16,7 +16,7 @@ The [Go entrypoint](backend/cmd/identity/main.go) composes the [session domain](
 
 ## Database and serving boundary
 
-The only active fresh-install source is [database/schema](database/schema/), in order: 00_identity.sql, 10_verification.sql, 20_sessions.sql, 30_operator_permissions.sql and 40_operator_passkeys.sql. Use the existing [environment launcher](../../tools/dev/README-Lenovo-Development.md) and [infra owner](../../infra/README.md) for explicitly isolated disposable provisioning. Serving principals must not have bootstrap/DDL authority. Never replay the baseline into retained data.
+The only active fresh-install source is [database/schema](database/schema/), in order: 00_identity.sql, 10_verification.sql, 20_sessions.sql, 30_operator_permissions.sql and 40_operator_passkeys.sql. Use the [infrastructure owner](../../infra/README.md) and native PostgreSQL/Compose tooling for explicitly isolated disposable provisioning. Missing runtime definitions remain open defects. Serving principals must not have bootstrap/DDL authority. Never replay the baseline into retained data.
 
 The retired ten experimental migrations remain in [historical Git source](https://github.com/bthwani2-boop/samrim/tree/e6eaa44691fe98e6aa4e876d3d8a4e2be5a6aedb/services/identity/database/migrations). They are evidence, not installation commands. The [previous owner guide](https://github.com/bthwani2-boop/samrim/blob/9ffef425c7bfbd374f515ca2ffc68fb6ce176b64/services/identity/README.md) preserves dated compatibility, ACL and backup evidence; do not infer present data counts, grants or image state from it. Retained-data upgrades and protected recovery require separate owner authorization and evidence.
 

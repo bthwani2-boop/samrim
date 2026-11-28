@@ -66,6 +66,10 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
+	if !validPublicCursorParam(r) {
+		errorJSON(w, 400, "INVALID_CURSOR")
+		return
+	}
 	tx, err := s.storeViewTx(ctx, "offers", "products", "variants")
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")

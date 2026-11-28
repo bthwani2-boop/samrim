@@ -15,7 +15,7 @@ Cart draft replacement, merchandise estimate, serviceability and checkout review
 
 ## Development database and serving boundary
 
-Use [the canonical environment launcher](../../tools/dev/README-Lenovo-Development.md) and [infrastructure guide](../../infra/README.md) for the isolated daily development runtime. Actual flags, database/schema checks and transport admission belong to the Go entrypoint and environment configuration. For example, isolated Store availability and Customer cart are separately opted in; loopback or explicitly verified container transport, dedicated schema and current Identity verifier are required. Do not enable gates merely to make a UI appear populated.
+Use the [infrastructure owner](../../infra/README.md) and native owner runtime tools for the isolated daily development runtime. A missing runtime definition remains an open defect, not authority to restore a retired launcher. Actual flags, database/schema checks and transport admission belong to the Go entrypoint and environment configuration. For example, isolated Store availability and Customer cart are separately opted in; loopback or explicitly verified container transport, dedicated schema and current Identity verifier are required. Do not enable gates merely to make a UI appear populated.
 
 The explicit bootstrap mode admits only a verified fresh, empty isolated schema and installs the ordered baseline transactionally. The serving process never applies SQL. Protect retained data and roles; use the existing verified reconciliation/recovery path, not baseline replay or another migration history. See [engineering](../../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades).
 

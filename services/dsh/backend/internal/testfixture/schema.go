@@ -99,7 +99,10 @@ func prepareFixture(owner, schema, directory string) ([]fixtureSource, error) {
 			!strings.Contains(string(data), "__SCHEMA__") {
 			return nil, fmt.Errorf("invalid baseline %s", entry.Name())
 		}
-		text := strings.ReplaceAll(string(data), "CREATE SCHEMA IF NOT EXISTS __SCHEMA__;", "CREATE SCHEMA __SCHEMA__;")
+		text := string(data)
+		if strings.Contains(text, "CREATE SCHEMA IF NOT EXISTS") {
+			return nil, errors.New("fixture baseline must not overlay a namespace")
+		}
 		count := strings.Count(text, "CREATE SCHEMA __SCHEMA__;")
 		// The first domain file creates the namespace, all later files consume it.
 		if (len(files) == 0 && (count != 1 || !strings.HasPrefix(entry.Name(), "00_"))) || (len(files) > 0 && count != 0) {

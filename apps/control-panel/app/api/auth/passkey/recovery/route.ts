@@ -1,3 +1,4 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../../src/server/request-security";
 import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, resolveOperatorRecoveryConfig } from "../../../../../src/server/operator-passkey-config";
@@ -8,12 +9,6 @@ import { unavailableSessionResponse } from "../../../../../src/server/request-se
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  Pragma: "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 
 export async function POST(request: Request) {
   const config=resolveOperatorRecoveryConfig(process.env);

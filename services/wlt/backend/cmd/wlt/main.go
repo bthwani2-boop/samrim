@@ -85,10 +85,9 @@ func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
 	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin)
 }
 
-// Required owner objects and actual effective grants are distinct invariants.
-// The catalog scan covers future owner objects as well as today's projection
-// contract. Unlike the fresh-bootstrap proof, this admission permits retained
-// journal data and checks the identity of the connected runtime principal.
+// Core schema and effective privileges are independent admission invariants.
+// Sandbox commands are optional, but their effective privileges are never
+// exempt from the catalog scan. Journal integrity is required without sandbox.
 const readerAdmissionSQL = `
 WITH
   owner_schema AS (
@@ -116,13 +115,20 @@ WITH
   ),
   required_commands(signature) AS (
     VALUES
-      ('wlt.post_sandbox_customer_funding(text,text,bigint)'),
-      ('wlt.reverse_sandbox_customer_funding(text,text)'),
       ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)'),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)'),
       ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)'),
       ('wlt.release_order_payment(text,text,text,text)'),
-      ('wlt.available_order_wallet_yer(text)')
+      ('wlt.available_order_wallet_yer(text)'),
+      ('wlt.reject_funding_rewrite()'),
+      ('wlt.verify_funding_reversal()'),
+      ('wlt.guard_reserved_funding_reversal()')
+  ),
+  required_journal_triggers(name, signature, event_mask) AS (
+    VALUES
+      ('customer_funding_immutable','wlt.reject_funding_rewrite()',58),
+      ('customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7),
+      ('customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7)
   )
 SELECT
   current_database() = 'bthwani_wlt_test'
@@ -143,6 +149,20 @@ SELECT
   )
   AND NOT EXISTS (
     SELECT 1 FROM required_commands r WHERE to_regprocedure(r.signature) IS NULL
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM required_journal_triggers r
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_trigger t JOIN owner_objects o ON o.oid=t.tgrelid
+      WHERE o.relname='customer_funding_journal' AND o.kind='r'
+        AND t.tgname=r.name AND t.tgfoid=to_regprocedure(r.signature)
+        AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=r.event_mask
+    )
+  )
+  AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
+    WHERE o.relname='customer_funding_journal' AND o.kind='r'
+      AND c.conname='customer_funding_reversal_provider' AND c.contype='c' AND c.convalidated
   )
   AND NOT EXISTS (
     SELECT 1 FROM owner_objects o LEFT JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind

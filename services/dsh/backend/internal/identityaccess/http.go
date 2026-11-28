@@ -4,9 +4,11 @@ package identityaccess
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -46,6 +48,20 @@ func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
 		endpoint:       endpoint,
 		permissionBase: root.String(),
 		client: &http.Client{
+			// Owner credentials never transit a process-configured proxy.
+			Transport: &http.Transport{
+				Proxy:                  nil,
+				DialContext:            (&net.Dialer{Timeout: identityReadTimeout, KeepAlive: 30 * time.Second}).DialContext,
+				TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+				TLSHandshakeTimeout:    identityReadTimeout,
+				ResponseHeaderTimeout:  identityReadTimeout,
+				MaxResponseHeaderBytes: 16384,
+				DisableCompression:     true,
+				ForceAttemptHTTP2:      true,
+				MaxIdleConns:           16,
+				MaxIdleConnsPerHost:    4,
+				IdleConnTimeout:        90 * time.Second,
+			},
 			Timeout: identityReadTimeout,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse

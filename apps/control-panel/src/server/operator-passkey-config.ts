@@ -1,4 +1,4 @@
-/** Server-side isolated Operator origin and cookie boundary. Identity owns credentials and grants. */
+/** Isolated Operator trust boundary for browser and owner API origins, and session cookies. Identity owns credentials and grants. */
 export const OPERATOR_COOKIE = "bthwani_operator_session";
 export const OPERATOR_REFRESH_COOKIE = "bthwani_operator_refresh";
 
@@ -12,7 +12,7 @@ type Settings = Record<string, string | undefined>;
 const canonicalBrowserOrigin = "http://localhost:13000";
 const retiredBrowserOrigins = new Set(["http://localhost:23010", "http://localhost:23100"]);
 
-function explicitLoopback(raw: string | undefined, browser: boolean): URL | null {
+export function isolatedOperatorOrigin(raw: string | undefined, browser = false): string | null {
   if (typeof raw !== "string" || !raw.startsWith("http://")) return null;
   try {
     const url = new URL(raw);
@@ -20,7 +20,7 @@ function explicitLoopback(raw: string | undefined, browser: boolean): URL | null
     return allowedHost && url.protocol === "http:" && url.port &&
       !url.username && !url.password && url.pathname === "/" &&
       !url.search && !url.hash && raw === url.origin &&
-      (!browser || !retiredBrowserOrigins.has(url.origin)) ? url : null;
+      (!browser || !retiredBrowserOrigins.has(url.origin)) ? url.origin : null;
   } catch {
     return null;
   }
@@ -34,9 +34,9 @@ export function canonicalOperatorEntryRedirect(host: string | null): string | nu
 export function resolveIsolatedOperatorConfig(env: Settings): OperatorPasskeyConfig | null {
   if (env.BTHWANI_ISOLATED_TEST_MODE !== "true" ||
       env.OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF !== "true") return null;
-  const browser = explicitLoopback(env.OPERATOR_PASSKEY_BROWSER_ORIGIN, true);
-  const identity = explicitLoopback(env.OPERATOR_PASSKEY_IDENTITY_ORIGIN, false);
-  return browser && identity ? { browserOrigin: browser.origin, identityOrigin: identity.origin } : null;
+  const browser = isolatedOperatorOrigin(env.OPERATOR_PASSKEY_BROWSER_ORIGIN, true);
+  const identity = isolatedOperatorOrigin(env.OPERATOR_PASSKEY_IDENTITY_ORIGIN, false);
+  return browser && identity ? { browserOrigin: browser, identityOrigin: identity } : null;
 }
 
 export function resolveOperatorRecoveryConfig(env: Settings): OperatorPasskeyConfig | null {
@@ -53,8 +53,9 @@ export function resolveInitialOperatorBootstrapConfig(env: Settings): OperatorPa
 export function isTrustedOperatorLoopbackTarget(
   request: Request, browserOrigin: string, allowQuery = false,
 ): boolean {
-  const browser = explicitLoopback(browserOrigin, true);
-  if (!browser) return false;
+  const admitted = isolatedOperatorOrigin(browserOrigin, true);
+  if (!admitted) return false;
+  const browser = new URL(admitted);
   try {
     const target = new URL(request.url);
     if (target.origin !== browser.origin || target.username || target.password ||

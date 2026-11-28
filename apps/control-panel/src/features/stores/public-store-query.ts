@@ -90,16 +90,3 @@ export function publishedOfferHref(scope: OfferBrowse, pathname: "/catalog" | "/
   if (scope.cursor) params.set("cursor", scope.cursor);
   return pathname + "?" + params.toString();
 }
-
-/** Existing isolated Operator trust boundary: only an explicit canonical loopback HTTP origin. */
-export function isolatedPublicDshOrigin(raw: string | undefined): string | null {
-  if (typeof raw !== "string" || !raw.startsWith("http://")) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname)
-      && url.port && !url.username && !url.password && url.pathname === "/"
-      && !url.search && !url.hash && raw === url.origin ? raw : null;
-  } catch {
-    return null;
-  }
-}

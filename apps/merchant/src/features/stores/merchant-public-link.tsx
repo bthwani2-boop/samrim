@@ -17,11 +17,7 @@ type SharingContext = {
 type SharingView = { context: SharingContext | null; busy: boolean; notice: string };
 const idle: SharingView = { context: null, busy: false, notice: "" };
 
-function discoveryOrigin() {
-  return Platform.OS === "web"
-    ? (typeof window === "undefined" ? "" : window.location.origin)
-    : process.env.EXPO_PUBLIC_MERCHANT_SYNTHETIC_DSH_ORIGIN ?? "";
-}
+
 
 // The OS owns its share sheet and clipboard. A handoff is not evidence that
 // a recipient received a message. Both actions require the same live proof.
@@ -82,7 +78,7 @@ export default function MerchantPublicLink({ actorId, storeId, published }: Read
     setView({ context, busy: true, notice: "" });
     let notice = "";
     try {
-      const current = await getPublicStore(discoveryOrigin(), context.storeId, request.signal);
+      const current = await getPublicStore(process.env.EXPO_PUBLIC_MERCHANT_SYNTHETIC_DSH_ORIGIN ?? "", context.storeId, request.signal);
       if (!currentRequest()) return;
       if (current.id !== context.storeId) throw new Error("Unexpected Store projection");
       notice = await deliverPublicLink(action, context.link);

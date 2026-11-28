@@ -1,9 +1,8 @@
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import {isolatedPublicDshOrigin,
-  parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref,
-} from "../../../../src/features/stores/public-store-query";
+import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
 
 export const dynamic = "force-dynamic";
@@ -25,7 +24,7 @@ export default async function PublicStoresMonitor({
   }
 
   const scope = parsePublicStoreBrowse(await searchParams);
-  const owner = isolatedPublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";

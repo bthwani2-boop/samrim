@@ -1,3 +1,4 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 import {
   changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
   listOperatorStoreRegistrationPolicyHistory,
@@ -7,7 +8,7 @@ import {
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccess } from "../../../../../../../src/server/current-operator-access";
-import { isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
 import { unavailableSessionResponse } from "../../../../../../../src/server/request-security";
 
@@ -18,25 +19,9 @@ type Context = Readonly<{ params: Promise<{ cityid: string; relation: string }> 
 const cityRule = /^[a-z0-9-]{1,64}$/;
 const historyQuery = /^\?history=1(?:&limit=([1-9]|[1-4][0-9]|50))?(?:&beforeVersion=([1-9][0-9]{0,18}))?$/;
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  "Pragma": "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 const replyError = (code: string, status: number) =>
   NextResponse.json({ code }, { status, headers: privateHeaders });
 
-function isolatedDshOrigin(raw: string | undefined): string | null {
-  if (!raw?.startsWith("http://")) return null;
-  try {
-    const url = new URL(raw);
-    if (!["localhost", "127.0.0.1"].includes(url.hostname) || !url.port ||
-      url.username || url.password || url.pathname !== "/" ||
-      url.search || url.hash || raw !== url.origin) return null;
-    return raw;
-  } catch { return null; }
-}
 function trustedRequest(request: NextRequest, browserOrigin: string, mutation: boolean) {
   const url = new URL(request.url);
   const queryOK = url.search === "" || (!mutation && historyQuery.test(url.search));
@@ -62,7 +47,7 @@ async function boundedChange(request: NextRequest): Promise<OperatorStoreRegistr
 async function forward(request: NextRequest, context: Context, mutation: boolean): Promise<NextResponse> {
   const config = resolveIsolatedOperatorConfig(process.env);
   if (!config) return unavailableSessionResponse();
-  const dshOrigin = isolatedDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   if (!dshOrigin) return replyError("DSH_OWNER_UNAVAILABLE", 503);
   const { cityid, relation } = await context.params;
   if (!cityRule.test(cityid) || !["MARKETPLACE", "DIRECT"].includes(relation) ||

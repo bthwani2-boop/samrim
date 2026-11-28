@@ -351,6 +351,185 @@ verify_wlt_restoration() {
 }
 
 
+# Admit the native Compose model, not a second YAML parser or image registry.
+# This is the environment boundary shared by the disposable owner CI tests.
+resolve_compose_model() {
+  local revision="$1"
+  [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || return 2
+  BTHWANI_BUILD_SHA="$revision" command docker compose \
+    --project-name bthwani-ci-model --env-file infra/.env.example \
+    -f infra/compose.yaml --profile '*' config --no-path-resolution --format json
+}
+
+validate_compose_model() {
+  local revision="$1"
+  jq -e --arg sha "$revision" '
+    def exact_keys($names): keys == ($names | sort);
+    def loopback_port($host; $target):
+      (.ports | length) == 1 and
+      .ports[0].host_ip == "127.0.0.1" and
+      .ports[0].published == $host and .ports[0].target == $target and
+      .ports[0].protocol == "tcp";
+    def trust($name):
+      .volumes == [{"type":"volume","source":($name+"-trust"),
+        "target":("/run/"+$name+"-trust"),"read_only":true,"volume":{"nocopy":true}}];
+    def ready($names):
+      (.depends_on | exact_keys($names)) and
+      all(.depends_on[]; .condition == "service_healthy" and .required == true);
+    def owner($name; $port; $published; $dependencies):
+      .image == ("bthwani/"+$name+":"+$sha) and .pull_policy == "never" and
+      .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile",
+        "args":{"BTHWANI_BUILD_SHA":$sha}} and
+      .user == "65532:65532" and .read_only == true and
+      .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
+      .restart == "no" and (.networks | exact_keys(["api","database"])) and
+      (.profiles // [] | length) == 0 and .entrypoint == null and .command == null and
+      .environment.BTHWANI_ISOLATED_TEST_MODE == "true" and
+      .environment.BTHWANI_ISOLATED_CONTAINER_MODE == "true" and
+      ready($dependencies) and loopback_port($published;$port) and
+      .healthcheck.test == ["CMD","wget","-q","-O","/dev/null",("http://127.0.0.1:"+($port|tostring)+"/health")];
+    . as $model |
+    ($sha | test("^[a-f0-9]{40}$")) and
+    (.services | exact_keys(["postgres","identity","dsh","wlt","mailpit","payment-mock"])) and
+    all(.services[];
+      .privileged != true and .network_mode == null and .pid == null and .ipc == null and
+      .devices == null and .device_cgroup_rules == null and .cap_add == null and
+      .volumes_from == null and .container_name == null and .extra_hosts == null and
+      all(.volumes[]?; .type == "volume") and
+      .logging.driver == "local" and .logging.options == {"max-file":"3","max-size":"10m"}) and
+    (.networks | exact_keys(["api","database","payment-test"])) and
+    .networks.database.internal == true and .networks["payment-test"].internal == true and
+    .networks.api.driver == "bridge" and
+    all(.networks | to_entries[]; .value.external != true and
+      .value.name == ($model.name+"_"+.key)) and
+    (.volumes | exact_keys(["postgres-data","identity-trust","dsh-trust","mailpit-trust"])) and
+    all(.volumes | to_entries[]; .value == {"name":($model.name+"_"+.key)}) and
+    (.secrets | exact_keys(["postgres_admin"])) and
+    .secrets.postgres_admin == {"name":($model.name+"_postgres_admin"),"environment":"POSTGRES_ADMIN_PASSWORD"} and
+    (.services.postgres |
+      (.image | test("^postgres:18@sha256:[a-f0-9]{64}$")) and
+      .build == null and (.profiles // [] | length) == 0 and
+      (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
+      .command == null and .entrypoint == null and .restart == "no" and
+      .environment == {"POSTGRES_USER":"postgres","POSTGRES_DB":"postgres",
+        "POSTGRES_PASSWORD_FILE":"/run/secrets/postgres_admin","POSTGRES_INITDB_ARGS":"--auth-host=scram-sha-256"} and
+      .secrets == [{"source":"postgres_admin","target":"/run/secrets/postgres_admin"}] and
+      .volumes == [{"type":"volume","source":"postgres-data","target":"/var/lib/postgresql","volume":{}}] and
+      .healthcheck.test == ["CMD","pg_isready","-h","127.0.0.1","-U","postgres","-d","postgres"]) and
+    (.services.identity |
+      owner("identity";3302;"3201";["postgres"]) and trust("identity") and
+      .environment.IDENTITY_ISOLATED_VERIFIER_TLS_CERT == "/run/identity-trust/server.pem" and
+      .environment.IDENTITY_ISOLATED_VERIFIER_TLS_KEY == "/run/identity-trust/server-key.pem") and
+    (.services.dsh |
+      owner("dsh";8080;"3202";["postgres","identity"]) and trust("dsh") and
+      .environment.REF_POSTGRES_DB == "bthwani_dsh_dev" and
+      .environment.REF_POSTGRES_USER == "bthwani_dsh_runtime" and
+      .environment.DSH_DB_HOST == "postgres" and
+      .environment.DSH_IDENTITY_VERIFIER_URL == "https://identity:3343" and
+      .environment.SSL_CERT_FILE == "/run/dsh-trust/identity-ca.pem") and
+    (.services.wlt |
+      owner("wlt";8080;"3203";["postgres","identity","dsh"]) and
+      (.volumes // [] | length) == 0 and
+      .environment.WLT_TEST_IDENTITY_ORIGIN == "http://identity:3302" and
+      .environment.WLT_TEST_DSH_ORIGIN == "http://dsh:8080") and
+    (.services.mailpit |
+      .profiles == ["phone"] and (.image | test("^axllent/mailpit:[^@]+@sha256:[a-f0-9]{64}$")) and
+      .build == null and (.networks | exact_keys(["api"])) and trust("mailpit") and
+      loopback_port("3226";8025) and .command == ["--smtp-require-tls",
+        "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
+    (.services["payment-mock"] |
+      .profiles == ["payment-test"] and .image == ("bthwani/payment-mock:"+$sha) and
+      .pull_policy == "never" and
+      .build == {"context":"../tests/infra/payment-mock","dockerfile":"Dockerfile"} and
+      (.networks | exact_keys(["payment-test"])) and
+      (.ports // [] | length) == 0 and (.volumes // [] | length) == 0)
+  ' >/dev/null
+}
+
+
+# Prove the actual canonical Compose database lifecycle on a disposable project.
+# This is a test, never a retained-environment provisioner or runtime launcher.
+verify_compose_postgres() (
+  set -euo pipefail
+  local revision="$1" password="$2" nonce project label first second bad inventory
+  [[ "$revision" =~ ^[a-f0-9]{40}$ && "$password" =~ ^[a-f0-9]{64}$ ]] || exit 2
+  nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
+  [[ "$nonce" =~ ^[a-f0-9]{32}$ ]] || exit 2
+  project="bthwani-compose-proof-$nonce"
+  label="com.docker.compose.project=$project"
+  export BTHWANI_BUILD_SHA="$revision" POSTGRES_ADMIN_PASSWORD="$password"
+  local -a compose=(docker compose --project-name "$project" --env-file infra/.env.example -f infra/compose.yaml)
+
+  project_inventory() {
+    # A denied/failed inventory is not an empty inventory.
+    docker ps -aq --filter "label=$label" || return 1
+    docker volume ls -q --filter "label=$label" || return 1
+    docker network ls -q --filter "label=$label" || return 1
+  }
+  inventory="$(project_inventory)" || exit 2
+  [[ -z "$inventory" ]] || exit 2
+
+  clean_owned_project() {
+    local resources item owner running
+    resources="$(docker ps -aq --filter "label=$label")" || return 1
+    for item in $resources; do
+      owner="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$item")" || return 1
+      [[ "$owner" == "$project" ]] || return 1
+      running="$(docker inspect --format '{{.State.Running}}' "$item")" || return 1
+      if [[ "$running" == true ]]; then docker stop --time 30 "$item" >/dev/null || return 1; fi
+      docker rm "$item" >/dev/null || return 1
+    done
+    resources="$(docker volume ls -q --filter "label=$label")" || return 1
+    for item in $resources; do
+      owner="$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$item")" || return 1
+      [[ "$owner" == "$project" ]] || return 1
+      docker volume rm "$item" >/dev/null || return 1
+    done
+    resources="$(docker network ls -q --filter "label=$label")" || return 1
+    for item in $resources; do
+      owner="$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$item")" || return 1
+      [[ "$owner" == "$project" ]] || return 1
+      docker network rm "$item" >/dev/null || return 1
+    done
+    resources="$(project_inventory)" || return 1
+    [[ -z "$resources" ]]
+  }
+  dispose_proof() {
+    local status=$?
+    trap - EXIT
+    if ! clean_owned_project; then
+      echo "COMPOSE_POSTGRES cleanup incomplete: $project" >&2
+      exit 1
+    fi
+    if [[ "$status" != 0 ]]; then exit "$status"; fi
+    echo "COMPOSE_POSTGRES_RUNTIME_PASS project=$project cleanup=verified"
+  }
+  trap dispose_proof EXIT
+  echo "COMPOSE_POSTGRES isolated project=$project"
+  "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 180 postgres
+  first="$("${compose[@]}" ps -q postgres)"
+  [[ "$first" =~ ^[a-f0-9]{64}$ ]] || exit 1
+  [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$first")" == "$project" &&
+     "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$first")" == 0 ]] || exit 1
+  docker inspect --format '{{json .Config.Env}}' "$first" |
+    jq -e 'all(.[]; startswith("POSTGRES_PASSWORD=") | not)' >/dev/null
+  "${compose[@]}" exec -T postgres sh -ec 'test -s /run/secrets/postgres_admin'
+  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+     -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1')" == 1 ]]
+  if bad="$("${compose[@]}" exec -T -e PGPASSWORD=wrong-proof-credential postgres psql \
+    -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' 2>&1)"; then
+    echo 'COMPOSE_POSTGRES accepted invalid credential' >&2; exit 1
+  fi
+  [[ "$bad" == *"password authentication failed"* ]]
+  "${compose[@]}" exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -c 'CREATE TABLE public.compose_proof(id integer PRIMARY KEY); INSERT INTO public.compose_proof VALUES (1);'
+  "${compose[@]}" up -d --no-build --no-deps --force-recreate --wait --wait-timeout 180 postgres
+  second="$("${compose[@]}" ps -q postgres)"
+  [[ "$second" =~ ^[a-f0-9]{64}$ && "$second" != "$first" ]]
+  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+     -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT id FROM public.compose_proof')" == 1 ]]
+)
+
 main() (
 set -euo pipefail
 
@@ -381,14 +560,17 @@ elif [[ $# -ne 0 ]]; then
   echo 'Usage: verify-owner-postgres-ci.sh [--coverage]' >&2
   exit 2
 fi
-image="$(awk '$1 == "image:" && $2 ~ /^postgis\/postgis:18-3\.6@sha256:/ {print $2}' infra/compose.yaml)"
-if [[ ! "$image" =~ ^postgis/postgis:18-3\.6@sha256:[a-f0-9]{64}$ ]]; then
-  echo "Refusing an unpinned or unexpected PostgreSQL image" >&2
-  exit 2
-fi
-for program in go docker; do
+for program in go docker jq git; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
 done
+revision="$(git rev-parse --verify HEAD)"
+model="$(resolve_compose_model "$revision")"
+if ! validate_compose_model "$revision" <<< "$model"; then
+  echo "Native Compose model violates the development environment contract" >&2
+  exit 2
+fi
+image="$(jq -er '.services.postgres.image' <<< "$model")"
+unset model
 scratch="$(mktemp -d)"
 current=""
 cleanup() {
@@ -407,6 +589,8 @@ if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
 # stage exists only inside this network-disabled, volume-free CI runner.
 ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
 [[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
+
+verify_compose_postgres "$revision" "$ci_password"
 
 # Static Go test executables run inside each isolated PostgreSQL container;
 # no host DB connection or external test-network grant is necessary.

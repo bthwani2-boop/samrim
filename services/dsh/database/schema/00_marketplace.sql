@@ -1,12 +1,12 @@
 -- Fresh, disposable DSH schema. Owner: cities, verticals, Stores.
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
-CREATE SCHEMA IF NOT EXISTS __SCHEMA__;
-CREATE TABLE IF NOT EXISTS __SCHEMA__.public_revision (
+CREATE SCHEMA __SCHEMA__;
+CREATE TABLE __SCHEMA__.public_revision (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
 );
-INSERT INTO __SCHEMA__.public_revision(singleton,revision) VALUES (true,0) ON CONFLICT DO NOTHING;
-CREATE TABLE IF NOT EXISTS __SCHEMA__.service_cities (
+INSERT INTO __SCHEMA__.public_revision(singleton,revision) VALUES (true,0);
+CREATE TABLE __SCHEMA__.service_cities (
     id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
     active boolean NOT NULL,
     timezone_name text CONSTRAINT service_cities_timezone_name_valid CHECK (
@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.service_cities (
 );
 -- A missing effective policy is deliberately unavailable; no implicit radius.
 -- Versioned policy admission is separate from an address or Store registration.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.service_city_delivery_policies (
+CREATE TABLE __SCHEMA__.service_city_delivery_policies (
     city_id text PRIMARY KEY REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     radius_metres integer NOT NULL CHECK (radius_metres > 0),
@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.service_city_delivery_policies (
 
 -- Versioned command snapshots for the existing city delivery policy. No initial
 -- business values are seeded; the command and current row commit together.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.service_city_delivery_policy_commands (
+CREATE TABLE __SCHEMA__.service_city_delivery_policy_commands (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
@@ -39,21 +39,20 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.service_city_delivery_policy_commands (
     PRIMARY KEY(city_id, operation_id),
     UNIQUE(city_id, resulting_version)
 );
-CREATE OR REPLACE FUNCTION __SCHEMA__.reject_delivery_policy_command_change()
+CREATE FUNCTION __SCHEMA__.reject_delivery_policy_command_change()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'delivery policy command records are immutable';
 END;
 $$;
-DROP TRIGGER IF EXISTS trg_delivery_policy_commands_immutable ON __SCHEMA__.service_city_delivery_policy_commands;
 CREATE TRIGGER trg_delivery_policy_commands_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.service_city_delivery_policy_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_delivery_policy_command_change();
-CREATE TABLE IF NOT EXISTS __SCHEMA__.verticals (
+CREATE TABLE __SCHEMA__.verticals (
     id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
     active boolean NOT NULL
 );
-CREATE TABLE IF NOT EXISTS __SCHEMA__.stores (
+CREATE TABLE __SCHEMA__.stores (
     id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
     owner_actor_id text NOT NULL,
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id),
@@ -67,17 +66,17 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.stores (
     latitude double precision CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
     longitude double precision CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180)
 );
-CREATE INDEX IF NOT EXISTS idx_stores_marketplace ON __SCHEMA__.stores (city_id,lower(name),id)
+CREATE INDEX idx_stores_marketplace ON __SCHEMA__.stores (city_id,lower(name),id)
     WHERE published AND relation='MARKETPLACE';
 
 -- Private Customer preferences, owned by DSH and never a publication grant.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_favorite_stores (
+CREATE TABLE __SCHEMA__.customer_favorite_stores (
     actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND actor_id = trim(actor_id)),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
     PRIMARY KEY (actor_id,store_id)
 );
 -- Immutable draft metadata edits: a Store remains the sole current record.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_profile_commands (
+CREATE TABLE __SCHEMA__.store_profile_commands (
     actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -91,7 +90,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_profile_commands (
     PRIMARY KEY (actor_id,operation_id),
     UNIQUE (store_id,result_version)
 );
-CREATE OR REPLACE FUNCTION __SCHEMA__.reject_store_profile_command_change()
+CREATE FUNCTION __SCHEMA__.reject_store_profile_command_change()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'Store profile command records are immutable';

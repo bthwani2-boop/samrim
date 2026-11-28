@@ -20,7 +20,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 	}
 	rawCursor := values.Get("cursor")
-	if values.Has("cursor") && (len(rawCursor) == 0 || len(rawCursor) > 512) {
+	if !validPublicCursorParam(r) {
 		errorJSON(w, 400, "INVALID_CURSOR")
 		return
 	}

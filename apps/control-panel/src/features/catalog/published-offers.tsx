@@ -1,8 +1,9 @@
+import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import { getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore } from "@bthwani/dsh";
 import { currentOperatorAccess } from "../../server/current-operator-access";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { isolatedPublicDshOrigin, parsePublishedOfferQuery, publishedOfferHref } from "../stores/public-store-query";
+import { parsePublishedOfferQuery, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 
@@ -20,7 +21,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
   const products = pathname === "/catalog/products";
   const choosingStore = products && Object.keys(params).every(key => ["city", "storeQ", "storeCursor"].includes(key));
   const scope = parsePublishedOfferQuery(choosingStore ? {} : params);
-  const owner = isolatedPublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let error = "";

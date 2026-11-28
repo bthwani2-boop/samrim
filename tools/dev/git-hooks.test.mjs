@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,7 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
   const source = join(fixture, "source");
   const remote = join(fixture, "remote.git");
   const config = join(fixture, "empty-config");
+  const marker = "ghp_" + "a".repeat(30);
   writeFileSync(config, "");
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_"))),
@@ -22,6 +23,7 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
   function git(args, expectedRejection = null) {
     const result = spawnSync("git", args, { cwd: fixture, env, encoding: "utf8", windowsHide: true, timeout: 30000 });
     assert.ifError(result.error);
+    assert.ok(!(result.stdout + result.stderr).includes(marker), "secret value must never enter hook logs");
     assert.equal(typeof result.status, "number", "Git must exit normally");
     if (expectedRejection) {
       assert.notEqual(result.status, 0, "Git must reject the invalid operation");
@@ -58,6 +60,16 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
     const valid = commit("valid\n");
     commit("invalid intermediate  \n");
     const repaired = commit("repaired final tree\n");
+    write("main.txt", marker + "\n");
+    local(["add", "--", "main.txt"]);
+    const secretTree = local(["write-tree"]);
+    const badSecret = local(["commit-tree", secretTree, "-p", valid, "-m", "synthetic secret"]);
+    const safeTree = local(["rev-parse", valid + "^{tree}"]);
+    const repairedSecret = local(["commit-tree", safeTree, "-p", badSecret, "-m", "synthetic repair"]);
+    write("main.txt", "repaired final tree\n");
+    local(["add", "--", "main.txt"]);
+    mkdirSync(join(source, "tools", "security"), { recursive: true });
+    copyFileSync(fileURLToPath(new URL("../security/verify-secrets.mjs", import.meta.url)), join(source, "tools", "security", "verify-secrets.mjs"));
     local(["config", "core.hooksPath", fileURLToPath(new URL("./git-hooks", import.meta.url)).replaceAll("\\", "/")]);
 
     write("main.txt", "invalid staged  \n");
@@ -71,8 +83,18 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
     local(["commit", "-qm", "reject conflict marker"], /leftover conflict marker/);
     assert.equal(head(), repaired);
 
+    write("main.txt", marker + "\n");
+    local(["add", "--", "main.txt"]);
+    write("main.txt", "safe working bytes\n");
+    local(["commit", "-qm", "reject staged secret"], /likely secret marker in immutable bytes/);
+    assert.equal(head(), repaired);
+
+    write("main.txt", marker + "\n");
+    local(["commit", "--only", "-qm", "reject alternate index secret", "--", "main.txt"], /likely secret marker in immutable bytes/);
+    assert.equal(head(), repaired);
+
     write("main.txt", "independent valid work\n");
-    write("peer.txt", "unrelated invalid staged work  \n");
+    write("peer.txt", marker + "\n");
     local(["add", "--", "peer.txt"]);
     const peerBlob = local(["rev-parse", ":peer.txt"]);
     local(["commit", "--only", "-qm", "owned paths only", "--", "main.txt"]);
@@ -82,6 +104,8 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
 
     // The explicit outgoing object, not the moving HEAD or another writer's index, controls Push.
     local(["push", "-q", remote, `${valid}:refs/heads/fixture`]);
+    assert.equal(remoteHead(), valid);
+    local(["push", remote, repairedSecret + ":refs/heads/fixture"], /PRE_PUSH_REJECT: invalid outgoing secret markers/);
     assert.equal(remoteHead(), valid);
     local(["push", remote, `${repaired}:refs/heads/fixture`], /PRE_PUSH_REJECT: invalid outgoing diff/);
     assert.equal(remoteHead(), valid);

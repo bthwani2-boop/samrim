@@ -1,7 +1,7 @@
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { listPublicCities } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { isolatedPublicDshOrigin } from "../../../../src/features/stores/public-store-query";
 import { publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
 import { readOperatorPublicationReview } from "../../../../src/server/operator-publication-review";
@@ -14,7 +14,7 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     description="تتطلب القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
 
   const scope = "scope" in review ? review.scope : null;
-  const origin = isolatedPublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   const cityDirectory = scope && origin
     ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(3000) }).catch(() => null)
     : null;

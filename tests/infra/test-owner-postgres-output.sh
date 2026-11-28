@@ -7,6 +7,50 @@ script="tests/infra/verify-owner-postgres-ci.sh"
 source "$script"
 declare -f run_test >/dev/null
 
+
+# Exercise the real native model boundary before replacing Docker with the
+# existing output-only fixture below. A syntactically valid unsafe model must
+# fail the same production CI admission that selects the PostgreSQL image.
+revision="$(git rev-parse --verify HEAD)"
+model="$(resolve_compose_model "$revision")"
+validate_compose_model "$revision" <<< "$model" || {
+  echo 'COMPOSE_POLICY rejected the canonical native model' >&2; exit 1;
+}
+mutations=(
+  '.services.extra = .services.postgres'
+  'del(.services.wlt)'
+  '.services.postgres.image = "postgres:18"'
+  '.services.postgres.ports = [{"target":5432,"published":"5432","host_ip":"0.0.0.0"}]'
+  '.services.postgres.environment.POSTGRES_HOST_AUTH_METHOD = "trust"'
+  '.services.identity.user = "0:0"'
+  '.services.dsh.read_only = false'
+  '.services.dsh.privileged = true'
+  '.services.identity.network_mode = "host"'
+  '.services.dsh.cap_add = ["SYS_ADMIN"]'
+  '.services.dsh.build.context = "../../other"'
+  '.services.wlt.image = "bthwani/wlt:latest"'
+  '.services.dsh.volumes[0].read_only = false'
+  '.services.identity.volumes += [{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]'
+  '.volumes["postgres-data"].external = true'
+  'del(.services["payment-mock"].profiles)'
+  '.services["payment-mock"].networks = {"database":null}'
+  '.services.mailpit.profiles = []'
+  'del(.services.wlt.depends_on.identity)'
+  '.services.dsh.command = ["-mode=bootstrap"]'
+  '.services.dsh.environment.REF_POSTGRES_USER = "postgres"'
+  '.services.dsh.environment.DSH_IDENTITY_VERIFIER_URL = "http://identity:3302"'
+  '.services.postgres.environment.POSTGRES_PASSWORD = "synthetic-fixture"'
+)
+for mutation in "${mutations[@]}"; do
+  modified="$(jq -c "$mutation" <<< "$model")"
+  if validate_compose_model "$revision" <<< "$modified"; then
+    echo "COMPOSE_POLICY admitted prohibited mutation: $mutation" >&2
+    exit 1
+  fi
+done
+echo "COMPOSE_POLICY_PASS positive=1 negative=${#mutations[@]}"
+unset model modified mutation mutations revision
+
 docker() {
   if [[ "$1" == cp ]]; then
     [[ "${FAKE_COPY_EXIT:-0}" == 0 ]] || return "$FAKE_COPY_EXIT"

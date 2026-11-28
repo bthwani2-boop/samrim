@@ -1,5 +1,5 @@
 -- Fresh disposable DSH schema; addresses remain private to the purchasing actor.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.customer_addresses (
+CREATE TABLE __SCHEMA__.customer_addresses (
     actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND actor_id = trim(actor_id)),
     id text NOT NULL CHECK (id ~ '^addr-[a-f0-9]{32}$'),
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id),

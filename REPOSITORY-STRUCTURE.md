@@ -72,7 +72,7 @@ Use existing [application boundaries](tools/mobile/verify-application-boundaries
 
 pnpm and Nx own the workspace task graph. Contract changes invalidate actual owner backend and client consumers; owner schema and WLT sandbox changes invalidate that backend. New paths must be included in affected routing. Next .next/types belongs to Operator typecheck. Evidence uses verified base/head, affected targets and required direct tests; cache or graph membership is not behavioral proof.
 
-Keep one [environment Compose definition](infra/compose.yaml), with separate owner Dockerfiles. No environment replicas or overlays merely because a role, service or feature changes. [Development operations](tools/dev/README-Lenovo-Development.md) and [infrastructure](infra/README.md) document the existing launcher, sync, tunnels, database isolation and provenance. [Data lifecycle](governance/engineering.md#local-development-data-lifecycle) owns protected state and runtime requirements.
+Keep one [environment Compose definition](infra/compose.yaml), with separate owner Dockerfiles. No environment replicas or overlays merely because a role, service or feature changes. [Infrastructure](infra/README.md) documents the Surface application runtime, Lenovo Docker backend, native delivery, database isolation and provenance. Do not recreate the retired remote application launcher or source mirror. Missing Compose or owner Dockerfiles are open foundation defects, not operational proof. [Data lifecycle](governance/engineering.md#local-development-data-lifecycle) owns protected state and runtime requirements.
 
 Place synthetic bootstrap/seed and fixtures at the actual owner commands/domain; WLT sandbox SQL remains separate. Cross-owner tests live in tests/. No duplicate fixture writer, seed system, schema loader, store or deployment registry. Local sensitive state, logs, backups, screenshots and coordination artifacts are not build inputs or policy. Before removing them, respect actual retention, recovery, consumers and authority.
 
@@ -93,7 +93,7 @@ All authorized remediation follows the single [mandatory removal and clean refou
 | Workspace, toolchain, Go/SQL/OpenAPI placement | pnpm check:workspace; [workspace tests](tools/dev/verify-workspace.test.mjs); [service guard](tools/dev/check-service-placement.mjs) |
 | App/import/export/renderer boundaries | [application guard](tools/mobile/verify-application-boundaries.mjs); [fixtures](tools/mobile/verify-application-boundaries.test.mjs) |
 | Owner contracts and generated parity | pnpm check:contracts; [contract guard](tools/dev/check-openapi.mjs) |
-| Dependency and source analysis | pnpm knip:files; [source inventory](tools/dev/source-inventory.mjs); [fixtures](tools/dev/source-inventory.test.mjs); local Graphify when applicable under AGENTS.md |
+| Dependency and source analysis | pnpm knip:report; [source inventory](tools/dev/source-inventory.mjs); [fixtures](tools/dev/source-inventory.test.mjs); local Graphify when applicable under AGENTS.md |
 | Affected routing and test inclusion | [Nx impact tests](tools/dev/verify-nx-project-graph.test.mjs); pnpm check:test-inclusion and existing test discovery |
 | Actual Go/SQL/restore and source integration | [CI](.github/workflows/ci.yml); [security](.github/workflows/security.yml) |
 

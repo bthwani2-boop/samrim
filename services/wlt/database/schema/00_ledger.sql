@@ -21,7 +21,9 @@ CREATE TABLE wlt.customer_funding_journal (
     currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
     posted_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     UNIQUE (provider_id, provider_reference),
-    reverses_funding_id text UNIQUE REFERENCES wlt.customer_funding_journal(funding_id)
+    reverses_funding_id text UNIQUE REFERENCES wlt.customer_funding_journal(funding_id),
+    CONSTRAINT customer_funding_reversal_provider
+        CHECK ((reverses_funding_id IS NOT NULL) = (provider_id = 'sandbox-reversal'))
 );
 CREATE INDEX customer_funding_actor ON wlt.customer_funding_journal (actor_id);
 
@@ -39,3 +41,28 @@ FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 
 CREATE INDEX customer_funding_history_page_idx
     ON wlt.customer_funding_journal (actor_id, posted_at DESC, funding_id DESC);
+
+-- Journal integrity is part of the core owner, regardless of sandbox installation.
+CREATE FUNCTION wlt.verify_funding_reversal() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $verification$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM wlt.customer_funding_journal AS original
+        WHERE original.funding_id = NEW.reverses_funding_id
+          AND original.provider_id = 'sandbox'
+          AND original.provider_reference = NEW.provider_reference
+          AND original.actor_id = NEW.actor_id
+          AND original.amount_yer = NEW.amount_yer
+          AND original.currency = NEW.currency
+          AND original.posted_at <= NEW.posted_at
+    ) THEN
+        RAISE EXCEPTION 'Reversal must match the original sandbox posting' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$verification$;
+REVOKE ALL ON FUNCTION wlt.verify_funding_reversal() FROM PUBLIC;
+CREATE TRIGGER customer_funding_reversal_matches_original
+BEFORE INSERT ON wlt.customer_funding_journal
+FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL)
+EXECUTE FUNCTION wlt.verify_funding_reversal();

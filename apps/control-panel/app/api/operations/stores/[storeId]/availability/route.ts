@@ -1,17 +1,12 @@
+import { privateResponseHeaders as privateHeaders } from "../../../../../../src/server/request-security";
 import { DshPublicError, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { cookies } from "next/headers";
-import { isolatedPublicDshOrigin } from "../../../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../../../src/server/current-operator-access";
-import { isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
+import { isolatedOperatorOrigin, isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../src/server/operator-passkey-transport";
 
 export const runtime = "nodejs";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-};
 
 const failure = (status: number, code: string) => Response.json({ code }, { status, headers: privateHeaders });
 
@@ -31,7 +26,7 @@ function parseCommand(raw: string | null): StoreOperationalChange | null {
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ storeId: string }> }) {
   const options = resolveIsolatedOperatorConfig(process.env);
-  const owner = isolatedPublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   if (!options || !owner) return failure(503, "OWNER_UNAVAILABLE");
   if (!isTrustedOperatorRequest(request, options, "PATCH")) return failure(403, "FORBIDDEN");
   const { storeId } = await params;

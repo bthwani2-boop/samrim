@@ -1,6 +1,6 @@
 #!/bin/sh
 # Native Git's pre-push protocol supplies immutable local and remote objects.
-# This local guard checks existing branch fast-forwards, not product acceptance.
+# Inspect all outgoing commits for integrity and secret markers, not product acceptance.
 set -eu
 reject() {
   printf '%s\n' "PRE_PUSH_REJECT: $1" >&2
@@ -16,6 +16,7 @@ while read -r local_ref local_oid remote_ref remote_oid; do
   git --no-replace-objects merge-base --is-ancestor "$remote_oid" "$local_oid" || reject 'not a proven fast-forward'
   commits=$(git --no-replace-objects rev-list "$remote_oid..$local_oid") || reject 'cannot enumerate outgoing commits'
   for commit in $commits; do
+    node tools/security/verify-secrets.mjs --object "$commit" || reject "invalid outgoing secret markers $commit"
     git --no-replace-objects diff-tree --check --root -r -m "$commit" -- || reject "invalid outgoing diff $commit"
   done
 done
