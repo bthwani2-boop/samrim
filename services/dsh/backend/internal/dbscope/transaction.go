@@ -1,5 +1,5 @@
-// Package dbscope binds every transaction to explicitly declared owner relations.
-// It owns transaction scope, not business facts or database privileges.
+// Package dbscope admits DSH owner transactions and dedicated development principals.
+// It does not own business facts or grant database privileges.
 package dbscope
 
 import (
@@ -7,27 +7,39 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"strings"
 )
 
-var schemaName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+const (
+	DevelopmentDatabase    = "bthwani_dsh_dev"
+	DevelopmentRuntimeRole = "bthwani_dsh_runtime"
+	fixtureDatabaseName    = "bthwani_refoundation"
+)
+
+var identifier = regexp.MustCompile("^[a-z][a-z0-9_]{0,62}$")
+
+func isDevelopmentSchema(schema string) bool {
+	return identifier.MatchString(schema) && strings.HasPrefix(schema, "dsh_test_") && len(schema) > len("dsh_test_")
+}
 
 func validateScope(schema string, relations []string) error {
-	if !schemaName.MatchString(schema) || len(relations) == 0 {
-		return errors.New("invalid owner transaction scope")
+	if (schema != "dsh" && !isDevelopmentSchema(schema)) || len(relations) == 0 {
+		return errors.New("invalid DSH owner transaction scope")
 	}
 	for _, relation := range relations {
-		if !schemaName.MatchString(relation) {
-			return errors.New("invalid owner relation identifier")
+		if !identifier.MatchString(relation) {
+			return errors.New("invalid DSH owner relation identifier")
 		}
 	}
 	return nil
 }
 
-// Bind installs a transaction-local path and proves every declared relation
-// resolves to the qualified owner object, not a temporary fallback.
+// Bind installs a transaction-local search path and proves each required
+// relation resolves to the DSH owner object, never a catalog or temp fallback.
+// The caller owns rollback if it supplied the transaction.
 func Bind(ctx context.Context, tx *sql.Tx, schema string, requiredRelations ...string) error {
 	if tx == nil {
-		return errors.New("invalid owner transaction scope")
+		return errors.New("invalid DSH owner transaction scope")
 	}
 	if err := validateScope(schema, requiredRelations); err != nil {
 		return err
@@ -38,24 +50,23 @@ func Bind(ctx context.Context, tx *sql.Tx, schema string, requiredRelations ...s
 	}
 	for _, relation := range requiredRelations {
 		var exact bool
-		err := tx.QueryRowContext(ctx, `SELECT COALESCE(
- pg_catalog.to_regclass($1) = pg_catalog.to_regclass(pg_catalog.format('%I.%I',$2::text,$1::text)), false)`,
+		err := tx.QueryRowContext(ctx, "SELECT COALESCE(pg_catalog.to_regclass($1) = pg_catalog.to_regclass(pg_catalog.format('%I.%I',$2::text,$1::text)), false)",
 			relation, schema).Scan(&exact)
 		if err != nil {
 			return err
 		}
 		if !exact {
-			return errors.New("required owner relation unavailable")
+			return errors.New("required DSH owner relation unavailable")
 		}
 	}
 	return nil
 }
 
-// Begin refuses undeclared scopes before opening a transaction and rolls
-// back failed bindings before returning control to the caller.
+// Begin refuses invalid ownership before allocating a transaction and never
+// returns a transaction whose binding failed.
 func Begin(ctx context.Context, db *sql.DB, schema string, options *sql.TxOptions, requiredRelations ...string) (*sql.Tx, error) {
 	if db == nil {
-		return nil, errors.New("invalid owner transaction scope")
+		return nil, errors.New("invalid DSH owner transaction scope")
 	}
 	if err := validateScope(schema, requiredRelations); err != nil {
 		return nil, err
@@ -65,36 +76,34 @@ func Begin(ctx context.Context, db *sql.DB, schema string, options *sql.TxOption
 		return nil, err
 	}
 	if err := Bind(ctx, tx, schema, requiredRelations...); err != nil {
-		_ = tx.Rollback()
-		return nil, err
+		return nil, errors.Join(err, tx.Rollback())
 	}
 	return tx, nil
 }
 
-// DevelopmentDatabase and DevelopmentRuntimeRole identify the isolated DSH
-// development owner, not the shared refoundation administrator.
-const DevelopmentDatabase = "bthwani_dsh_dev"
-const DevelopmentRuntimeRole = "bthwani_dsh_runtime"
-
-var developmentSchema = regexp.MustCompile(`^dsh_test_[a-z0-9_]+$`)
-
-// IsDevelopmentDatabase preserves the exact historical disposable fixture
-// boundary while admitting the separately provisioned owner database.
+// IsDevelopmentDatabase admits the dedicated owner and the historical,
+// explicitly isolated CI fixture. No arbitrary database aliases are allowed.
 func IsDevelopmentDatabase(name string) bool {
-	return name == DevelopmentDatabase || name == "bthwani_refoundation"
+	return name == DevelopmentDatabase || name == fixtureDatabaseName
 }
 
-// IsCartPrincipal keeps the old CI fixture pairs separate from the dedicated
-// runtime pair. Never admit the shared administrator or an arbitrary role.
+// IsCartPrincipal binds each admitted development database to its exact role.
 func IsCartPrincipal(database, role string) bool {
-	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
-		(database == "bthwani_refoundation" && (role == "bthwani_ci" || role == "bthwani_agent02"))
+	switch database {
+	case DevelopmentDatabase:
+		return role == DevelopmentRuntimeRole
+	case fixtureDatabaseName:
+		return role == "bthwani_ci" || role == "bthwani_agent02"
+	default:
+		return false
+	}
 }
 
-// VerifyDevelopmentRuntime establishes the actual database principal and
-// owner schema before a development container exposes any HTTP route.
+// VerifyDevelopmentRuntime requires the actual dedicated database and limited
+// serving role. The role may use the owner's schema but cannot create objects,
+// obtain administrative privileges or inherit another principal's authority.
 func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) error {
-	if db == nil || !schemaName.MatchString(schema) || !developmentSchema.MatchString(schema) {
+	if db == nil || !isDevelopmentSchema(schema) {
 		return errors.New("DSH development database scope invalid")
 	}
 	var admitted bool
