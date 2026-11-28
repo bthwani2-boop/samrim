@@ -112,6 +112,13 @@ jobs:
       - *pnpm
       - *store
       - *install
+      - &go
+        name: Set up pinned Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: .go-version
+          check-latest: false
+          cache: false
       - name: Run source tests and measure coverage
         run: pnpm check:coverage
       - name: Attest JavaScript coverage to the exact committed candidate
@@ -172,13 +179,7 @@ jobs:
     steps:
       - *checkout
       - *node
-      - &go
-        name: Set up pinned Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
-        with:
-          go-version-file: .go-version
-          check-latest: false
-          cache: false
+      - *go
       - name: Verify Linux C toolchain for the race detector
         shell: bash
         run: |
