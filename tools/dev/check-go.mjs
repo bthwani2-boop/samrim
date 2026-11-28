@@ -162,69 +162,73 @@ export function verifyOwnerPhases(phases, log = console) {
   return measured.result;
 }
 
-// Admit only a complete native go test -json -count=1 lifecycle.
-// Package success alone, skipped tests, duplicate or unfinished events cannot
-// establish execution. Packages and parallel tests may legally interleave.
+// Admit the pinned Go test JSON lifecycle, not log messages or metadata as outcomes.
+// The native converter emits attr metadata with optional Key/Value fields.
+// Artifacts and benchmarks are not requested by this runner and are not admitted.
 export function admitNativeGoTests(output) {
   const packages = new Map();
   let passed = 0;
   let skipped = 0;
+  const invalid = () => { throw new Error("NATIVE_GO_TEST_EVENT_INVALID"); };
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const event = JSON.parse(line);
-    if (!event || typeof event.Action !== "string") throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+    if (!event || typeof event.Action !== "string") invalid();
     const { Action: action, Package: name, Test: testName } = event;
     if (action === "fail" || action === "build-fail") throw new Error("NATIVE_GO_TEST_FAILED");
-    // Native build diagnostics use ImportPath instead of Package.
     if (action === "build-output") {
-      if (typeof event.ImportPath !== "string" || !event.ImportPath || typeof event.Output !== "string") {
-        throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
-      }
+      if (typeof event.ImportPath !== "string" || !event.ImportPath || typeof event.Output !== "string") invalid();
       continue;
     }
-    if (typeof name !== "string" || !name || (testName !== undefined && (typeof testName !== "string" || !testName))) {
-      throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
-    }
+    if (typeof name !== "string" || !name ||
+        (testName !== undefined && (typeof testName !== "string" || !testName))) invalid();
     if (action === "start") {
-      if (testName !== undefined || packages.has(name)) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
-      packages.set(name, { tests: new Map(), active: 0, complete: false });
+      if (testName !== undefined || packages.has(name)) invalid();
+      packages.set(name, { tests: new Map(), complete: false });
       continue;
     }
     const pkg = packages.get(name);
-    if (!pkg || pkg.complete) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+    if (!pkg || pkg.complete) invalid();
+    const state = pkg.tests.get(testName);
+    if (action === "output") {
+      if (typeof event.Output !== "string" || (testName !== undefined && state === undefined)) invalid();
+      continue;
+    }
     if (testName === undefined) {
-      if (action === "output") continue;
-      if (action !== "pass" && action !== "skip") throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
-      if (pkg.active) throw new Error("NATIVE_GO_TEST_EXECUTION_INCOMPLETE");
-      if (action === "skip" && pkg.tests.size) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+      if (action !== "pass" && action !== "skip") invalid();
+      if ([...pkg.tests.values()].some(value => value !== "complete")) {
+        throw new Error("NATIVE_GO_TEST_EXECUTION_INCOMPLETE");
+      }
+      if (action === "skip" && pkg.tests.size) invalid();
       pkg.complete = true;
       continue;
     }
-    const state = pkg.tests.get(testName);
     switch (action) {
       case "run":
-        if (state !== undefined) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+        if (state !== undefined) invalid();
         pkg.tests.set(testName, "running");
-        pkg.active++;
         break;
       case "pause":
       case "cont":
-        if (state !== (action === "pause" ? "running" : "paused")) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+        if (state !== (action === "pause" ? "running" : "paused")) invalid();
         pkg.tests.set(testName, action === "pause" ? "paused" : "running");
         break;
-      case "output":
-        if (state === undefined) throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+      case "attr": {
+        const { Key: key = "", Value: value = "" } = event;
+        if ((state !== "running" && state !== "paused") ||
+            typeof key !== "string" || /\p{White_Space}/u.test(key) ||
+            typeof value !== "string" || /[\r\n]/u.test(value)) invalid();
         break;
+      }
       case "pass":
       case "skip":
         if (state !== "running") throw new Error("NATIVE_GO_TEST_OUTCOME_WITHOUT_RUN");
         pkg.tests.set(testName, "complete");
-        pkg.active--;
         if (action === "pass") passed++;
         else skipped++;
         break;
       default:
-        throw new Error("NATIVE_GO_TEST_EVENT_INVALID");
+        invalid();
     }
   }
   if ([...packages.values()].some(pkg => !pkg.complete)) throw new Error("NATIVE_GO_TEST_EXECUTION_INCOMPLETE");

@@ -228,6 +228,24 @@ test("native Go evidence requires a complete, ordered package and test lifecycle
     { Action: "cont", Test: "TestActual" }, pass, { Action: "run", Test: "TestOptional" },
     { Action: "skip", Test: "TestOptional" }, finish)), { passed: 1, skipped: 1 });
 });
+test("native Go metadata cannot manufacture or replace test execution", () => {
+  const start = { Action: "start", Package: "owner" };
+  const run = { Action: "run", Package: "owner", Test: "TestActual" };
+  const attr = { ...run, Action: "attr", Key: "owner", Value: "dsh" };
+  const pass = { ...run, Action: "pass" };
+  const finish = { ...start, Action: "pass" };
+  const encode = (...events) => events.map(item => JSON.stringify(item)).join("\n");
+  assert.deepEqual(admitNativeGoTests(encode(start, run, attr, { ...attr, Value: undefined }, { ...attr, Key: undefined, Value: undefined }, pass, finish)), { passed: 1, skipped: 0 });
+  for (const events of [
+    [start, attr, finish],
+    [start, run, { ...attr, Key: "bad key" }, pass, finish],
+    [start, run, { ...attr, Value: "bad\nvalue" }, pass, finish],
+    [start, run, { ...attr, Value: 7 }, pass, finish],
+    [start, run, pass, attr, finish],
+    [start, run, attr, finish],
+    [start, run, { ...attr, Action: "artifacts", Path: "unexpected" }, pass, finish],
+  ]) assert.throws(() => admitNativeGoTests(encode(...events)), /NATIVE_GO_TEST_/);
+});
 test("native Go coverage requires a single positive measured total", () => {
   for (const value of ["", "total: (statements) 0.0%", "total: (statements) 101.0%", "total: (statements) 1.0%\ntotal: (statements) 2.0%"]) {
     assert.throws(() => admitNativeGoCoverage(value), /NATIVE_GO_COVERAGE_NOT_MEASURED/);
@@ -265,7 +283,7 @@ test("native owner CLI admits measured coverage and rejects incomplete or failed
   resolvePinnedGo(pin, sourceEnvironment());
   const root = mkdtempSync(join(tmpdir(), "bthwani-native-go-cli-"));
   const source = "package fixture\n\nfunc Value() int {\n\treturn 7\n}\n";
-  const tests = 'package fixture\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n\tif Value() != 7 {\n\t\tt.Fatal("value")\n\t}\n}\n';
+  const tests = 'package fixture\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n\tt.Attr("owner", "fixture")\n\tt.Attr("empty", "")\n\tif Value() != 7 {\n\t\tt.Fatal("value")\n\t}\n}\n';
   try {
     writeFileSync(join(root, ".go-version"), pin + "\n");
     for (const owner of services) {
