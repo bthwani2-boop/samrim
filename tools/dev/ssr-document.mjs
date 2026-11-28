@@ -1,0 +1,215 @@
+// Shared structural HTTP/SSR admission; this does not establish browser hydration.
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { join } from "node:path";
+import { parse } from "parse5";
+
+const htmlNamespace = "http://www.w3.org/1999/xhtml";
+const excludedText = new Set(["script", "style", "template", "noscript", "textarea"]);
+export const parseDocument = html => parse(html, { sourceCodeLocationInfo: true, scriptingEnabled: true });
+export const htmlElement = (node, tag) => node.namespaceURI === htmlNamespace && node.tagName === tag;
+export const child = (node, tag) => node.childNodes?.find(item => htmlElement(item, tag));
+export const attr = (node, name) => node.attrs?.find(item => item.name === name && !item.namespace)?.value;
+
+export function* elements(node) {
+  if (node.tagName && node.namespaceURI !== htmlNamespace) return;
+  if (htmlElement(node, "template") || htmlElement(node, "noscript")) return;
+  if (node.tagName) yield node;
+  for (const item of node.childNodes ?? []) yield* elements(item);
+}
+
+export function bodyText(node) {
+  if (node.nodeName === "#text") return node.value;
+  if (node.tagName && (node.namespaceURI !== htmlNamespace ||
+    excludedText.has(node.tagName) || attr(node, "hidden") !== undefined)) return "";
+  return (node.childNodes ?? []).map(bodyText).join(" ");
+}
+
+export function assertHtmlDocument(html, { body, title, route }) {
+  const doc = child(parseDocument(html), "html");
+  assert.ok(doc?.sourceCodeLocation?.startTag && attr(doc, "lang")?.toLowerCase() === "ar",
+    route + ": missing Arabic document");
+  assert.equal(attr(doc, "dir")?.toLowerCase(), "rtl", route + ": missing RTL document");
+  const head = child(doc, "head");
+  const rendered = child(doc, "body");
+  assert.ok(rendered?.sourceCodeLocation?.startTag, route + ": missing rendered body");
+  assert.ok(bodyText(rendered).includes(body), route + ": required product body text missing");
+  if (title) {
+    const titleNode = head && child(head, "title");
+    assert.equal(titleNode?.childNodes?.map(item => item.value ?? "").join(""), title,
+      route + ": wrong document title");
+  }
+  assert.doesNotMatch(html, /Requiring unknown module|EXPO_UNKNOWN_MODULE/i,
+    route + ": Metro module error in document");
+  return doc;
+}
+
+// The HTTP/SSR contract admits actual classic/module entry points, not fetch
+// hints or inert data blocks. This is structural proof, not browser hydration.
+export const javascriptMimes = new Set([
+  "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
+  "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1",
+  "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5",
+  "text/jscript", "text/livescript", "text/x-ecmascript", "text/x-javascript",
+]);
+const asciiTrim = value => value.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "");
+
+export function scriptKind(element) {
+  const type = attr(element, "type");
+  const language = attr(element, "language");
+  if (type === "" || (type === undefined && !language)) return "classic";
+  const value = type ?? "text/" + language;
+  if (javascriptMimes.has(value.toLowerCase()) ||
+      (type !== undefined && javascriptMimes.has(asciiTrim(type).toLowerCase()))) return "classic";
+  return value.toLowerCase() === "module" ? "module" : null;
+}
+
+// RFC 9110 sections 5.6.2-5.6.6 and 8.3.1. A monotonic cursor keeps parsing linear.
+const tokenSpecials = "!#$%&'*+-.^_`|~";
+const mediaTypeEssence = value => {
+  let index = 0;
+  const skipOws = () => {
+    while (index < value.length && (value.charCodeAt(index) === 0x09 || value.charCodeAt(index) === 0x20)) index++;
+  };
+  const token = () => {
+    const start = index;
+    while (index < value.length) {
+      const code = value.charCodeAt(index);
+      if (!((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) ||
+        (code >= 0x61 && code <= 0x7a) || tokenSpecials.includes(value[index]))) break;
+      index++;
+    }
+    return index > start;
+  };
+  const quotedString = () => {
+    index++;
+    while (index < value.length) {
+      const code = value.charCodeAt(index++);
+      if (code === 0x22) return true;
+      if (code === 0x5c) {
+        const escaped = value.charCodeAt(index++);
+        if (!(escaped === 0x09 || escaped === 0x20 ||
+          (escaped >= 0x21 && escaped <= 0x7e) || (escaped >= 0x80 && escaped <= 0xff))) return false;
+      } else if (!(code === 0x09 || code === 0x20 || code === 0x21 ||
+        (code >= 0x23 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e) ||
+        (code >= 0x80 && code <= 0xff))) return false;
+    }
+    return false;
+  };
+
+  skipOws();
+  const typeStart = index;
+  if (!token() || value[index++] !== "/") return null;
+  const type = value.slice(typeStart, index - 1).toLowerCase();
+  const subtypeStart = index;
+  if (!token()) return null;
+  const subtype = value.slice(subtypeStart, index).toLowerCase();
+
+  while (index < value.length) {
+    skipOws();
+    if (index === value.length) break;
+    if (value[index++] !== ";") return null;
+    skipOws();
+    if (index === value.length || value[index] === ";") continue; // Empty parameter slots are valid.
+    if (!token() || value[index++] !== "=") return null;
+    if (value[index] === '"') {
+      if (!quotedString()) return null;
+    } else if (!token()) return null;
+  }
+  return `${type}/${subtype}`;
+};
+
+export function mimeEssence(response) {
+  const header = response.headers.get("content-type");
+  if (header === null) return "";
+  const essence = mediaTypeEssence(header);
+  assert.ok(essence, "Invalid or combined Content-Type (MIME)");
+  return essence;
+}
+
+// Presentation-only smoke hosts must never inherit owner credentials, activation,
+// proxy, Node preload, or other application configuration from the invoking shell.
+const hostEnvironment = new Set([
+  "PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
+  "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+  "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "LANG", "LC_ALL", "TZ",
+  "CI", "TERM", "COLORTERM", "NO_COLOR", "FORCE_COLOR", "NUMBER_OF_PROCESSORS",
+]);
+
+export function isolatedSsrEnvironment(source = process.env, mode = "production") {
+  assert.ok(mode === "production" || mode === "development", "Unknown SSR mode");
+  const environment = Object.fromEntries(Object.entries(source).filter(([name, value]) =>
+    hostEnvironment.has(name.toUpperCase()) && typeof value === "string"));
+  return { ...environment, NODE_ENV: mode, NEXT_TELEMETRY_DISABLED: "1",
+    EXPO_NO_TELEMETRY: "1", EXPO_NO_DOTENV: "1" };
+}
+
+export function assertIsolatedSsrEnvironment(source, mode = "production") {
+  const expected = isolatedSsrEnvironment(source, mode);
+  assert.deepEqual(Object.keys(source).sort(), Object.keys(expected).sort(),
+    "SSR worker environment is not isolated");
+  for (const name of ["NODE_ENV", "NEXT_TELEMETRY_DISABLED", "EXPO_NO_TELEMETRY", "EXPO_NO_DOTENV"]) {
+    assert.equal(source[name], expected[name], "Invalid isolated SSR setting: " + name);
+  }
+}
+
+export function assertNoSsrEnvironmentFiles(app) {
+  for (const name of [".env", ".env.local", ".env.production", ".env.production.local",
+    ".env.development", ".env.development.local", ".env.test", ".env.test.local"]) {
+    assert.ok(!existsSync(join(app, name)), "Owner-connected environment file is not admitted to isolated SSR: " + name);
+  }
+}
+
+const singletonFields = new Set([
+  "content-type", "location", "content-encoding", "content-security-policy",
+  "content-security-policy-report-only", "x-frame-options", "x-content-type-options",
+  "referrer-policy", "permissions-policy", "x-powered-by",
+]);
+const criticalTrailer = new Set([...singletonFields, "cache-control", "content-length", "transfer-encoding"]);
+const responseLimit = 64 * 1024 * 1024;
+
+// Native HTTP preserves field occurrences before Fetch/Headers can combine them.
+// The caller receives only a complete, bounded response from an explicit loopback.
+export async function requestSsr(reference, {
+  method = "GET", headers, signal = AbortSignal.timeout(15000), maxBytes = responseLimit,
+} = {}) {
+  assert.ok(Number.isSafeInteger(maxBytes) && maxBytes >= 0 && maxBytes <= responseLimit,
+    "Invalid SSR response limit");
+  const url = new URL(reference);
+  assert.ok(url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
+    !url.username && !url.password && !url.hash, "SSR proof requires an explicit loopback HTTP endpoint");
+  const message = await new Promise((resolve, reject) => {
+    const request = httpRequest(url, { method, headers, signal, agent: false }, resolve);
+    request.once("error", reject);
+    request.end();
+  });
+  try {
+    const distinct = message.headersDistinct;
+    const normalized = new Headers();
+    for (const [name, values] of Object.entries(distinct)) {
+      assert.ok(!singletonFields.has(name) || values.length === 1,
+        "Multiple occurrences of HTTP singleton field: " + name);
+      for (const value of values) normalized.append(name, value);
+    }
+    assert.ok(!normalized.has("content-encoding") || normalized.get("content-encoding") === "identity",
+      "Unsupported SSR content coding");
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of message) {
+      size += chunk.length;
+      assert.ok(size <= maxBytes, "SSR response exceeds admitted size");
+      chunks.push(chunk);
+    }
+    assert.ok(message.complete, "Incomplete SSR HTTP response");
+    assert.ok(Object.keys(message.trailersDistinct).every(name => !criticalTrailer.has(name)),
+      "Critical SSR response field in trailers");
+    const status = message.statusCode;
+    const body = method === "HEAD" || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks, size);
+    const response = new Response(body, { status, headers: normalized });
+    mimeEssence(response);
+    return response;
+  } finally {
+    message.destroy();
+  }
+}
