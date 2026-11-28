@@ -338,6 +338,37 @@ test("Git events never write the local index; the sole sync path reconciles chan
     cli(["query", "example"]);
     rmSync(lock);
     proof();
+    // The production ignore file is the only architectural corpus policy.
+    const kept = "services/identity/clients/generated/identity-operations.ts";
+    const excluded = "apps/example.test.ts";
+    const schema = "services/identity/database/schema/00_identity.sql";
+    for (const [name, content] of [
+      [kept, "export function contractOperation() { return 1; }\n"],
+      [excluded, "export function testOnlyOperation() { return 1; }\n"],
+      [schema, "CREATE TABLE architecture_fixture (id integer PRIMARY KEY);\n"],
+    ]) {
+      mkdirSync(join(dir, name, ".."), { recursive: true });
+      writeFileSync(join(dir, name), content);
+    }
+    git("add", kept, excluded, schema);
+    cli(["sync"]);
+    proof();
+    assert.equal(JSON.parse(cli(["coverage", kept, excluded, schema])).coverage, "PASS");
+    writeFileSync(join(dir, ".graphifyignore"), readFileSync(new URL("../../.graphifyignore", import.meta.url)));
+    git("add", ".graphifyignore");
+    assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
+    cli(["sync"]);
+    proof();
+    assert.equal(JSON.parse(cli(["coverage", kept, schema])).coverage, "PASS");
+    const removed = JSON.parse(cli(["coverage", excluded], 2));
+    assert.deepEqual(removed.missing, [excluded]);
+    assert.deepEqual(removed.unadmitted, []);
+    assert.ok(!JSON.parse(readFileSync(publishedGraph, "utf8")).nodes.some(n => n.source_file === excluded));
+    writeFileSync(join(dir, excluded), "const value = 'ghp_" + "a".repeat(30) + "';\n");
+    assert.equal(JSON.parse(cli(["status"])).unsafeTracked, 1);
+    cli(["refresh"], 2);
+    git("restore", "--worktree", "--", excluded);
+    proof();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
