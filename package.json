@@ -20,7 +20,6 @@
     "check:apps:source": "node tools/mobile/verify-app-identity.mjs && node tools/mobile/verify-rtl.mjs && node tools/mobile/verify-expo-config.mjs && node tools/mobile/verify-application-boundaries.mjs",
     "nx:projects": "nx show projects",
     "nx:affected:typecheck": "nx affected -t typecheck",
-    "knip:report": "knip --files --no-progress",
     "knip:report": "knip --no-progress",
     "check:lint": "biome check ."
   },

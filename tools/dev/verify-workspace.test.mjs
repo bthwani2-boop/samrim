@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { verifyGitIgnore, verifyServicePlacement, verifyWorkspace } from "./verify-workspace.mjs";
+
+const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const gitExecutable = process.platform === "win32" ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git";
+function fixture(t) {
+  const base = mkdtempSync(join(tmpdir(), "bthwani-workspace-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  return base;
+}
+function put(base, name, content = "") {
+  const path = join(base, name);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+function serviceFixture(t) {
+  const base = fixture(t);
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    put(base, "services/" + owner + "/backend/cmd/" + owner + "/main.go", "package main\n");
+    put(base, "services/" + owner + "/backend/internal/domain/handler.go", "package domain\n");
+    put(base, "services/" + owner + "/database/schema/00_owner.sql", "SELECT 1;\n");
+    put(base, "services/" + owner + "/contracts/openapi/" + owner + ".openapi.yaml", "openapi: 3.1.0\n");
+    put(base, "services/" + owner + "/contracts/openapi/paths/runtime.yaml", "{}\n");
+  }
+  put(base, "services/wlt/database/sandbox/10_demo.sql", "SELECT 1;\n");
+  return base;
+}
+function git(base, ...args) {
+  return execFileSync(gitExecutable, args, { cwd: base, stdio: "pipe" });
+}
+
+test("native workspace admission verifies current repository and frozen lock", () => {
+  const result = verifyWorkspace(root);
+  assert.ok(result.projects >= 10);
+  assert.equal(result.lock, "NATIVE_FROZEN_LOCK_ONLY");
+  assert.equal(result.localGoVerified, false);
+});
+
+test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
+  verifyServicePlacement(serviceFixture(t));
+});
+
+for (const [name, error] of [
+  ["services/hr/backend/cmd/hr/main.go", /Service owner inventory/],
+  ["services/dsh/backend/main.go", /Go source outside/],
+  ["services/dsh/backend/internal/misc/handler.go", /named owner domain/],
+  ["services/identity/database/migrations/01_old.sql", /baseline-first/],
+  ["services/dsh/database/sandbox/10_demo.sql", /SQL outside/],
+  ["services/wlt/contracts/openapi/path/runtime.yaml", /OpenAPI paths/],
+]) {
+  test("reject misplaced source: " + name, t => {
+    const base = serviceFixture(t);
+    put(base, name);
+    assert.throws(() => verifyServicePlacement(base), error);
+  });
+}
+
+test("reject redirected authored service domain", t => {
+  const base = serviceFixture(t);
+  const external = fixture(t);
+  symlinkSync(external, join(base, "services/dsh/backend/internal/redirected"), process.platform === "win32" ? "junction" : "dir");
+  assert.throws(() => verifyServicePlacement(base), /redirected/);
+});
+
+test("native Git admission preserves tests and source while excluding credentials", t => {
+  const base = fixture(t);
+  copyFileSync(join(root, ".gitignore"), join(base, ".gitignore"));
+  git(base, "init", "-q");
+  git(base, "add", ".gitignore");
+  verifyGitIgnore(base);
+  put(base, ".gitignore", "node_modules/\n.env\n");
+  assert.throws(() => verifyGitIgnore(base), /Unexpected Git visibility|Canonical Git read failed/);
+});
+
+test("native Git admission rejects an ignored tracked file", t => {
+  const base = fixture(t);
+  copyFileSync(join(root, ".gitignore"), join(base, ".gitignore"));
+  git(base, "init", "-q");
+  put(base, "coverage/result.json", "{}");
+  git(base, "add", ".gitignore");
+  git(base, "add", "-f", "coverage/result.json");
+  assert.throws(() => verifyGitIgnore(base), /Ignored tracked source/);
+});
+
+test("native frozen resolution rejects actual manifest and lock divergence", t => {
+  const base = serviceFixture(t);
+  function copy(name) {
+    mkdirSync(dirname(join(base, name)), { recursive: true });
+    copyFileSync(join(root, name), join(base, name));
+  }
+  for (const name of [".node-version", ".nvmrc", ".go-version", ".gitignore", ".editorconfig", ".gitattributes",
+    "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "nx.json", "tsconfig.base.json", "biome.json", "knip.jsonc",
+    "tools/mobile/define-bthwani-expo-app.cjs", "docs/README.md"]) copy(name);
+  for (const name of readdirSync(join(root, "patches"))) copy("patches/" + name);
+  for (const project of ["apps/customer", "apps/merchant", "apps/captain", "apps/control-panel",
+    "packages/design-system", "packages/tamagui-config", "services/identity", "services/dsh", "services/wlt"]) copy(project + "/package.json");
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    for (const name of ["README.md", "clients/index.ts", "clients/README.md", "backend/Dockerfile", "backend/go.mod", "tsconfig.json",
+      "contracts/openapi/" + owner + ".openapi.yaml"]) copy("services/" + owner + "/" + name);
+  }
+  git(base, "init", "-q");
+  git(base, "add", ".gitignore");
+  const manifest = JSON.parse(readFileSync(join(base, "package.json"), "utf8"));
+  manifest.devDependencies.nx = "24.0.8";
+  put(base, "package.json", JSON.stringify(manifest));
+  const originalLock = readFileSync(join(base, "pnpm-lock.yaml"));
+  assert.throws(() => verifyWorkspace(base), /Pinned pnpm failed: install --lockfile-only --frozen-lockfile --ignore-scripts/);
+  assert.ok(originalLock.equals(readFileSync(join(base, "pnpm-lock.yaml"))));
+});

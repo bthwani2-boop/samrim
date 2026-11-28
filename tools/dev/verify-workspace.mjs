@@ -1,0 +1,260 @@
+#!/usr/bin/env node
+// Pre-install workspace admission. pnpm owns its configuration, membership
+// and frozen lock; Git owns ignore semantics. No alternate dependency parser.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, extname, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+
+const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const owners = ["identity", "dsh", "wlt"];
+const apps = ["customer", "merchant", "captain", "control-panel"];
+const packages = ["design-system", "tamagui-config"];
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const stable = /^\d+\.\d+\.\d+$/;
+const namedDomain = name => /^[a-z][a-z0-9]*$/.test(name) && !["misc", "legacy", "partners"].includes(name);
+
+function requireDirectory(path) {
+  const stat = lstatSync(path);
+  assert.ok(stat.isDirectory() && !stat.isSymbolicLink() && samePath(realpathSync(path), resolve(path)),
+    "Required real directory: " + path);
+}
+
+function sourceReader(base) {
+  const observed = new Map();
+  function read(name) {
+    const bytes = readVerifiedFile(join(base, name), 64 * 1024 * 1024).bytes;
+    if (observed.has(name)) assert.ok(bytes.equals(observed.get(name)), "Source changed: " + name);
+    else observed.set(name, bytes);
+    return decoder.decode(bytes);
+  }
+  return {
+    read,
+    json: name => JSON.parse(read(name)),
+    verify() { for (const name of observed.keys()) read(name); },
+  };
+}
+
+// The only project-specific service placement admission. Inspect actual
+// directories, including untracked authored paths; never follow a link.
+export function verifyServicePlacement(base) {
+  const serviceRoot = join(base, "services");
+  requireDirectory(serviceRoot);
+  assert.deepEqual(readdirSync(serviceRoot).sort(), [...owners].sort(), "Service owner inventory");
+  const issues = [];
+  function walk(owner, folder, parent = []) {
+    for (const entry of readdirSync(folder)) {
+      const full = join(folder, entry);
+      const stat = lstatSync(full);
+      const parts = [...parent, entry];
+      const [area, section, domain, file] = parts;
+      const report = reason => issues.push("services/" + owner + "/" + parts.join("/") + ": " + reason);
+      if (parts.length === 1 && ["node_modules", "dist", "build", "coverage"].includes(entry) &&
+          (stat.isDirectory() || (entry === "node_modules" && stat.isSymbolicLink()))) continue;
+      if (stat.isSymbolicLink() || entry === ".git" || entry === "node_modules") {
+        report("redirected or nested repository/dependency source");
+      } else if (area === "database" && section === "migrations") {
+        report("SQL-01 baseline-first; migration epoch not admitted");
+      } else if (stat.isDirectory()) {
+        if (area === "backend" && section === "internal" && parts.length >= 3 && !namedDomain(domain))
+          report("Go internal package requires a named owner domain");
+        if (area === "contracts" && section === "openapi" && domain === "path") report("OpenAPI paths/ required");
+        walk(owner, full, parts);
+      } else if (stat.isFile()) {
+        const ext = extname(entry).toLowerCase();
+        if (ext === ".go" && !(area === "backend" &&
+          ((section === "cmd" && domain === owner && parts.length === 4) ||
+           (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
+          report("Go source outside owner command/domain");
+        if (ext === ".sql" && !(area === "database" && parts.length === 3 &&
+          (section === "schema" || (owner === "wlt" && section === "sandbox")) &&
+          /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain))) report("SQL outside numbered owner baseline/sandbox");
+        if ([".yaml", ".yml"].includes(ext) && !(area === "contracts" && section === "openapi" &&
+          ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
+           (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))
+          report("OpenAPI outside owner entrypoint/flat domain fragments");
+      } else report("source must be a regular file or directory");
+    }
+  }
+  for (const owner of owners) {
+    const folder = join(serviceRoot, owner);
+    requireDirectory(folder);
+    walk(owner, folder);
+  }
+  assert.deepEqual(issues.sort(), [], "Service placement violations");
+}
+
+export function verifyGitIgnore(base, source = sourceReader(base)) {
+  const git = openRepositoryReader(base);
+  const inventory = git("ls-files", "--cached", "-z");
+  const rules = new Set(decoder.decode(inventory).split("\0")
+    .filter(name => name === ".gitignore" || name.endsWith("/.gitignore")));
+  assert.ok(rules.has(".gitignore"), "Root Git ignore must be tracked");
+  for (const rule of rules) source.read(rule);
+  assert.equal(git("ls-files", "--cached", "--ignored", "--exclude-standard", "-z").length, 0,
+    "Ignored tracked source");
+  const excluded = [
+    "node_modules/fixture.js", "apps/customer/node_modules/fixture.js",
+    "apps/control-panel/next-env.d.ts", "apps/merchant/.tmp/export/fixture.js",
+    "coverage/lcov.info", "graphify-out/graph.json", ".bthwani-local/fixture.json",
+    ".specify/feature.json", ".specify/workflows/runs/fixture.json",
+    ".env", "infra/.env", "apps/customer/.env.local", "services/dsh/.env.test",
+    "secrets.local.json", "infra/secrets.local.json", "infra/fixture.local.secret.json",
+    "apps/customer/credentials.json", "apps/merchant/google-services.json",
+    "apps/captain/GoogleService-Info.plist", "apps/customer/fixture.jks",
+    "apps/customer/fixture.keystore", "infra/fixture.p12", "infra/fixture.p8",
+    "infra/fixture.pem", "infra/fixture.key",
+  ];
+  const included = [
+    ".env.example", "infra/.env.example", "package.json", "pnpm-lock.yaml",
+    "pnpm-workspace.yaml", ".github/workflows/ci.yml", "governance/engineering.md", ".graphifyignore",
+    ...apps.flatMap(app => ["apps/" + app + "/src/fixture.ts", "apps/" + app + "/tests/fixture.test.mjs"]),
+    "packages/design-system/src/fixture.ts", "services/dsh/backend/internal/discovery/fixture.go",
+    "services/identity/database/schema/00_fixture.sql", "services/wlt/contracts/openapi/paths/fixture.yaml",
+    "tools/dev/fixture.test.mjs", "tests/infra/fixture.test.mjs",
+  ];
+  const probes = new Map([...excluded.map(name => [name, true]), ...included.map(name => [name, false])]);
+  const rows = decoder.decode(git("check-ignore", "--verbose", "--non-matching", "--no-index", "--", ...probes.keys()))
+    .trimEnd().split(/\r?\n/);
+  for (const line of rows) {
+    const match = /^([^:\t]*):([0-9]*):([^\t]*)\t([^\t]+)$/.exec(line);
+    assert.ok(match && probes.has(match[4]), "Unexpected native Git ignore record");
+    const [, origin, number, pattern, name] = match;
+    if (origin || number || pattern)
+      assert.ok(rules.has(origin) && /^[1-9][0-9]*$/.test(number) && pattern, "Unowned Git ignore rule: " + name);
+    assert.equal(Boolean(pattern) && !pattern.startsWith("!"), probes.get(name), "Unexpected Git visibility: " + name);
+    probes.delete(name);
+  }
+  assert.equal(probes.size, 0, "Incomplete native Git ignore inventory");
+  source.verify();
+  assert.ok(inventory.equals(git("ls-files", "--cached", "-z")), "Index changed during workspace admission");
+  git.assertCheckout();
+}
+
+function nativePnpm(base, pin, args) {
+  const bin = dirname(process.execPath);
+  const corepack = process.platform === "win32" ? join(bin, "node_modules", "corepack", "dist", "corepack.js") : join(bin, "corepack");
+  try {
+    return execFileSync(process.execPath, [corepack, "pnpm@" + pin, ...args], {
+      cwd: base, encoding: "utf8", timeout: 120000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    throw new Error("Pinned pnpm failed: " + args.join(" "));
+  }
+}
+
+export function verifyWorkspace(base = root, { strict = false } = {}) {
+  base = resolve(base);
+  const source = sourceReader(base);
+  const node = source.read(".node-version").trim();
+  const go = source.read(".go-version").trim();
+  assert.ok(stable.test(node) && stable.test(go), "Exact runtime pins required");
+  assert.equal(source.read(".nvmrc").trim(), node, "Node pin aliases differ");
+  assert.equal(process.version, "v" + node, "Active Node pin mismatch");
+  const manifest = source.json("package.json");
+  assert.equal(manifest.private, true);
+  assert.equal(manifest.type, "module");
+  const pnpm = /^pnpm@(\d+\.\d+\.\d+)$/.exec(manifest.packageManager ?? "")?.[1];
+  assert.ok(pnpm, "Exact pnpm pin required");
+  assert.equal(manifest.engines.pnpm, pnpm);
+  assert.equal(manifest.engines.node, ">=24.17.0 <25");
+  const nativeTs = /^npm:typescript@(7\.\d+\.\d+)$/.exec(manifest.devDependencies["@typescript/native"] ?? "")?.[1];
+  assert.ok(nativeTs && /^npm:@typescript\/typescript6@6\.\d+\.\d+$/.test(manifest.devDependencies.typescript), "Native compiler/API boundary");
+  for (const version of Object.values(manifest.devDependencies))
+    assert.ok(stable.test(version) || /^npm:(?:typescript|@typescript\/typescript6)@\d+\.\d+\.\d+$/.test(version), "Unpinned root tool");
+  assert.equal(manifest.scripts["knip:report"], "knip --no-progress", "Full native Knip inventory required");
+  assert.ok(!manifest.dependencies?.nx, "Nx is a development tool");
+  for (const name of ["knip.jsonc", ".editorconfig", ".gitattributes", "tools/mobile/define-bthwani-expo-app.cjs",
+    "docs/README.md", "pnpm-workspace.yaml", "pnpm-lock.yaml"]) source.read(name);
+  for (const name of ["docs/journeys", "docs/reference/README.md", "contracts", "go.work",
+    "apps/app-client", "apps/app-partner", "apps/app-captain", "tools/mobile/create-bthwani-metro-config.cjs"])
+    assert.ok(!lstatSync(join(base, name), { throwIfNoEntry: false }), "Retired path: " + name);
+  const ts = source.json("tsconfig.base.json");
+  assert.ok(ts.compilerOptions.strict === true && ts.compilerOptions.noEmit === true, "Strict TypeScript source required");
+  const biome = source.json("biome.json");
+  assert.ok(biome.linter.enabled === true && biome.formatter.enabled === false, "Biome policy mismatch");
+  const nx = source.json("nx.json");
+  assert.equal(nx.defaultBase, "main");
+  for (const target of ["typecheck", "theme:check", "theme:verify"])
+    assert.ok(nx.targetDefaults[target].cache === true && nx.targetDefaults[target].inputs.includes("nodeToolchain"), "Nx target input: " + target);
+  for (const input of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", ".node-version"])
+    assert.ok(nx.namedInputs.nodeToolchain.includes("{workspaceRoot}/" + input), "Nx input: " + input);
+  assert.ok(/^[a-f0-9]{24}$/.test(nx.nxCloudId) && nx.nxCloudId !== "6aa9eedc45c07f39423ffa9f" &&
+    !Object.hasOwn(nx, "nxCloudAccessToken") && !Object.hasOwn(nx, "nxCloudUrl"), "Dedicated Nx configuration");
+
+  verifyServicePlacement(base);
+  const expected = new Map([["", manifest.name]]);
+  for (const [scope, required] of [["apps", apps], ["services", owners], ["packages", packages]]) {
+    requireDirectory(join(base, scope));
+    for (const name of required) requireDirectory(join(base, scope, name));
+    for (const entry of readdirSync(join(base, scope), { withFileTypes: true })) {
+      assert.ok(entry.isDirectory() && !entry.isSymbolicLink(), "Non-directory workspace entry: " + scope + "/" + entry.name);
+      const project = scope + "/" + entry.name;
+      requireDirectory(join(base, project));
+      const pkg = source.json(project + "/package.json");
+      assert.equal(pkg.private, true);
+      assert.equal(pkg.name, "@bthwani/" + entry.name);
+      assert.equal(pkg.devDependencies.typescript, nativeTs, "Native compiler pin: " + project);
+      expected.set(project, pkg.name);
+    }
+    if (scope !== "packages")
+      assert.deepEqual(readdirSync(join(base, scope)).sort(), [...required].sort(), "Actor/service inventory");
+  }
+  for (const owner of owners) {
+    const project = "services/" + owner;
+    const pkg = source.json(project + "/package.json");
+    assert.equal(pkg.type, "module");
+    assert.equal(pkg.types, "./clients/index.ts");
+    assert.equal(pkg.scripts.typecheck, "tsc --noEmit -p tsconfig.json");
+    const cfg = source.json(project + "/tsconfig.json");
+    assert.equal(cfg.extends, "../../tsconfig.base.json");
+    assert.equal(cfg.compilerOptions.noEmit, true);
+    for (const glob of ["clients/**/*.ts", "clients/**/*.tsx"]) assert.ok(cfg.include.includes(glob), "Client source omitted");
+    for (const file of ["README.md", "clients/index.ts", "clients/README.md", "backend/Dockerfile",
+      "contracts/openapi/" + owner + ".openapi.yaml"]) source.read(project + "/" + file);
+    assert.match(source.read(project + "/backend/go.mod"), new RegExp("^go " + RegExp.escape(go) + "$", "m"), "Owner Go pin");
+  }
+  verifyGitIgnore(base, source);
+  assert.equal(nativePnpm(base, pnpm, ["--version"]).trim(), pnpm, "Active pnpm pin mismatch");
+  const config = JSON.parse(nativePnpm(base, pnpm, ["config", "list", "--json"]));
+  for (const [key, value] of Object.entries({autoInstallPeers: false, engineStrict: true, frozenLockfile: true,
+    nodeLinker: "isolated", saveExact: true, sharedWorkspaceLockfile: true, strictPeerDependencies: true}))
+    assert.equal(config[key], value, "Effective pnpm setting: " + key);
+  for (const key of ["nxCloudId", "nxCloudAccessToken", "nxCloudUrl"])
+    assert.ok(!Object.hasOwn(config, key), "Nx settings do not belong to pnpm");
+  const rows = JSON.parse(nativePnpm(base, pnpm, ["list", "-r", "--depth", "-1", "--json"]));
+  const actual = new Map();
+  for (const row of rows) {
+    const rel = relative(base, row.path).replaceAll("\\", "/");
+    assert.ok(expected.has(rel) && samePath(realpathSync(row.path), resolve(base, rel)) && !actual.has(rel), "Unexpected native workspace");
+    actual.set(rel, row.name);
+  }
+  assert.deepEqual(actual, expected, "Native pnpm membership");
+  requireDirectory(join(base, "patches"));
+  const patches = new Set();
+  for (const file of Object.values(config.patchedDependencies ?? {})) {
+    const name = relative(join(base, "patches"), file);
+    assert.match(name, /^[^/\\:]+\.patch$/);
+    assert.ok(source.read("patches/" + name).trim(), "Empty patch");
+    patches.add(name);
+  }
+  assert.deepEqual(new Set(readdirSync(join(base, "patches"))), patches, "Native patch inventory");
+  // No lock schema parser: ask the actual pinned resolver, with lifecycle scripts disabled.
+  nativePnpm(base, pnpm, ["install", "--lockfile-only", "--frozen-lockfile", "--ignore-scripts"]);
+  source.verify();
+  if (strict) {
+    const version = execFileSync("go", ["version"], { cwd: base, encoding: "utf8", timeout: 30000,
+      env: { ...process.env, GOTOOLCHAIN: "local" }, windowsHide: true }).trim();
+    assert.match(version, new RegExp("^go version go" + RegExp.escape(go) + " "), "Active Go pin mismatch");
+  }
+  return { node, pnpm, go, projects: actual.size, lock: "NATIVE_FROZEN_LOCK_ONLY", localGoVerified: strict };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--require-exact-toolchain"), "Unsupported workspace option");
+  console.log("WORKSPACE_SOURCE_PASS " + JSON.stringify(verifyWorkspace(root, { strict: args.length === 1 })));
+}
