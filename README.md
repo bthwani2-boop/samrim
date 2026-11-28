@@ -17,7 +17,7 @@ Runtime pins belong to .node-version, .nvmrc, .go-version, package.json and the 
     pnpm check:coverage
     pnpm exec nx show projects
 
-`pnpm check` performs structural/static admission, not the full source test suite. Run affected owner tests and use `pnpm check:coverage` for the automatically discovered source suite. `pnpm check:contracts` verifies the three owner contracts and generated operation parity. The focused `check:security` and `check:test-inclusion` commands address their respective owners. Use --offline only for a verified complete frozen installation from the local store. A strict workspace check does not prove a real install, app, database or cache execution.
+`pnpm check` performs structural/static admission, not the full source test suite. Run affected owner tests and use `pnpm check:coverage` for the automatically discovered source suite. `pnpm check:contracts` verifies the three owner contracts with native pinned Redocly spec lint, owner admission and generated operation parity. The focused `check:security` and `check:test-inclusion` commands address their respective owners. Use --offline only for a verified complete frozen installation from the local store. A strict workspace check does not prove a real install, app, database or cache execution.
 
 If the Windows runner prepends its own Node, select the verified pinned installed executable for that process only; for example, when the official pin is installed under Program Files:
 

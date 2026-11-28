@@ -20,6 +20,6 @@ Captain interest is unverified intake, not Identity enrollment or approved stand
 
 ## Verification and maintenance
 
-Run `node tools/dev/generate-openapi-operations.mjs --check dsh`, `pnpm check:contracts`, the affected owner SDK tests and `pnpm --filter @bthwani/dsh typecheck`. Regenerate operation metadata only after a reviewed contract change; do not hand-edit generated metadata or fork DTOs.
+Run `pnpm check:contracts`, the affected owner SDK tests and `pnpm --filter @bthwani/dsh typecheck`. Regenerate operation metadata only after a reviewed contract change; do not hand-edit generated metadata or fork DTOs.
 
 Synthetic transport tests prove bounded transport and decoder behavior, not owner authorization and persistence. Actual Go/Identity/DSH/PostgreSQL checks and affected Web/Android journeys establish integration and recovery independently. Preserve the applicable negative and durable-readback evidence before acceptance. No claim of production readiness follows from this documentation.

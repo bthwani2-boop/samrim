@@ -11,7 +11,7 @@
   "scripts": {
     "check:workspace": "node tools/dev/verify-workspace.mjs",
     "check:coverage": "node tools/dev/run-coverage.mjs",
-    "check:contracts": "node tools/dev/check-openapi.mjs identity dsh wlt",
+    "check:contracts": "node tools/dev/generate-openapi-operations.mjs --check && redocly lint --extends spec services/identity/contracts/openapi/identity.openapi.yaml services/dsh/contracts/openapi/dsh.openapi.yaml services/wlt/contracts/openapi/wlt.openapi.yaml",
     "check:test-inclusion": "node --test tools/dev/source-test-discovery.test.mjs && node tools/dev/run-coverage.mjs --check-discovery",
     "check:toolchain": "node tools/dev/verify-workspace.mjs --require-exact-toolchain",
     "check:security": "node --test tools/security/verify-secrets.test.mjs && node tools/security/verify-secrets.mjs",
@@ -26,11 +26,12 @@
   "devDependencies": {
     "@babel/parser": "7.29.8",
     "@biomejs/biome": "2.5.12",
+    "@redocly/cli": "2.84.0",
+    "@typescript/native": "npm:typescript@7.0.2",
     "knip": "6.34.0",
     "nx": "24.0.7",
     "parse5": "8.1.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "yaml": "2.9.0",
-    "@typescript/native": "npm:typescript@7.0.2"
+    "yaml": "2.9.0"
   }
 }

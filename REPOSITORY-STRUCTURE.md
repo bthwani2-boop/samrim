@@ -92,7 +92,7 @@ All authorized remediation follows the single [mandatory removal and clean refou
 | --- | --- |
 | Workspace, toolchain, Go/SQL/OpenAPI placement | pnpm check:workspace; [workspace tests](tools/dev/verify-workspace.test.mjs); placement owned by [workspace admission](tools/dev/verify-workspace.mjs) |
 | App/import/export/renderer boundaries | [application guard](tools/mobile/verify-application-boundaries.mjs); [fixtures](tools/mobile/verify-application-boundaries.test.mjs) |
-| Owner contracts and generated parity | pnpm check:contracts; [contract guard](tools/dev/check-openapi.mjs) |
+| Owner contracts and generated parity | pnpm check:contracts; [owner admission and generated projection](tools/dev/generate-openapi-operations.mjs) plus native pinned Redocly spec lint |
 | Dependency and source analysis | pnpm knip:report; [source inventory](tools/dev/source-inventory.mjs); [fixtures](tools/dev/source-inventory.test.mjs); local Graphify when applicable under AGENTS.md |
 | Affected routing and test inclusion | [Nx impact tests](tools/dev/verify-nx-project-graph.test.mjs); pnpm check:test-inclusion and existing test discovery |
 | Actual Go/SQL/restore and source integration | [CI](.github/workflows/ci.yml); [security](.github/workflows/security.yml) |

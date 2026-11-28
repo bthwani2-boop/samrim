@@ -23,6 +23,6 @@ The retired experimental migrations remain [historical evidence](https://github.
 
 ## Verification
 
-From the repository root run `pnpm check:contracts` and `node tools/dev/generate-openapi-operations.mjs --check dsh`. Execute the owner Go, SDK, actual isolated PostgreSQL and affected application tests for the changed scope. Verify source/runtime provenance, current authorization, durable readback, failure/replay and actual Web/Android behavior as required by [journey acceptance](../../governance/journeys.md).
+From the repository root run `pnpm check:contracts`. Execute the owner Go, SDK, actual isolated PostgreSQL and affected application tests for the changed scope. Verify source/runtime provenance, current authorization, durable readback, failure/replay and actual Web/Android behavior as required by [journey acceptance](../../governance/journeys.md).
 
 Structural checks, an HTTP success or a passing build do not establish whole-client parity, an authenticated journey or production admission. This guide describes the source boundary; actual activation and acceptance require current owner evidence.

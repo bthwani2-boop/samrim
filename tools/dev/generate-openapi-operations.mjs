@@ -1,102 +1,201 @@
 #!/usr/bin/env node
-// Deterministic owner-operation index and contract fingerprint.
+// Owner-local contract admission and deterministic operation projection.
+// OpenAPI grammar and semantic lint belong to the pinned native Redocly CLI.
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import YAML from "yaml";
+import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const owners = new Set(["identity", "dsh", "wlt"]);
+const owners = ["identity", "dsh", "wlt"];
 const methods = new Set(["get", "post", "put", "patch", "delete", "head", "options", "trace"]);
+const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+// Security compatibility floor: no existing protected operation may become
+// public via regeneration. New public admission requires explicit owner review.
+const publicOperations = new Map(Object.entries({
+  identity: [
+    ["GET", "/health", "getIdentityDevelopmentHealth"],
+    ["POST", "/v1/customer-auth/phone-challenges", "issueCustomerPhoneChallenge"],
+    ["POST", "/v1/customer-auth/phone-verification", "verifyCustomerPhoneChallenge"],
+    ["POST", "/v1/operators/passkey/authentication/options", "beginOperatorPasskeyAuthentication"],
+    ["POST", "/v1/operators/passkey/authentication", "finishOperatorPasskeyAuthentication"],
+    ["POST", "/v1/operators/passkey/bootstrap/options", "beginInitialOperatorPasskeyRegistration"],
+    ["POST", "/v1/operators/passkey/bootstrap", "finishInitialOperatorPasskeyRegistration"],
+    ["POST", "/v1/operators/passkey/recovery/options", "beginExistingOperatorPasskeyRecovery"],
+    ["POST", "/v1/operators/passkey/recovery", "finishExistingOperatorPasskeyRecovery"],
+  ],
+  dsh: [
+    ["GET", "/health", "dshHealth"],
+    ["GET", "/v1/public/cities", "listPublicCities"],
+    ["GET", "/v1/public/verticals", "listPublicVerticals"],
+    ["GET", "/v1/public/stores", "listPublicStores"],
+    ["GET", "/v1/public/stores/{id}", "getPublicStore"],
+    ["GET", "/v1/public/stores/{id}/offers", "listPublicOffers"],
+    ["GET", "/v1/public/stores/{id}/offers/{offerId}/estimate", "estimatePublicOffer"],
+    ["POST", "/v1/captain-interest", "submitPublicCaptainInterest"],
+  ],
+  wlt: [["GET", "/health", "getWltDevelopmentHealth"]],
+}).map(([owner, rows]) => [owner, new Set(rows.map(row => JSON.stringify(row)))]));
+
+function realDirectory(directory) {
+  const stat = lstatSync(directory);
+  assert.ok(stat.isDirectory() && !stat.isSymbolicLink() &&
+    samePath(realpathSync(directory), path.resolve(directory)), "Unsafe contract directory: " + directory);
+}
 
 function readOwnerContract(owner, base) {
-  if (!owners.has(owner)) throw new Error("Unsupported executable owner: " + owner);
-  const folder = path.join(base, "services", owner, "contracts", "openapi");
-  const realFolder = realpathSync(folder);
+  assert.ok(owners.includes(owner), "Unsupported executable owner: " + owner);
+  const folder = path.resolve(base, "services", owner, "contracts", "openapi");
+  const mainName = owner + ".openapi.yaml";
   const documents = new Map();
-  function readDocument(filename) {
-    const relative = path.relative(folder, filename);
-    if (!/\.(?:yaml|yml)$/.test(relative) || path.isAbsolute(relative) ||
-        relative === ".." || relative.startsWith(".." + path.sep) ||
-        realpathSync(filename) !== path.join(realFolder, relative)) {
-      throw new Error("Reference outside canonical owner: " + relative);
-    }
-    if (!documents.has(filename)) {
-      documents.set(filename, YAML.parse(readFileSync(filename, "utf8"), { uniqueKeys: true }));
-    }
-    return documents.get(filename);
-  }
-  function readReferences(value, filename, seen) {
-    if (!value || typeof value !== "object" || seen.has(value)) return;
-    seen.add(value);
-    if (typeof value.$ref === "string") {
-      const [file] = value.$ref.split("#", 1);
-      if (file) {
-        const target = path.resolve(path.dirname(filename), file);
-        if (!documents.has(target)) readDocument(target);
+  realDirectory(folder);
+  realDirectory(path.join(folder, "paths"));
+  const inventory = [];
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    assert.ok(!entry.isSymbolicLink(), "Linked owner contract entry: " + entry.name);
+    if (entry.name === "paths") {
+      assert.ok(entry.isDirectory());
+      for (const child of readdirSync(path.join(folder, "paths"), { withFileTypes: true })) {
+        assert.ok(child.isFile() && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(child.name),
+          "Unexpected path fragment: " + child.name);
+        inventory.push("paths/" + child.name);
       }
+    } else if (entry.name === mainName) {
+      assert.ok(entry.isFile());
+      inventory.push(entry.name);
+    } else {
+      assert.ok(entry.isFile() && entry.name.toLowerCase() === "readme.md", "Unexpected owner contract entry: " + entry.name);
     }
-    for (const child of Object.values(value)) readReferences(child, filename, seen);
   }
-  const mainFile = path.join(folder, owner + ".openapi.yaml");
-  const main = readDocument(mainFile);
-  const result = [];
-  const seen = new Set();
-  for (const [route, pathItem] of Object.entries(main.paths ?? {})) {
-    const ref = pathItem?.$ref;
-    if (typeof ref !== "string" || !ref.startsWith("./paths/") || ref.split("#").length !== 2) {
-      throw new Error("Unresolved owner path reference: " + route);
+  assert.ok(inventory.includes(mainName), "Missing owner entrypoint");
+  for (const name of inventory.sort(compare)) {
+    const bytes = readVerifiedFile(path.join(folder, name), 4 * 1024 * 1024).bytes;
+    const document = YAML.parseDocument(decoder.decode(bytes), { uniqueKeys: true, strict: true });
+    assert.equal(document.errors.length + document.warnings.length, 0,
+      "Invalid YAML " + name + ": " + [...document.errors, ...document.warnings].map(e => e.message).join("; "));
+    const value = document.toJS({ maxAliasCount: 100 });
+    assert.ok(isObject(value), "Invalid contract document: " + name);
+    documents.set(name, value);
+  }
+
+  // No network, foreign-owner, or redirected reference is allowed before
+  // native OpenAPI resolution. The pointer resolver serves the deterministic
+  // owner projection and its local reference containment only.
+  function reference(name, ref) {
+    assert.ok(typeof ref === "string" && !/[%\\:]/.test(ref) && !ref.startsWith("/") && !ref.includes("?"),
+      "Reference outside canonical owner: " + name);
+    const parts = ref.split("#");
+    assert.ok(parts.length === 2 && parts[1].startsWith("/") && !/~(?![01])/.test(parts[1]), "Invalid JSON pointer: " + ref);
+    const target = parts[0] ? path.posix.normalize(path.posix.join(path.posix.dirname(name), parts[0])) : name;
+    assert.ok(documents.has(target), "Reference outside canonical owner or missing document: " + ref);
+    let value = documents.get(target);
+    for (const part of parts[1].slice(1).split("/")) {
+      const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
+      assert.ok(value !== null && typeof value === "object" && Object.hasOwn(value, key), "Unresolved owner reference: " + ref);
+      value = value[key];
     }
-    const [file, pointer] = ref.split("#");
-    const filename = path.resolve(folder, file);
-    if (path.dirname(filename) !== path.join(folder, "paths") || !filename.endsWith(".yaml")) {
-      throw new Error("Path fragment outside canonical owner: " + route);
-    }
-    const fragment = readDocument(filename);
-    let operationGroup = fragment;
-    for (const raw of pointer.slice(1).split("/").filter(Boolean)) {
-      const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-      if (!operationGroup || !Object.hasOwn(operationGroup, key)) {
-        throw new Error("Missing path fragment: " + route);
+    return { target, value };
+  }
+  for (const [name, document] of documents) {
+    const active = new WeakSet(), done = new WeakSet();
+    function visit(value) {
+      if (!value || typeof value !== "object" || done.has(value)) return;
+      assert.ok(!active.has(value), "Cyclic YAML alias: " + name);
+      active.add(value);
+      if (Object.hasOwn(value, "$ref")) reference(name, value.$ref);
+      for (const key of ["$id", "$dynamicRef", "$schema", "operationRef", "externalValue"]) {
+        assert.ok(!Object.hasOwn(value, key), "Unadmitted reference mechanism: " + key + " in " + name);
       }
-      operationGroup = operationGroup[key];
+      for (const child of Object.values(value)) visit(child);
+      active.delete(value);
+      done.add(value);
     }
-    for (const [method, operation] of Object.entries(operationGroup)) {
-      if (!methods.has(method)) continue;
+    visit(document);
+  }
+  const main = documents.get(mainName);
+  assert.ok(/^3\.1\.\d+$/.test(main.openapi) && isObject(main.paths), "OpenAPI 3.1 owner entrypoint required");
+  const bearer = main.components?.securitySchemes?.OpaqueSession;
+  assert.ok(bearer?.type === "http" && bearer.scheme === "bearer", "OpaqueSession must be HTTP bearer");
+  const rows = [];
+  const ids = new Set(), used = new Set(), templates = new Set();
+  for (const [route, item] of Object.entries(main.paths)) {
+    assert.ok(route.startsWith("/") && isObject(item), "Invalid path: " + route);
+    const template = route.replace(/\{[^{}]+\}/g, "{}");
+    assert.ok(!templates.has(template), "Equivalent path template: " + route);
+    templates.add(template);
+    assert.ok(Object.keys(item).every(key => ["$ref", "summary", "description"].includes(key)), "Unexpected PathItem sibling: " + route);
+    const pointer = "/paths/" + route.replaceAll("~", "~0").replaceAll("/", "~1");
+    assert.ok(typeof item.$ref === "string" && /^\.\/paths\/[a-z][a-z0-9-]*\.yaml#/.test(item.$ref),
+      "Path fragment outside canonical owner: " + route);
+    assert.equal(item.$ref.split("#")[1], pointer, "PathItem reference does not match declared path: " + route);
+    const { target, value } = reference(mainName, item.$ref);
+    assert.ok(isObject(value), "Missing PathItem: " + route);
+    used.add(target);
+    const operations = Object.entries(value).filter(([method]) => methods.has(method));
+    assert.ok(operations.length > 0, "Empty path: " + route);
+    for (const [method, operation] of operations) {
       const id = operation?.operationId;
-      if (typeof id !== "string" || !/^[A-Za-z][A-Za-z0-9_]*$/.test(id) || seen.has(id)) {
-        throw new Error("Missing, duplicate or unsafe operationId: " + String(id));
+      assert.ok(typeof id === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(id) && !ids.has(id), "Missing, duplicate or unsafe operationId: " + id);
+      ids.add(id);
+      const verb = method.toUpperCase();
+      const publicRoute = publicOperations.get(owner).has(JSON.stringify([verb, route, id]));
+      assert.deepEqual(operation.security, publicRoute ? [] : [{ OpaqueSession: [] }], "Explicit owner security: " + id);
+      const responses = operation.responses;
+      assert.ok(isObject(responses) && Object.keys(responses).some(code => /^2(?:[0-9]{2}|XX)$/.test(code)), "Missing successful response: " + id);
+      if (!publicRoute) assert.ok(Object.hasOwn(responses, "401"), "Protected operation missing 401: " + id);
+      for (const [code, raw] of Object.entries(responses)) {
+        assert.ok(/^(?:default|[1-5][0-9]{2}|[1-5]XX)$/.test(code), "Invalid response status: " + id);
+        let response = raw, source = target;
+        const visited = new Set();
+        while (isObject(response) && Object.hasOwn(response, "$ref")) {
+          assert.ok(!visited.has(response), "Cyclic response reference: " + id);
+          visited.add(response);
+          const resolved = reference(source, response.$ref);
+          response = resolved.value;
+          source = resolved.target;
+        }
+        const bodyless = response?.content === undefined && (owner === "wlt" && id === "getWltDevelopmentHealth" && ["200", "503"].includes(code) ||
+          owner === "identity" && id === "getIdentityDevelopmentHealth" && code === "400");
+        if ((/^2(?:[0-9]{2}|XX)$/.test(code) && code !== "204" || /^[45](?:[0-9]{2}|XX)$/.test(code)) && !bodyless) {
+          const schema = response?.content?.["application/json"]?.schema;
+          assert.ok(isObject(schema) || /^2/.test(code) && typeof schema === "boolean", "Missing JSON response schema: " + id + " " + code);
+        }
       }
-      seen.add(id);
-      result.push({ id, method: method.toUpperCase(), path: route });
+      if (operation.deprecated && method !== "get") assert.ok(Object.keys(responses).some(code => /^4\d\d$/.test(code)), "Retired mutation lacks refusal: " + id);
+      rows.push({ id, method: verb, path: route });
     }
   }
-  const rows = result.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  for (const [filename, document] of documents) readReferences(document, filename, new WeakSet());
-  const files = Object.fromEntries([...documents].map(([filename, document]) => [
-    path.relative(folder, filename).split(path.sep).join("/"), document,
-  ]));
-  const normalized = JSON.stringify(files, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
-    ? Object.fromEntries(Object.keys(value).sort((a, b) => a < b ? -1 : a > b ? 1 : 0).map(key => [key, value[key]]))
-    : value);
-  const digest = createHash("sha256").update(normalized).digest("hex");
-  return { rows, digest };
+  for (const [name, document] of documents) {
+    if (name === mainName) continue;
+    assert.ok(used.has(name) && isObject(document.paths) && Object.keys(document.paths).length > 0, "Unreferenced path module: " + name);
+    for (const route of Object.keys(document.paths)) {
+      const ref = main.paths[route]?.$ref;
+      assert.ok(typeof ref === "string" && reference(mainName, ref).target === name, "Unlinked owner path: " + name + " " + route);
+    }
+  }
+
+  const normalized = JSON.stringify(Object.fromEntries(documents), (_key, value) => isObject(value)
+    ? Object.fromEntries(Object.keys(value).sort(compare).map(key => [key, value[key]])) : value);
+  return { rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
 }
 
 export function operationRows(owner, base = root) {
   return readOwnerContract(owner, base).rows;
 }
 
-export function generatedOperationSource(owner, base = root) {
-  const { rows, digest } = readOwnerContract(owner, base);
-  const property = owner + "Operations";
+function render(owner, { rows, digest }) {
   return [
     "// GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs",
     "// Owner contract is services/" + owner + "/contracts/openapi/" + owner + ".openapi.yaml.",
     "// Normalized OpenAPI SHA-256: " + digest,
     "// DTO and runtime validation remain the owner's responsibility.",
-    "export const " + property + " = {",
+    "export const " + owner + "Operations = {",
     ...rows.map(row => "  " + row.id + ": { method: " + JSON.stringify(row.method) +
       ", path: " + JSON.stringify(row.path) + " },"),
     "} as const;",
@@ -104,7 +203,12 @@ export function generatedOperationSource(owner, base = root) {
   ].join("\n");
 }
 
+export function generatedOperationSource(owner, base = root) {
+  return render(owner, readOwnerContract(owner, base));
+}
+
 export function generatedOperationsPath(owner, base = root) {
+  assert.ok(owners.includes(owner), "Unsupported owner");
   return path.join(base, "services", owner, "clients", "generated", owner + "-operations.ts");
 }
 
@@ -112,32 +216,28 @@ function run() {
   const args = process.argv.slice(2);
   const check = args[0] === "--check";
   const selected = check ? args.slice(1) : args;
-  if (selected.length && selected.some(owner => !owners.has(owner))) {
-    throw new Error("Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
-  }
-  for (const owner of selected.length ? selected : owners) {
-    const expected = generatedOperationSource(owner);
-    const filename = generatedOperationsPath(owner);
+  assert.ok(selected.every(owner => owners.includes(owner)) && new Set(selected).size === selected.length,
+    "Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
+  // Admit all selected owners before writing any generated projection.
+  const candidates = (selected.length ? selected : owners).map(owner => {
+    const contract = readOwnerContract(owner, root);
+    return { owner, expected: render(owner, contract), count: contract.rows.length, filename: generatedOperationsPath(owner) };
+  });
+  for (const { owner, expected, count, filename } of candidates) {
     if (check) {
-      if (!existsSync(filename) || readFileSync(filename, "utf8") !== expected) {
-        throw new Error("GENERATED_OWNER_OPERATIONS_DRIFT: " + owner +
-          " (regenerate and review the contract-derived diff)");
-      }
-      console.log("GENERATED_OWNER_OPERATIONS_PASS owner=" + owner +
-        " operations=" + operationRows(owner).length);
+      assert.equal(decoder.decode(readVerifiedFile(filename, 4 * 1024 * 1024).bytes), expected, "GENERATED_OWNER_OPERATIONS_DRIFT: " + owner);
     } else {
       mkdirSync(path.dirname(filename), { recursive: true });
+      realDirectory(path.dirname(filename));
+      const prior = lstatSync(filename, { throwIfNoEntry: false });
+      if (prior) readVerifiedFile(filename, 4 * 1024 * 1024);
       writeFileSync(filename, expected, "utf8");
-      console.log("GENERATED_OWNER_OPERATIONS_WRITE owner=" + owner +
-        " operations=" + operationRows(owner).length);
     }
+    console.log("GENERATED_OWNER_OPERATIONS_" + (check ? "PASS" : "WRITE") + " owner=" + owner + " operations=" + count);
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   try { run(); }
-  catch (error) {
-    console.error(error.message);
-    process.exitCode = 2;
-  }
+  catch (error) { console.error(error.message); process.exitCode = 2; }
 }

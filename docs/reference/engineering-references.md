@@ -40,7 +40,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 
 | Source / type | When and practical value | Boundary |
 | --- | --- | --- |
-| [OpenAPI Specification](https://spec.openapis.org/oas/) + [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) + [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) — specifications (one group) | API schemas/security, HTTP methods/status/cache semantics, structured problem details; prove backend/client parity, rejection and compatibility. | Use actual contract version; no breaking migration or new error format solely because a reference mentions it. |
+| [OpenAPI Specification](https://spec.openapis.org/oas/) + [Redocly CLI spec ruleset](https://redocly.com/docs/cli/rules/spec) (native validation) + [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) + [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) — specifications (one group) | API schemas/security, HTTP methods/status/cache semantics, structured problem details; prove backend/client parity, rejection and compatibility. | Use actual contract version; no breaking migration or new error format solely because a reference mentions it. |
 
 ## P0 Data and financial integrity
 

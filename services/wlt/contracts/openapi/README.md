@@ -26,8 +26,7 @@ effective-agreement activation, confirmed Order, captured payment or
 external settlement is authorized by a read. Unknown checkout and
 another actor's checkout produce the same absence result.
 
-Run `pnpm check:contracts` and
-`node tools/dev/generate-openapi-operations.mjs --check wlt`.
+Run `pnpm check:contracts`.
 The [Go owner](../../backend/README.md) and disposable PostgreSQL
 owner suite provide implementation and integration evidence separately.
 Do not recreate retired empty contract fragments or introduce an alternate

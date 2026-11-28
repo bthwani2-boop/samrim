@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -122,8 +123,17 @@ for (const owner of Object.keys(retainedOperations)) {
     const oldPath = samplePaths[owner];
     assert.ok(entry.includes(oldPath), "mutation must target current contract");
     writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:")));
+    assert.throws(() => generatedOperationSource(owner, base), /PathItem reference does not match declared path/);
+    const pathName = oldPath.slice(0, -1);
+    const main = YAML.parse(entry);
+    const ref = main.paths[pathName].$ref;
+    const fragmentFile = path.join(contract, ref.split("#")[0]);
+    const fragment = readFileSync(fragmentFile, "utf8");
+    writeFileSync(fragmentFile, fragment.replace(oldPath, oldPath.replace(":", "-drift:")));
+    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:"))
+      .replace(ref, ref + "-drift"));
     assert.notEqual(generatedOperationSource(owner, base), initial,
-      "a new owner route must invalidate the checked-in generated operation manifest");
+      "a coherent owner route change must invalidate the generated manifest");
   });
 }
 
@@ -152,7 +162,6 @@ test("owner fingerprints detect changes beyond operation names and routes", t =>
   const mutations = [
     ["paths/wallets.yaml", "'403':", "'404':"],
     ["paths/wallets.yaml", "const: no-store", "const: private"],
-    ["paths/wallets.yaml", "- OpaqueSession: []", "- OpaqueSession: [other]"],
     ["paths/wallets.yaml", "#/components/schemas/Error", "#/components/schemas/CustomerWalletBalance"],
     ["wlt.openapi.yaml", "additionalProperties: false", "additionalProperties: true"],
   ];
@@ -210,4 +219,64 @@ test("WLT proposal contract admits only time text exact at microsecond precision
   for (const suffix of [".0000001Z", ".0000010001+03:00", ",000001Z", "+02:60", "+24:00"]) {
     assert.doesNotMatch(instant + suffix, pattern);
   }
+});
+
+// Negative cases preserve the previous admission obligations and verify the
+// complete local owner boundary before native validation can follow references.
+for (const [label, mutate, reason] of [
+  ["protected endpoint made public", doc => doc.paths["/v1/wallets/me"].get.security = [], /Explicit owner security/],
+  ["bearer scopes changed", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: ["other"] }], /Explicit owner security/],
+  ["missing explicit security", doc => delete doc.paths["/v1/wallets/me"].get.security, /Explicit owner security/],
+  ["missing 401", doc => delete doc.paths["/v1/wallets/me"].get.responses["401"], /missing 401/],
+  ["missing JSON error schema", doc => delete doc.paths["/v1/wallets/me"].get.responses["403"].content, /Missing JSON response schema/],
+  ["unresolved schema pointer", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../wlt.openapi.yaml#/components/schemas/Unknown", /Unresolved owner reference/],
+  ["network reference", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "https://example.invalid/schema.yaml#/error", /Reference outside canonical owner/],
+  ["foreign owner reference", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../../../identity/contracts/openapi/identity.openapi.yaml#/components/schemas/Error", /outside canonical owner/],
+  ["unlinked route", doc => doc.paths["/v1/unlinked"] = doc.paths["/v1/wallets/me"], /Unlinked owner path/],
+]) {
+  test("owner admission rejects " + label, t => {
+    const { base, contract } = fixture(t, "wlt");
+    const file = path.join(contract, "paths", "wallets.yaml");
+    const doc = YAML.parse(readFileSync(file, "utf8"));
+    mutate(doc);
+    writeFileSync(file, YAML.stringify(doc, { aliasDuplicateObjects: false }));
+    assert.throws(() => generatedOperationSource("wlt", base), reason);
+  });
+}
+
+test("owner admission rejects an orphan module and duplicate YAML keys", t => {
+  const { base, contract } = fixture(t, "wlt");
+  const orphan = path.join(contract, "paths", "orphan.yaml");
+  writeFileSync(orphan, "paths:\n  /orphan:\n    get:\n      operationId: orphan\n");
+  assert.throws(() => generatedOperationSource("wlt", base), /Unreferenced path module/);
+  rmSync(orphan);
+  const file = path.join(contract, "paths", "wallets.yaml");
+  writeFileSync(file, readFileSync(file, "utf8") + "\npaths: {}\n");
+  assert.throws(() => generatedOperationSource("wlt", base), /Invalid YAML/);
+});
+
+test("owner admission rejects linked fragment directories", t => {
+  const { base, contract } = fixture(t, "wlt");
+  const external = path.join(base, "external");
+  cpSync(path.join(contract, "paths"), external, { recursive: true });
+  rmSync(path.join(contract, "paths"), { recursive: true });
+  const linked = path.join(contract, "paths");
+  symlinkSync(external, linked, process.platform === "win32" ? "junction" : "dir");
+  try { assert.throws(() => generatedOperationSource("wlt", base), /Unsafe contract directory/); }
+  finally { rmSync(linked); }
+});
+
+test("native Redocly specification rules reject structurally invalid operation parameters", t => {
+  const { contract } = fixture(t, "wlt");
+  const file = path.join(contract, "paths", "wallets.yaml");
+  const doc = YAML.parse(readFileSync(file, "utf8"));
+  doc.paths["/v1/wallets/me/transactions"].get.parameters[0].in = "invalid-location";
+  writeFileSync(file, YAML.stringify(doc));
+  const cli = path.join(root, "node_modules", "@redocly", "cli", "bin", "cli.js");
+  assert.throws(() => execFileSync(process.execPath, [cli, "lint", "--extends", "spec", path.join(contract, "wlt.openapi.yaml")],
+    { cwd: root, stdio: "pipe", encoding: "utf8", timeout: 30000 }), error => {
+    assert.equal(error.status, 1);
+    assert.match(error.stderr + error.stdout, /invalid-location|parameters.*in|struct/i);
+    return true;
+  });
 });
