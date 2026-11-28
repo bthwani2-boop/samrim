@@ -66,7 +66,7 @@ Follow [platform](governance/platform.md) for Customer/Merchant/Captain/Operator
 - Apps import their own code and approved public package/owner client exports only. No bare app-package imports, app-to-app private paths, relative escapes, private backend/database/contracts/clients subpaths, private renderer imports or computed-import bypasses. Shared packages do not become business engines.
 - Brand roles originate in design-system; Expo consumes through tamagui-config, Operator through Ant Design projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro tooling remains the owner of resolved configuration.
 
-Use existing [application boundaries](tools/mobile/verify-application-boundaries.mjs) and [registered app identity](tools/mobile/verify-app-identity.mjs) checks. Their lexical and directory coverage includes untracked authored source but is not complete dynamic dependency, binary or runtime authorization proof.
+Use existing [application boundaries](tools/mobile/verify-application-boundaries.mjs) and [registered app identity](tools/mobile/verify-app-identity.mjs) checks. The application boundary guard uses native Babel AST analysis and owner package exports; its source and directory coverage includes untracked authored source but is not complete dynamic dependency, binary or runtime authorization proof.
 
 ## Dependency and runtime placement
 
@@ -84,7 +84,9 @@ Public owner reads use the canonical public client contract directly where the a
 
 No arbitrary file/line quotas, forced layers, speculative packages or executable placeholders for future work. Record unimplemented obligations in the existing owner specifications and issues. Dependency additions and patches require actual necessity and frozen versions. A placement exception requires its existing owner, exact paths, consumer evidence, reason and removal/review condition; no blanket ignore, self-exemption or second policy checker.
 
-All authorized remediation follows the single [mandatory removal and clean refoundation law](governance/engineering.md#mandatory-removal-and-clean-refoundation), including complete affected-file disposition, consumer transition, elimination of superseded paths, protected state and recurrence proof. A placement exception cannot override that law. Graphify and Knip findings inform investigation; neither alone authorizes deletion. Source inventory supports cohesion review, not automatic file splitting. Use the existing native compiler, package resolver, builds, Knip dependency/export/import analysis and owner-specific placement checks for their distinct coverage. A file-existence, naming, boundary or discovery PASS alone cannot admit an unresolved dependency or broken consumer. Transfer all applicable checks to the existing CI and acceptance flow without suppressing failures or inventing a competing verifier.
+All authorized remediation follows the single [mandatory removal and clean refoundation law](governance/engineering.md#mandatory-removal-and-clean-refoundation), including complete affected-file disposition, consumer transition, elimination of superseded paths, protected state and recurrence proof. A placement exception cannot override that law.
+
+Use native Git to enumerate tracked and unignored authored paths, and the existing [source snapshot](tools/dev/source-snapshot.mjs) and [source-security owner](tools/security/verify-secrets.mjs) for admitted bytes and exact source identity where required. Use the pinned native compiler, package resolver, builds and full Knip dependency/export/import analysis; use local Graphify for actual relationship analysis when applicable under AGENTS.md. Review cohesion, naming and ownership against the actual source, contracts and consumers, not an arbitrary line count or a second lexical import census. Neither graph membership nor an unused-file finding authorizes deletion alone. A file-existence, naming, boundary or discovery PASS cannot admit an unresolved dependency or broken consumer. Preserve all applicable native and owner-specific checks in the existing CI and acceptance flow without suppressing failures or inventing a competing verifier.
 
 ## Executable checks and structural acceptance
 
@@ -93,7 +95,7 @@ All authorized remediation follows the single [mandatory removal and clean refou
 | Workspace, toolchain, Go/SQL/OpenAPI placement | pnpm check:workspace; [workspace tests](tools/dev/verify-workspace.test.mjs); placement owned by [workspace admission](tools/dev/verify-workspace.mjs) |
 | App/import/export/renderer boundaries | [application guard](tools/mobile/verify-application-boundaries.mjs); [fixtures](tools/mobile/verify-application-boundaries.test.mjs) |
 | Owner contracts and generated parity | pnpm check:contracts; [owner admission and generated projection](tools/dev/generate-openapi-operations.mjs) plus native pinned Redocly spec lint |
-| Dependency and source analysis | pnpm knip:report; [source inventory](tools/dev/source-inventory.mjs); [fixtures](tools/dev/source-inventory.test.mjs); local Graphify when applicable under AGENTS.md |
+| Dependency and source analysis | Native Git path census; [source snapshot](tools/dev/source-snapshot.mjs) and [fixtures](tools/dev/source-snapshot.test.mjs) for exact source admission; pnpm knip:report; native compiler/resolver/build; local Graphify when applicable under AGENTS.md |
 | Affected routing and test inclusion | [Nx impact tests](tools/dev/verify-nx-project-graph.test.mjs); pnpm check:test-inclusion and existing test discovery |
 | Actual Go/SQL/restore and source integration | [CI](.github/workflows/ci.yml); [security](.github/workflows/security.yml) |
 
