@@ -16,7 +16,7 @@
     "check:toolchain": "node tools/dev/verify-workspace.mjs --require-exact-toolchain",
     "check:security": "node --test tools/security/verify-secrets.test.mjs && node tools/security/verify-secrets.mjs",
     "check": "pnpm run check:workspace && pnpm run check:contracts && node tools/dev/run-coverage.mjs --check-discovery && pnpm run knip:report && node tools/security/verify-secrets.mjs && pnpm run check:design && pnpm run check:apps:source && pnpm run check:lint && pnpm -r --if-present run typecheck",
-    "check:design": "pnpm --dir packages/design-system theme:check && pnpm --dir packages/design-system theme:verify",
+    "check:design": "pnpm --dir packages/design-system test",
     "check:apps:source": "node tools/mobile/verify-app-identity.mjs && node tools/mobile/verify-rtl.mjs && node tools/mobile/verify-application-boundaries.mjs",
     "nx:projects": "nx show projects",
     "nx:affected:typecheck": "nx affected -t typecheck",
