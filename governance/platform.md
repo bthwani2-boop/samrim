@@ -50,12 +50,12 @@ Delivery recipient may differ from purchasing Customer. Its purpose-limited cont
 
 Exactly four actor presentation hosts are admitted. The current approved external identities are protected invariants, not discretionary values inferred from folder names. The actual app config and [registered identity check](../tools/mobile/verify-app-identity.mjs) must agree with them.
 
-| Internal host | Expo slug | Android app ID and iOS bundle ID | Deep-link scheme | EAS project ID |
-| --- | --- | --- | --- | --- |
-| customer | customer | com.bthwani.customer | customer | 9b97c906-0dfc-4cf7-8d2b-079593523dc7 |
-| merchant | merchant | com.bthwani.merchant | merchant | c56092bf-d41b-4944-a28c-de227b3d8e8a |
-| captain | app-captain | com.bthwani.captain | captain | 7efa39e1-895f-44d7-a597-d613c79297b6 |
-| control-panel | Next.js Operator Web | No mobile identity | Existing web URLs | Not applicable |
+| Internal host | Expo slug | Android app ID and iOS bundle ID | Deep-link scheme | EAS project ID | EAS account |
+| --- | --- | --- | --- | --- | --- |
+| customer | customer | com.bthwani.customer | customer | 9b97c906-0dfc-4cf7-8d2b-079593523dc7 | bthwani1 |
+| merchant | merchant | com.bthwani.merchant | merchant | c56092bf-d41b-4944-a28c-de227b3d8e8a | bthwani1 |
+| captain | app-captain | com.bthwani.captain | captain | 7efa39e1-895f-44d7-a597-d613c79297b6 | bthwani1 |
+| control-panel | Next.js Operator Web | No mobile identity | Existing web URLs | Not applicable | Not applicable |
 
 **2026-11-17 approved development registration:** Customer and Merchant use independent new EAS projects. The prior identities below remain protected for installed-client compatibility, recovery and audit, not alternate active apps. Registration did not authorize or prove a signed build, store release, live account entitlement, Firebase/Maps/push setup or signing continuity.
 

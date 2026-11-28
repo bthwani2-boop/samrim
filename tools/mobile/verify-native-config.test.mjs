@@ -381,3 +381,53 @@ test("conditional Maps config plugins retain their real native dependency withou
     }
   }
 });
+
+test("canonical registered identities admit all current manifests and reject cross-app ownership", async () => {
+  const { assertRegisteredIdentity } = await import("./verify-app-identity.mjs");
+  const manifests = Object.fromEntries(["customer", "merchant", "captain"].map(name => [
+    name, JSON.parse(fs.readFileSync(new URL("../../apps/" + name + "/mobile.config.json", import.meta.url), "utf8")),
+  ]));
+  for (const [name, manifest] of Object.entries(manifests)) {
+    assert.doesNotThrow(() => assertRegisteredIdentity(name, manifest));
+    for (const [other, foreign] of Object.entries(manifests)) {
+      if (other !== name) assert.throws(() => assertRegisteredIdentity(name, foreign), /registered identity changed/);
+    }
+  }
+});
+
+test("registered identity table fails closed for missing and duplicate rows", async () => {
+  const { assertRegisteredIdentity } = await import("./verify-app-identity.mjs");
+  const source = fs.readFileSync(new URL("../../governance/platform.md", import.meta.url), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(new URL("../../apps/customer/mobile.config.json", import.meta.url), "utf8"));
+  const row = source.split(/\r?\n/).find(line => line.startsWith("| customer | customer |"));
+  assert.ok(row);
+  const folder = mkdtempSync(join(tmpdir(), "bthwani-identity-table-"));
+  try {
+    mkdirSync(join(folder, "governance"));
+    const file = join(folder, "governance", "platform.md");
+    writeFileSync(file, source.replace(row, ""));
+    assert.throws(() => assertRegisteredIdentity("customer", manifest, folder), /Missing registered mobile identity/);
+    writeFileSync(file, source.replace(row, row + "\n" + row));
+    assert.throws(() => assertRegisteredIdentity("customer", manifest, folder), /Invalid registered identity/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("EAS profile admission rejects credential, distribution and toolchain drift", async () => {
+  const { easBuildIssues } = await import("./verify-app-identity.mjs");
+  for (const name of ["customer", "merchant", "captain"]) {
+    const config = JSON.parse(fs.readFileSync(new URL("../../apps/" + name + "/eas.json", import.meta.url), "utf8"));
+    assert.deepEqual(easBuildIssues(name, config), []);
+    for (const [mutate, diagnostic] of [
+      [value => { value.build.development.credentialsSource = "local"; }, /credential ownership/],
+      [value => { value.build.development.distribution = "store"; }, /internally installable APK/],
+      [value => { value.build.base.node = "22.0.0"; }, /toolchain mismatch/],
+      [value => { value.cli.requireCommit = false; }, /safe build settings drift/],
+    ]) {
+      const changed = structuredClone(config);
+      mutate(changed);
+      assert.match(easBuildIssues(name, changed).join("; "), diagnostic);
+    }
+  }
+});
