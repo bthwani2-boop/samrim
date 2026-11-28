@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const require = createRequire(import.meta.url);
+const manifest = require.resolve("nx/package.json");
+const nx = resolve(dirname(manifest), require(manifest).bin.nx);
+const env = { ...process.env, NX_DAEMON: "false", NX_NO_CLOUD: "true", NX_SKIP_NX_CACHE: "true", NX_CACHE_PROJECT_GRAPH: "false" };
+delete env.NX_LEGACY_AFFECTED;
+
+const goProjects = ["dsh-backend", "identity-backend", "wlt-backend"];
+const nodeProjects = [
+  "@bthwani/captain",
+  "@bthwani/control-panel",
+  "@bthwani/customer",
+  "@bthwani/dsh",
+  "@bthwani/identity",
+  "@bthwani/merchant",
+  "@bthwani/tamagui-config",
+  "@bthwani/wlt",
+];
+
+function projects(...args) {
+  const result = spawnSync(process.execPath, [nx, "show", "projects", ...args, "--json"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const names = JSON.parse(result.stdout);
+  assert.ok(Array.isArray(names) && names.every(name => typeof name === "string"));
+  assert.equal(new Set(names).size, names.length);
+  return names.sort();
+}
+
+function affected(file, target = "test") {
+  return projects("--affected", `--with-target=${target}`, `--files=${file}`);
+}
+
+test("native test targets retain all admitted owner and surface suites", () => {
+  assert.deepEqual(projects("--with-target=test"), [...goProjects, ...nodeProjects, "@bthwani/design-system"].sort());
+});
+
+test("owner contracts and database changes reach Go tests and their actual HTTP consumers", () => {
+  const cases = [
+    ["services/identity/contracts/openapi/paths/session.yaml", goProjects],
+    ["services/identity/database/schema/20_sessions.sql", goProjects],
+    ["services/dsh/contracts/openapi/paths/stores.yaml", goProjects],
+    ["services/dsh/contracts/openapi/paths/captain-standing.yaml", goProjects],
+    ["services/dsh/database/schema/50_captains.sql", goProjects],
+    ["services/dsh/database/schema/00_marketplace.sql", goProjects],
+    ["services/wlt/database/schema/00_ledger.sql", ["wlt-backend"]],
+    ["services/wlt/database/sandbox/20_test_reversal.sql", ["wlt-backend"]],
+  ];
+  for (const [file, expected] of cases) {
+    const selected = affected(file).filter(name => goProjects.includes(name));
+    assert.deepEqual(selected, expected, file);
+  }
+});
+
+test("changes to a runtime owner reach downstream Go consumer tests", () => {
+  assert.deepEqual(affected("services/dsh/backend/internal/identityaccess/http.go").filter(name => goProjects.includes(name)), goProjects);
+  assert.deepEqual(affected("services/wlt/backend/internal/wallet/merchant_agreement.go").filter(name => goProjects.includes(name)), ["wlt-backend"]);
+});
+
+test("shared verification harnesses reach exactly the suites that execute them", () => {
+  assert.deepEqual(affected("tools/dev/check-go.mjs"), goProjects);
+  for (const file of [
+    "tools/dev/run-coverage.mjs",
+    "tools/dev/source-test-discovery.mjs",
+    "tools/dev/source-snapshot.mjs",
+    "tools/security/verify-secrets.mjs",
+  ]) {
+    assert.deepEqual(affected(file), nodeProjects, file);
+  }
+});
+
+test("shared mobile configuration inputs reach all native Expo config checks", () => {
+  const mobile = ["@bthwani/captain", "@bthwani/customer", "@bthwani/merchant"];
+  assert.deepEqual(projects("--with-target=check:config"), mobile);
+  for (const file of [
+    "governance/platform.md",
+    "tools/mobile/verify-app-identity.mjs",
+    "tools/mobile/define-bthwani-expo-app.cjs",
+    "tools/mobile/create-bthwani-metro-config.cjs",
+    "tools/security/verify-secrets.mjs",
+    "packages/design-system/theme.css",
+    "apps/control-panel/package.json",
+  ]) {
+    assert.deepEqual(affected(file, "check:config"), mobile, file);
+  }
+});
+
+test("merchant-local feature change does not select unrelated owner or app tests", () => {
+  assert.deepEqual(affected("apps/merchant/src/features/catalog/product-editor.tsx"), ["@bthwani/merchant"]);
+});

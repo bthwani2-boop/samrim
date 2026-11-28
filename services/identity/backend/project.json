@@ -23,7 +23,10 @@
       "cache": false,
       "inputs": [
         "default",
-        "goToolchain"
+        "^default",
+        "goToolchain",
+        "goTestHarness",
+        "dshRuntimeOwner"
       ],
       "options": {
         "command": "node tools/dev/check-go.mjs --quick --module=identity",

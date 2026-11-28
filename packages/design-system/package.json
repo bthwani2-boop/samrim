@@ -22,5 +22,17 @@
   },
   "devDependencies": {
     "typescript": "7.0.2"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "cache": false,
+        "inputs": [
+          "default",
+          "^default",
+          "nodeToolchain"
+        ]
+      }
+    }
   }
 }

@@ -14,6 +14,7 @@
       "!{projectRoot}/coverage/**"
     ],
     "nodeToolchain": [
+      "{workspaceRoot}/package.json",
       "{workspaceRoot}/pnpm-lock.yaml",
       "{workspaceRoot}/pnpm-workspace.yaml",
       "{workspaceRoot}/tsconfig.base.json",
@@ -30,6 +31,30 @@
       {
         "runtime": "go version"
       }
+    ],
+    "nodeTestHarness": [
+      "{workspaceRoot}/tools/dev/run-coverage.mjs",
+      "{workspaceRoot}/tools/dev/source-test-discovery.mjs",
+      "{workspaceRoot}/tools/dev/source-snapshot.mjs",
+      "{workspaceRoot}/tools/security/verify-secrets.mjs",
+      "{workspaceRoot}/packages/design-system/tools/ts-resolver.mjs"
+    ],
+    "goTestHarness": [
+      "{workspaceRoot}/tools/dev/check-go.mjs",
+      "{workspaceRoot}/.node-version",
+      {
+        "runtime": "node --version"
+      }
+    ],
+    "identityRuntimeOwner": [
+      "{workspaceRoot}/services/identity/backend/**/*",
+      "{workspaceRoot}/services/identity/contracts/**/*",
+      "{workspaceRoot}/services/identity/database/**/*"
+    ],
+    "dshRuntimeOwner": [
+      "{workspaceRoot}/services/dsh/backend/**/*",
+      "{workspaceRoot}/services/dsh/contracts/**/*",
+      "{workspaceRoot}/services/dsh/database/**/*"
     ]
   },
   "targetDefaults": {
@@ -55,6 +80,32 @@
         "default",
         "^default",
         "nodeToolchain"
+      ]
+    },
+    "test": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        "nodeToolchain",
+        "nodeTestHarness"
+      ]
+    },
+    "check:config": {
+      "cache": false,
+      "inputs": [
+        "default",
+        "^default",
+        "nodeToolchain",
+        "{workspaceRoot}/governance/platform.md",
+        "{workspaceRoot}/tools/mobile/verify-app-identity.mjs",
+        "{workspaceRoot}/tools/mobile/define-bthwani-expo-app.cjs",
+        "{workspaceRoot}/tools/mobile/create-bthwani-metro-config.cjs",
+        "{workspaceRoot}/tools/security/verify-secrets.mjs",
+        "{workspaceRoot}/apps/control-panel/package.json",
+        "{workspaceRoot}/packages/design-system/package.json",
+        "{workspaceRoot}/packages/design-system/theme.css",
+        "{workspaceRoot}/packages/tamagui-config/package.json"
       ]
     }
   },
