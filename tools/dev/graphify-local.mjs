@@ -6,8 +6,8 @@ import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, realp
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalGitEnvironment, forbiddenName } from "../security/verify-secrets.mjs";
-import { captureSourceSnapshot, readVerifiedFile, samePath, sha256 } from "./source-snapshot.mjs";
+import { canonicalGitEnvironment, forbiddenName, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { captureSourceSnapshot, sha256 } from "./source-snapshot.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const outputDir = join(root, "graphify-out");
