@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 const (
@@ -134,7 +136,7 @@ func (s *InterestService) operator(ctx context.Context, bearer string) (Actor, e
 	if err != nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	if actor.Role != "operator" || !validActorID(actor.ID) {
+	if actor.Role != "operator" || !identityaccess.ValidActorID(actor.ID) {
 		return Actor{}, ErrForbidden
 	}
 	if err = s.identity.RequireOperations(ctx, bearer, actor.ID); err != nil {

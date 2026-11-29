@@ -5,16 +5,12 @@ paths:
       summary: Begin an isolated user-verified Operator WebAuthn assertion
       security: []
       description: >
-        Only the explicitly opted-in synthetic Identity owner exposes this
-        route. It creates a four-minute, one-time PostgreSQL ceremony nonce
-        using the signed WebAuthn library. No Operator role, credential,
-        permission or session is created by requesting options.
+        Only the explicitly opted-in synthetic Identity owner exposes this route. It creates a four-minute, one-time PostgreSQL ceremony nonce using the signed WebAuthn library. No Operator role, credential, permission or session is created by requesting options.
       responses:
         '200':
           description: Session-bound WebAuthn request options and opaque ceremony ID
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -34,24 +30,31 @@ paths:
                         type: object
                         required: [challenge, rpId, userVerification]
                         properties:
-                          challenge: { type: string }
-                          rpId: { type: string }
-                          userVerification: { type: string, const: required }
+                          challenge: {type: string}
+                          rpId: {type: string}
+                          userVerification: {type: string, const: required}
         '400':
           description: Unsupported request body, authentication headers or query
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '405':
-          description: POST only
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
         '503':
           description: Isolated Identity or WebAuthn owner unavailable
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
 
   /v1/operators/passkey/authentication:
     post:
@@ -59,13 +62,7 @@ paths:
       summary: Verify one-use FIDO2 assertion and issue a scoped Identity Operator session
       security: []
       description: >
-        Verifies a real authenticator signature, exact challenge, RP ID,
-        origin, required user verification and existing active role. Owner SQL
-        atomically consumes the one-use ceremony, advances authenticator
-        counters, writes append-only audit and issues a 30-minute opaque
-        Identity Operator session. Reused, forged, counter-cloned, suspended
-        and cross-actor assertions never issue a bearer. This endpoint does
-        not register passkeys, initialize the Root Owner or recover accounts.
+        Verifies a real authenticator signature, exact challenge, RP ID, origin, required user verification and existing active role. Owner SQL atomically consumes the one-use ceremony, advances authenticator counters, writes append-only audit and issues a 30-minute opaque Identity Operator session. Reused, forged, counter-cloned, suspended and cross-actor assertions never issue a bearer. This endpoint does not register passkeys, initialize the Root Owner or recover accounts.
       requestBody:
         required: true
         content:
@@ -84,48 +81,53 @@ paths:
                   additionalProperties: true
                   required: [id, rawId, response, type]
                   properties:
-                    id: { type: string }
-                    rawId: { type: string }
-                    type: { type: string, const: public-key }
-                    response: { type: object }
+                    id: {type: string}
+                    rawId: {type: string}
+                    type: {type: string, const: public-key}
+                    response: {type: object}
       responses:
         '200':
           description: Verified current Operator role and one-use session issued
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession'}
         '400':
           description: Malformed or ambiguous ceremony/credential request
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Invalid signature, challenge, user verification, role or replay
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '405':
-          description: POST only
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
         '503':
           description: Identity cryptographic or persistent owner unavailable
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
   /v1/operators/passkey/bootstrap/options:
     post:
       operationId: beginInitialOperatorPasskeyRegistration
       summary: Begin one-time first Operator WebAuthn registration in an isolated development namespace
       description: >
-        Disabled unless an explicit synthetic Identity opt-in is enabled. Requires
-        a short-lived 256-bit ticket issued offline by the authorized Identity owner,
-        a currently empty Operator-role set and no original Root marker. No account,
-        credential or permission is created by beginning the ceremony.
+        Disabled unless an explicit synthetic Identity opt-in is enabled. Requires a short-lived 256-bit ticket issued offline by the authorized Identity owner, a currently empty Operator-role set and no original Root marker. No account, credential or permission is created by beginning the ceremony.
       security: []
       requestBody:
         required: true
@@ -136,13 +138,12 @@ paths:
               additionalProperties: false
               required: [proof]
               properties:
-                proof: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
       responses:
         '200':
           description: User-verified resident WebAuthn registration options
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -150,45 +151,48 @@ paths:
                 additionalProperties: false
                 required: [ceremonyId, options]
                 properties:
-                  ceremonyId: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+                  ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
                   options:
                     type: object
                     required: [publicKey]
                     additionalProperties: true
                     properties:
-                      publicKey: { type: object }
+                      publicKey: {type: object}
         '400':
           description: Invalid or ambiguous request
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Invalid, used, expired or unavailable first-Owner ticket
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '405':
-          description: POST only
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
         '503':
           description: Isolated owner unavailable or migration missing
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
   /v1/operators/passkey/bootstrap:
     post:
       operationId: finishInitialOperatorPasskeyRegistration
       summary: Consume first-Owner ticket after real UV WebAuthn attestation and create original Operator atomically
       description: >
-        Synthetic development only and disabled by default. The Identity owner
-        verifies an exact RP/challenge/origin and user-verified resident credential,
-        then creates exactly one actor, Operator role, seven canonical workspace
-        grants, immutable original Operator marker, credential and enrollment audit
-        in one PostgreSQL transaction. Does not issue any session or accept user-
-        supplied actor IDs, role names or permissions. Rejected and replayed
-        requests cannot grant authority.
+        Synthetic development only and disabled by default. The Identity owner verifies an exact RP/challenge/origin and user-verified resident credential, then creates exactly one actor, Operator role, seven canonical workspace grants, immutable original Operator marker, credential and enrollment audit in one PostgreSQL transaction. Does not issue any session or accept user- supplied actor IDs, role names or permissions. Rejected and replayed requests cannot grant authority.
       security: []
       requestBody:
         required: true
@@ -199,8 +203,8 @@ paths:
               additionalProperties: false
               required: [proof, ceremonyId, credential]
               properties:
-                proof: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-                ceremonyId: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
                 credential:
                   type: object
                   additionalProperties: true
@@ -209,8 +213,7 @@ paths:
         '201':
           description: First Operator enrolled; independent Passkey login still required
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -218,24 +221,33 @@ paths:
                 additionalProperties: false
                 required: [registered]
                 properties:
-                  registered: { type: boolean, const: true }
+                  registered: {type: boolean, const: true}
         '400':
           description: Invalid or ambiguous request
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Invalid, used, expired or unavailable first-Owner ticket or attestation
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '405':
-          description: POST only
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
         '503':
           description: Identity owner unavailable
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}

@@ -2,9 +2,101 @@ package captainstanding
 
 import (
 	"context"
+	"database/sql"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 )
+
+func TestCaptainRepositoryRejectsMalformedActorBeforeSQL(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://localhost/no-connect?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := NewPostgresRepository(db, "dsh_test_captain_actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interest, err := NewPostgresInterestRepository(db, "dsh_test_captain_actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, actorID := range []string{"a\x00b", "a\x01b", "a\u0085b", "a\xffb", "a ", strings.Repeat("ع", 65)} {
+		if _, err := repo.Read(t.Context(), actorID); !errors.Is(err, ErrInvalidChange) {
+			t.Errorf("read did not reject %q before SQL: %v", actorID, err)
+		}
+		if _, err := repo.Apply(t.Context(), actorID); !errors.Is(err, ErrInvalidChange) {
+			t.Errorf("apply did not reject %q before SQL: %v", actorID, err)
+		}
+		if _, err := interest.MarkContacted(t.Context(), 1, actorID); !errors.Is(err, ErrInvalidChange) {
+			t.Errorf("contact audit did not reject %q before SQL: %v", actorID, err)
+		}
+		cursor := base64.RawURLEncoding.EncodeToString([]byte("PENDING\n" + actorID))
+		if _, err := reviewAfter(Pending, cursor); !errors.Is(err, ErrInvalidChange) {
+			t.Errorf("review cursor admitted %q: %v", actorID, err)
+		}
+	}
+	for _, actorID := range []string{".", "..", "a/b", "a\\b"} {
+		cmd := Change{ActorID: actorID, ActingActorID: "operator-test", Status: Approved, ExpectedVersion: 1, OperationID: "operation-123", Reason: "review"}
+		if _, err := repo.Change(t.Context(), cmd); !errors.Is(err, ErrInvalidChange) {
+			t.Errorf("path target %q reached SQL: %v", actorID, err)
+		}
+	}
+}
+
+func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
+	for _, actorID := range []string{"a\x00b", "a\x01b", "a\u0085b", "a\xffb", "a ", strings.Repeat("ع", 65)} {
+		t.Run(fmt.Sprintf("%q", actorID), func(t *testing.T) {
+			id := &fakeIdentity{actor: Actor{ID: actorID, Role: "customer"}}
+			repo := &fakeStandingRepository{standing: Standing{ActorID: actorID, Status: Approved, Version: 1}}
+			svc := NewService(id, repo)
+			if _, err := svc.ReadSelf(t.Context(), "synthetic", "customer"); !errors.Is(err, ErrOwnerUnavailable) {
+				t.Errorf("invalid identity actor admitted: %v", err)
+			}
+			id.actor = Actor{ID: "operator-test", Role: "operator"}
+			id.allow = true
+			cmd := Change{ActorID: actorID, Status: Approved, ExpectedVersion: 1, OperationID: "operation-123", Reason: "review"}
+			if _, err := svc.Change(t.Context(), "synthetic", cmd); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
+				t.Errorf("invalid target admitted: %v writes=%d", err, repo.changes)
+			}
+			cmd.ActingActorID = "operator-test"
+			if validDecision(cmd) {
+				t.Error("invalid target admitted at durable boundary")
+			}
+			cmd.ActorID, cmd.ActingActorID = "captain-test", actorID
+			if validDecision(cmd) {
+				t.Error("invalid audit actor admitted at durable boundary")
+			}
+			if reviewActorID(actorID) {
+				t.Error("invalid review actor admitted")
+			}
+			id.actor = Actor{ID: actorID, Role: "operator"}
+			interest := &memoryInterestRepo{entries: []Interest{{ID: 1}}}
+			if _, err := NewInterestService(id, interest).MarkContacted(t.Context(), "synthetic", 1); !errors.Is(err, ErrForbidden) || interest.entries[0].Contacted {
+				t.Errorf("invalid contact audit actor admitted: %v", err)
+			}
+		})
+	}
+	for _, actorID := range []string{"actor-a", "\ufeffa", strings.Repeat("ع", 64), strings.Repeat("😀", 32), "\ufffd"} {
+		id := &fakeIdentity{actor: Actor{ID: actorID, Role: "captain"}}
+		repo := &fakeStandingRepository{standing: Standing{ActorID: actorID, Status: Approved, Version: 1}}
+		if _, err := NewService(id, repo).ReadSelf(t.Context(), "synthetic", "captain"); err != nil || !reviewActorID(actorID) {
+			t.Errorf("valid opaque actor %q rejected: %v", actorID, err)
+		}
+	}
+	for _, actorID := range []string{".", "..", "a/b", "a\\b", "a\x00b", "a\x01b", "a\u0085b", "a\xffb"} {
+		for _, method := range []string{"GET", "PATCH"} {
+			if _, ok := resolveStandingRoute(operatorCaptainPrefix+actorID+"/standing", method); ok {
+				t.Errorf("%s admitted invalid path actor %q", method, actorID)
+			}
+		}
+	}
+}
 
 type fakeIdentity struct {
 	actor       Actor

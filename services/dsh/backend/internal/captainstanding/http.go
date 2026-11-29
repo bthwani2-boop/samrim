@@ -138,14 +138,11 @@ func resolveStandingRoute(path, method string) (standingRoute, bool) {
 			return standingRoute{}, false
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(path, operatorCaptainPrefix), "/standing")
-		if !validActorID(id) || strings.Contains(id, "/") {
+		if !reviewActorID(id) {
 			return standingRoute{}, false
 		}
 		expected := http.MethodPatch
 		if method == http.MethodGet {
-			if !reviewActorID(id) {
-				return standingRoute{}, false
-			}
 			expected = http.MethodGet
 		}
 		return standingRoute{method: expected, operatorID: id}, true

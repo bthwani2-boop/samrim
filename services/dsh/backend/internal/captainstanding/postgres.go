@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
 
@@ -35,7 +36,7 @@ func scanStanding(row interface{ Scan(...any) error }) (Standing, error) {
 }
 
 func (r *PostgresRepository) Read(ctx context.Context, actorID string) (Standing, error) {
-	if r == nil || r.db == nil || !validActorID(actorID) {
+	if r == nil || r.db == nil || !identityaccess.ValidActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
 	result, err := scanStanding(r.db.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE actor_id=$1", actorID))
@@ -74,7 +75,7 @@ func (r *PostgresRepository) List(ctx context.Context, status Status, after stri
 
 // Apply never reactivates an existing standing, including concurrent retries.
 func (r *PostgresRepository) Apply(ctx context.Context, actorID string) (Standing, error) {
-	if r == nil || r.db == nil || !validActorID(actorID) {
+	if r == nil || r.db == nil || !identityaccess.ValidActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -105,7 +106,7 @@ func hashCommand(c Change) (string, error) {
 }
 
 func validDecision(c Change) bool {
-	return validActorID(c.ActorID) && validActorID(c.ActingActorID) &&
+	return reviewActorID(c.ActorID) && identityaccess.ValidActorID(c.ActingActorID) &&
 		c.ExpectedVersion >= 1 && operationID.MatchString(c.OperationID) &&
 		(c.Status == Approved || c.Status == Suspended || c.Status == Revoked) &&
 		strings.TrimSpace(c.Reason) != "" && len([]rune(c.Reason)) <= 300

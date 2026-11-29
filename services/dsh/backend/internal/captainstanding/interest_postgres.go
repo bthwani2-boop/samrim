@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
 
@@ -90,7 +91,7 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	return page, nil
 }
 func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string) (Interest, error) {
-	if r == nil || r.db == nil || id < 1 || !validActorID(actorID) {
+	if r == nil || r.db == nil || id < 1 || !identityaccess.ValidActorID(actorID) {
 		return Interest{}, ErrInvalidChange
 	}
 	row, err := scanInterest(r.db.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest

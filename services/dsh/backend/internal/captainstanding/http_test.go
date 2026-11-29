@@ -73,6 +73,37 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	}
 }
 
+func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
+	owner := &fakeStandingRepository{}
+	identity := &fakeIdentity{actor: Actor{ID: "operator-test", Role: "operator"}, allow: true}
+	handler := &HTTPHandler{service: NewService(identity, owner)}
+	for _, actor := range []string{"%00", "a%01b", "a%C2%85b", "%FF", "%5C", "%2F", ".", ".."} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			r := httptest.NewRequest(method, operatorCaptainPrefix+actor+"/standing", nil)
+			r.Header.Set("Authorization", "Bearer synthetic")
+			if handler.AllowsMethod(r, method) {
+				t.Errorf("preflight admitted %s %q", method, actor)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %q: status=%d", method, actor, w.Code)
+			}
+		}
+	}
+	if identity.permissions != 0 || owner.changes != 0 {
+		t.Fatal("invalid path reached review authority or mutation")
+	}
+	for _, actor := range []string{"actor-a", "%EF%BB%BFa", "%D8%B9"} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			r := httptest.NewRequest(method, operatorCaptainPrefix+actor+"/standing", nil)
+			if !handler.AllowsMethod(r, method) {
+				t.Errorf("valid path rejected: %s %q", method, actor)
+			}
+		}
+	}
+}
+
 func TestCaptainOperatorStandingPatchRejectsAmbiguousAndForgedInput(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Pending, Version: 1}}
 	identity := &fakeIdentity{actor: Actor{ID: "operator-1", Role: "operator"}, allow: true}

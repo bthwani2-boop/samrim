@@ -13,7 +13,7 @@ paths:
               additionalProperties: false
               required: [phone]
               properties:
-                phone: { type: string, pattern: '^\+9677[01237][0-9]{7}$' }
+                phone: {type: string, pattern: '^\+9677[01237][0-9]{7}$'}
       responses:
         '201':
           description: Code delivered to the isolated inbox. Response is no-store.
@@ -24,16 +24,32 @@ paths:
                 additionalProperties: false
                 required: [ticket]
                 properties:
-                  ticket: { type: string, pattern: '^[a-f0-9]{48}$' }
+                  ticket: {type: string, pattern: '^[a-f0-9]{48}$'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '400':
           description: Invalid payload or phone outside the configured test allowlist.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '429':
           description: Send cooldown or per-phone limit reached.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Owner or delivery unavailable.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        "405":
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
   /v1/customer-auth/phone-verification:
     post:
       operationId: verifyCustomerPhoneChallenge
@@ -48,18 +64,34 @@ paths:
               additionalProperties: false
               required: [ticket, code]
               properties:
-                ticket: { type: string, pattern: '^[a-f0-9]{48}$' }
-                code: { type: string, pattern: '^[0-9]{6}$' }
+                ticket: {type: string, pattern: '^[a-f0-9]{48}$'}
+                code: {type: string, pattern: '^[0-9]{6}$'}
       responses:
         '200':
           description: Verified Customer session. Response is no-store.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '400':
           description: Invalid payload.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Proof unavailable, expired, incorrect, consumed, or Customer standing unavailable.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Owner unavailable.
-          content: { application/json: { schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' } } }
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        "405":
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}

@@ -436,3 +436,45 @@ test("a redirected generated output directory is rejected without creating or ch
   assert.equal(readFileSync(sentinel, "utf8"), "PRESERVE");
   assert.deepEqual(readdirSync(external), [path.basename(target)]);
 });
+
+test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", () => {
+  const contract = path.join(root, "services", "identity", "contracts", "openapi");
+  const main = YAML.parse(readFileSync(path.join(contract, "identity.openapi.yaml"), "utf8"));
+  const resolveHeader = header => header?.$ref?.startsWith("../identity.openapi.yaml#/components/headers/")
+    ? main.components.headers?.[header.$ref.split("/").at(-1)] : header;
+  const protectedMethods = {
+    "/v1/sessions/current": "GET, DELETE",
+    "/v1/sessions/persistent": "POST",
+    "/v1/sessions/refresh": "POST, DELETE",
+    "/v1/operators/me/permissions/{permission}": "GET",
+  };
+  const gaps = [];
+  for (const file of readdirSync(path.join(contract, "paths"))) {
+    const doc = YAML.parse(readFileSync(path.join(contract, "paths", file), "utf8"));
+    for (const [route, item] of Object.entries(doc.paths)) {
+      for (const operation of Object.values(item)) {
+        if (!operation.operationId) continue;
+        for (const [status, response] of Object.entries(operation.responses)) {
+          const cache = resolveHeader(response.headers?.["Cache-Control"]);
+          if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
+        }
+        if (operation.security.length && operation.responses["401"]) {
+          const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
+          if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
+        }
+        // Method-specific outer Operator routes use mux routing; do not
+        // invent a JSON refusal for an unsupported method on those paths.
+        if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
+        const refusal = operation.responses["405"];
+        const allowed = protectedMethods[route] ?? "POST";
+        const schema = refusal?.content?.["application/json"]?.schema;
+        const error = schema?.$ref === "../identity.openapi.yaml#/components/schemas/MethodNotAllowed"
+          ? main.components.schemas.MethodNotAllowed : schema;
+        if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
+          error?.additionalProperties !== false || !error.required?.includes("error") ||
+          error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
+      }
+    }
+  }
+  assert.deepEqual(gaps, []);
+});

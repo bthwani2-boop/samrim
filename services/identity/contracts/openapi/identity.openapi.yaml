@@ -54,9 +54,9 @@ components:
       additionalProperties: false
       required: [actorId, role, sessionExpiresAt]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
-        role: { type: string, enum: [customer, merchant, captain, operator] }
-        sessionExpiresAt: { type: string, format: date-time }
+        actorId: {type: string, minLength: 1, maxLength: 128}
+        role: {type: string, enum: [customer, merchant, captain, operator]}
+        sessionExpiresAt: {type: string, format: date-time}
     MerchantAdmission:
       $ref: '#/components/schemas/IssuedRoleSession'
     IssuedRoleSession:
@@ -64,27 +64,41 @@ components:
       additionalProperties: false
       required: [accessToken, sessionExpiresAt]
       properties:
-        accessToken: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        sessionExpiresAt: { type: string, format: date-time }
+        accessToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        sessionExpiresAt: {type: string, format: date-time}
     PersistentGrant:
       type: object
       additionalProperties: false
       required: [refreshToken, refreshExpiresAt]
       properties:
-        refreshToken: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        refreshExpiresAt: { type: string, format: date-time }
+        refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        refreshExpiresAt: {type: string, format: date-time}
     PersistentRotation:
       type: object
       additionalProperties: false
       required: [accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
       properties:
-        accessToken: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        sessionExpiresAt: { type: string, format: date-time }
-        refreshToken: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
-        refreshExpiresAt: { type: string, format: date-time }
+        accessToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        sessionExpiresAt: {type: string, format: date-time}
+        refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        refreshExpiresAt: {type: string, format: date-time}
     Error:
       type: object
       additionalProperties: false
       required: [error]
       properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE] }
+        error: {type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE]}
+    MethodNotAllowed: {type: object, additionalProperties: false, required: [error], properties: {error: {type: string, const: METHOD_NOT_ALLOWED}}}
+  headers:
+    NoStore:
+      description: Identity responses must not be stored in any cache.
+      required: true
+      schema:
+        type: string
+        const: no-store
+    BearerChallenge:
+      description: Current Identity bearer authentication is required.
+      required: true
+      schema:
+        type: string
+        const: Bearer realm="identity"

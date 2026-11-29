@@ -3,7 +3,7 @@ paths:
     get:
       operationId: listCompanyEmployees
       summary: List BThwani company employment records through the current hr grant
-      description: Employer is fixed by DSH to the company. Returns up to 30 records, ordered by ID. Merchant personnel are excluded.
+      description: Employer is fixed by DSH to the company. Returns up to 30 records, ordered by ID. Merchant personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -41,7 +41,7 @@ paths:
     post:
       operationId: registerCompanyEmployee
       summary: Register a company employee and audit the author in one transaction
-      description: Current company hr authority is required. The same actor and operation ID replay the same employee for an identical normalized request, or conflict for a changed request. An uncertain result must be retried with the same operation ID and fields. Creates no Identity account or grant.
+      description: Current company hr authority is required. The same actor and operation ID replay the same employee for an identical normalized request, or conflict for a changed request. An uncertain result must be retried with the same operation ID and fields. Creates no Identity account or grant. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
       requestBody:
@@ -80,7 +80,7 @@ paths:
     get:
       operationId: getCompanyEmployee
       summary: Read one BThwani company employment record
-      description: Absent employees and IDs from other employers return the same not-found response.
+      description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -105,7 +105,7 @@ paths:
     get:
       operationId: getCompanyEmployeeRegistrationAudit
       summary: Read the immutable registration event for a company employee
-      description: Current company hr authority is checked again before disclosure. Only the attributable registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response.
+      description: Current company hr authority is checked again before disclosure. Only the attributable registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -126,7 +126,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128 }
+                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeError' }
         '401': { $ref: '#/components/responses/EmployeeError' }
@@ -137,7 +137,7 @@ paths:
     get:
       operationId: listMerchantEmployees
       summary: List employment records of the authenticated individual Merchant proprietor
-      description: Current Merchant role and direct ownership of the selected Store are required. The Store identifies the proprietor, not a separate employer. Returns only that proprietor's employment records, up to 30 by ID. Company, other Merchant, and delegated personnel are excluded.
+      description: Current Merchant role and direct ownership of the selected Store are required. The Store identifies the proprietor, not a separate employer. Returns only that proprietor's employment records, up to 30 by ID. Company, other Merchant, and delegated personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -179,7 +179,7 @@ paths:
     post:
       operationId: registerMerchantEmployee
       summary: Register an individual Merchant employee and audit the author in one transaction
-      description: Current Merchant role and direct Store ownership are required. The same proprietor, actor and operation ID replay the same employee for an identical normalized request even through another directly owned Store. Changed input conflicts. No Identity account or Store grant is created.
+      description: Current Merchant role and direct Store ownership are required. The same proprietor, actor and operation ID replay the same employee for an identical normalized request even through another directly owned Store. Changed input conflicts. No Identity account or Store grant is created. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
       parameters:
@@ -223,7 +223,7 @@ paths:
     get:
       operationId: getMerchantEmployee
       summary: Read one current proprietor employment record
-      description: Absent employees and IDs from other employers return the same not-found response.
+      description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -252,7 +252,7 @@ paths:
     get:
       operationId: getMerchantEmployeeRegistrationAudit
       summary: Read the immutable registration event for a Merchant employee
-      description: Current Merchant role and direct Store ownership are rechecked before disclosure. Only the registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response.
+      description: Current Merchant role and direct Store ownership are rechecked before disclosure. Only the registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -277,7 +277,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128 }
+                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeError' }
         '401': { $ref: '#/components/responses/EmployeeError' }

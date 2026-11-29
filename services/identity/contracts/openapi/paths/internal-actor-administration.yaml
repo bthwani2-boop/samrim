@@ -17,8 +17,7 @@ paths:
         '200':
           description: The verified Operator currently holds this explicit permission
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -26,7 +25,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, permission]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: {type: string, minLength: 1, maxLength: 128}
                   permission:
                     type: string
                     enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
@@ -34,36 +33,52 @@ paths:
           description: Invalid query or body
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Missing, invalid, revoked, expired or stale session
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
           description: Active actor lacks this effective Operator permission
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '404':
           description: Unknown or unapproved permission scope
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Identity cannot verify its current owner state
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        "405":
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: GET}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
   /v1/operators/{actorId}/permissions:
     get:
       operationId: reviewOriginalOperatorPermissions
       summary: Read current permission revisions for an active Operator
       description: >-
-        Isolated development only. The current bearer must identify the original
-        bootstrapped Operator. A delegated permission cannot authorize this read.
-        The target may be the original Operator or another active Operator.
-        Unassigned scopes have no stored revision and are omitted.
+        Isolated development only. The current bearer must identify the original bootstrapped Operator. A delegated permission cannot authorize this read. The target may be the original Operator or another active Operator. Unassigned scopes have no stored revision and are omitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -79,8 +94,7 @@ paths:
         '200':
           description: Current validated permission revisions of the requested Operator
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -88,7 +102,7 @@ paths:
                 additionalProperties: false
                 required: [targetActorId, permissions]
                 properties:
-                  targetActorId: { type: string, minLength: 1, maxLength: 128 }
+                  targetActorId: {type: string, minLength: 1, maxLength: 128}
                   permissions:
                     type: array
                     maxItems: 7
@@ -100,50 +114,52 @@ paths:
                         permission:
                           type: string
                           enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
-                        state: { type: string, enum: [ACTIVE, REVOKED] }
-                        version: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
-                      if: { properties: { state: { const: ACTIVE } } }
-                      then: { properties: { version: { maximum: 9007199254740990 } } }
+                        state: {type: string, enum: [ACTIVE, REVOKED]}
+                        version: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+                      if: {properties: {state: {const: ACTIVE}}}
+                      then: {properties: {version: {maximum: 9007199254740990}}}
         '400':
           description: Invalid target, query or body
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Missing, invalid, revoked or expired session
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
           description: Current session does not represent the original Operator
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '404':
           description: Unknown or inactive target Operator, or isolated review unavailable
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Identity could not verify current owner state
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
   /v1/operators/{actorId}/permissions/{permission}:
     patch:
       operationId: manageOriginalOperatorPermission
       summary: Grant or revoke a finite Operator scope as the original bootstrapped Operator
       description: >
-        Isolated synthetic Identity owner command only until reviewed Operator
-        Passkey login, original-actor continuity and activation gates are satisfied.
-        The authenticated bearer must identify the current original one-time
-        bootstrap Operator, not merely an Operator with finance or platform_policies.
-        The target must be a different active Operator. Identity updates the scope
-        version, invalidates target Operator role sessions and appends one immutable
-        idempotent audit entry within the same SQL transaction. Permission revisions are
-        exact JSON-safe integers; the terminal revision is reserved for revocation and remains readable and replayable. A grant must leave an exact successor available for revocation. No header or body
-        may assert the acting actor. This endpoint cannot create the original
-        Operator or recover an authenticator.
+        Isolated synthetic Identity owner command only until reviewed Operator Passkey login, original-actor continuity and activation gates are satisfied. The authenticated bearer must identify the current original one-time bootstrap Operator, not merely an Operator with finance or platform_policies. The target must be a different active Operator. Identity updates the scope version, invalidates target Operator role sessions and appends one immutable idempotent audit entry within the same SQL transaction. Permission revisions are exact JSON-safe integers; the terminal revision is reserved for revocation and remains readable and replayable. A grant must leave an exact successor available for revocation. No header or body may assert the acting actor. This endpoint cannot create the original Operator or recover an authenticator.
       security:
         - OpaqueSession: []
       parameters:
@@ -170,22 +186,21 @@ paths:
               additionalProperties: false
               required: [state, expectedVersion, operationId, reason]
               properties:
-                state: { type: string, enum: [ACTIVE, REVOKED] }
-                expectedVersion: { type: integer, format: int64, minimum: 0, maximum: 9007199254740990 }
+                state: {type: string, enum: [ACTIVE, REVOKED]}
+                expectedVersion: {type: integer, format: int64, minimum: 0, maximum: 9007199254740990}
                 operationId:
                   type: string
                   minLength: 8
                   maxLength: 64
                   pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
-                reason: { type: string, minLength: 10, maxLength: 500 }
-              if: { properties: { state: { const: ACTIVE } } }
-              then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
+                reason: {type: string, minLength: 10, maxLength: 500}
+              if: {properties: {state: {const: ACTIVE}}}
+              then: {properties: {expectedVersion: {maximum: 9007199254740989}}}
       responses:
         '200':
           description: Mutation committed, or exact idempotent replay returned unchanged
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
               schema:
@@ -193,41 +208,54 @@ paths:
                 additionalProperties: false
                 required: [targetActorId, permission, state, version]
                 properties:
-                  targetActorId: { type: string, minLength: 1, maxLength: 128 }
+                  targetActorId: {type: string, minLength: 1, maxLength: 128}
                   permission:
                     type: string
                     enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
-                  state: { type: string, enum: [ACTIVE, REVOKED] }
-                  version: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
-                if: { properties: { state: { const: ACTIVE } } }
-                then: { properties: { version: { maximum: 9007199254740990 } } }
+                  state: {type: string, enum: [ACTIVE, REVOKED]}
+                  version: {type: integer, format: int64, minimum: 1, maximum: 9007199254740991}
+                if: {properties: {state: {const: ACTIVE}}}
+                then: {properties: {version: {maximum: 9007199254740990}}}
         '400':
           description: Invalid or ambiguous JSON, query, path or mutation command
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Missing, malformed or forged bearer
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
           description: Not the current original Operator or prohibited self-grant
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '404':
           description: Unknown or inactive target Operator or unsupported path
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '409':
           description: Expected permission version mismatch or conflicting idempotency key
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Identity SQL owner or current authority cannot be verified
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}

@@ -92,7 +92,7 @@ paths:
     patch:
       operationId: updateStoreOperationalAvailability
       summary: Update current Store operational hours and pause with versioned idempotency
-      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; DSH enforces city-owned timezone and versioned Operator policy in the transaction. No derived orderability write.
+      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; DSH enforces city-owned timezone and versioned Operator policy in the transaction. New pauses must represent an exact PostgreSQL microsecond instant; insignificant trailing fractional zeros are allowed. Exact historical operation replay remains available before applying new-write temporal policy. New receipts and independent GET use the stored schedule ordered by weekday and opening minute; historical receipts retain their original stored result. Request order remains part of the immutable operation identity. No derived orderability write.
       security:
         - OpaqueSession: []
       parameters:
