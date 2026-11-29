@@ -1,5 +1,5 @@
 // Graphify is a local analysis index, never a source of business truth.
-// The sole scheduler invokes native sync; readers never rebuild.
+// Explicit refresh/sync own publication; readers never rebuild.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";

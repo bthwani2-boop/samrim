@@ -82,19 +82,24 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-When Graphify adds useful relationship or dependency analysis, follow AGENTS.md and use the existing local Surface runner:
+When Graphify adds useful relationship or dependency analysis, follow the authoritative lifecycle in [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance). The previous source watcher is retired. On the canonical Surface checkout, inspect the available index, explicitly refresh only when needed, then verify the current graph:
 
+    node tools/dev/graphify-local.mjs status
+    # For an initially absent/unverified index, use refresh; for a known index, use sync.
+    node tools/dev/graphify-local.mjs refresh
+    # Or, instead of refresh:
+    node tools/dev/graphify-local.mjs sync
     node tools/dev/graphify-local.mjs status
     node tools/dev/graphify-local.mjs query "task-relevant source and consumers"
     node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
+
+Do not run refresh and sync as a routine pair. Read-only operations never rebuild; no replacement watcher or automated scheduler is admitted. Follow the owner's lock recovery and provenance requirements; INVALIDATED graph evidence can aid diagnosis but cannot establish acceptance.
 
 For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
 
     node --test tools/dev/graphify-local.test.mjs
 
-Shared source-admission tests remain in the native workspace and Windows CI inventory under their actual owner, source-snapshot. A local developer suite is discovered but never executed as source or Windows CI evidence.
-
-Use the existing watcher; never refresh from a read-only query or add a second scheduler, Git hook or CI gate. INVALIDATED graph evidence can support diagnosis, not acceptance. Graphify is not a routine prerequisite; when not relied on, omit its evidence. Direct native owner proof remains required under AGENTS.md. See the [reference catalog](docs/reference/engineering-references.md) for applicable official sources and the [documentation index](docs/README.md) for history.
+Shared source-admission tests remain in the native workspace and Windows CI inventory under their actual owner, source-snapshot. A local developer suite is discovered but never executed as source or Windows CI evidence. Direct native owner proof remains required. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
 
 ## Nx, dependencies and CI
 
