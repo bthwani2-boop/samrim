@@ -7,7 +7,14 @@ import { parse as parseJavaScript } from "@babel/parser";
 import { parse } from "parse5";
 
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
-const excludedText = new Set(["script", "style", "template", "noscript", "textarea"]);
+// Text in metadata, embedded/replaced content and conditional fallback is
+// not evidence of the document's own product content (WHATWG HTML rendering).
+// This is deliberately structural, not a CSS/layout or hydration assertion.
+const nonDocumentText = new Set([
+  "head", "title", "script", "style", "template", "noscript", "noembed", "noframes",
+  "iframe", "object", "audio", "video", "canvas", "datalist", "select", "option",
+  "optgroup", "textarea", "rp",
+]);
 export const parseDocument = html => parse(html, { sourceCodeLocationInfo: true, scriptingEnabled: true });
 export const htmlElement = (node, tag) => node.namespaceURI === htmlNamespace && node.tagName === tag;
 export const child = (node, tag) => node.childNodes?.find(item => htmlElement(item, tag));
@@ -27,11 +34,28 @@ export function* elements(node) {
   }
 }
 
-export function bodyText(node) {
-  if (node.nodeName === "#text") return node.value;
+function documentTextChildren(node) {
   if (node.tagName && (node.namespaceURI !== htmlNamespace ||
-    excludedText.has(node.tagName) || attr(node, "hidden") !== undefined)) return "";
-  return (node.childNodes ?? []).map(bodyText).join(" ");
+    nonDocumentText.has(node.tagName) || attr(node, "hidden") !== undefined ||
+    (htmlElement(node, "dialog") && attr(node, "open") === undefined))) return [];
+  if (htmlElement(node, "details") && attr(node, "open") === undefined) {
+    const summary = child(node, "summary");
+    return summary ? [summary] : [];
+  }
+  return node.childNodes ?? [];
+}
+
+export function bodyText(node) {
+  // A caller may select a nested element (for example a recovery link).
+  // Its entire ancestry must admit text, not just its local subtree.
+  for (let current = node; current.parentNode; current = current.parentNode) {
+    if (!documentTextChildren(current.parentNode).includes(current)) return "";
+  }
+  function collect(current) {
+    if (current.nodeName === "#text") return current.value;
+    return documentTextChildren(current).map(collect).join(" ");
+  }
+  return collect(node);
 }
 
 function assertServerRendering(doc, route) {

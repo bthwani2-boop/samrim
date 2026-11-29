@@ -34,6 +34,37 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
 });
 
+test("SSR product text must belong to the active document rather than nonrendered markup", () => {
+  const text = page.body;
+  const excluded = [
+    "<title>" + text + "</title>",
+    "<iframe>" + text + "</iframe>",
+    "<noembed>" + text + "</noembed>",
+    "<noframes>" + text + "</noframes>",
+    "<datalist><option>" + text + "</option></datalist>",
+    "<select><option selected>Other</option><option>" + text + "</option></select>",
+    "<select><optgroup label=\"Group\"><option>" + text + "</option></optgroup></select>",
+    "<canvas>" + text + "</canvas>",
+    "<audio>" + text + "</audio>",
+    "<video>" + text + "</video>",
+    "<object>" + text + "</object>",
+    "<dialog>" + text + "</dialog>",
+    "<details><summary>Summary</summary><p>" + text + "</p></details>",
+    "<ruby>word<rp>" + text + "</rp></ruby>",
+    "<div hidden><main>" + text + "</main></div>",
+  ];
+  for (const markup of excluded) {
+    assert.throws(() => assertHtmlDocument(document(markup), page), /required product body/, markup);
+  }
+  assert.throws(() => assertHtmlDocument(document(text, page.title, 'lang="ar" dir="rtl" hidden'), page), /required product body/);
+  for (const markup of [
+    "<main>" + text + "</main>",
+    "<dialog open>" + text + "</dialog>",
+    "<details><summary>" + text + "</summary><p>Collapsed</p></details>",
+    "<details open><summary>Summary</summary><p>" + text + "</p></details>",
+  ]) assert.doesNotThrow(() => assertHtmlDocument(document(markup), page), markup);
+});
+
 test("actual pinned React streaming errors never establish SSR proof", { timeout: 5000 }, async () => {
   const h = React.createElement;
   for (const scenario of ["complete", "early-error", "late-error", "late-success"]) {

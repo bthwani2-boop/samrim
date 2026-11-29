@@ -120,6 +120,10 @@ test("404 recovery must be a real Arabic link to the public root", () => {
     '<a href="/private">العودة إلى لوحة المشغّل</a>',
     '<template>' + link + '</template>',
     '<!--' + link + '-->',
+    '<div hidden>' + link + '</div>',
+    '<dialog>' + link + '</dialog>',
+    '<details><summary>Collapsed</summary>' + link + '</details>',
+    '<object>' + link + '</object>',
   ]) assert.throws(() => assertOperatorDocument(html(body + invalid + script), notFound));
 });
 test("native invocation rejects unknown arguments and pins development mode", () => {
