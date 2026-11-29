@@ -76,8 +76,9 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
-	if !validPublicCursorParam(r) {
-		errorJSON(w, 400, "INVALID_CURSOR")
+	cursor, err := readPublicCursor(r, "offers", scope)
+	if err != nil {
+		cursorError(w, err)
 		return
 	}
 	tx, err := s.Owner.viewTx(ctx)
@@ -100,7 +101,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	after, err := parseCursor(r.URL.Query().Get("cursor"), "offers", scope, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return

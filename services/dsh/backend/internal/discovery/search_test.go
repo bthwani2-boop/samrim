@@ -62,15 +62,15 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 			if len(cursor) > 512 {
 				t.Fatal("search cursor exceeded wire contract")
 			}
-			if _, err := parseCursor(cursor, tc.kind, scope, 4); err != nil {
+			if _, err := resolveCursorForTest(cursor, tc.kind, scope, 4); err != nil {
 				t.Fatal(err)
 			}
 			for _, other := range []string{tc.scope, "other", "other" + strings.TrimPrefix(scope, tc.scope)} {
-				if _, err := parseCursor(cursor, tc.kind, other, 4); err != errInvalid {
+				if _, err := resolveCursorForTest(cursor, tc.kind, other, 4); err != errInvalid {
 					t.Fatalf("cross-scope cursor: %v", err)
 				}
 			}
-			if _, err := parseCursor(cursor, tc.kind, scope, 5); err != errStale {
+			if _, err := resolveCursorForTest(cursor, tc.kind, scope, 5); err != errStale {
 				t.Fatalf("stale search cursor: %v", err)
 			}
 		}
@@ -80,7 +80,7 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 			if !ok || got != "" || scope != tc.scope {
 				t.Fatal("blank query changed scope")
 			}
-			if _, err := parseCursor(legacy, tc.kind, scope, 4); err != nil {
+			if _, err := resolveCursorForTest(legacy, tc.kind, scope, 4); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -97,11 +97,11 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 		}
 		scope := scopedStoreCursor("sanaa", vertical)
 		cursor := makeCursor(pageCursor{Kind: "stores", Scope: scope, After: "store-a", Revision: 1})
-		if _, err := parseCursor(cursor, "stores", scope, 1); err != nil {
+		if _, err := resolveCursorForTest(cursor, "stores", scope, 1); err != nil {
 			t.Fatal(err)
 		}
 		if vertical != "" {
-			if _, err := parseCursor(cursor, "stores", "sanaa", 1); err != errInvalid {
+			if _, err := resolveCursorForTest(cursor, "stores", "sanaa", 1); err != errInvalid {
 				t.Fatal("filtered cursor crossed scope")
 			}
 		} else if scope != "sanaa" {

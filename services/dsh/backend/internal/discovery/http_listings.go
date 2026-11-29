@@ -38,8 +38,9 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
-	if !validPublicCursorParam(r) {
-		errorJSON(w, 400, "INVALID_CURSOR")
+	cursor, err := readPublicCursor(r, "verticals", city)
+	if err != nil {
+		cursorError(w, err)
 		return
 	}
 	tx, err := s.Owner.viewTx(ctx)
@@ -53,7 +54,7 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	after, err := parseCursor(r.URL.Query().Get("cursor"), "verticals", city, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return
@@ -148,8 +149,9 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
-	if !validPublicCursorParam(r) {
-		errorJSON(w, 400, "INVALID_CURSOR")
+	cursor, err := readPublicCursor(r, "stores", scope)
+	if err != nil {
+		cursorError(w, err)
 		return
 	}
 	tx, err := s.Owner.viewTx(ctx)
@@ -163,7 +165,7 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	after, err := parseCursor(r.URL.Query().Get("cursor"), "stores", scope, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return

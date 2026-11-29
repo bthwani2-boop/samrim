@@ -21,9 +21,9 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	rawCursor := values.Get("cursor")
-	if !validPublicCursorParam(r) {
-		errorJSON(w, 400, "INVALID_CURSOR")
+	cursor, err := readPublicCursor(r, "cities", "active")
+	if err != nil {
+		cursorError(w, err)
 		return
 	}
 	limit, ok := limitParam(r)
@@ -43,7 +43,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	const scope = "active"
-	after, err := parseCursor(rawCursor, "cities", scope, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return

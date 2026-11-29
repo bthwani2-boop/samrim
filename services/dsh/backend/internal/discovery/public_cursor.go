@@ -34,9 +34,18 @@ func validPublicCursorWire(raw string) bool {
 	return true
 }
 
-func validPublicCursorParam(r *http.Request) bool {
+// An opaque continuation has two independent admission stages: its
+// canonical wire format and route scope are checked before any owner read;
+// its revision is resolved against the actual transaction snapshot.
+func readPublicCursor(r *http.Request, kind, scope string) (pageCursor, error) {
 	values, present := r.URL.Query()["cursor"]
-	return !present || len(values) == 1 && validPublicCursorWire(values[0])
+	if !present {
+		return pageCursor{}, nil
+	}
+	if len(values) != 1 || values[0] == "" {
+		return pageCursor{}, errInvalid
+	}
+	return decodePublicCursor(values[0], kind, scope)
 }
 
 // Preserve the emitted opaque token format and previously issued continuations.
@@ -45,25 +54,31 @@ func makeCursor(c pageCursor) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func parseCursor(raw, kind, scope string, rev int64) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
+func decodePublicCursor(raw, kind, scope string) (pageCursor, error) {
 	if !validPublicCursorWire(raw) {
-		return "", errInvalid
+		return pageCursor{}, errInvalid
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(raw)
 	if err != nil {
-		return "", errInvalid
+		return pageCursor{}, errInvalid
 	}
 	var c pageCursor
 	// Exact re-encoding rejects ambiguous JSON and encoding aliases without
-	// a second parser or a new token format.
+	// a second parser or a new token format. The revision uses the same
+	// closed domain as the SQL owner and public page contract.
 	if json.Unmarshal(b, &c) != nil || makeCursor(c) != raw ||
-		c.Kind != kind || c.Scope != scope || !validID(c.After) || c.Revision <= 0 {
-		return "", errInvalid
+		c.Kind != kind || c.Scope != scope || !validID(c.After) ||
+		c.Revision <= 0 || c.Revision > maxPublicRevision {
+		return pageCursor{}, errInvalid
 	}
-	if c.Revision != rev {
+	return c, nil
+}
+
+func (c pageCursor) after(revision int64) (string, error) {
+	if c.After == "" {
+		return "", nil
+	}
+	if c.Revision != revision {
 		return "", errStale
 	}
 	return c.After, nil
