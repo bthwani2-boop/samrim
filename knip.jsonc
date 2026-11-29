@@ -1,6 +1,12 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "workspaces": {
+    ".": {
+      // verify-app-identity resolves the exact locked Expo from each app, not from root.
+      "ignoreDependencies": ["expo"],
+      // Go is independently pinned; CI invokes app-owned Expo and build scripts.
+      "ignoreBinaries": ["go", "expo", "build"]
+    },
     // Expo evaluates these native config plugins only when a Maps key is supplied.
     // Both app manifests and key-enabled config are covered by verify-native-config.test.mjs.
     "apps/captain": {
@@ -17,10 +23,5 @@
     "tools/mobile/define-bthwani-expo-app.d.cts",
     // Metro/Web resolve these platform variants from "./animations".
     "packages/tamagui-config/src/animations.{native,web}.ts"
-  ],
-  "ignoreBinaries": [
-    // Expo and the npm "build" script are invoked by GitHub Actions.
-    "expo",
-    "build"
   ]
 }
