@@ -312,11 +312,13 @@ test("native SSR transport rejects singleton duplicates before field normalizati
 test("isolated host environment admits system essentials, never owner activation or Node injection", () => {
   const input = { PATH: "synthetic-path", SystemRoot: "synthetic-root", BTHWANI_ISOLATED_TEST_MODE: "true",
     OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true", EXPO_PUBLIC_DSH_API_URL: "https://example.invalid",
-    NODE_OPTIONS: "--require synthetic-preload", HTTPS_PROXY: "https://example.invalid", NODE_ENV: "test" };
+    NODE_OPTIONS: "--require synthetic-preload", HTTPS_PROXY: "https://example.invalid", NODE_V8_COVERAGE: "synthetic-coverage", NODE_ENV: "test" };
   const admitted = isolatedSsrEnvironment(input);
   assert.equal(admitted.PATH, "synthetic-path");
   assert.equal(admitted.SystemRoot, "synthetic-root");
   assert.equal(admitted.NODE_ENV, "production");
+  assert.equal(admitted.NODE_V8_COVERAGE, "");
+  assert.throws(() => assertIsolatedSsrEnvironment({ ...admitted, NODE_V8_COVERAGE: "synthetic-coverage" }));
   assert.doesNotThrow(() => assertIsolatedSsrEnvironment(admitted));
   for (const name of ["BTHWANI_ISOLATED_TEST_MODE", "OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF",
     "EXPO_PUBLIC_DSH_API_URL", "NODE_OPTIONS", "HTTPS_PROXY"]) {
@@ -363,6 +365,7 @@ test("actual spawned SSR worker cannot inherit Windows account metadata or owner
     `const names = ${JSON.stringify(names)};`,
     `const blocked = ${JSON.stringify(blocked)};`,
     "assertIsolatedSsrEnvironment(process.env);",
+    'assert.equal(process.env.NODE_V8_COVERAGE, "");',
     'for (const name of blocked) assert.equal(process.env[name], undefined, name);',
     'for (const name of names) {',
     '  assert.equal(process.env[name], process.platform === "win32" ? "" : undefined, name);',
