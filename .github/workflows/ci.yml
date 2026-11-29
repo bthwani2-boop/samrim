@@ -88,9 +88,9 @@ jobs:
       - name: Validate full dependency and source inventory
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm knip:report
-      - name: Validate design
+      - name: Verify generated design CSS
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm check:design
+        run: pnpm --filter @bthwani/design-system run theme:check
       - name: Validate application configuration
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm check:apps:source
