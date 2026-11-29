@@ -41,7 +41,7 @@ test("city history reads only the canonical scoped, authenticated GET", async t 
 test("city history refuses mismatched owner responses and revoked permissions", async t => {
   const spy = t.mock.method(globalThis, "fetch", async () => Response.json({ ...page, cityId: "aden" }, { headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listCityStoreOperationalPolicyHistory(origin, "sanaa", bearer, 2), { status: 502 });
-  spy.mock.mockImplementation(async () => Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  spy.mock.mockImplementation(async () => Response.json({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listCityStoreOperationalPolicyHistory(origin, "sanaa", bearer, 2), { status: 403 });
 });
 

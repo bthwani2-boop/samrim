@@ -1,20 +1,113 @@
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+import { dshOperations } from "./generated/dsh-operations.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
+type Operation = keyof typeof dshOperations;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>> }>;
 
-async function readFailure(response: Response, signal?: AbortSignal): Promise<string> {
-  try {
-    const failure = await readBoundedOwnerJSON(response, defaultTextLimit, undefined, signal, "private-json");
-    if (failure && typeof failure === "object") {
-      if ("code" in failure && typeof failure.code === "string") return failure.code;
-      if ("error" in failure && typeof failure.error === "string") return failure.error;
-    }
-  } catch {
-    // Unavailable or malformed failure detail must not become a success.
+const storeCommon = {
+  401: ["UNAUTHENTICATED"],
+  403: ["STORE_OPERATION_FORBIDDEN"],
+  500: ["OWNER_UNAVAILABLE"],
+  503: ["IDENTITY_OWNER_UNAVAILABLE", "STORE_OWNER_UNAVAILABLE", "OPERATIONAL_POLICY_UNAVAILABLE", "OPERATION_RESULT_UNKNOWN"],
+} as const;
+const storeRead: FailurePolicy = { field: "code", statuses: { ...storeCommon, 400: ["INVALID_OPERATIONAL_CHANGE"] } };
+const cityWrite: FailurePolicy = { field: "code", statuses: { ...storeRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } };
+const registrationRead: FailurePolicy = { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_REGISTRATION"] } };
+const catalogWrite: FailurePolicy = { field: "code", statuses: { ...registrationRead.statuses, 409: ["IDEMPOTENCY_KEY_REUSED"] } };
+const employeeRead: FailurePolicy = { field: "code", statuses: {
+  400: ["EMPLOYEE_QUERY_INVALID"], 401: ["UNAUTHENTICATED"], 403: ["EMPLOYEE_SCOPE_FORBIDDEN"],
+  503: ["EMPLOYEE_OWNER_UNAVAILABLE", "IDENTITY_OWNER_UNAVAILABLE"],
+} };
+const employeeDetail: FailurePolicy = { field: "code", statuses: { ...employeeRead.statuses, 404: ["EMPLOYEE_NOT_FOUND"] } };
+const employeeWrite: FailurePolicy = { field: "code", statuses: {
+  ...employeeRead.statuses, 400: ["EMPLOYEE_REGISTRATION_INVALID"], 409: ["EMPLOYEE_OPERATION_REUSED"],
+} };
+const customerRead: FailurePolicy = { field: "error", statuses: {
+  400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
+  503: ["OWNER_UNAVAILABLE", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
+} };
+const captainRead: FailurePolicy = { field: "error", statuses: {
+  400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 503: ["OWNER_UNAVAILABLE"],
+} };
+const captainDetail: FailurePolicy = { field: "error", statuses: { ...captainRead.statuses, 404: ["NOT_FOUND"] } };
+
+// The owner handlers define the permitted status/code pairs. Bind them to
+// generated route identities, never to free-form text from an intermediary.
+const failurePolicies = {
+  getStoreOperationalAvailability: { field: "code", statuses: { ...storeCommon, 404: ["STORE_NOT_FOUND"] } },
+  updateStoreOperationalAvailability: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["STORE_AVAILABILITY_VERSION_CONFLICT", "OPERATIONAL_POLICY_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
+  getCityStoreOperationalPolicy: storeRead,
+  listCityStoreOperationalPolicyHistory: storeRead,
+  replaceCityStoreOperationalPolicy: cityWrite,
+  getCityDeliveryPolicy: storeRead,
+  previewCityDeliveryPolicy: { field: "code", statuses: { ...storeRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT"] } },
+  replaceCityDeliveryPolicy: cityWrite,
+  getCityFulfillmentPolicy: storeRead,
+  replaceCityFulfillmentPolicy: cityWrite,
+  getOperatorStoreRegistrationPolicy: registrationRead,
+  listOperatorStoreRegistrationPolicyHistory: registrationRead,
+  changeOperatorStoreRegistrationPolicy: { field: "code", statuses: { ...registrationRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"] } },
+  listOperatorStorePublicationReview: storeRead,
+  listCurrentMerchantStoreCatalog: storeRead,
+  createCurrentMerchantCatalogDraft: catalogWrite,
+  updateCurrentMerchantCatalogDraft: { field: "code", statuses: { ...catalogWrite.statuses, 409: ["CATALOG_DRAFT_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
+  readCurrentMerchantCatalogDraftHistory: storeRead,
+  readCurrentMerchantInventorySummary: storeRead,
+  readMerchantCatalogImport: { field: "code", statuses: { ...registrationRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["IDEMPOTENCY_KEY_REUSED"] } },
+  startMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
+  advanceMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
+  getMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"] } },
+  changeMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"], 409: ["STORE_PROFILE_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
+  listCompanyEmployees: employeeRead,
+  getCompanyEmployee: employeeDetail,
+  getCompanyEmployeeRegistrationAudit: employeeDetail,
+  registerCompanyEmployee: employeeWrite,
+  listMerchantEmployees: employeeRead,
+  getMerchantEmployee: employeeDetail,
+  getMerchantEmployeeRegistrationAudit: employeeDetail,
+  registerMerchantEmployee: employeeWrite,
+  listCurrentCustomerAddresses: customerRead,
+  getCurrentCustomerAddress: { field: "error", statuses: { ...customerRead.statuses, 404: ["ADDRESS_NOT_FOUND"] } },
+  saveCurrentCustomerAddress: { field: "error", statuses: { ...customerRead.statuses, 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"], 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
+  evaluateCurrentCustomerDeliveryAddress: customerRead,
+  listCurrentCustomerCarts: customerRead,
+  reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE", "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
+  listCurrentCustomerFavoriteStores: customerRead,
+  getCurrentCustomerFavoriteStore: customerRead,
+  setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"] } },
+  listOperatorCaptainStandings: captainRead,
+  getOperatorCaptainStanding: captainDetail,
+  changeCaptainStandingByAuthorizedOperator: { field: "error", statuses: { ...captainDetail.statuses, 409: ["CAPTAIN_STANDING_VERSION_CONFLICT"] } },
+  listOperatorCaptainInterest: captainRead,
+  markOperatorCaptainInterestContacted: captainDetail,
+} satisfies Partial<Record<Operation, FailurePolicy>>;
+
+function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined {
+  const segments = url.pathname.split("/");
+  for (const [name, policy] of Object.entries(failurePolicies) as [Operation, FailurePolicy][]) {
+    const operation = dshOperations[name];
+    if (operation.method !== method) continue;
+    const template = operation.path.split("/");
+    if (template.length === segments.length && template.every((part, index) =>
+      part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
   }
-  return "STORE_OPERATION_FAILED";
+  return undefined;
+}
+
+async function readFailure(response: Response, policy: FailurePolicy | undefined, signal?: AbortSignal): Promise<string | undefined> {
+  if (!policy) return undefined;
+  try {
+    const body = await readBoundedOwnerJSON(response, defaultTextLimit, undefined, signal, "private-json");
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || !Object.hasOwn(body, policy.field)) return undefined;
+    const code = (body as Record<string, unknown>)[policy.field];
+    return typeof code === "string" && policy.statuses[response.status]?.includes(code) ? code : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function privateOwnerRequest(
@@ -53,10 +146,12 @@ export async function privateOwnerRequest(
   return consumeOwnerResponse(response, async () => {
     stale();
     if (!response.ok) {
-      const code = await readFailure(response, signal);
+      const code = await readFailure(response, failurePolicy(url, method), signal);
       stale();
-      throw new DshPublicError(response.status,
-        mutating && response.status >= 500 ? "OPERATION_RESULT_UNKNOWN" : code);
+      if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
+      if (code !== undefined) throw new DshPublicError(response.status, code);
+      if (response.status >= 500) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      throw invalid();
     }
     if (!acceptedStatuses.includes(response.status)) throw invalid();
 

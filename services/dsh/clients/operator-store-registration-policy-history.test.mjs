@@ -105,7 +105,7 @@ test("history SDK rejects forged/cacheable reply", async t => {
 });
 
 test("history SDK propagates denied read", async t => {
-  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "MARKETPLACE", bearer), { status: 403 });
 });
 

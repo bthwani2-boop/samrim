@@ -228,11 +228,11 @@ test("private DSH representations reject every noncanonical no-store value befor
 
 test("private owner rejection metadata cannot assert a forged conflict code", async t => {
   const { privateOwnerRequest } = await import("./private-owner-request.ts");
-  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "VERSION_CONFLICT" }, {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "STORE_AVAILABILITY_VERSION_CONFLICT" }, {
     status: 409, headers: { "Cache-Control": 'extension="before,no-store,after"' },
   }));
   await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-1/availability", bearer, "PATCH", {}),
-    { status: 409, code: "STORE_OPERATION_FAILED" });
+    { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
 });
 
 test("direct status-only owner rejections discard the unread body without waiting", async t => {

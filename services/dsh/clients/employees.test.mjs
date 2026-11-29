@@ -81,8 +81,8 @@ test("individual employee lookup validates path, identity, owner scope and 403",
   assert.deepEqual(paths, [`/v1/operators/employees/${id(1)}`]);
   response = json(employee(2));
   await rejects(() => getCompanyEmployee(owner, token, id(1)), 502, "OWNER_RESPONSE_INVALID");
-  response = json({ code: "EMPLOYEE_FORBIDDEN" }, 403);
-  await rejects(() => getCompanyEmployee(owner, token, id(1)), 403, "EMPLOYEE_FORBIDDEN");
+  response = json({ code: "EMPLOYEE_SCOPE_FORBIDDEN" }, 403);
+  await rejects(() => getCompanyEmployee(owner, token, id(1)), 403, "EMPLOYEE_SCOPE_FORBIDDEN");
   await rejects(() => getCompanyEmployee(owner, token, "other/employee"), 400, "EMPLOYEE_QUERY_INVALID");
   assert.equal(paths.length, 3);
 });
@@ -133,8 +133,8 @@ test("employee registration sends one idempotent authenticated write and validat
   assert.deepEqual(JSON.parse(calls[0].options.body), input);
   response = json({ id: id(20), actorId: "not-an-admission" });
   await rejects(() => registerCompanyEmployee(owner, token, input), 502, "OPERATION_RESULT_UNKNOWN");
-  response = json({ code: "EMPLOYEE_CONFLICT" }, 409);
-  await rejects(() => registerCompanyEmployee(owner, token, input), 409, "EMPLOYEE_CONFLICT");
+  response = json({ code: "EMPLOYEE_OPERATION_REUSED" }, 409);
+  await rejects(() => registerCompanyEmployee(owner, token, input), 409, "EMPLOYEE_OPERATION_REUSED");
   for (const bad of [
     { ...input, operationId: "new-key" },
     { ...input, displayName: "" },
