@@ -15,7 +15,7 @@ Actual acceptance and remaining work belong to private issue #9.
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
 | Runtime composition | One Compose project, `bthwani` |
-| Database server | One official PostgreSQL 18 image, pinned by digest |
+| Database server | Target: one upstream PostGIS 3.7 / PostgreSQL 18 image, pinned by digest after admission; current executable pin remains in Compose until cutover |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
 | Optional payment-provider verification | Payment Mock, explicit `payment-test` profile, isolated network |
@@ -29,14 +29,45 @@ The current restart policy is `no`; do not claim unattended recovery.
 Compose health and dependency conditions establish ordering, not complete
 business readiness.
 
-Use PostgreSQL without PostGIS until a concrete owner contract requires
-spatial indexing or queries. DSH currently stores coordinates in ordinary
+### Unified database and geographic capability
+
+Human decision 2026-11-29: adopt a single PostgreSQL 18 server with PostGIS
+for DSH geographic operations, not separate PostgreSQL and PostGIS servers.
+The upstream PostGIS project image `postgis/postgis:18-3.7` is the selected
+candidate; its exact digest, security disposition and isolated compatibility
+proof must be admitted before replacing the executable Compose and affected
+CI/test pins. This is a design decision, not a claim of deployed PostGIS.
+
+All three owner databases use that same server and persistent database
+volume. Install the required `postgis` extension in DSH under an authorized
+non-serving administrative owner; do not enable spatial extensions in
+Identity or WLT business databases. Create nonspatial owner databases from
+pristine `template0` and verify actual extensions in `pg_extension`. The
+upstream image normally initializes PostGIS and topology in its default
+`POSTGRES_DB` and `template_postgis`; distinguish these administrative/template
+objects from the three business databases, keep them inaccessible to serving
+roles, and do not clone the spatial template into Identity or WLT. Do not
+modify upstream entrypoints or blindly drop extension objects.
+
+DSH owns geographic eligibility, service areas, nearby Store/Captain
+queries and geographic indexing; prefer native PostGIS `geography` (SRID
+4326), `ST_DWithin` with metre distances and appropriate GiST indexes for
+verified spatial queries. DSH currently stores coordinates in ordinary
 columns and calculates pairwise delivery distance in Go
 ([serviceability](../services/dsh/backend/internal/customercart/serviceability.go)).
-PostGIS adds extensions to PostgreSQL, not a different database engine or
-a remedy for PostgreSQL/base-image vulnerabilities. Similarly, do not
-restore SeaweedFS or another storage service without a verified media
-consumer, retention and access contract. Preserve historical media/data.
+Transfer any affected spatial responsibility to its canonical DSH SQL and
+Go contracts, prove coordinate order, distance units, boundary semantics,
+index use where necessary, authorization, compatibility and durable effects;
+remove the superseded calculation only when all consumers are migrated.
+Do not change pricing, eligibility thresholds or straight-line versus road
+routing semantics implicitly. PostGIS is not a road-routing/ETA service.
+No extra spatial database, GIS API, custom image or duplicate calculator.
+
+PostGIS extends the official PostgreSQL base and adds dependencies; it is
+not a remedy for base-image vulnerabilities. The image admission procedure
+below still applies. Similarly, do not restore SeaweedFS or another storage
+service without a verified media consumer, retention and access contract.
+Preserve historical media/data.
 
 The archived branch is read-only provenance. It provided role provisioning,
 three migration jobs, first-operator bootstrap, persistent storage and
@@ -97,11 +128,16 @@ switch database engines, add a customized base image without demonstrated
 necessity, or repeatedly replace images on raw counts alone. A scan that
 fails to produce a report is NOT_RUN or FAIL, not acceptance.
 
-The currently pinned PostgreSQL image and replacement candidates remain
+The currently pinned PostgreSQL image and selected PostGIS candidate remain
 subject to this admission. The live findings, report identity and decisions
 are recorded at issue #9 rather than repeated as a stale CVE list here.
-Update all active consumers of a changed digest (including the isolated CI
-test pin if affected); keep test/runtime differences explicit and justified.
+Update all active consumers of a changed digest together: Compose, CI test
+pin, native fixture image-reference admission, and negative model tests.
+Prove owner baselines, extension scope, PostgreSQL authentication, DSH
+spatial behavior, native restore and cross-owner denial on the exact image.
+Do not loosen the image-reference checks to accept arbitrary tags or claim
+an old plain-PostgreSQL proof establishes PostGIS compatibility. Keep any
+temporary test/runtime difference explicit and justified until cutover.
 For an authorized replacement, prove data compatibility, native isolated
 bootstrap and restore before changing the persistent owner. Remove the
 superseded image only after verifying rollback/retention needs and absence of
@@ -148,7 +184,10 @@ before its consumer starts:
    requires the complete owner runtime privilege set. Do not use that
    fixture grant set as a serving configuration or interpret its PASS as
    owner startup. Apply the same distinction to DSH restore fixtures.
-   WLT grants belong to its schema and exact reader admission.
+   WLT grants belong to its schema and exact reader admission. For the
+   PostGIS cutover, prove the required DSH extension before applying spatial
+   baseline objects; prove Identity and WLT have no spatial extension and
+   all three serving principals lack extension-installation authority.
 3. Prepare only the required private trust material for the admitted owner
    paths. Identity needs `server.pem` and `server-key.pem` in its trust
    volume; DSH needs `identity-ca.pem` in its trust volume. Verify the
@@ -368,6 +407,10 @@ See the [engineering reference catalog](../docs/reference/engineering-references
 and [repository placement owner](../REPOSITORY-STRUCTURE.md). Applicable
 native documentation: [PostgreSQL 18 privileges](https://www.postgresql.org/docs/18/ddl-priv.html),
 [official PostgreSQL image](https://github.com/docker-library/docs/blob/master/postgres/README.md),
+[upstream PostGIS image](https://hub.docker.com/r/postgis/postgis),
+[PostgreSQL 18 extension installation](https://www.postgresql.org/docs/18/sql-createextension.html),
+[PostgreSQL 18 template databases](https://www.postgresql.org/docs/18/manage-ag-templatedbs.html),
+[PostGIS ST_DWithin](https://postgis.net/docs/ST_DWithin.html),
 [Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/),
 [Compose up](https://docs.docker.com/reference/cli/docker/compose/up/), and
 [remote bind-mount constraints](https://docs.docker.com/engine/storage/bind-mounts/).
