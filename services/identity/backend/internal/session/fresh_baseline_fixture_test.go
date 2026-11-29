@@ -21,6 +21,7 @@ const (
 	identityReadbackFixture identityFixtureTarget = iota + 1
 	identityRefreshFixture
 	identityCaptainFixture
+	identityOperatorAdminFixture
 )
 
 type identityFixtureProfile struct {
@@ -36,6 +37,8 @@ func identityProfile(target identityFixtureTarget) (identityFixtureProfile, bool
 		return identityFixtureProfile{"bthwani_refoundation", "bthwani_ci", "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
 	case identityCaptainFixture:
 		return identityFixtureProfile{"refoundation_captain_agent02", "bt_cap_s02", "BTHWANI_CAPTAIN_TEST_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
+	case identityOperatorAdminFixture:
+		return identityFixtureProfile{"refoundation_operator_agent02", "bt_op_s02", "BTHWANI_OPERATOR_TEST_DATABASE_URL", "identity_test_operator_admin_", "BTHWANI_OPERATOR_TEST_CONTAINER", "bthwani-session02-operator-pg"}, true
 	default:
 		return identityFixtureProfile{}, false
 	}
@@ -60,7 +63,7 @@ func disposableIdentityURL(raw string, target identityFixtureTarget) bool {
 
 func TestDisposableIdentityURLAdmission(t *testing.T) {
 	pw := strings.Repeat("a", 64)
-	for _, target := range []identityFixtureTarget{identityReadbackFixture, identityRefreshFixture, identityCaptainFixture} {
+	for _, target := range []identityFixtureTarget{identityReadbackFixture, identityRefreshFixture, identityCaptainFixture, identityOperatorAdminFixture} {
 		p, _ := identityProfile(target)
 		valid := "postgres://" + p.role + ":" + pw + "@127.0.0.1:5432/" + p.database + "?sslmode=disable"
 		if !disposableIdentityURL(valid, target) {
@@ -78,7 +81,7 @@ func TestDisposableIdentityURLAdmission(t *testing.T) {
 				t.Fatal("non-disposable connection admitted")
 			}
 		}
-		if target == identityCaptainFixture && disposableIdentityURL(valid, identityReadbackFixture) {
+		if (target == identityCaptainFixture || target == identityOperatorAdminFixture) && disposableIdentityURL(valid, identityReadbackFixture) {
 			t.Fatal("cross-stage connection admitted")
 		}
 		if disposableIdentityURL(valid, 0) {
