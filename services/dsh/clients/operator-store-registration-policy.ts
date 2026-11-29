@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime } from "./client-core.ts";
+import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -74,10 +74,8 @@ function validTerms(value: unknown): value is string {
 function validReason(value: unknown): value is string {
   return boundedText(value, 300) && !/\p{Cc}/u.test(ownerTrim(value));
 }
-export function isStoreRegistrationPolicyActor(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && ownerTrim(value) === value
-    && !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
-}
+
+export { validOwnerActorId as isStoreRegistrationPolicyActor };
 
 function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null {
   const p = dataRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
@@ -86,7 +84,7 @@ function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null 
   const base = { cityId: p.cityId, relation: p.relation, version: p.version, enabled: p.enabled };
   if (p.version === 0) return p.enabled === false && Object.keys(p).length === basePolicyKeys.length ? base : null;
   if (typeof p.termsVersion !== "string" || !termsVersionRule.test(p.termsVersion) ||
-    !validTerms(p.termsText) || !isStoreRegistrationPolicyActor(p.changedByActor) ||
+    !validTerms(p.termsText) || !validOwnerActorId(p.changedByActor) ||
     !isDateTime(p.updatedAt) || (Object.hasOwn(p, "changeReason") && !validReason(p.changeReason))) return null;
   // Retained policies may omit an old audit reason. They are readable, but
   // cannot confirm a new command.

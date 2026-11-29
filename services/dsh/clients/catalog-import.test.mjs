@@ -129,3 +129,56 @@ test("import receipt pages reject invalid progress and noncontiguous row identit
     });
   }
 });
+
+
+test("import actor context is a canonical owner string before dispatch and receipt admission", async t => {
+  const invalidActors = [123, true, null, ["merchant-a"], {}, "", "a ", " a", "a\u0000b", "a\u0085b", "\uD800", "\u0639".repeat(65), "\u{1F600}".repeat(33), "a".repeat(129)];
+  const validActors = ["merchant-a", "\u0639".repeat(64), "\u{1F600}".repeat(32), "\uFEFFactor", "a\uFFFDb", "a b", "a".repeat(128)];
+  for (const id of validActors) assert.equal(parseMerchantCatalogImportResult({ ...complete, actorId: id }, id, store, run).actorId, id);
+  for (const id of invalidActors) assert.throws(() => parseMerchantCatalogImportResult({ ...complete, actorId: id }, id, store, run), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
+  for (const id of invalidActors) for (const method of ["GET", "PUT", "PATCH"]) {
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", id, store, run, "synthetic", method, new AbortController().signal, method === "PUT" ? change : undefined), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("import receipt and dispatch share exact Store and run context admission", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
+  for (const [badStore, badRun] of [[123, run], [["store-a"], run], ["../store", run], [store, null], [store, [run]], [store, "short"]]) {
+    assert.throws(() => parseMerchantCatalogImportResult({ ...complete, storeId: badStore, runId: badRun }, actor, badStore, badRun), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, badStore, badRun, "synthetic", "GET", new AbortController().signal), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("manifest admission enforces dense rows, exact shape and wire byte budget", async t => {
+  const sparse = new Array(2);
+  sparse[0] = change.rows[0];
+  sparse.extra = true;
+  const oversized = Array.from({ length: 2050 }, (_, index) => ({
+    row: index + 2, name: "a".repeat(4096), priceYer: "1", stockUnits: "0",
+  }));
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid manifest must not dispatch"));
+  for (const invalid of [null, { ...change, extra: true }, { ...change, rows: sparse },
+    { ...change, rows: [null] }, { ...change, rows: [{ ...change.rows[1], row: 2, extra: true }] },
+    { ...change, rows: oversized }]) {
+    assert.equal(validMerchantCatalogImportChange(invalid), false);
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, invalid), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("receipt admission rejects malformed structures and mismatched start commitments", async t => {
+  for (const invalid of [null, { ...complete, extra: true }, { ...complete, outcomes: [null, complete.outcomes[1]] }]) {
+    assert.throws(() => parseMerchantCatalogImportResult(invalid, actor, store, run), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  let reply = initial;
+  t.mock.method(globalThis, "fetch", async () => Response.json(reply, { headers: { "Cache-Control": "no-store" } }));
+  for (const wrong of [{ ...initial, sourceSha256: "b".repeat(64) }, { ...initial, total: 3 }]) {
+    reply = wrong;
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, change), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
+});

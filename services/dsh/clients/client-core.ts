@@ -48,6 +48,16 @@ export function endpoint(baseUrl: string, path: string): URL {
   return target;
 }
 
+/** Reference to an Identity actor, matching the existing DSH Go owner:
+ * nonempty valid UTF-8, at most 128 bytes, no edge whitespace or controls.
+ * An actor reference binds a response; it does not confer authorization.
+ */
+export function validOwnerActorId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
+    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).byteLength <= 128;
+}
+
 export function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every(key => allowed.includes(key));
 }

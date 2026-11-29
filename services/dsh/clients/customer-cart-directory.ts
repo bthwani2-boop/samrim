@@ -1,4 +1,4 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -18,11 +18,6 @@ const pageLimit = 20;
 const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 function storeId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
-}
-function actorId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 &&
-    value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") === value &&
-    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
 }
 function record(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -45,7 +40,7 @@ function admitEntry(value: unknown, previous: string): CustomerCartDirectoryEntr
 }
 
 export function parseCustomerCartDirectory(value: unknown, actor: string, after = ""): CustomerCartDirectory {
-  if (!actorId(actor) || (after !== "" && !storeId(after)) || value === null ||
+  if (!validOwnerActorId(actor) || (after !== "" && !storeId(after)) || value === null ||
       typeof value !== "object" || Array.isArray(value)) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   if (!record(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
@@ -65,7 +60,7 @@ export function parseCustomerCartDirectory(value: unknown, actor: string, after 
 export async function listCurrentCustomerCarts(
   origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal,
 ): Promise<CustomerCartDirectory> {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !actorId(actor)) {
+  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   if (after !== undefined && !storeId(after)) throw new DshPublicError(400, "INVALID_REQUEST");

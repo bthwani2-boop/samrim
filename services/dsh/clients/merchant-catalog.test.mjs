@@ -340,3 +340,44 @@ test("invalid catalog selectors and commands never dispatch to the owner", async
     { status: 400, code: "INVALID_REQUEST" });
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+
+test("catalog actor context follows the DSH owner UTF-8 contract at every read boundary", async t => {
+  const invalidActors = [123, true, null, ["merchant-a"], {}, "", "a ", " a", "a\u0000b", "a\u0085b", "\uD800", "\u0639".repeat(65), "\u{1F600}".repeat(33), "a".repeat(129)];
+  const validActors = ["merchant-a", "\u0639".repeat(64), "\u{1F600}".repeat(32), "\uFEFFactor", "a\uFFFDb", "a b", "a".repeat(128)];
+  const summary = { storeId: "store-a", totalOffers: 0, publishedOffers: 0, availableOffers: 0, unavailableOffers: 0, stockoutOffers: 0 };
+  const history = { storeId: "store-a", offerId: "of-a", entries: [] };
+  const reads = [
+    actor => parseMerchantCatalogPage({ ...page, actorId: actor }, actor, "store-a"),
+    actor => parseMerchantInventorySummary({ ...summary, actorId: actor }, actor, "store-a"),
+    actor => parseMerchantCatalogDraftHistory({ ...history, actorId: actor }, actor, "store-a", "of-a"),
+  ];
+  for (const actor of validActors) for (const read of reads) assert.equal(read(actor).actorId, actor);
+  for (const actor of invalidActors) for (const read of reads) assert.throws(() => read(actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
+  for (const actor of invalidActors) {
+    await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantInventorySummary("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("catalog resource selectors and search cannot coerce caller values", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
+  const origin = "http://127.0.0.1:3202", actor = "merchant-a", bearer = "synthetic";
+  for (const invalid of [123, null, ["store-a"], { toString: () => "store-a" }, "", "store-a/foreign"]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, storeId: invalid, items: [] }, actor, invalid), { status: 502 });
+    await assert.rejects(listMerchantCatalog(origin, invalid, actor, bearer), { status: 400 });
+    await assert.rejects(createMerchantCatalogDraft(origin, invalid, bearer, draftCommand), { status: 400 });
+    await assert.rejects(updateMerchantCatalogDraft(origin, "store-a", invalid, bearer, edited), { status: 400 });
+    await assert.rejects(readMerchantInventorySummary(origin, invalid, actor, bearer), { status: 400 });
+    await assert.rejects(readMerchantCatalogDraftHistory(origin, "store-a", invalid, actor, bearer), { status: 400 });
+  }
+  for (const invalid of [42, null, ["of-a"], { toString: () => "of-a" }]) {
+    await assert.rejects(listMerchantCatalog(origin, "store-a", actor, bearer, { cursor: invalid }), { status: 400 });
+    await assert.rejects(listMerchantCatalog(origin, "store-a", actor, bearer, { query: invalid }), { status: 400 });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});

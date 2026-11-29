@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isDateTime, onlyKeys, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -27,10 +27,6 @@ function reasonValid(value: unknown, controlsForbidden = false): value is string
   if (typeof value !== "string" || /\p{Cs}/u.test(value) || [...value].length > 300) return false;
   const normalized = ownerTrim(value);
   return normalized.length > 0 && (!controlsForbidden || !/\p{Cc}/u.test(normalized));
-}
-function actorValid(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && ownerTrim(value) === value &&
-    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
 }
 function invalid(): never { throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE"); }
 function invalidOwner(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALID"); }
@@ -86,7 +82,7 @@ function isStorePolicy(value: unknown, city: string): value is CityStoreOperatio
   return record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
-    actorValid(value.changedByActor) && reasonValid(value.changeReason) && ownerTrim(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
+    validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && ownerTrim(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
 }
 function storeSubmission(value: unknown): CityStoreOperationalPolicyChange | null {
   if (!record(value) || !fields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"])) return null;
@@ -316,7 +312,7 @@ export function isCityFulfillmentPolicy(value: unknown, city: string, relation: 
   if (!modes || !canonicalModes(modes).every((mode, index) => mode === modes[index])) return false;
   if (value.version === 0) return fields(value, ["cityId", "relation", "version", "allowedModes"]) && modes.length === 0;
   return fields(value, ["cityId", "relation", "version", "allowedModes", "changedByActor", "reason", "updatedAt"]) &&
-    actorValid(value.changedByActor) && reasonValid(value.reason, true) && ownerTrim(value.reason) === value.reason && isDateTime(value.updatedAt);
+    validOwnerActorId(value.changedByActor) && reasonValid(value.reason, true) && ownerTrim(value.reason) === value.reason && isDateTime(value.updatedAt);
 }
 function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | null {
   if (!record(value) || !fields(value, ["operationId", "expectedVersion", "allowedModes", "reason"])) return null;

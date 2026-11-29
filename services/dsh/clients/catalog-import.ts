@@ -1,4 +1,4 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -88,10 +88,15 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
   return invalidReceipt();
 }
 
+function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): boolean {
+  return validOwnerActorId(actorId) && typeof storeId === "string" && id.test(storeId) &&
+    typeof runId === "string" && run.test(runId);
+}
+
 export function parseMerchantCatalogImportResult(payload: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {
   if (!record(payload) || !exact(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "offset", "outcomes"])) invalidReceipt();
   const { sourceSha256, total, processed, offset, outcomes } = payload;
-  if (payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
+  if (!validImportScope(actorId, storeId, runId) || payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
     !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(offset, 0, processed)) invalidReceipt();
   const length = Math.min(pageSize, processed - offset);
@@ -102,8 +107,7 @@ export function parseMerchantCatalogImportResult(payload: unknown, actorId: stri
 
 export function prepareMerchantCatalogImport(actorId: string, storeId: string, runId: string, method: ImportMethod, change?: MerchantCatalogImportChange, offset = 0) {
   const captured = method === "PUT" ? manifestFrom(change) : undefined;
-  if (typeof actorId !== "string" || !actorId || typeof storeId !== "string" || !id.test(storeId) ||
-    typeof runId !== "string" || !run.test(runId) || (method !== "GET" && method !== "PUT" && method !== "PATCH") ||
+  if (!validImportScope(actorId, storeId, runId) || (method !== "GET" && method !== "PUT" && method !== "PATCH") ||
     !integer(offset, 0, maxRows) || (method !== "GET" && offset !== 0) ||
     (method === "PUT" ? !captured : change !== undefined)) throw new DshPublicError(400, "INVALID_REQUEST");
   const acceptResult = (payload: unknown): MerchantCatalogImportResult => {
