@@ -27,7 +27,7 @@ project-owned volumes, not historical external volume prerequisites.
 are intentional; the previous local `.env` is protected and is not a valid
 new-model configuration until a separately verified credential/retention
 transition. Never overwrite or print it merely to make Compose start.
-For full-candidate CI builds, `BTHWANI_BUILD_SHA` supplies the common
+For full-candidate local builds, `BTHWANI_BUILD_SHA` supplies the common
 commit. For selective local reconciliation, leave that default empty and
 supply the four service-specific `BTHWANI_*_BUILD_SHA` values from verified
 committed source. Compose uses each effective SHA both for the image tag
@@ -122,9 +122,14 @@ admission of the native resolved Compose model. The existing
 that model and checks isolated native Compose authentication, no host DB
 port, password rejection, retained-data survival across recreation and
 verified disposal of its own test resources before the owner PostgreSQL
-integration stages. Native BuildKit checks and the existing container
-security job remain distinct obligations. Do not introduce another
-lifecycle engine or bypass a failing gate.
+integration stages. Native BuildKit checks, exact image provenance, image contents and
+HIGH/CRITICAL vulnerability scanning are local image admission obligations,
+not GitHub CI or Graphify dependencies. Verify the actual image ID and
+retain the native scanner report at the existing owner. Image admission
+remains independent of CI source acceptance. Do not introduce another
+lifecycle engine or bypass a failing gate. The existing Docker-only owner
+database integration and its coverage consumers remain until a verified
+local transfer preserves their actual test obligations.
 
 Use the [engineering references](../docs/reference/engineering-references.md)
 and [repository placement owner](../REPOSITORY-STRUCTURE.md). Record actual
