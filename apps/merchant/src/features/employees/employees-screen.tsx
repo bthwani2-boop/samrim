@@ -1,4 +1,5 @@
 import { claimEmployeeRegistration, type EmployeeEndState, type EmployeeRecord, type EmployeeRegistration, type EmployeeRegistrationRecovery, type EmployeeRegistrationRecoveryPort, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery, settleEmployeeRegistration, validEmployeeRegistration } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
@@ -143,7 +144,8 @@ function MerchantEmployees({actorId,storeId}:Readonly<{actorId:string;storeId:st
       void load();
     }catch(error){
       if(!request.signal.aborted){
-        const outcome=employeeRegistrationErrorOutcome(error);
+        const outcome=error instanceof IdentityClientError && error.status===401 && error.code==="UNAUTHORIZED"
+          ?"denied":employeeRegistrationErrorOutcome(error);
         if(outcome==="invalid" && claimed?.status==="claimed" && !claimed.replay){
           try{
             const settled=await settleEmployeeRegistration(recoveryPort,claimed.recovery,outcome,claimed.replay);

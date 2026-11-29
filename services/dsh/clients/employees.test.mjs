@@ -386,14 +386,14 @@ test("employee recovery rejects noncanonical actors and unknown employers before
 
 test("employee recovery distinguishes confirmed owner outcomes from ambiguous failures", async () => {
   const { employeeRegistrationErrorOutcome } = await import("./index.ts");
-  const { IdentityClientError } = await import("../../identity/clients/index.ts");
-  for (const error of [null, { status: 401 }, { status: 403, code: "FORBIDDEN" },
+  const unrelated = Object.assign(new Error("unrelated failure"), { status: 401, code: "UNAUTHORIZED" });
+  for (const error of [unrelated, null, { status: 401 }, { status: 403, code: "FORBIDDEN" },
     new DshPublicError(401, "OPERATION_RESULT_UNKNOWN"), new DshPublicError(403, "STORE_OPERATION_FAILED"),
     new DshPublicError(409, "EMPLOYEE_CONFLICT"), new DshPublicError(409, "OPERATION_RESULT_UNKNOWN"),
     new DshPublicError(400, "INVALID_REQUEST")]) {
     assert.equal(employeeRegistrationErrorOutcome(error), "unknown");
   }
-  for (const error of [new IdentityClientError(401, "UNAUTHORIZED"), new DshPublicError(401, "UNAUTHENTICATED"),
+  for (const error of [new DshPublicError(401, "UNAUTHENTICATED"),
     new DshPublicError(403, "EMPLOYEE_SCOPE_FORBIDDEN"), new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED"),
     new DshPublicError(403, "FORBIDDEN")]) {
     assert.equal(employeeRegistrationErrorOutcome(error), "denied");
