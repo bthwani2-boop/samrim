@@ -3,7 +3,7 @@
 // and signed binaries own their distinct runtime and release evidence.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -238,19 +238,6 @@ function verifyMetro(source, name) {
 	);
 }
 
-function verifyRouter(source, name) {
-	const body = statements(source);
-	assert.ok(
-		body.some(
-			(node) =>
-				node.type === "ImportDeclaration" &&
-				node.specifiers.length === 0 &&
-				node.source.value === "expo-router/entry",
-		),
-		name + " must use Expo Router",
-	);
-}
-
 function verifyAppearance(source, name) {
 	const body = statements(source);
 	const binding = namedImport(
@@ -344,7 +331,8 @@ function verifyMobile(read, name, checkout) {
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
 	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
 	verifyMetro(read.text(base + "/metro.config.cjs"), name);
-	verifyRouter(read.text(base + "/index.js"), name);
+	assert.equal(pkg.main, "expo-router/entry", name + " must use direct Expo Router entry");
+	assert.ok(!read.entry(base + "/index.js"), name + " retired Expo entry wrapper must remain absent");
 	verifyAppearance(read.text(base + "/app/_layout.tsx"), name);
 	const entry = name === "customer" ? "app/(tabs)/index.tsx" : "app/index.tsx";
 	read.text(base + "/" + entry, "Missing app entry: " + name);
@@ -361,6 +349,7 @@ function verifyMobile(read, name, checkout) {
 	}
 	for (const asset of ["icon.png", "adaptive-icon.png", "splash-icon.png"])
 		verifyPng(read, base + "/assets/" + asset);
+	return pkg;
 }
 
 function verifySharedOwners(read) {
@@ -473,6 +462,7 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   for (const [actual, expected, label] of fields) {
     require(typeof expected === "string" && expected.length > 0 && actual === expected, label);
   }
+  require(!Object.hasOwn(config, "entryPoint"), "duplicate Expo entryPoint override");
   require(exactJson(config.runtimeVersion, { policy: "appVersion" }), "EAS update runtime policy drift");
   const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
@@ -519,14 +509,14 @@ export function easBuildIssues(name, config, checkout = root) {
 }
 
 
-function evaluatedConfig(name, checkout) {
+function evaluatedConfig(name, checkout, pkg) {
 	const cwd = join(checkout, "apps", name);
 	const require = createRequire(join(cwd, "package.json"));
 	const packagePath = require.resolve("expo/package.json");
 	const installed = require(packagePath);
 	const reader = sourceReader(checkout);
 	const importer = "apps/" + name;
-	const specifier = reader.json(importer + "/package.json").dependencies.expo;
+	const specifier = pkg.dependencies.expo;
 	const docs = parseAllDocuments(reader.text("pnpm-lock.yaml"));
 	assert.ok(docs.every(doc => doc.errors.length === 0), "Invalid pnpm lock document");
 	const matches = docs.map(doc => doc.toJS().importers?.[importer]?.dependencies?.expo).filter(Boolean);
@@ -536,6 +526,13 @@ function evaluatedConfig(name, checkout) {
 	assert.ok(expected, name + " invalid locked Expo resolution");
 	assert.equal(installed.version, expected, name + " installed Expo version mismatch");
 	assert.equal(installed.bin.expo, "bin/cli", "Unexpected native Expo entry");
+	const { resolveEntryPoint } = createRequire(packagePath)("@expo/config/paths");
+	const canonicalEntry = realpathSync(require.resolve(pkg.main));
+	const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
+	for (const platform of platforms) {
+		assert.equal(realpathSync(resolveEntryPoint(cwd, { platform })), canonicalEntry,
+			name + " native Expo Router entry mismatch: " + platform);
+	}
 	// No local/cloud credentials, dotenv, environment-driven variants, or
 	// NODE_OPTIONS from the caller. The native CLI computes the public config.
 	const allowed = /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|COMSPEC|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|LOCALAPPDATA|APPDATA|PROGRAMFILES(?:\(X86\))?|LANG|LC_ALL)$/i;
@@ -555,7 +552,7 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	const read = sourceReader(base);
 	registeredIdentities(base);
 	// Admit all selected source configurations before executing any native CLI.
-	for (const name of selected) verifyMobile(read, name, base);
+	const packages = new Map(selected.map(name => [name, verifyMobile(read, name, base)]));
 	verifySharedOwners(read);
 	const operator = read.json("apps/control-panel/package.json");
 	assert.equal(operator.name, "@bthwani/control-panel");
@@ -563,7 +560,7 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	assert.ok(operator.dependencies.antd && operator.dependencies.next, "Operator renderer dependencies missing");
 	for (const name of selected) {
 		const manifest = read.json("apps/" + name + "/mobile.config.json");
-		const issues = [...resolvedConfigIssues(name, manifest, evaluatedConfig(name, base), base),
+		const issues = [...resolvedConfigIssues(name, manifest, evaluatedConfig(name, base, packages.get(name)), base),
 			...easBuildIssues(name, read.json("apps/" + name + "/eas.json"), base)];
 		assert.equal(issues.length, 0, "Expo source admission failed: " + issues.join("; "));
 	}

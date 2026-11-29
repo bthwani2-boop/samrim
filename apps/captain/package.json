@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "main": "index.js",
+  "main": "expo-router/entry",
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",
     "dev": "expo start --dev-client --localhost",

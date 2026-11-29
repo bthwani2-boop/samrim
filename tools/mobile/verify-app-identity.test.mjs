@@ -14,7 +14,7 @@ const inputs = [
   "packages/design-system/package.json",
   "packages/tamagui-config/package.json",
   "apps/control-panel/package.json",
-  ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "index.js", "app/_layout.tsx",
+  ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
 
@@ -68,10 +68,15 @@ test("native guard rejects invalid selections and CLI arguments", () => {
     assert.match(result.stderr, /Usage: node tools\/mobile\/verify-app-identity/);
   }
 });
-test("Expo Router cannot be satisfied by comments, data or another import", () => {
-  for (const invalid of ['// import "expo-router/entry";', 'const entry = "expo-router/entry";',
-    'import other from "expo-router/entry";', 'import "another-entry";'])
-    mutate(app + "index.js", () => invalid, /must use Expo Router/);
+test("Expo Router entry is admitted from the native package main", () => {
+  for (const main of [undefined, null, "", "index.js", "./index.js", "expo/AppEntry", "./unrelated.js"])
+    json(app + "package.json", pkg => {
+      if (main === undefined) delete pkg.main;
+      else pkg.main = main;
+    }, /must use direct Expo Router entry/);
+});
+test("retired entry wrappers cannot be reintroduced", () => {
+  rejects(base => writeFileSync(join(base, app, "index.js"), 'import "expo-router/entry";'), /retired Expo entry wrapper/);
 });
 test("app config must use the registered imported factory and exact SSR options", () => {
   for (const [change, expected] of [
@@ -194,14 +199,14 @@ test("shared presentation and Operator owners reject retired exports and paths",
   rejects(base => mkdirSync(join(base, "packages/design-system/src/tokens"), { recursive: true }), /Retired presentation path/);
 });
 test("source admission rejects hard links, redirected parents and invalid UTF-8", () => {
-  rejects(base => linkSync(join(base, app, "index.js"), join(base, "synthetic-link.js")), /Missing or non-regular source/);
+  rejects(base => linkSync(join(base, app, "metro.config.cjs"), join(base, "synthetic-link.js")), /Missing or non-regular source/);
   rejects(base => {
     const original = join(base, app, "assets");
     const target = join(base, "synthetic-assets");
     renameSync(original, target);
     symlinkSync(target, original, "junction");
   }, /Missing or non-regular source/);
-  for (const path of ["index.js", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"]) {
+  for (const path of ["metro.config.cjs", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"]) {
     rejects(base => {
       const target = join(base, app, path);
       writeFileSync(target, Buffer.concat([readFileSync(target), Buffer.from("\n// "), Buffer.from([255]), Buffer.from("\n")]));
@@ -240,6 +245,7 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     [c => { c.extra = null; }, /EAS project drift/],
     [c => { c.extra.eas = null; }, /EAS project drift/],
     [c => { c.updates = null; }, /EAS update project drift/],
+    [c => { c.entryPoint = "./index.js"; }, /duplicate Expo entryPoint override/],
     [c => { c.runtimeVersion = { policy: "nativeVersion" }; }, /runtime policy drift/],
     [c => { c.platforms = null; }, /unapproved presentation platform/],
     [c => { c.platforms = ["ios", "android", "android"]; }, /unapproved presentation platform/],
