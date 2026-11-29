@@ -212,9 +212,17 @@ networks:
 
 volumes:
   postgres-data:
+    name: ${COMPOSE_PROJECT_NAME}_postgres-data
+    external: true
   identity-trust:
+    name: ${COMPOSE_PROJECT_NAME}_identity-trust
+    external: true
   dsh-trust:
+    name: ${COMPOSE_PROJECT_NAME}_dsh-trust
+    external: true
   mailpit-trust:
+    name: ${COMPOSE_PROJECT_NAME}_mailpit-trust
+    external: true
 
 secrets:
   postgres_admin:

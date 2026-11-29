@@ -22,9 +22,13 @@ Actual acceptance and remaining work belong to private issue #9.
 
 There are four default serving containers. The two optional services are
 not required for default startup. The database network is internal and has
-no published host port. PostgreSQL data and the three trust volumes belong
-to the project; no external historical volume is implied. Owner containers
-run non-root, read-only, without Linux capabilities, with no-new-privileges.
+no published host port. PostgreSQL data and the three trust volumes use
+the current project name and have an explicit provisioning lifecycle.
+Compose refuses a missing required volume and leaves these volumes in place
+when removing containers. For `bthwani`, the existing volume names are
+`bthwani_postgres-data`, `bthwani_identity-trust`, `bthwani_dsh-trust`, and
+`bthwani_mailpit-trust`. Verify ownership and contents before reuse.
+Owner containers run non-root, read-only, without Linux capabilities, with no-new-privileges.
 The current restart policy is `no`; do not claim unattended recovery.
 Compose health and dependency conditions establish ordering, not complete
 business readiness.
@@ -177,8 +181,10 @@ Perform the lifecycle in the following order, with each prerequisite proven
 before its consumer starts:
 
 1. Admit the pinned PostgreSQL image, private configuration and selected
-   owner image references; verify the empty project and scope. Preview and
-   start only PostgreSQL using the native Compose commands below.
+   owner image references. For a verified fresh project, explicitly create
+   its `<project>_postgres-data` volume with `docker volume create` on the
+   approved engine. A retained project uses its verified existing volume.
+   Preview and start only PostgreSQL using the native Compose commands below.
 2. Use the native PostgreSQL owner procedure to create the three databases
    and restricted principals, apply each canonical baseline in its declared
    order under the appropriate non-serving owner, and admit the exact
@@ -198,9 +204,12 @@ before its consumer starts:
    PostGIS cutover, prove the required DSH extension before applying spatial
    baseline objects; prove Identity and WLT have no spatial extension and
    all three serving principals lack extension-installation authority.
-3. Prepare only the required private trust material for the admitted owner
-   paths. Identity needs `server.pem` and `server-key.pem` in its trust
-   volume; DSH needs `identity-ca.pem` in its trust volume. Verify the
+3. Explicitly provision the `<project>_identity-trust` and
+   `<project>_dsh-trust` volumes for a fresh project. Provision
+   `<project>_mailpit-trust` only for the phone profile. Prepare the required
+   private trust material for the admitted owner paths. Identity needs
+   `server.pem` and `server-key.pem` in its trust volume. DSH needs
+   `identity-ca.pem` in its trust volume. Verify the
    private key/certificate pair, CA or explicit trust anchor, DNS identity,
    validity and least-privilege file access. Captain and phone trust files
    are required only for those separately admitted features, at the actual
@@ -376,8 +385,9 @@ PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
-This verifies the resolved model, authentication, no host DB port, data
-survival across recreation and cleanup of its own disposable project.
+This verifies the resolved model, refusal of missing storage, authentication,
+no host DB port, data survival across recreation, volume retention after
+Compose teardown and cleanup by the disposable volume's owner.
 For isolated fresh baselines, DSH restore and restricted fixture roles:
 
 ```powershell

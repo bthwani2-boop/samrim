@@ -53,7 +53,7 @@ validate_compose_model() {
     all(.networks | to_entries[]; .value.external != true and
       .value.name == ($model.name+"_"+.key)) and
     (.volumes | exact_keys(["postgres-data","identity-trust","dsh-trust","mailpit-trust"])) and
-    all(.volumes | to_entries[]; .value == {"name":($model.name+"_"+.key)}) and
+    all(.volumes | to_entries[]; .value == {"name":($model.name+"_"+.key),"external":true}) and
     (.secrets | exact_keys(["postgres_admin"])) and
     .secrets.postgres_admin == {"name":($model.name+"_postgres_admin"),"environment":"POSTGRES_ADMIN_PASSWORD"} and
     (.services.postgres |
@@ -104,12 +104,13 @@ validate_compose_model() {
 # This is a test, never a retained-environment provisioner or runtime launcher.
 verify_compose_postgres() (
   set -euo pipefail
-  local revision="$1" password="$2" nonce project label first second bad inventory
+  local revision="$1" password="$2" nonce project label volume first second bad inventory
   [[ "$revision" =~ ^[a-f0-9]{40}$ && "$password" =~ ^[a-f0-9]{64}$ ]] || exit 2
   nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
   [[ "$nonce" =~ ^[a-f0-9]{32}$ ]] || exit 2
   project="bthwani-compose-proof-$nonce"
   label="com.docker.compose.project=$project"
+  volume="${project}_postgres-data"
   export BTHWANI_BUILD_SHA="$revision" POSTGRES_ADMIN_PASSWORD="$password"
   local -a compose=(docker compose --project-name "$project" --env-file infra/.env.example -f infra/compose.yaml)
 
@@ -159,11 +160,24 @@ verify_compose_postgres() (
   }
   trap dispose_proof EXIT
   echo "COMPOSE_POSTGRES isolated project=$project"
-  "${compose[@]}" up -d --no-build --no-deps --wait --wait-timeout 180 postgres
+  if bad="$("${compose[@]}" up -d --no-build --no-deps --pull never postgres 2>&1)"; then
+    echo 'COMPOSE_POSTGRES started without a provisioned data volume' >&2; exit 1
+  fi
+  if [[ "$bad" != *"external volume \"$volume\" not found"* ]]; then
+    printf 'COMPOSE_POSTGRES unexpected refusal: %s\n' "$bad" >&2
+    exit 1
+  fi
+  inventory="$(docker volume ls -q --filter "name=$volume")" || exit 1
+  [[ -z "$inventory" ]]
+  inventory="$("${compose[@]}" ps -aq postgres)" || exit 1
+  [[ -z "$inventory" ]]
+  [[ "$(docker volume create --label "$label" "$volume")" == "$volume" ]]
+  "${compose[@]}" up -d --no-build --no-deps --pull never --wait --wait-timeout 180 postgres
   first="$("${compose[@]}" ps -q postgres)"
   [[ "$first" =~ ^[a-f0-9]{64}$ ]] || exit 1
   [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$first")" == "$project" &&
      "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$first")" == 0 ]] || exit 1
+  [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}' "$first")" == "$volume" ]]
   docker inspect --format '{{json .Config.Env}}' "$first" |
     jq -e 'all(.[]; startswith("POSTGRES_PASSWORD=") | not)' >/dev/null
   "${compose[@]}" exec -T postgres sh -ec 'test -s /run/secrets/postgres_admin'
@@ -176,11 +190,14 @@ verify_compose_postgres() (
   [[ "$bad" == *"password authentication failed"* ]]
   "${compose[@]}" exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c 'CREATE TABLE public.compose_proof(id integer PRIMARY KEY); INSERT INTO public.compose_proof VALUES (1);'
-  "${compose[@]}" up -d --no-build --no-deps --force-recreate --wait --wait-timeout 180 postgres
+  "${compose[@]}" up -d --no-build --no-deps --pull never --force-recreate --wait --wait-timeout 180 postgres
   second="$("${compose[@]}" ps -q postgres)"
   [[ "$second" =~ ^[a-f0-9]{64}$ && "$second" != "$first" ]]
   [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
      -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT id FROM public.compose_proof')" == 1 ]]
+  # Only the disposable project is selected. Compose must leave its external volume to its owner.
+  "${compose[@]}" down --volumes
+  [[ "$(docker volume inspect --format '{{.Name}}' "$volume")" == "$volume" ]]
 )
 
 if [[ $# -eq 1 && "$1" == --development-compose ]]; then
@@ -247,7 +264,10 @@ if [[ $# -eq 1 && "$1" == --development-compose ]]; then
     '.services["payment-mock"].build.args.BTHWANI_BUILD_SHA = "latest"'
     '.services.dsh.volumes[0].read_only = false'
     '.services.identity.volumes += [{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]'
-    '.volumes["postgres-data"].external = true'
+    'del(.volumes["postgres-data"].external)'
+    'del(.volumes["identity-trust"].external)'
+    '.volumes["dsh-trust"].name = "another-project_dsh-trust"'
+    'del(.volumes["mailpit-trust"].external)'
     'del(.services["payment-mock"].profiles)'
     '.services["payment-mock"].networks = {"database":null}'
     '.services.mailpit.profiles = []'
