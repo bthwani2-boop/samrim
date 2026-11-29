@@ -38,19 +38,31 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   let effectiveDelivery = {cityId:city, version:4, radiusMetres:18000, updatedAt:expiry,
     distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
   const deliveryCommands = new Map();
+  // These are synthetic HTTP owners, not replacements for the DSH database.
+  // Identity and public discovery emit error; private policy endpoints emit code.
+  // A malformed conflict must never be mistaken for an authoritative rejection.
+  let malformedConflict = false;
+  const sendJson = (response, status, body) => {
+    response.writeHead(status, {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.end(JSON.stringify(body));
+  };
   const owner = createServer((request, response) => {
     const route = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
     ownerCalls.push(route);
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "application/json");
-    const send = (status, body) => { response.writeHead(status); response.end(JSON.stringify(body)); };
+    const send = (status, body) => sendJson(response, status, body);
     if (!identityAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
     const actorId = request.headers.authorization === `Bearer ${token}`
       ? "operator-original"
       : request.headers.authorization === `Bearer ${otherToken}` ? "operator-other" : null;
     if (!actorId) {
+      response.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
       return send(401, { error: "UNAUTHORIZED" });
     }
+    if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
     if (route === "/v1/sessions/current") {
       return send(200, { actorId, role: "operator", sessionExpiresAt: expiry });
     }
@@ -65,88 +77,77 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   const dsh = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = url.pathname;
+    const send = (status, body) => sendJson(response, status, body);
     if (route === "/v1/public/cities") {
       directoryCalls.push({ method: request.method, limit: url.searchParams.get("limit"), authorization: request.headers.authorization });
-      response.setHeader("Cache-Control", "no-store");
-      response.setHeader("Content-Type", "application/json");
-      response.writeHead(dshAvailable && request.method === "GET" ? 200 : 503);
-      response.end(JSON.stringify(dshAvailable && request.method === "GET" ? { items: [city], revision: 1 } : { error: "OWNER_UNAVAILABLE" }));
-      return;
+      return dshAvailable && request.method === "GET"
+        ? send(200, { items: [city], revision: 1 })
+        : send(503, { error: "OWNER_UNAVAILABLE" });
     }
     dshCalls.push({ route, method: request.method });
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("Content-Type", "application/json");
-    const send = (status, body) => { response.writeHead(status); response.end(JSON.stringify(body)); };
-    if (!dshAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
-    if (request.headers.authorization !== `Bearer ${token}` ||
-        !allowed.has("platform_policies")) return send(403, { error: "FORBIDDEN" });
-    if (route === `/v1/operators/cities/${city}/delivery-policy` && request.method === "GET") {
-      return send(200, effectiveDelivery);
+    const fail = (status, code) => send(status, { code });
+    const conflict = code => malformedConflict ? send(409, { error: code }) : fail(409, code);
+    if (!dshAvailable) return fail(503, "OPERATIONAL_POLICY_UNAVAILABLE");
+    if (request.headers.authorization !== `Bearer ${token}`) return fail(401, "UNAUTHENTICATED");
+    if (!allowed.has("platform_policies")) return fail(403, "STORE_OPERATION_FORBIDDEN");
+
+    const deliveryPath = `/v1/operators/cities/${city}/delivery-policy`;
+    const storePath = `/v1/operators/cities/${city}/store-availability-policy`;
+    if (request.method === "GET") {
+      if (route === deliveryPath) return send(200, effectiveDelivery);
+      if (route === storePath) return send(200,
+        badDshReadback ? { ...effectivePolicy, cityId: "different-city" } : effectivePolicy);
+      return fail(400, "INVALID_OPERATIONAL_CHANGE");
     }
-    if (route === `/v1/operators/cities/${city}/delivery-policy` && request.method === "PATCH") {
-      void (async () => {
-        let raw = "";
-        for await (const chunk of request) raw += chunk.toString();
-        const command = JSON.parse(raw);
-        const previous = deliveryCommands.get(command.operationId);
-        if (previous) return JSON.stringify(previous.command) === JSON.stringify(command)
-          ? send(200, {policy:previous.policy,replay:true}) : send(409,{error:"OPERATION_CONFLICT"});
-        if (command.expectedVersion !== effectiveDelivery.version) return send(409,{error:"OPERATIONAL_POLICY_VERSION_CONFLICT"});
-        effectiveDelivery = {...effectiveDelivery,version:effectiveDelivery.version+1,radiusMetres:command.radiusMetres,distanceBands:command.distanceBands};
-        deliveryCommands.set(command.operationId,{command,policy:effectiveDelivery});
-        return send(200,{policy:effectiveDelivery,replay:false});
-      })().catch(()=>send(400,{error:"INVALID_REQUEST"}));
-      return;
-    }
-    if (route === `/v1/operators/cities/${city}/delivery-policy/preview` && request.method === "POST") {
-      void (async () => {
-        let raw = "";
-        for await (const chunk of request) raw += chunk.toString();
-        const proposal = JSON.parse(raw);
-        if (proposal.expectedVersion !== 4) return send(409, {error:"OPERATIONAL_POLICY_VERSION_CONFLICT"});
-        assert.deepEqual(proposal, {expectedVersion:4,radiusMetres:20000,distanceMetres:2001,
-          distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]});
-        return send(200, {cityId:city,version:4,radiusMetres:20000,distanceMetres:2001,feeYer:"601",payable:false});
-      })().catch(() => send(400,{error:"INVALID_REQUEST"}));
-      return;
-    }
-    if (route !== `/v1/operators/cities/${city}/store-availability-policy`) {
-      return send(400, { error: "INVALID_REQUEST" });
-    }
-    if (request.method === "GET") return send(200,
-      badDshReadback ? { ...effectivePolicy, cityId: "different-city" } : effectivePolicy);
-    if (request.method !== "PATCH") return send(405, { error: "METHOD_NOT_ALLOWED" });
+
     void (async () => {
-      let body = "";
-      for await (const chunk of request) body += chunk.toString();
-      const change = JSON.parse(body);
-      assert.deepEqual(Object.keys(change).sort(),
-        ["expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "operationId", "reason"].sort());
-      const previous = audit.get(change.operationId);
+      let raw = "";
+      for await (const chunk of request) raw += chunk.toString();
+      const command = JSON.parse(raw);
+      if (route === deliveryPath + "/preview" && request.method === "POST") {
+        if (command.expectedVersion !== effectiveDelivery.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
+        assert.deepEqual(command, {
+          expectedVersion: 4, radiusMetres: 20000, distanceMetres: 2001,
+          distanceBands: [{ upToMeters: 2000, ratePerKmMinor: 300 }, { upToMeters: null, ratePerKmMinor: 200 }],
+        });
+        return send(200, {
+          cityId: city, version: effectiveDelivery.version, radiusMetres: command.radiusMetres,
+          distanceMetres: command.distanceMetres, feeYer: "601", payable: false,
+        });
+      }
+      if (request.method !== "PATCH" || (route !== deliveryPath && route !== storePath)) {
+        return fail(400, "INVALID_OPERATIONAL_CHANGE");
+      }
+
+      const delivery = route === deliveryPath;
+      const commands = delivery ? deliveryCommands : audit;
+      const current = delivery ? effectiveDelivery : effectivePolicy;
+      assert.deepEqual(Object.keys(command).sort(), (delivery
+        ? ["operationId", "expectedVersion", "radiusMetres", "distanceBands", "reason"]
+        : ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]).sort());
+      const previous = commands.get(command.operationId);
       if (previous) {
-        if (JSON.stringify(previous.change) !== JSON.stringify(change)) {
-          return send(409, { error: "IDEMPOTENCY_KEY_REUSED" });
-        }
+        if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
         return send(200, { policy: previous.policy, replay: true });
       }
-      if (change.expectedVersion !== effectivePolicy.version) {
-        return send(409, { error: "OPERATIONAL_POLICY_VERSION_CONFLICT" });
-      }
-      effectivePolicy = {
-        ...effectivePolicy, version: effectivePolicy.version + 1,
-        maxPauseSeconds: change.maxPauseSeconds,
-        maxPreparationMinutes: change.maxPreparationMinutes,
-        changedByActor: "operator-original",
-        changeReason: change.reason,
-        updatedAt: new Date().toISOString(),
-      };
-      audit.set(change.operationId, { change, policy: effectivePolicy });
-      if (loseNextPatchReply) {
+      if (command.expectedVersion !== current.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
+
+      const updatedAt = new Date().toISOString();
+      const policy = delivery
+        ? { ...effectiveDelivery, version: current.version + 1, radiusMetres: command.radiusMetres,
+          distanceBands: command.distanceBands, updatedAt }
+        : { ...effectivePolicy, version: current.version + 1, maxPauseSeconds: command.maxPauseSeconds,
+          maxPreparationMinutes: command.maxPreparationMinutes, changedByActor: "operator-original",
+          changeReason: command.reason, updatedAt };
+      if (delivery) effectiveDelivery = policy;
+      else effectivePolicy = policy;
+      commands.set(command.operationId, { command, policy });
+      if (!delivery && loseNextPatchReply) {
         loseNextPatchReply = false;
-        return send(503, { error: "OPERATION_RESULT_UNKNOWN" });
+        return fail(503, "OPERATION_RESULT_UNKNOWN");
       }
-      return send(200, { policy: effectivePolicy, replay: false });
-    })().catch(() => send(400, { error: "INVALID_REQUEST" }));
+      return send(200, { policy, replay: false });
+    })().catch(() => fail(400, "INVALID_OPERATIONAL_CHANGE"));
   });
   const ownerPort = await listen(owner);
   t.after(() => new Promise((resolve, reject) => {
@@ -267,8 +268,14 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(result.policy.version, 2);
     assert.equal(audit.size, 1, "idempotent replay must not append history");
 
+    malformedConflict = true;
+    res = await patch({ ...change, maxPauseSeconds: 901 });
+    assert.equal(res.status, 503, "unverified conflict is an unknown mutation outcome");
+    assert.equal(audit.size, 1);
+    malformedConflict = false;
     res = await patch({ ...change, maxPauseSeconds: 901 });
     assert.equal(res.status, 409, "reusing a key for different data is forbidden");
+    assert.deepEqual(await res.json(), { code: "VERSION_CONFLICT" });
     res = await patch({ ...change, operationId: "city-policy-002" });
     assert.equal(res.status, 409, "stale version cannot overwrite current owner version");
 
@@ -345,7 +352,12 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.deepEqual(await res.json(),savedDelivery.policy);
     res=await saveDelivery(deliveryChange);
     assert.equal((await res.json()).replay,true);
-    assert.equal((await saveDelivery({...deliveryChange,radiusMetres:21000})).status,409);
+    malformedConflict = true;
+    assert.equal((await saveDelivery({ ...deliveryChange, radiusMetres: 21000 })).status, 503);
+    malformedConflict = false;
+    const deliveryConflict = await saveDelivery({ ...deliveryChange, radiusMetres: 21000 });
+    assert.equal(deliveryConflict.status, 409);
+    assert.deepEqual(await deliveryConflict.json(), { code: "VERSION_CONFLICT" });
     assert.equal(deliveryCommands.size,1);
     assert.equal(effectivePolicy.version, 3);
     assert.equal(audit.size, 2);
