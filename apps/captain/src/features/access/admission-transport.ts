@@ -144,7 +144,7 @@ async function currentCredential(signal: AbortSignal): Promise<Current | null> {
           await put(refreshKey, issued.refreshToken);
           if (rotated) {
             await put(accessKey, issued.accessToken);
-            await remove(pendingKey);
+            await releaseCredentialHandoff(issued.accessToken, issued.refreshToken, "refreshing");
           }
           return true;
         }),
@@ -204,30 +204,50 @@ async function issueCaptain(bearer: string, signal: AbortSignal) {
   try {
     return await admitCurrentCustomerAsCaptain(identityOrigin, bearer, signal);
   } catch (error) {
-    if (!(error instanceof IdentityClientError &&
-        ["ALREADY_PROVISIONED", "OPERATION_RESULT_UNKNOWN"].includes(error.code)) || signal.aborted) throw error;
+    // Identity returns this conflict before issuing a credential. Only that
+    // definitive response admits reentry, which revokes prior role sessions.
+    // A lost or malformed receipt cannot establish that precondition.
+    if (signal.aborted || !(error instanceof IdentityClientError) ||
+        error.status !== 409 || error.code !== "ALREADY_PROVISIONED") throw error;
     return resumeCurrentCustomerCaptainSession(identityOrigin, bearer, signal);
   }
+}
+
+// Caller holds storage queue. Access and refresh remain quarantined until
+// their exact values and the absence of the marker are read back. Losing an
+// acknowledgement is not evidence of either success or failure.
+async function releaseCredentialHandoff(bearer: string, refresh: string, marker: Marker): Promise<void> {
+  if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
+      await get(refreshKey) !== refresh) throw unknown();
+  await remove(pendingKey).catch(() => undefined);
+  if (await get(pendingKey) !== null) throw unknown();
 }
 
 async function commitAdmission(bearer: string, refresh: string, signal: AbortSignal): Promise<void> {
   await storage.run(async () => {
     checkActive(signal);
     if (await get(accessKey) || await get(refreshKey) || await get(pendingKey)) throw signOutRequired();
-    await mark("in-flight");
-    await put(accessKey, bearer);
-    checkActive(signal);
-    await put(refreshKey, refresh);
-    checkActive(signal);
-    // Both acknowledged credential writes are the commit point. Do not report
-    // rejection if marker deletion succeeded but its acknowledgement failed.
-    await remove(pendingKey).catch(() => undefined);
+    try {
+      await mark("in-flight");
+      await put(accessKey, bearer);
+      checkActive(signal);
+      await put(refreshKey, refresh);
+      checkActive(signal);
+      await releaseCredentialHandoff(bearer, refresh, "in-flight");
+    } catch {
+      // Identity already issued a session; storage failure is not a
+      // definitive rejection of that owner operation.
+      throw unknown();
+    }
   });
 }
 
 async function abandonCaptain(bearer: string, refresh: string | null): Promise<void> {
   const persisted = await storage.run(async () => {
-    if (await get(accessKey) !== bearer || !await get(pendingKey)) return false;
+    if (await get(accessKey) !== bearer) return false;
+    // A lost release acknowledgement/readback may leave credentials without
+    // their marker. Quarantine the exact abandoned bearer before cleanup.
+    if (!await get(pendingKey)) await mark("in-flight");
     if (refresh && !await get(refreshKey)) await put(refreshKey, refresh).catch(() => undefined);
     return true;
   }).catch(() => false);
@@ -271,8 +291,10 @@ export async function verifyCaptainCode(ticket: string, code: string, signal: Ab
       return { state: "approved", session: captain };
     } catch (error) {
       if (captainBearer) await abandonCaptain(captainBearer, refresh);
-      if (signal.aborted || (error instanceof CaptainStandingError &&
-        ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code))) throw error;
+      if (signal.aborted ||
+        (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN") ||
+        (error instanceof CaptainStandingError &&
+          ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code))) throw error;
       throw new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED");
     } finally {
       await boundedCleanup(cleanup => revokeVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, cleanup));

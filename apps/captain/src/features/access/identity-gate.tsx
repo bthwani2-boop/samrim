@@ -165,8 +165,14 @@ export default function CaptainIdentityGate() {
           setSession(result.session);
         }
       } catch (error) {
-        if (!signal.aborted && error instanceof IdentityClientError &&
-            error.code === "PHONE_CHALLENGE_CONSUMED") {
+        // A consumed or uncertain proof cannot authorize another automatic
+        // exchange. A new attempt requires a freshly requested phone code.
+        if (!signal.aborted && (
+          (error instanceof IdentityClientError &&
+            ["PHONE_CHALLENGE_CONSUMED", "OPERATION_RESULT_UNKNOWN"].includes(error.code)) ||
+          (error instanceof CaptainStandingError &&
+            ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code))
+        )) {
           setTicket("");
           setCode("");
         }
