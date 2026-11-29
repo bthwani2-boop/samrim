@@ -32,33 +32,77 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 
 func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 	owner := newDiscoveryTestOwner(t)
-	server := newDiscoveryTestServer(t, owner)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	read := func(path string, status int) map[string]any {
+	public := newDiscoveryTestServer(t, owner)
+	scheduled := httptest.NewServer(&Server{Owner: owner, StoreAvailabilityEnabled: true})
+	t.Cleanup(scheduled.Close)
+
+	assertHealth := func(t *testing.T, server *httptest.Server, status int) {
 		t.Helper()
 		var body map[string]any
-		readDiscoveryJSON(t, server, path, status, &body)
-		return body
+		readDiscoveryJSON(t, server, "/health", status, &body)
+		if status == http.StatusOK {
+			if len(body) != 2 || body["service"] != "dsh" || body["status"] != "ok" {
+				t.Fatalf("unexpected ready response: %v", body)
+			}
+		} else if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("unexpected unavailable response: %v", body)
+		}
 	}
-	if body := read("/health", http.StatusServiceUnavailable); len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
-		t.Fatalf("uninitialized owner admitted: %v", body)
-	}
+	assertHealth(t, public, http.StatusServiceUnavailable)
+	assertHealth(t, scheduled, http.StatusServiceUnavailable)
 	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
-	if body := read("/health", http.StatusOK); len(body) != 2 || body["service"] != "dsh" || body["status"] != "ok" {
-		t.Fatalf("unexpected initialized owner health: %v", body)
-	}
+	assertHealth(t, public, http.StatusOK)
+	assertHealth(t, scheduled, http.StatusOK)
 	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err == nil {
 		t.Fatal("existing schema admitted for reapplication")
 	}
-	body := read("/v1/public/stores?city_id=sanaa", http.StatusOK)
+	var body map[string]any
+	readDiscoveryJSON(t, public, "/v1/public/stores?city_id=sanaa", http.StatusOK, &body)
 	items, ok := body["items"].([]any)
 	if !ok || len(items) != 0 || body["revision"] != float64(0) {
 		t.Fatalf("fresh empty owner projection changed: %v", body)
 	}
-	if body := read("/health", http.StatusOK); body["status"] != "ok" {
-		t.Fatalf("health after refused reapplication: %v", body)
+	for _, relation := range []string{"service_cities", "verticals", "stores", "products", "variants", "offers",
+		"store_operational_availability", "store_operational_weekly_hours"} {
+		t.Run("missing-"+relation, func(t *testing.T) {
+			if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+"."+relation+" RENAME TO health_missing"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if _, err := owner.DB.ExecContext(restore, "ALTER TABLE "+owner.Schema+".health_missing RENAME TO "+relation); err != nil {
+					t.Fatal(err)
+				}
+			})
+			assertHealth(t, scheduled, http.StatusServiceUnavailable)
+			if relation == "store_operational_availability" || relation == "store_operational_weekly_hours" {
+				assertHealth(t, public, http.StatusOK)
+			} else {
+				assertHealth(t, public, http.StatusServiceUnavailable)
+			}
+		})
+		assertHealth(t, public, http.StatusOK)
+		assertHealth(t, scheduled, http.StatusOK)
 	}
+	t.Run("missing-projection-column", func(t *testing.T) {
+		if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN price_yer TO health_missing_price"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := owner.DB.ExecContext(restore, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN health_missing_price TO price_yer"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		assertHealth(t, public, http.StatusServiceUnavailable)
+		assertHealth(t, scheduled, http.StatusServiceUnavailable)
+	})
+	assertHealth(t, public, http.StatusOK)
+	assertHealth(t, scheduled, http.StatusOK)
 }

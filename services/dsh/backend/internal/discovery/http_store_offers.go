@@ -51,6 +51,18 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	jsonResponse(w, 200, st)
 }
 
+// The public Offer projection also supplies the zero-row readiness probe.
+// Both paths use identical SQL and bound parameters.
+const publicOffersSQL = `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer FROM offers o
+		JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
+		JOIN variants v ON v.id=o.variant_id AND v.product_id=o.product_id
+		WHERE o.store_id=$1 AND p.active AND v.sellable AND v.required_attributes_valid
+			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0
+			AND o.id>$2
+			AND ($4='' OR strpos(translate(lower(normalize(p.name)), $5, $6),
+				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
+		ORDER BY o.id LIMIT $3`
+
 func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) {
 	search, scope, valid := publicSearch(r, id)
 	if !valid {
@@ -96,16 +108,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	// Only bound values enter this fixed SQL text, including search and cursor.
-	q := `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer FROM offers o
-		JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN variants v ON v.id=o.variant_id AND v.product_id=o.product_id
-		WHERE o.store_id=$1 AND p.active AND v.sellable AND v.required_attributes_valid
-			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0
-			AND o.id>$2
-			AND ($4='' OR strpos(translate(lower(normalize(p.name)), $5, $6),
-				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
-		ORDER BY o.id LIMIT $3`
-	rows, err := tx.QueryContext(ctx, q, id, after, limit+1, search, searchArabicVariants, searchArabicReplacements)
+	rows, err := tx.QueryContext(ctx, publicOffersSQL, id, after, limit+1, search, searchArabicVariants, searchArabicReplacements)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return

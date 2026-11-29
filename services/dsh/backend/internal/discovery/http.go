@@ -17,8 +17,8 @@ import (
 type Server struct {
 	Owner          *Owner
 	AllowedOrigins map[string]bool
-	// The isolated Store availability capability requires migrations 002–003.
-	// Discovery deployments with the public baseline alone can still serve.
+	// Store schedule reads are admitted only when the capability is enabled.
+	// The public readiness probe uses the same configured projection.
 	StoreAvailabilityEnabled bool
 }
 type publicStore struct {
@@ -259,6 +259,41 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Readiness covers the same configured public projections that handle requests.
+// Zero-row reads validate their SQL and access without scanning business data or
+// requiring a nonempty catalog. The revision and projections share one snapshot.
+func (s *Server) verifyPublicReadiness(ctx context.Context) error {
+	tx, err := s.storeViewTx(ctx, "offers", "products", "variants")
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := s.Owner.revision(ctx, tx); err != nil {
+		return err
+	}
+	stores, err := s.queryPublicStores(ctx, tx, publicStoreSelection{limit: 0})
+	if err != nil {
+		return err
+	}
+	if err := stores.Close(); err != nil {
+		return err
+	}
+	if err := stores.Err(); err != nil {
+		return err
+	}
+	offers, err := tx.QueryContext(ctx, publicOffersSQL, "", "", 0, "", searchArabicVariants, searchArabicReplacements)
+	if err != nil {
+		return err
+	}
+	if err := offers.Close(); err != nil {
+		return err
+	}
+	if err := offers.Err(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
@@ -266,12 +301,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	tx, err := s.Owner.viewTx(ctx, "public_revision")
-	if err == nil {
-		defer tx.Rollback()
-		_, err = s.Owner.revision(ctx, tx)
-	}
-	if err != nil {
+	if err := s.verifyPublicReadiness(ctx); err != nil {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
