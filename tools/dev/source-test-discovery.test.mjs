@@ -241,6 +241,14 @@ test("one exhaustive inventory separates source, runtime and local developer tes
   assert.equal(readFileSync(report, "utf8"), measured);
 }));
 
+test("actual checkout admits every current Windows owner", () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const suites = discoverWindowsPlatformTests(root);
+  assert.ok(suites.includes("apps/customer/src/features/cart/cart-transport.test.mjs"));
+  assert.ok(suites.includes("tools/mobile/verify-expo-web-http.test.mjs"));
+  assert.equal(new Set(suites).size, suites.length);
+});
+
 test("Windows platform admission fails closed when any required suite is missing", () => fixture(({ root }) => {
   assert.throws(() => discoverWindowsPlatformTests(root), /WINDOWS_PLATFORM_TEST_MISSING/);
 }));
@@ -510,7 +518,7 @@ test("operator runtime cannot accept an all-skipped or empty suite", () => cover
 
 test("Windows native source and SSR safety require every owner and exclude local Graphify", () => coverageFixture(({ root, add, report, run }) => {
   const expected = [
-    "apps/customer/tests/customer-cart-docker-web.test.mjs",
+    "apps/customer/src/features/cart/cart-transport.test.mjs",
     "tools/dev/git-hooks.test.mjs",
     "tools/dev/source-snapshot.test.mjs",
     "tools/mobile/verify-expo-web-http.test.mjs",

@@ -13,12 +13,11 @@ const testCandidate = /\.(?:test|spec)\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/i;
 const operatorRuntimeRoot = "tests/operator-runtime/";
 const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 
-// Windows-native proof complements the cross-platform source suite. Every
-// required owner must be present; local Graphify never enters CI.
-// Preserve the Customer Cart obligation until its owner proves replacement.
-// SSR verifies actual Windows child-process environment isolation.
+// Windows executes the current Customer Cart owner transport, Git/source
+// identity, native SSR environment isolation and secret-admission suites.
+// Every owner is mandatory; local developer Graphify never enters CI.
 const windowsPlatformOwners = [
-  "apps/customer/tests/customer-cart-docker-web.test.mjs",
+  "apps/customer/src/features/cart/cart-transport.test.mjs",
   "tools/dev/git-hooks.test.mjs",
   "tools/dev/source-snapshot.test.mjs",
   "tools/mobile/verify-expo-web-http.test.mjs",
