@@ -1,6 +1,6 @@
 import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{

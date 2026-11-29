@@ -1,8 +1,8 @@
 import * as dsh from "@bthwani/dsh";
+import { readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
 import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
-import { readBoundedJSON } from "@bthwani/http-json";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Config = Readonly<{ browser: string; identity: string; dsh: string | null; wlt: string | null }>;
