@@ -5,7 +5,7 @@ export { establishPersistentIdentitySession, readPersistentIdentityRole, revokeP
 export { issueCustomerPhoneChallenge, normalizeYemeniMobile, parseCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 export { admitCurrentCustomerAsCaptain, admitCurrentCustomerAsMerchant, resumeCurrentCustomerCaptainSession, resumeCurrentCustomerMerchantSession } from "./role-admission.ts";
 export { readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-export { IdentityClientError, sessionFrom as parseVerifiedIdentitySession } from "./transport.ts";
+export { IdentityClientError, issuedSessionFrom as parseIssuedIdentitySession, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, sessionFrom as parseVerifiedIdentitySession } from "./transport.ts";
 export type {
   IdentityOperatorPermission,
   IdentityRole,
