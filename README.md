@@ -82,19 +82,19 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-When the actual engineering scope requires graph-assisted relationship or dependency evidence, use the existing local Surface runner:
+When Graphify adds useful relationship or dependency analysis, follow AGENTS.md and use the existing local Surface runner:
 
     node tools/dev/graphify-local.mjs status
     node tools/dev/graphify-local.mjs query "task-relevant source and consumers"
     node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
 
-Run the Graphify-specific tests directly on the authorized local checkout, outside CI:
+For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
 
     node --test tools/dev/graphify-local.test.mjs
 
 Shared source-admission tests remain in the native workspace and Windows CI inventory under their actual owner, source-snapshot. A local developer suite is discovered but never executed as source or Windows CI evidence.
 
-Use the existing watcher; never refresh from a read-only query or add a second scheduler, Git hook or CI gate. INVALIDATED graph evidence can support diagnosis, not acceptance. If Graphify is not needed, record the concrete scope reason and actual direct native source/owner evidence under AGENTS.md rather than executing a ritual or declaring a graph PASS. See the [reference catalog](docs/reference/engineering-references.md) for applicable official sources and the [documentation index](docs/README.md) for history.
+Use the existing watcher; never refresh from a read-only query or add a second scheduler, Git hook or CI gate. INVALIDATED graph evidence can support diagnosis, not acceptance. Graphify is not a routine prerequisite; when not relied on, omit its evidence. Direct native owner proof remains required under AGENTS.md. See the [reference catalog](docs/reference/engineering-references.md) for applicable official sources and the [documentation index](docs/README.md) for history.
 
 ## Nx, dependencies and CI
 
