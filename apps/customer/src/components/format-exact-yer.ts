@@ -1,9 +1,10 @@
-/** Render exact, owner-validated YER integers on Web and Hermes without Number coercion. */
+/** Render canonical nonnegative whole YER across owner projections and exact previews. */
+const displayLimit = 10n ** 38n;
+const canonicalDecimal = /^(?:0|[1-9][0-9]{0,37})$/;
+
 export function formatExactYer(amount: string | bigint): string {
-  if (typeof amount === "string") {
-    if (!/^(?:0|[1-9][0-9]{0,28})$/.test(amount)) throw new RangeError("INVALID_YER_AMOUNT");
-  } else if (typeof amount !== "bigint") {
-    throw new RangeError("INVALID_YER_AMOUNT");
-  }
-  return BigInt(amount).toLocaleString("ar-YE");
+  const exact = typeof amount === "bigint" ? amount :
+    typeof amount === "string" && canonicalDecimal.test(amount) ? BigInt(amount) : null;
+  if (exact === null || exact < 0n || exact >= displayLimit) throw new RangeError("INVALID_YER_AMOUNT");
+  return exact.toLocaleString("ar-YE");
 }

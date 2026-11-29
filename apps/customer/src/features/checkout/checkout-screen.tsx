@@ -214,7 +214,7 @@ export default function CheckoutScreen() {
                 <Text style={{ color: theme.color, fontWeight: "700" }}>{line.name}</Text>
                 <Text style={{ color: theme.colorSecondary }}>
                   الكمية: {line.quantity} — السعر المعروض للوحدة:
-                  {" "}{formatExactYer(BigInt(line.previewUnitYer))} ريال يمني
+                  {" "}{formatExactYer(line.previewUnitYer)} ريال يمني
                 </Text>
                 <Text style={{ color: theme.colorSecondary }}>
                   إجمالي البند المعروض:
@@ -234,7 +234,7 @@ export default function CheckoutScreen() {
               <Text style={{ color: theme.color, fontWeight: "700" }}>رصيد المحفظة للمراجعة فقط</Text>
               <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
                 {currentFunding?.kind === "ready"
-                  ? `الرصيد التجريبي المتاح بعد الحجوزات: ${formatExactYer(BigInt(currentFunding.balance.availableYer))} ريال يمني.`
+                  ? `الرصيد التجريبي المتاح بعد الحجوزات: ${formatExactYer(currentFunding.balance.availableYer)} ريال يمني.`
                   : currentFunding?.kind === "unavailable"
                     ? "تعذّر التحقق من رصيد المحفظة؛ لا يمكن الاعتماد عليه."
                     : "جارٍ التحقق من رصيد هذا الحساب لدى WLT."}
@@ -269,7 +269,7 @@ export default function CheckoutScreen() {
               {ownerMerchandise ? (
                 <Text testID="checkout-owner-merchandise-subtotal" style={{ color: theme.color }}>
                   مجموع البضائع المتحقق من DSH:{" "}
-                  {formatExactYer(BigInt(ownerMerchandise.merchandiseSubtotalYer))} ريال يمني
+                  {formatExactYer(ownerMerchandise.merchandiseSubtotalYer)} ريال يمني
                 </Text>
               ) : (
                 <Text accessibilityRole={currentMerchandise?.kind === "unavailable" ||

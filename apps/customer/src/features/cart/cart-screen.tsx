@@ -217,7 +217,7 @@ export default function CartScreen() {
               }}>
                 <Text style={{ color: theme.color, fontWeight: "700" }}>{line.name}</Text>
                 <Text style={{ color: theme.colorSecondary }}>
-                  {formatExactYer(BigInt(line.previewUnitYer))} ريال يمني للوحدة — معاينة فقط
+                  {formatExactYer(line.previewUnitYer)} ريال يمني للوحدة — معاينة فقط
                 </Text>
                 <Text style={{ color: theme.colorSecondary }}>
                   مجموع الصنف التقديري: {formatExactYer(previewLineSubtotalYer(line))} ريال يمني
@@ -288,7 +288,7 @@ export default function CartScreen() {
                 {ownerMerchandise && ownerMerchandise.cartVersion === view.cart.version &&
                   ownerMerchandise.storeId === storeId && ownerMerchandise.actorId === view.cart.actorId && !busy && !pending ? (
                     <Text testID="cart-dsh-merchandise-estimate" style={{ color: theme.color }}>
-                      مجموع البضائع المحسوب لدى DSH لهذه النسخة: {formatExactYer(BigInt(ownerMerchandise.merchandiseSubtotalYer))} ريال يمني.
+                      مجموع البضائع المحسوب لدى DSH لهذه النسخة: {formatExactYer(ownerMerchandise.merchandiseSubtotalYer)} ريال يمني.
                     </Text>
                   ) : (
                     <Text style={{ color: theme.colorSecondary }}>

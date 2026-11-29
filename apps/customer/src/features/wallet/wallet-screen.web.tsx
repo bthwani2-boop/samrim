@@ -43,10 +43,10 @@ export default function WalletScreen() {
             <>
               <Text style={{ color: theme.colorSecondary }}>الرصيد المسجّل في البيئة التجريبية</Text>
               <Text testID="wallet-balance" style={{ color: theme.color, fontSize: 30, fontWeight: "700" }}>
-                {formatExactYer(BigInt(state.balance.balanceYer))} ريال يمني
+                {formatExactYer(state.balance.balanceYer)} ريال يمني
               </Text>
               <Text testID="wallet-available" style={{ color: theme.colorSecondary }}>
-                المتاح بعد الحجوزات: {formatExactYer(BigInt(state.balance.availableYer))} ريال يمني
+                المتاح بعد الحجوزات: {formatExactYer(state.balance.availableYer)} ريال يمني
               </Text>
             </>
           ) : (
@@ -69,7 +69,7 @@ export default function WalletScreen() {
                 ) : history.history.items.map(item => (
                   <View key={item.fundingId} style={{ gap: 4, paddingVertical: 6 }}>
                     <Text style={{ color: theme.color }}>
-                      {item.reversesFundingId ? "عكس تمويل −" : "+"} {formatExactYer(BigInt(item.amountYer))} ريال يمني
+                      {item.reversesFundingId ? "عكس تمويل −" : "+"} {formatExactYer(item.amountYer)} ريال يمني
                     </Text>
                     <Text style={{ color: theme.colorSecondary }}>{new Date(item.postedAt).toLocaleDateString("ar-YE")}</Text>
                   </View>
