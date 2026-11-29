@@ -1,4 +1,7 @@
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDateTime, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
+import {
+  consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDateTime, onlyKeys,
+  readBoundedOwnerJSON, utf8Within,
+} from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -6,6 +9,7 @@ export const captainVehicleTypes = ["MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE"]
 export const captainPhoneTypes = ["SMART", "BASIC", "NONE"] as const;
 export type CaptainVehicleType = typeof captainVehicleTypes[number];
 export type CaptainPhoneType = typeof captainPhoneTypes[number];
+
 export interface CaptainInterestInput {
   name: string;
   phone: string;
@@ -34,51 +38,84 @@ export interface OperatorCaptainInterestFilter {
   limit?: number;
 }
 
-const optional = ["plateRegistered", "experienceDetails"];
-const submitted = ["name", "phone", "city", "district", "vehicleType", "phoneType", "experienced"];
-const record = [...submitted, ...optional, "id", "contacted", "createdAt"];
-const validText = (value: unknown, min: number, max: number): value is string =>
-  typeof value === "string" && value.trim() === value &&
-  Array.from(value).length >= min && Array.from(value).length <= max &&
-  !Array.from(value).some(character => {
-    const code = character.codePointAt(0) ?? 0;
-    return code < 32 || (code >= 127 && code <= 159) || code === 0x200b || code === 0xfeff;
-  });
-const validPhone = (value: unknown): value is string =>
-  typeof value === "string" && /^(?:(?:\+967|967))?7[0-9]{8}$/.test(value);
-const vehicle = (value: unknown): value is CaptainVehicleType =>
-  captainVehicleTypes.includes(value as CaptainVehicleType);
-const phoneType = (value: unknown): value is CaptainPhoneType =>
-  captainPhoneTypes.includes(value as CaptainPhoneType);
+const submissionRequired = ["name", "phone", "city", "district", "vehicleType", "phoneType", "experienced"];
+const submissionFields = [...submissionRequired, "plateRegistered", "experienceDetails"];
+const ownerRequired = [...submissionRequired, "id", "contacted", "createdAt"];
+const ownerFields = [...submissionFields, "id", "contacted", "createdAt"];
+const commandBytes = 2048;
+const filterBytes = 512;
+// Each bounded text scalar may occupy six wire bytes in Go's JSON encoder
+// (HTML escaping). Reserve 512 additional bytes per row for fixed keys,
+// enum values, identifiers, booleans, timestamp and punctuation.
+const rowBytes = 6 * (100 + 80 + 100 + 200) + 512;
+const pageOverheadBytes = 256;
+
+function object(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null ? value as Record<string, unknown> : null;
+}
+function exactFields(value: Record<string, unknown>, required: readonly string[], allowed: readonly string[]): boolean {
+  return onlyKeys(value, allowed) && required.every(key => Object.hasOwn(value, key));
+}
+function validText(value: unknown, min: number, max: number): value is string {
+  if (typeof value !== "string" || !utf8Within(value, max * 4) ||
+      /^\p{White_Space}|\p{White_Space}$/u.test(value) || /[\p{Cc}\u200b\ufeff]/u.test(value)) return false;
+  const length = Array.from(value).length;
+  return length >= min && length <= max;
+}
+function validPhone(value: unknown, owner: boolean): value is string {
+  if (typeof value !== "string") return false;
+  const match = (owner ? /^7[0-9]{8}$/ : /^(?:(?:\+967|967))?7[0-9]{8}$/).exec(value);
+  return match?.[0] === value;
+}
+function validVehicle(value: unknown): value is CaptainVehicleType {
+  return captainVehicleTypes.includes(value as CaptainVehicleType);
+}
+function validPhoneType(value: unknown): value is CaptainPhoneType {
+  return captainPhoneTypes.includes(value as CaptainPhoneType);
+}
+function positiveId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+function validInterestFields(value: Record<string, unknown>, owner: boolean): boolean {
+  if (!validText(value.name, 4, 100) || !validPhone(value.phone, owner) ||
+      !validText(value.city, 2, 80) || !validText(value.district, 2, 100) ||
+      !validVehicle(value.vehicleType) || !validPhoneType(value.phoneType) ||
+      typeof value.experienced !== "boolean") return false;
+  const needsPlate = value.vehicleType === "MOTORCYCLE" || value.vehicleType === "ELECTRIC";
+  if (needsPlate ? typeof value.plateRegistered !== "boolean" : value.plateRegistered !== undefined) return false;
+  const details = value.experienceDetails;
+  return details === undefined ||
+    (details === "" && !owner) ||
+    (value.experienced && validText(details, 1, 200));
+}
+function commandBody(input: unknown): string | null {
+  const value = object(input);
+  if (!value || !exactFields(value, submissionRequired, submissionFields) ||
+      !validInterestFields(value, false)) return null;
+  // Serialize only the admitted contract fields, not arbitrary object hooks.
+  const body = JSON.stringify(Object.fromEntries(submissionFields
+    .filter(key => Object.hasOwn(value, key))
+    .map(key => [key, value[key]])));
+  return utf8Within(body, commandBytes) ? body : null;
+}
 
 export function validCaptainInterest(input: unknown): input is CaptainInterestInput {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
-  const v = input as Record<string, unknown>;
-  return onlyKeys(v, [...submitted, ...optional]) &&
-    submitted.every(key => Object.hasOwn(v, key)) &&
-    validText(v.name, 4, 100) && validPhone(v.phone) &&
-    validText(v.city, 2, 80) && validText(v.district, 2, 100) &&
-    vehicle(v.vehicleType) &&
-    ((v.vehicleType === "MOTORCYCLE" || v.vehicleType === "ELECTRIC")
-      ? typeof v.plateRegistered === "boolean" : v.plateRegistered === undefined) &&
-    phoneType(v.phoneType) && typeof v.experienced === "boolean" &&
-    (v.experienceDetails === undefined ||
-      (v.experienced === true && validText(v.experienceDetails, 1, 200)));
+  return commandBody(input) !== null;
 }
 export function isOperatorCaptainInterest(input: unknown): input is OperatorCaptainInterest {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
-  const value = input as Record<string, unknown>;
-  return onlyKeys(value, record) &&
-    Number.isSafeInteger(value.id) && Number(value.id) > 0 &&
-    typeof value.contacted === "boolean" &&
-    isDateTime(value.createdAt) && validCaptainInterest(
-      Object.fromEntries(Object.entries(value).filter(([key]) => [...submitted, ...optional].includes(key)))
-    );
+  const value = object(input);
+  return value !== null && exactFields(value, ownerRequired, ownerFields) &&
+    positiveId(value.id) && typeof value.contacted === "boolean" &&
+    isDateTime(value.createdAt) && validInterestFields(value, true);
 }
+
 export async function submitCaptainInterest(
   baseUrl: string, input: CaptainInterestInput, signal?: AbortSignal,
 ): Promise<void> {
-  if (!validCaptainInterest(input)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const body = commandBody(input);
+  if (body === null) throw new DshPublicError(400, "INVALID_REQUEST");
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   const url = endpoint(baseUrl, dshOperations.submitPublicCaptainInterest.path);
   let response: Response;
@@ -87,64 +124,81 @@ export async function submitCaptainInterest(
       method: "POST", signal: signal ?? null, redirect: "error",
       credentials: "omit", cache: "no-store",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify(input),
+      body,
     });
   } catch { throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN"); }
+
   return consumeOwnerResponse(response, async () => {
     if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
-    if (!response.ok || response.status !== 202) {
-      if (response.status === 400) throw new DshPublicError(400, "INVALID_REQUEST");
-      if (response.status === 429) throw new DshPublicError(429, "RATE_LIMITED");
+    if (![202, 400, 429].includes(response.status)) {
       throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
     }
-    let body: unknown;
-    try { body = await readBoundedOwnerJSON(response, 128, 256, signal, "private-json"); }
-    catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
-    if (!body || typeof body !== "object" || Array.isArray(body) ||
-      !onlyKeys(body as Record<string, unknown>, ["received"]) ||
-      Object.keys(body).length !== 1 || (body as { received?: unknown }).received !== true ||
-      signal?.aborted) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+    const malformed = () => new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+    let document: unknown;
+    try { document = await readBoundedOwnerJSON(response, 128, 256, signal, "private-json"); }
+    catch { throw malformed(); }
+    const receipt = object(document);
+    if (!receipt || signal?.aborted) throw malformed();
+    if (response.status === 202 && exactFields(receipt, ["received"], ["received"]) && receipt.received === true) return;
+    if (exactFields(receipt, ["error"], ["error"])) {
+      if (response.status === 400 && receipt.error === "INVALID_REQUEST") throw new DshPublicError(400, "INVALID_REQUEST");
+      if (response.status === 429 && receipt.error === "RATE_LIMITED") throw new DshPublicError(429, "RATE_LIMITED");
+    }
+    throw malformed();
   });
 }
 
 export async function listOperatorCaptainInterest(
   baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
 ): Promise<OperatorCaptainInterestPage> {
+  const { before, city, vehicle, contacted, signal } = options;
   const limit = options.limit ?? 20;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
-    options.before !== undefined && (!Number.isSafeInteger(options.before) || options.before < 1) ||
-    options.city !== undefined && !validText(options.city, 2, 80) ||
-    options.vehicle !== undefined && !vehicle(options.vehicle)) {
+  if (!positiveId(limit) || limit > 50 ||
+      (before !== undefined && !positiveId(before)) ||
+      (city !== undefined && !validText(city, 2, 80)) ||
+      (vehicle !== undefined && !validVehicle(vehicle)) ||
+      (contacted !== undefined && typeof contacted !== "boolean")) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const query = new URLSearchParams({ limit: String(limit) });
-  if (options.before !== undefined) query.set("before", String(options.before));
-  if (options.city !== undefined) query.set("city", options.city);
-  if (options.vehicle !== undefined) query.set("vehicle", options.vehicle);
-  if (options.contacted !== undefined) query.set("contacted", String(options.contacted));
-  const value = await privateOwnerRequest(baseUrl,
-    `${dshOperations.listOperatorCaptainInterest.path}?${query.toString()}`,
-    bearer, "GET", undefined, options.signal);
-  const page = value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-  if (!page || !onlyKeys(page, ["items", "nextCursor"]) ||
-    !Array.isArray(page.items) || page.items.length > limit ||
-    !page.items.every(isOperatorCaptainInterest) ||
-    new Set(page.items.map(item => item.id)).size !== page.items.length ||
-    page.nextCursor !== undefined &&
-      (typeof page.nextCursor !== "string" || !/^[1-9][0-9]*$/.test(page.nextCursor))) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (before !== undefined) query.set("before", String(before));
+  if (city !== undefined) query.set("city", city);
+  if (vehicle !== undefined) query.set("vehicle", vehicle);
+  if (contacted !== undefined) query.set("contacted", String(contacted));
+  const wire = query.toString();
+  if (wire.length > filterBytes) throw new DshPublicError(400, "INVALID_REQUEST");
+
+  const document = await privateOwnerRequest(baseUrl,
+    dshOperations.listOperatorCaptainInterest.path + "?" + wire,
+    bearer, "GET", undefined, signal, [200], pageOverheadBytes + limit * rowBytes);
+  const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  const page = object(document);
+  if (!page || !exactFields(page, ["items"], ["items", "nextCursor"]) ||
+      !Array.isArray(page.items) || page.items.length > limit) throw invalid();
+
+  let previous = before;
+  for (const item of page.items) {
+    if (!isOperatorCaptainInterest(item) ||
+        (previous !== undefined && item.id >= previous) ||
+        (city !== undefined && item.city !== city) ||
+        (vehicle !== undefined && item.vehicleType !== vehicle) ||
+        (contacted !== undefined && item.contacted !== contacted)) throw invalid();
+    previous = item.id;
   }
-  return value as OperatorCaptainInterestPage;
+  if (page.nextCursor !== undefined &&
+      (page.items.length !== limit || page.nextCursor !== String(previous))) throw invalid();
+  return document as OperatorCaptainInterestPage;
 }
+
 export async function markOperatorCaptainInterestContacted(
   baseUrl: string, bearer: string, id: number, signal?: AbortSignal,
 ): Promise<OperatorCaptainInterest> {
-  if (!Number.isSafeInteger(id) || id < 1) throw new DshPublicError(400, "INVALID_REQUEST");
-  const value = await privateOwnerRequest(baseUrl,
+  if (!positiveId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const document = await privateOwnerRequest(baseUrl,
     dshOperations.markOperatorCaptainInterestContacted.path.replace("{id}", String(id)),
-    bearer, "PATCH", { contacted: true }, signal);
-  if (!isOperatorCaptainInterest(value) || value.id !== id || !value.contacted)
+    bearer, "PATCH", { contacted: true }, signal, [200], rowBytes);
+  if (!isOperatorCaptainInterest(document) || document.id !== id || !document.contacted) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  return value;
+  }
+  return document;
 }
