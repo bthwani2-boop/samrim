@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToPipeableStream } from "react-dom/server";
 import { parse } from "yaml";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, isolatedSsrEnvironment, mimeEssence, requestSsr } from "../dev/ssr-document.mjs";
 import { assertAssetResponse, assertPublicRedirect, documentAssets } from "./verify-expo-web-http.mjs";
@@ -34,9 +35,6 @@ test("SSR requires actual product body independently of metadata", () => {
 });
 
 test("actual pinned React streaming errors never establish SSR proof", { timeout: 5000 }, async () => {
-  const require = createRequire(new URL("../../apps/customer/package.json", import.meta.url));
-  const React = require("react");
-  const { renderToPipeableStream } = require("react-dom/server");
   const h = React.createElement;
   for (const scenario of ["complete", "early-error", "late-error", "late-success"]) {
     let release;
