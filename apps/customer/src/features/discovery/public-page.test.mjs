@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mergePublicPage } from "./public-page.ts";
+import { DshPublicError } from "@bthwani/dsh";
+import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "./public-page.ts";
 
 const key = item => item.id;
 const item = id => Object.freeze({ id });
@@ -48,4 +49,25 @@ test("duplicate identifiers within a page or across pages never publish a partia
   assert.deepEqual(mergePublicPage(["sanaa"], 3, "next", {
     items: ["aden"], revision: 3,
   }, id => id), ["sanaa", "aden"]);
+});
+test("untyped errors cannot retain an owner snapshot", () => {
+  for (const code of ["OWNER_UNAVAILABLE", "OWNER_NETWORK_UNAVAILABLE", "NOT_FOUND", "STALE_CURSOR"]) {
+    assert.equal(publicFailureCode(new Error(code)), "UNKNOWN");
+    assert.equal(retainsPublicContinuation(publicFailureCode(new Error(code))), false);
+  }
+});
+test("only classified SDK outage codes retain the verified continuation", () => {
+  for (const [status, code, retain] of [
+    [0, "OWNER_NETWORK_UNAVAILABLE", true],
+    [503, "OWNER_UNAVAILABLE", true],
+    [404, "NOT_FOUND", false],
+    [409, "STALE_CURSOR", false],
+    [502, "OWNER_RESPONSE_INVALID", false],
+  ]) {
+    assert.equal(publicFailureCode(new DshPublicError(status, code)), code);
+    assert.equal(retainsPublicContinuation(code), retain);
+  }
+  for (const reason of [null, undefined, "OWNER_UNAVAILABLE", { code: "OWNER_UNAVAILABLE" }]) {
+    assert.equal(publicFailureCode(reason), "UNKNOWN");
+  }
 });

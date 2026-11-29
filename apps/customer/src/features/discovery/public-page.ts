@@ -1,9 +1,9 @@
-import type { PublicPage } from "@bthwani/dsh";
+import { DshPublicError, type PublicPage } from "@bthwani/dsh";
 
-// An owner rejection is not an outage. Only an explicit temporary outage
-// permits keeping an already verified snapshot for a continuation retry.
+// The SDK owns the HTTP status/code contract. Unclassified failures are not
+// authoritative recovery instructions and cannot preserve a stale snapshot.
 export function publicFailureCode(reason: unknown): string {
-  return reason instanceof Error && reason.message ? reason.message : "UNKNOWN";
+  return reason instanceof DshPublicError ? reason.code : "UNKNOWN";
 }
 
 export function retainsPublicContinuation(code: string): boolean {

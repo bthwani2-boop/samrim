@@ -1,4 +1,4 @@
-import { getPublicStore, listPublicOffers } from "@bthwani/dsh";
+import { DshPublicError, getPublicStore, listPublicOffers } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
@@ -71,7 +71,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           if (v.scope !== scope) return v;
           const offers = mergePublicPage(v.offers, v.offersRevision, visible.cursor, page, item => item.id);
           if (offers === null) {
-            return recoverPublicStoreDetail(v, new Error("STALE_CURSOR"));
+            return recoverPublicStoreDetail(v, new DshPublicError(409, "STALE_CURSOR"));
           }
           return { ...v, more: false, offers,
             cursor: page.nextCursor, offersRevision: page.revision, offersError: undefined };
