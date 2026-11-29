@@ -10,6 +10,19 @@ const origin="http://127.0.0.1:3203";
 const agreement={storeId:"store-a",proposal:null};
 const allocation={actorId:"wallet-one",checkoutId:"checkout-0001",allocation:null};
 const opts={headers:{"Content-Type":"application/json","Cache-Control":"no-store"}};
+// Exercise a Fetch-compatible native-shaped byte source, including UTF-8
+// characters split between chunks, without depending on Node's Response.
+function fragmentedReply(text, headers) {
+  const bytes = Buffer.from(text);
+  let offset = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (offset === bytes.length) controller.close();
+      else controller.enqueue(bytes.subarray(offset, ++offset));
+    },
+  }, { highWaterMark: 0 });
+  return { status: 200, headers: new Headers(headers), body };
+}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const readAgreement=s=>readOwnedMerchantCommercialAgreementReview(origin,token,"store-a",s);
 const readAllocation=s=>readCurrentCustomerOrderPaymentAllocation(origin,token,"wallet-one","checkout-0001",s);
@@ -29,13 +42,28 @@ test("cancelled allocation awaiting headers settles and discards late response",
  await new Promise(r=>setImmediate(r));
  assert.equal(actual,"rejected");assert.equal(cancelled,1);
 });
-test("cancelled agreement native text read settles before bridge reply",async t=>{
- const wait=deferred();const entered=deferred();
- t.mock.method(globalThis,"fetch",async()=>({status:200,headers:new Headers(opts.headers),body:null,text(){entered.resolve();return wait.promise;}}));
- const c=new AbortController();const pending=readAgreement(c.signal);
- await entered.promise;c.abort();
- const actual=await outcome(pending);wait.resolve(JSON.stringify(agreement));
- assert.equal(actual,"rejected");
+test("cancelled native byte read settles before a late bridge chunk", async t => {
+  const wait = deferred(), entered = deferred();
+  let cancelled = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      entered.resolve();
+      const bytes = await wait.promise;
+      // A native source may finish work after cancellation.
+      try { controller.enqueue(bytes); } catch { /* closed stream */ }
+    },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 });
+  t.mock.method(globalThis, "fetch", async () => ({ status: 200, headers: new Headers(opts.headers), body }));
+  const c = new AbortController();
+  const pending = readAgreement(c.signal);
+  await entered.promise;
+  c.abort();
+  assert.equal(await outcome(pending), "rejected");
+  wait.resolve(Buffer.from(JSON.stringify(agreement)));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
 });
 test("cancelled stream releases reader and successor remains usable",async t=>{
  let cancel=0;const entered=deferred();const stream=new ReadableStream({pull(){entered.resolve();return new Promise(()=>{});},cancel(){cancel++;}},{highWaterMark:0});
@@ -165,7 +193,7 @@ test("WLT normalizes network failures and malformed metadata without exposing a 
     globalThis.fetch.mock.mockImplementation(async()=>new Response("{}",{headers:{...opts.headers,"Content-Length":length}}));
     await assert.rejects(()=>readAgreement(signal),{status:502});
   }
-  globalThis.fetch.mock.mockImplementation(async()=>({status:200,headers:new Headers(opts.headers),body:null,text:async()=>"{bad"}));
+  globalThis.fetch.mock.mockImplementation(async()=>new Response("{bad",opts));
   await assert.rejects(()=>readAgreement(signal),{status:502});
   assert.equal(getEventListeners(signal,"abort").length,0);
 });
@@ -295,13 +323,13 @@ test("WLT refuses contradictory framing and declared-length mismatch before publ
     assert.equal(next.body.locked, false);
   }
   for (const extra of cases) {
-    next = {status:200, headers:new Headers({...opts.headers, ...extra}), body:null, text:async()=>payload};
+    next = fragmentedReply(payload, {...opts.headers, ...extra});
     await assert.rejects(() => readAgreement(new AbortController().signal), {status:502}, JSON.stringify(extra));
   }
   for (const extra of [{"Content-Length":exact}, {"Transfer-Encoding":"chunked"}, {}]) {
     next = new Response(payload, {headers:{...opts.headers,...extra}});
     assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
-    next = {status:200, headers:new Headers({...opts.headers,...extra}), body:null, text:async()=>payload};
+    next = fragmentedReply(payload, {...opts.headers,...extra});
     assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
   }
 });
@@ -313,14 +341,14 @@ test("WLT verifies declared UTF-8 length rather than JavaScript string length", 
   let response;
   t.mock.method(globalThis,"fetch",async()=>response);
   for (const length of [payload.length, Buffer.byteLength(payload)]) {
-    response = {status:200,headers:new Headers({...opts.headers,"Content-Length":String(length)}),body:null,text:async()=>payload};
+    response = fragmentedReply(payload, {...opts.headers,"Content-Length":String(length)});
     const read = () => readCurrentCustomerWallet(origin,token,new AbortController().signal);
     if (length === payload.length) await assert.rejects(read,{status:502});
     else assert.deepEqual(await read(),reply);
   }
 });
 
-test("every WLT owner read rejects ambiguous JSON documents on both response paths", async t => {
+test("every WLT owner read rejects ambiguous JSON documents across whole and fragmented byte streams", async t => {
   const { readOwner } = await import("./transport.ts");
   const paths = [
     "/v1/wallets/me",
@@ -358,7 +386,7 @@ test("every WLT owner read rejects ambiguous JSON documents on both response pat
   let last;
   t.mock.method(globalThis, "fetch", async () => {
     last = native
-      ? { status: 200, headers: new Headers(opts.headers), body: null, text: async () => raw }
+      ? fragmentedReply(raw, opts.headers)
       : new Response(raw, opts);
     return last;
   });
@@ -368,7 +396,7 @@ test("every WLT owner read rejects ambiguous JSON documents on both response pat
       native = isNative;
       for (raw of bad) {
         await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 502 }, raw);
-        if (!native) assert.equal(last.body.locked, false);
+        assert.equal(last.body.locked, false);
         assert.equal(getEventListeners(signal, "abort").length, 0);
       }
       raw = JSON.stringify(good);
@@ -496,4 +524,43 @@ test("all five WLT read operations require exact admitted rejection evidence", a
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("financial owner admission requires original bytes and unambiguous UTF-8 media", async t => {
+  const payload = JSON.stringify(agreement);
+  const signal = AbortSignal.timeout(2000);
+  let next;
+  let textReads = 0;
+  t.mock.method(globalThis, "fetch", async () => next);
+  next = {
+    status: 200, headers: new Headers(opts.headers), body: null,
+    text: async () => { textReads++; return payload; },
+  };
+  await assert.rejects(() => readAgreement(signal), { status: 502 });
+  assert.equal(textReads, 0);
+  for (const type of ["application/json; charset=latin1", "application/json; charset=utf-8; charset=utf-8", "application/json; unknown=value"]) {
+    next = new Response(payload, { headers: { ...opts.headers, "Content-Type": type } });
+    await assert.rejects(() => readAgreement(signal), { status: 502 });
+    assert.equal(next.body.locked, false);
+  }
+  for (const type of ["application/json", "application/json; charset=UTF-8", 'application/json; charset="utf-8"']) {
+    next = new Response(payload, { headers: { ...opts.headers, "Content-Type": type } });
+    assert.deepEqual(await readAgreement(signal), agreement);
+  }
+});
+
+test("financial owner byte admission rejects invalid UTF-8 without normalizing it", async t => {
+  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
+  const prefix = Buffer.from('{"actorId":"wallet-');
+  const suffix = Buffer.from('","currency":"YER","balanceYer":"12","availableYer":"12"}');
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const bytes of [[0xff], [0xc0,0xaf], [0xed,0xa0,0x80], [0xe2,0x82]]) {
+    response = new Response(Buffer.concat([prefix,Buffer.from(bytes),suffix]),opts);
+    await assert.rejects(() => readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)), {status:502});
+    assert.equal(response.body.locked,false);
+  }
+  response = Response.json(valid,opts);
+  assert.deepEqual(await readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)),valid);
 });

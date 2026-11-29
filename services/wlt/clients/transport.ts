@@ -93,13 +93,18 @@ function discardResponse(response: Response): void {
 }
 
 function admitFrame(response: Response, limit: number, statuses: readonly number[]): Frame {
-  const status = response.status;
-  if (!statuses.includes(status) ||
-    response.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
-    response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+  const headers = response.headers;
+  if (!statuses.includes(response.status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") {
     throw new WltReadError(503);
   }
-  const headers = response.headers;
+  const media = headers.get("Content-Type");
+  if (media?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    throw new WltReadError(503);
+  }
+  // Financial JSON has exactly one media type and, when declared, UTF-8.
+  if (!/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) {
+    throw new WltReadError(502);
+  }
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
   const encoding = headers.get("Content-Encoding");
@@ -108,17 +113,11 @@ function admitFrame(response: Response, limit: number, statuses: readonly number
     throw new WltReadError(502);
   }
   const declared = length === null ? null : Number(length);
-  if (length !== null && (!/^[0-9]+$/.test(length) || declared === null ||
+  if (declared !== null && (!/^[0-9]+$/.test(length ?? "") ||
     !Number.isSafeInteger(declared) || declared <= 0 || declared > limit)) {
     throw new WltReadError(502);
   }
-  return { limit, declared };
-}
-
-function checkSize(size: number, frame: Frame): void {
-  if (size > frame.limit || (frame.declared !== null && size !== frame.declared)) {
-    throw new WltReadError(502);
-  }
+  return { limit: declared ?? limit, declared };
 }
 
 // WLT's numeric JSON fields are bounded integers; monetary values are decimal
@@ -176,75 +175,57 @@ function admitDocument(text: string): unknown {
   return parsed;
 }
 
-async function collectText(response: Response, frame: Frame, stopped: Promise<never>): Promise<string> {
-  // The existing Native bridge may buffer before returning text. Verify the
-  // decoded UTF-8 representation; do not claim pre-allocation byte admission.
-  const text = await Promise.race([response.text(), stopped]);
-  if (typeof text !== "string") throw new WltReadError(502);
-  let size = 0;
-  const ceiling = frame.declared ?? frame.limit;
-  for (const rune of text) {
-    const cp = rune.codePointAt(0);
-    if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) throw new WltReadError(502);
-    size += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-    if (size > ceiling) throw new WltReadError(502);
-  }
-  checkSize(size, frame);
-  return text;
+function decodeFinancialBytes(bytes: Uint8Array): string {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new WltReadError(502);
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  if (!decoder.fatal) throw new WltReadError(502);
+  return decoder.decode(bytes);
 }
 
-async function collectStream(reader: ReadableStreamDefaultReader<Uint8Array>, frame: Frame,
-  stopped: Promise<never>): Promise<string> {
-  let complete = false;
-  try {
-    const text = await Promise.race([(async () => {
-      const bytes = new Uint8Array(frame.declared ?? frame.limit);
-      let size = 0;
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > bytes.length - size) {
-          throw new WltReadError(502);
-        }
-        bytes.set(chunk.value, size);
-        size += chunk.value.byteLength;
-      }
-      checkSize(size, frame);
-      // Preserve a wire BOM so native JSON syntax validation rejects it, as
-      // it does for the text bridge. Do not silently normalize either input.
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size));
-    })(), stopped]);
-    complete = true;
-    return text;
-  } finally {
-    if (!complete) void cancelStream(() => reader);
-    reader.releaseLock();
-  }
-}
-
-// Before a reader is acquired the response owns cleanup. Once acquired,
-// only that reader owns collection, cancellation and release. Both paths
-// converge on the same complete document admission before financial parsing.
+// A single byte-stream path for Web, Node and admitted Expo Native Fetch.
+// An opaque text bridge cannot prove the original representation or bound
+// its allocation. Refuse it rather than normalize financial evidence.
 async function consumeResponse(response: Response, limit: number, signal: AbortSignal,
   stopped: Promise<never>, statuses: readonly number[]): Promise<unknown> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let complete = false;
   try {
     if (signal.aborted) throw new WltReadError(503);
     const frame = admitFrame(response, limit, statuses);
     const body = response.body;
-    let text: string;
-    if (body?.getReader && typeof TextDecoder === "function") {
-      reader = body.getReader();
-      text = await collectStream(reader, frame, stopped);
-    } else {
-      text = await collectText(response, frame, stopped);
-    }
+    if (!body?.getReader || typeof TextDecoder !== "function") throw new WltReadError(502);
+    reader = body.getReader();
+    const source = reader;
+    const bytes = await Promise.race([(async () => {
+      const buffer = new Uint8Array(frame.limit);
+      let size = 0;
+      for (;;) {
+        if (signal.aborted) throw new WltReadError(503);
+        const chunk = await source.read();
+        if (signal.aborted) throw new WltReadError(503);
+        if (chunk.done) break;
+        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
+          throw new WltReadError(502);
+        }
+        buffer.set(chunk.value, size);
+        size += chunk.value.byteLength;
+      }
+      complete = true;
+      if (frame.declared !== null && size !== frame.declared) throw new WltReadError(502);
+      return buffer.subarray(0, size);
+    })(), stopped]);
     if (signal.aborted) throw new WltReadError(503);
-    return admitDocument(text);
+    return admitDocument(decodeFinancialBytes(bytes));
   } catch (error) {
     if (!reader) discardResponse(response);
     if (signal.aborted) throw new WltReadError(503);
     throw error instanceof WltReadError ? error : new WltReadError(502);
+  } finally {
+    const acquired = reader;
+    if (acquired) {
+      if (!complete) void cancelStream(() => acquired);
+      acquired.releaseLock();
+    }
   }
 }
 

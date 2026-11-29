@@ -32,9 +32,13 @@ for funding history and 4,096 bytes for other reads; the same limits apply
 when no length is declared. Cancellation or the single end-to-end budget
 terminates the read, and the acquired reader owns cancellation and release.
 
-The existing text-only Native bridge is checked for exact decoded UTF-8
-length and the same limits, but cannot bound allocation before the bridge
-returns or establish raw-wire validity. It does not prove device safety.
+One original byte-stream boundary admits Web, Node and Expo Native Fetch
+responses. JSON must use an unambiguous application/json media type with
+no charset or an explicit UTF-8 charset. A text-only bridge is rejected:
+decoded text cannot establish the original bytes or a bounded read. A
+fatal UTF-8 decoder and raw BOM rejection preserve the original wire
+evidence. Native runtime compatibility and authenticated Android behavior
+require actual device proof, not a simulated bridge.
 The shared document admission rejects duplicate object names and numeric wire
 values that are not exact safe integers, before a rounded value can become
 financial evidence. Equivalent integral decimal and exponent representations
