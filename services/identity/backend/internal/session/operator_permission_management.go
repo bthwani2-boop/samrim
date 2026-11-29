@@ -18,12 +18,19 @@ var (
 	ErrOperatorAdminInvalid        = errors.New("invalid Operator permission command")
 )
 
-// Permission revisions cross the JSON-number boundary. The final exact
-// integer is readable and replayable; no new command may increment it.
+// Permission revisions cross the exact JSON-number boundary. Reserve the
+// terminal revision for revocation so every admitted active revision has a
+// representable successor that can remove its grant.
 const maxOperatorPermissionVersion int64 = 1<<53 - 1
 
-func validOperatorPermissionRevision(version int64) bool {
-	return version >= 1 && version <= maxOperatorPermissionVersion
+func validOperatorPermissionRevision(state string, version int64) bool {
+	return version >= 1 && version <= maxOperatorPermissionVersion &&
+		(state == "REVOKED" || (state == "ACTIVE" && version < maxOperatorPermissionVersion))
+}
+
+func validOperatorPermissionTransition(state string, expectedVersion int64) bool {
+	return expectedVersion >= 0 && expectedVersion < maxOperatorPermissionVersion &&
+		validOperatorPermissionRevision(state, expectedVersion+1)
 }
 
 var operatorAdminID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
@@ -51,8 +58,7 @@ func validateOperatorPermissionCommand(command OperatorPermissionCommand) error 
 	reasonLength := utf8.RuneCountInString(command.Reason)
 	if !operatorAdminID.MatchString(command.TargetActorID) ||
 		!isOperatorPermission(command.Permission) ||
-		(command.State != "ACTIVE" && command.State != "REVOKED") ||
-		(command.ExpectedVersion < 0 || command.ExpectedVersion >= maxOperatorPermissionVersion) ||
+		!validOperatorPermissionTransition(command.State, command.ExpectedVersion) ||
 		!operatorAdminOperationID.MatchString(command.OperationID) ||
 		command.Reason != strings.TrimSpace(command.Reason) ||
 		!utf8.ValidString(command.Reason) ||
@@ -139,7 +145,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 			storedExpected != command.ExpectedVersion || storedReason != command.Reason {
 			return OperatorPermissionResult{}, ErrOperatorAdminConflict
 		}
-		if !validOperatorPermissionRevision(storedResultVersion) || storedResultVersion != command.ExpectedVersion+1 {
+		if !validOperatorPermissionRevision(storedState, storedResultVersion) || storedResultVersion != command.ExpectedVersion+1 {
 			return OperatorPermissionResult{}, errors.New("unexpected stored Operator permission revision")
 		}
 		if err = tx.Commit(); err != nil {
@@ -170,7 +176,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 	}
 	if missing {
 		previousVersion = 0
-	} else if !validOperatorPermissionRevision(previousVersion) {
+	} else if !validOperatorPermissionRevision(previousState, previousVersion) {
 		return OperatorPermissionResult{}, errors.New("unexpected Operator permission revision")
 	}
 	if previousVersion != command.ExpectedVersion || (!missing && previousState == command.State) ||

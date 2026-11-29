@@ -102,6 +102,8 @@ paths:
                           enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
                         state: { type: string, enum: [ACTIVE, REVOKED] }
                         version: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+                      if: { properties: { state: { const: ACTIVE } } }
+                      then: { properties: { version: { maximum: 9007199254740990 } } }
         '400':
           description: Invalid target, query or body
           content:
@@ -139,7 +141,7 @@ paths:
         The target must be a different active Operator. Identity updates the scope
         version, invalidates target Operator role sessions and appends one immutable
         idempotent audit entry within the same SQL transaction. Permission revisions are
-        exact JSON-safe integers; the terminal revision remains readable and replayable. No header or body
+        exact JSON-safe integers; the terminal revision is reserved for revocation and remains readable and replayable. A grant must leave an exact successor available for revocation. No header or body
         may assert the acting actor. This endpoint cannot create the original
         Operator or recover an authenticator.
       security:
@@ -176,6 +178,8 @@ paths:
                   maxLength: 64
                   pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
                 reason: { type: string, minLength: 10, maxLength: 500 }
+              if: { properties: { state: { const: ACTIVE } } }
+              then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
       responses:
         '200':
           description: Mutation committed, or exact idempotent replay returned unchanged
@@ -195,6 +199,8 @@ paths:
                     enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
                   state: { type: string, enum: [ACTIVE, REVOKED] }
                   version: { type: integer, format: int64, minimum: 1, maximum: 9007199254740991 }
+                if: { properties: { state: { const: ACTIVE } } }
+                then: { properties: { version: { maximum: 9007199254740990 } } }
         '400':
           description: Invalid or ambiguous JSON, query, path or mutation command
           content:

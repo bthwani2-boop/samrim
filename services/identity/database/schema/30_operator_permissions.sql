@@ -11,6 +11,7 @@ CREATE TABLE __SCHEMA__.operator_permissions (
     version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND 9007199254740991),
     granted_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT operator_permission_revocable CHECK (state <> 'ACTIVE' OR version < 9007199254740991),
     PRIMARY KEY (actor_id, permission),
     FOREIGN KEY (actor_id, role) REFERENCES __SCHEMA__.actor_roles(actor_id, role)
 );
@@ -44,6 +45,7 @@ CREATE TABLE __SCHEMA__.operator_permission_commands (
         AND position(chr(13) in reason) = 0
     ),
     result_version bigint NOT NULL CHECK (result_version BETWEEN 1 AND 9007199254740991 AND result_version = expected_version + 1),
+    CONSTRAINT operator_permission_command_revocable CHECK (state <> 'ACTIVE' OR result_version < 9007199254740991),
     previous_state text CHECK (previous_state IS NULL OR previous_state IN ('ACTIVE','REVOKED')),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );

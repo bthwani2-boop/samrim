@@ -1,6 +1,6 @@
 "use client";
 
-import type { OperatorPermissionChange, OperatorPermissionRevision } from "@bthwani/identity";
+import { canChangeOperatorPermissionRevision, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { type OperatorPermission, operatorPermissionLabels, operatorPermissions } from "../session/operator-permissions";
@@ -29,7 +29,8 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
   const nextState = revision?.state === "ACTIVE" ? "REVOKED" : "ACTIVE";
   const cleanReason = reason.trim();
   const reasonLength = Array.from(cleanReason).length;
-  const canSave = !busy && !reviewRequired && Boolean(pending || (reasonLength >= 10 && reasonLength <= 500));
+  const revisionAvailable = canChangeOperatorPermissionRevision(nextState, revision?.version ?? 0);
+  const canSave = !busy && !reviewRequired && Boolean(pending || (revisionAvailable && reasonLength >= 10 && reasonLength <= 500));
 
   async function save() {
     if (!canSave || request.current) return;
@@ -96,6 +97,7 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
       <h2 id="operator-permission-change-heading">تغيير صلاحية</h2>
       <p>بعد اعتماد التغيير، يحتاج المشغّل المستهدف إلى تسجيل الدخول مجددًا.</p>
       {notice && <Alert type="warning" showIcon message={notice} />}
+      {!revisionAvailable && !pending && <Alert type="warning" showIcon message="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
       <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
         <Form.Item label="الصلاحية" htmlFor="operator-permission-change-scope">
           <Select id="operator-permission-change-scope" options={choices} value={permission}

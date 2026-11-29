@@ -360,4 +360,64 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		t.Fatalf("terminal transition did not retain exactly one audit: %d %v", auditCount, err)
 	}
 
+	// A revoked scope at the penultimate revision must never become an
+	// irreversible active grant, through HTTP or direct SQL admission.
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','hr','REVOKED',$2)", independentTarget, terminal-1); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/hr"
+	terminalGrantDenied := OperatorPermissionCommand{TargetActorID: independentTarget, Permission: "hr", State: "ACTIVE", ExpectedVersion: terminal - 1,
+		OperationID: "operator-s02-terminal-grant", Reason: "Synthetic denied terminal grant"}
+	call(rootBearer, terminalGrantDenied, 400)
+	if _, err = db.ExecContext(ctx, "UPDATE "+permissions+" SET state='ACTIVE',version=$1 WHERE actor_id=$2 AND permission='hr'", terminal, independentTarget); err == nil {
+		t.Fatal("SQL accepted an unrevocable active grant")
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+commands+"(operation_id,admin_actor_id,target_actor_id,permission,state,expected_version,reason,result_version,previous_state) VALUES('operator-s02-terminal-sql',$1,$2,'hr','ACTIVE',$3,'Synthetic terminal grant',$4,'REVOKED')", original, independentTarget, terminal-1, terminal); err == nil {
+		t.Fatal("SQL accepted an unrevocable active receipt")
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='hr'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal-1 {
+		t.Fatalf("denied grant changed owner state: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1 AND permission='hr'", independentTarget).Scan(&auditCount); err != nil || auditCount != 0 {
+		t.Fatalf("denied grant wrote audit: %d %v", auditCount, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", independentTarget).Scan(&roleVersion); err != nil || roleVersion != 2 {
+		t.Fatalf("denied grant changed role revision: %d %v", roleVersion, err)
+	}
+
+	// Last admissible grant, immediate revocation, exact replay and SQL readback.
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','marketing','REVOKED',$2)", independentTarget, terminal-2); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/marketing"
+	grant := OperatorPermissionCommand{TargetActorID: independentTarget, Permission: "marketing", State: "ACTIVE", ExpectedVersion: terminal - 2,
+		OperationID: "operator-s02-last-grant", Reason: "Synthetic last reversible grant"}
+	receipt := call(rootBearer, grant, 200)
+	if receipt.Version != terminal-1 || receipt.State != "ACTIVE" || call(rootBearer, grant, 200) != receipt {
+		t.Fatalf("last grant or replay mismatch: %+v", receipt)
+	}
+	currentBearer := makeBearer(independentTarget, 3)
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+currentBearer, "marketing"); err != nil {
+		t.Fatalf("last reversible grant not usable: %v", err)
+	}
+	revoke := grant
+	revoke.State = "REVOKED"
+	revoke.ExpectedVersion = terminal - 1
+	revoke.OperationID = "operator-s02-last-revoke"
+	receipt = call(rootBearer, revoke, 200)
+	if receipt.Version != terminal || receipt.State != "REVOKED" || call(rootBearer, revoke, 200) != receipt {
+		t.Fatalf("last revoke or replay mismatch: %+v", receipt)
+	}
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+currentBearer); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("last revoke did not invalidate affected session: %v", err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='marketing'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal {
+		t.Fatalf("last revoke owner readback: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1 AND permission='marketing'", independentTarget).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("last grant/revoke audit: %d %v", auditCount, err)
+	}
+	t.Log("TERMINAL_GRANT_DENIED last grant remains revocable; SQL, receipt replay and affected-session invalidation verified")
 }

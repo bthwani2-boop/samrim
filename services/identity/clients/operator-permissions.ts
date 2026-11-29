@@ -7,6 +7,17 @@ export function isOperatorActorId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
 }
 
+/** An active grant must retain one exact JSON-number successor for revocation. */
+function validPermissionRevision(state: unknown, version: number): boolean {
+  return Number.isSafeInteger(version) && version >= 1 &&
+    (state === "REVOKED" || state === "ACTIVE" && version < Number.MAX_SAFE_INTEGER);
+}
+
+export function canChangeOperatorPermissionRevision(state: unknown, expectedVersion: number): boolean {
+  return Number.isSafeInteger(expectedVersion) && expectedVersion >= 0 &&
+    expectedVersion < Number.MAX_SAFE_INTEGER && validPermissionRevision(state, expectedVersion + 1);
+}
+
 /** Identity independently verifies the original Operator and records each command once. */
 export async function changeOriginalOperatorPermission(
   baseUrl: string, bearer: string, targetActorId: string, permission: IdentityOperatorPermission,
@@ -14,8 +25,7 @@ export async function changeOriginalOperatorPermission(
 ): Promise<OperatorPermissionRevision> {
   const { state, expectedVersion, operationId, reason } = command;
   if (!isOperatorActorId(targetActorId) || !identityOperatorPermissions.includes(permission) ||
-      (state !== "ACTIVE" && state !== "REVOKED") || !Number.isSafeInteger(expectedVersion) ||
-      expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
+      !canChangeOperatorPermissionRevision(state, expectedVersion) ||
       !/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/.test(operationId) || typeof reason !== "string") {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
@@ -58,7 +68,7 @@ export async function reviewOriginalOperatorPermissions(
     const permission = identityOperatorPermissions.find(item => item === record.permission);
     if (!exactKeys(record, ["permission", "state", "version"]) || !permission || seen.has(permission) ||
         (record.state !== "ACTIVE" && record.state !== "REVOKED") ||
-        typeof record.version !== "number" || !Number.isSafeInteger(record.version) || record.version < 1) {
+        typeof record.version !== "number" || !validPermissionRevision(record.state, record.version)) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     seen.add(permission);

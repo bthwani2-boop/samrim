@@ -79,7 +79,7 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 			return OperatorPermissionReview{}, err
 		}
 		if !isOperatorPermission(entry.Permission) ||
-			(entry.State != "ACTIVE" && entry.State != "REVOKED") || !validOperatorPermissionRevision(entry.Version) {
+			!validOperatorPermissionRevision(entry.State, entry.Version) {
 			return OperatorPermissionReview{}, errors.New("unexpected Operator permission revision")
 		}
 		result.Permissions = append(result.Permissions, entry)

@@ -1469,11 +1469,12 @@ test("actual Identity permission HTTP preserves exact mathematical integer recei
   const target = "operator-123";
   const command = { state: "ACTIVE", expectedVersion: 1, operationId: "permission-op-wire", reason: "Synthetic exact integer test" };
   let token = "2";
+  let state = "ACTIVE";
   let calls = 0;
   const server = createServer(async (req, res) => {
     for await (const _ of req) { /* synthetic body */ }
     calls++;
-    const row = '{"permission":"finance","state":"ACTIVE","version":' + token + '}';
+    const row = '{"permission":"finance","state":"' + state + '","version":' + token + '}';
     const body = req.method === "GET"
       ? '{"targetActorId":"' + target + '","permissions":[' + row + ']}'
       : '{"targetActorId":"' + target + '",' + row.slice(1);
@@ -1497,7 +1498,10 @@ test("actual Identity permission HTTP preserves exact mathematical integer recei
     assert.equal((await write()).version, 2, raw);
   }
   token = "9007199254740991";
+  await rejectsAs(read, 502, "OWNER_RESPONSE_INVALID");
+  state = "REVOKED";
   assert.equal((await read())[0].version, Number.MAX_SAFE_INTEGER);
+  state = "ACTIVE";
   const outcomes = [];
   for (const raw of ["2.00000000000000001", "1.99999999999999999", "200000000000000001e-17", "9007199254740990.9", "9007199254740992", "1e400", "2.5", "0", "-1", "1e-400"]) {
     token = raw;
@@ -1512,7 +1516,7 @@ test("actual Identity permission HTTP preserves exact mathematical integer recei
       }
     }
   }
-  assert.equal(calls, 29, "all cases must reach the actual isolated HTTP owner once");
+  assert.equal(calls, 30, "all cases must reach the actual isolated HTTP owner once");
   assert.deepEqual(outcomes, [], "rounded wire values cannot become confirmed revisions");
 });
 
@@ -1619,4 +1623,23 @@ test("Identity preserves only rejection codes admitted by the dispatched operati
   await withFetch(async()=>new Response('{"targetActorId":"operator-a","permissions":['+row+']}',
     {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
     ()=>rejectsAs(review,502,"OWNER_RESPONSE_INVALID"));
+});
+
+test("the final exact permission revision is reserved for revocation", async () => {
+  const target = "operator-123";
+  const terminal = Number.MAX_SAFE_INTEGER;
+  const command = { state: "ACTIVE", expectedVersion: terminal - 1, operationId: "terminal-permission-op", reason: "Synthetic permission terminal test" };
+  await withFetch(async () => assert.fail("terminal grant dispatched"), () =>
+    rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, target, "finance", command), 400, "INVALID_REQUEST"));
+  const last = { ...command, state: "REVOKED" };
+  const result = { targetActorId: target, permission: "finance", state: "REVOKED", version: terminal };
+  await withFetch(async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), last);
+    return response(result);
+  }, async () => assert.deepEqual(await changeOriginalOperatorPermission(origin, bearer, target, "finance", last),
+    { permission: "finance", state: "REVOKED", version: terminal }));
+  await withFetch(async () => response({ targetActorId: target, permissions: [{ permission: "finance", state: "ACTIVE", version: terminal }] }),
+    () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, target), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => response({ targetActorId: target, permissions: [{ permission: "finance", state: "REVOKED", version: terminal }] }),
+    async () => assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), [{ permission: "finance", state: "REVOKED", version: terminal }]));
 });
