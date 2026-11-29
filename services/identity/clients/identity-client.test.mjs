@@ -7,6 +7,7 @@ import {
   establishPersistentIdentitySession,
   IdentityClientError,
   issueCustomerPhoneChallenge,
+  normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
   readPersistentIdentityRole,
   readVerifiedIdentitySession,
@@ -239,6 +240,9 @@ test("Operator permission write rejects invalid command fields before dispatch a
     [target, "finance", { ...command, expectedVersion: "0" }],
     [target, "finance", { ...command, operationId: "short" }],
     [target, "finance", { ...command, reason: null }],
+    [target, "finance", null], [target, "finance", []],
+    [target, "finance", { ...command, operationId: 12345678 }],
+    [target, "finance", { ...command, extra: true }],
   ]) {
     await withFetch(async () => assert.fail("invalid command dispatched"),
       () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, actor, scope, input), 400, "INVALID_REQUEST"));
@@ -247,6 +251,46 @@ test("Operator permission write rejects invalid command fields before dispatch a
   for (const value of [null, [], false, {}, { ...receipt, extra: true }]) {
     await withFetch(async () => response(value),
       () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, target, "finance", command), 502, "OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
+test("permission reason input normalizes only the Identity owner's Unicode whitespace and preserves valid scalars", () => {
+  const reason = "سبب موثّق للاختبار";
+  for (const space of [" ", "\t", "\u0085", "\u00A0", "\u1680", "\u2000", "\u200A", "\u2028", "\u2029", "\u202F", "\u205F", "\u3000"]) {
+    assert.equal(normalizeOperatorPermissionReason(space + reason + space), reason, JSON.stringify(space));
+  }
+  for (const retained of ["\uFEFF", "\u200B", "\uFFFD"]) {
+    assert.equal(normalizeOperatorPermissionReason(retained + reason + retained), retained + reason + retained);
+  }
+  for (const invalid of [null, undefined, 123, "", " ".repeat(10), "a".repeat(9), "a".repeat(501), "\n" + reason, reason + "\r", "\u0000" + reason, "\uD800" + reason, reason + "\uDC00"]) {
+    assert.equal(normalizeOperatorPermissionReason(invalid), undefined, JSON.stringify(invalid));
+  }
+  assert.equal(normalizeOperatorPermissionReason("🟢".repeat(500)), "🟢".repeat(500));
+  assert.equal(normalizeOperatorPermissionReason("🟢".repeat(501)), undefined);
+});
+
+test("Operator permission commands reject invalid Unicode reasons before dispatch and preserve canonical scalar text", async () => {
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-reason", reason: "synthetic audit" };
+  const send = reason => changeOriginalOperatorPermission(origin, bearer, target, "finance", { ...command, reason });
+  for (const reason of [
+    "", "a".repeat(9), "a".repeat(501), " synthetic audit", "synthetic audit ",
+    "\u0085synthetic audit", "synthetic audit\u0085", "synthetic\u0000audit",
+    "synthetic\raudit", "synthetic\naudit", "synthetic\uD800audit", "synthetic\uDC00audit",
+    "🟢".repeat(9), "🟢".repeat(501),
+  ]) {
+    await withFetch(async () => assert.fail("invalid reason dispatched"), () =>
+      rejectsAs(() => send(reason), 400, "INVALID_REQUEST"));
+  }
+  for (const reason of [
+    "a".repeat(10), "a".repeat(500), "🟢".repeat(10), "🟢".repeat(500),
+    "\uFEFFsynthetic audit", "synthetic audit\uFEFF", "سبب موثّق للاختبار",
+    "synthetic\u0085audit", "synthetic \uFFFD audit",
+  ]) {
+    await withFetch(async (_url, options) => {
+      assert.equal(JSON.parse(options.body).reason, reason);
+      return response({ targetActorId: target, permission: "finance", state: "ACTIVE", version: 1 });
+    }, async () => assert.deepEqual(await send(reason), { permission: "finance", state: "ACTIVE", version: 1 }));
   }
 });
 
@@ -1255,7 +1299,7 @@ test("ordinary Identity operations have bounded headers, stable uncertainty and 
     [() => admitCurrentCustomerAsMerchant(origin, bearer), 10000, "OPERATION_RESULT_UNKNOWN"],
     [() => reviewOriginalOperatorPermissions(origin, bearer, "operator-target"), 10000, "OWNER_NETWORK_UNAVAILABLE"],
     [() => changeOriginalOperatorPermission(origin, bearer, "operator-target", "operations",
-      { state: "ACTIVE", expectedVersion: 0, operationId: "command-123", reason: "test" }), 10000, "OPERATION_RESULT_UNKNOWN"],
+      { state: "ACTIVE", expectedVersion: 0, operationId: "command-123", reason: "synthetic audit" }), 10000, "OPERATION_RESULT_UNKNOWN"],
     [() => revokeVerifiedIdentitySession(origin, bearer), 10000, "OPERATION_RESULT_UNKNOWN"],
   ];
   for (const [call, ms, code] of cases) {
@@ -1585,7 +1629,7 @@ test("Identity preserves only rejection codes admitted by the dispatched operati
   const read = () => readVerifiedIdentitySession(origin,bearer);
   const review = () => reviewOriginalOperatorPermissions(origin,bearer,"operator-a");
   const write = () => changeOriginalOperatorPermission(origin,bearer,"operator-a","finance",{
-    state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"fixture",
+    state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"synthetic audit",
   });
   const phone = () => issueCustomerPhoneChallenge(origin,"+967770000001");
   const rotate = () => rotatePersistentIdentitySession(origin,bearer);
