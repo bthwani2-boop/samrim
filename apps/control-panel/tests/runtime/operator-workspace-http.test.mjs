@@ -1,0 +1,471 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { freePort, operatorInvocation, withOperatorHost } from "../../../../tools/dev/verify-operator-http.mjs";
+
+const token = Buffer.alloc(32, 7).toString("base64url");
+
+
+test("production Operator UI rechecks isolated Identity grants on every document request", {
+  timeout: 60000,
+}, async t => {
+  const { app: panel, nextCli, mode, env } = operatorInvocation([]);
+  const allowed = new Set(["operations"]);
+  const expiry = new Date(Date.now() + 15 * 60_000).toISOString();
+  let role = "operator";
+  let ownerAvailable = true;
+  let actorMismatch = false;
+  let revoked = false;
+  let revokeCalls = 0;
+  let optionsCalls = 0;
+  let authenticationCalls = 0;
+  let refreshCalls = 0;
+  const refreshToken = Buffer.alloc(32, 8).toString("base64url");
+  const nextRefreshToken = Buffer.alloc(32, 9).toString("base64url");
+  let dshAvailable = true;
+  let verticalPageIncomplete = false;
+  let verticalRevision = 3;
+  const publicReads = [];
+  const calls = [];
+
+  // The DSH fixture represents twelve published Marketplace Stores in the
+  // same city. The ten-store overview page cannot stand in for that total.
+  const marketStores = Array.from({ length: 12 }, (_, index) => ({
+    id: index === 0 ? "market-sanaa" : "market-sanaa-" + String(index + 1),
+    name: index === 0 ? "متجر الاختبار المنشور" : "متجر اختبار " + String(index + 1),
+    cityId: "sanaa",
+    verticalId: index < 8 ? "grocery" : "pharmacy",
+    orderabilityStatus: index < 6 ? "OPEN_FOR_ORDERS" :
+      index < 10 ? "PAUSED" : "CLOSED_BY_SCHEDULE",
+    orderingAvailable: false,
+  }));
+  const marketVerticals = [
+    { id: "grocery", storeCount: 8 },
+    { id: "pharmacy", storeCount: 4 },
+  ];
+
+  function publicMarketResponse(route, requestUrl, send) {
+    publicReads.push(route);
+    if (!dshAvailable) return send(503, { error: "DSH_UNAVAILABLE" });
+    if (route === "/v1/public/cities") {
+      return send(200, { items: ["sanaa"], revision: 3 });
+    }
+    if (route === "/v1/public/stores/market-sanaa") {
+      return send(200, marketStores[0]);
+    }
+    if (route === "/v1/public/stores/market-sanaa/offers") {
+      if (requestUrl.searchParams.get("q") !== "دقيق" || requestUrl.searchParams.get("limit") !== "20") {
+        return send(400, { error: "INVALID_QUERY" });
+      }
+      return send(200, { items: [{
+        id: "offer-flour", storeId: "market-sanaa", variantId: "flour-sack",
+        name: "دقيق الاختبار", priceYer: 1350, available: true,
+      }], revision: 3 });
+    }
+    if (requestUrl.searchParams.get("city_id") !== "sanaa") {
+      return send(400, { error: "INVALID_CITY" });
+    }
+    if (route === "/v1/public/stores") {
+      const limit = Number(requestUrl.searchParams.get("limit") ?? "20");
+      const cursor = requestUrl.searchParams.get("cursor");
+      const start = cursor === "fixture-market-next" ? 10 : 0;
+      if (cursor && cursor !== "fixture-market-next") return send(400, { error: "INVALID_CURSOR" });
+      const items = marketStores.slice(start, start + limit);
+      return send(200, {
+        items, revision: 3,
+        ...(start + items.length < marketStores.length ? { nextCursor: "fixture-market-next" } : {}),
+      });
+    }
+    if (route === "/v1/public/verticals") {
+      return send(200, {
+        items: verticalPageIncomplete ? marketVerticals.slice(0, 1) : marketVerticals,
+        revision: verticalRevision,
+        ...(verticalPageIncomplete ? { nextCursor: "fixture-vertical-next" } : {}),
+      });
+    }
+    return send(404, { error: "NOT_FOUND" });
+  }
+
+  const owner = createServer((request, response) => {
+    const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+    const route = requestUrl.pathname;
+    calls.push(route);
+    response.setHeader("Content-Type", "application/json");
+    response.setHeader("Cache-Control", "no-store");
+    const send = (status, data) => { response.writeHead(status); response.end(JSON.stringify(data)); };
+    if (!ownerAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
+    if (request.method === "GET" && route.startsWith("/v1/public/")) {
+      return publicMarketResponse(route, requestUrl, send);
+    }
+    if (route === "/v1/operators/passkey/authentication/options" && request.method === "POST") {
+      optionsCalls++;
+      return send(200, {
+        ceremonyId: "B".repeat(43),
+        options: { publicKey: { challenge: "C".repeat(43), rpId: "localhost", userVerification: "required" } },
+      });
+    }
+    if (route === "/v1/operators/passkey/authentication" && request.method === "POST") {
+      authenticationCalls++;
+      void (async () => {
+        let raw = "";
+        for await (const chunk of request) raw += chunk.toString();
+        const supplied = JSON.parse(raw);
+        if (supplied.ceremonyId !== "B".repeat(43) || supplied.credential?.type !== "public-key") {
+          return send(401, { error: "UNAUTHORIZED" });
+        }
+        return send(200, { accessToken: token, sessionExpiresAt: expiry });
+      })().catch(() => send(400, { error: "INVALID_REQUEST" }));
+      return;
+    }
+    if (route === "/v1/sessions/refresh" && request.method === "POST") {
+      refreshCalls++;
+      if (request.headers.authorization !== `Bearer ${refreshToken}`) {
+        return send(401, { code: "UNAUTHORIZED" });
+      }
+      return send(200, { accessToken: token, sessionExpiresAt: expiry,
+        refreshToken: nextRefreshToken, refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() });
+    }
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      return send(401, { error: "UNAUTHORIZED" });
+    }
+    if (route === "/v1/sessions/persistent" && request.method === "POST") {
+      return send(201, { refreshToken, refreshExpiresAt: new Date(Date.now() + 3600000).toISOString() });
+    }
+    if (route === "/v1/sessions/current") {
+      if (request.method === "DELETE") {
+        revokeCalls++;
+        revoked = true;
+        response.writeHead(204);
+        return response.end();
+      }
+      if (revoked) return send(401, { error: "UNAUTHORIZED" });
+      return send(200, { actorId: "operator-synthetic", role, sessionExpiresAt: expiry });
+    }
+    const prefix = "/v1/operators/me/permissions/";
+    if (route.startsWith(prefix)) {
+      const permission = route.slice(prefix.length);
+      return allowed.has(permission)
+        ? send(200, { actorId: actorMismatch ? "other-actor" : "operator-synthetic", permission })
+        : send(403, { error: "FORBIDDEN" });
+    }
+    return send(404, { error: "NOT_FOUND" });
+  });
+  await new Promise((resolve, reject) => {
+    owner.once("error", reject);
+    owner.listen(0, "127.0.0.1", resolve);
+  });
+  const ownerPort = owner.address().port;
+  t.after(() => new Promise((resolve, reject) => {
+    owner.close(error => error ? reject(error) : resolve());
+    owner.closeAllConnections();
+  }));
+  const port = await freePort();
+  const base = `http://localhost:${port}`;
+
+  await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
+    { cwd: panel, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true",
+      OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
+      OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP_BFF: "true",
+      OPERATOR_PASSKEY_BROWSER_ORIGIN: base,
+      OPERATOR_PASSKEY_IDENTITY_ORIGIN: `http://127.0.0.1:${ownerPort}`,
+      OPERATOR_POLICY_DSH_ORIGIN: `http://127.0.0.1:${ownerPort}` } }, "http://127.0.0.1:" + port, async () => {
+
+    const guestEntry = await fetch(`${base}/`, { signal: AbortSignal.timeout(7000) });
+    assert.equal(guestEntry.status, 200);
+    const guestHtml = await guestEntry.text();
+    assert.match(guestHtml, /تسجيل الدخول بمفتاح المرور/);
+    assert.doesNotMatch(guestHtml, /operator-sections-title|aria-label="التنقل الرئيسي"/,
+      "the standalone sign-in page must not expose workspace navigation");
+    assert.doesNotMatch(guestHtml, /id="operator-bootstrap-proof"/,
+      "a bootstrap opt-in cannot permit enrollment at an unapproved origin");
+    const retained = { cookie: `bthwani_operator_refresh=${refreshToken}` };
+    const recoveryEntry = await fetch(`${base}/`, { headers: retained, signal: AbortSignal.timeout(7000) });
+    assert.equal(recoveryEntry.status, 200);
+    const recoveryHtml = await recoveryEntry.text();
+    assert.match(recoveryHtml, /id="operator-session-restore"/);
+    assert.doesNotMatch(recoveryHtml, /id="operator-passkey-sign-in"|aria-label="التنقل الرئيسي"/);
+    assert.equal(refreshCalls, 0, "document rendering must not rotate a credential");
+    ownerAvailable = false;
+    const unavailableRecovery = await fetch(`${base}/api/auth/session`, { headers: retained });
+    assert.equal(unavailableRecovery.status, 503);
+    assert.equal(unavailableRecovery.headers.get("set-cookie"), null);
+    ownerAvailable = true;
+    const recoveredSession = await fetch(`${base}/api/auth/session`, { headers: retained });
+    assert.equal(recoveredSession.status, 200);
+    assert.equal(refreshCalls, 1);
+    const recoveredBody = await recoveredSession.json();
+    assert.equal(recoveredBody.role, "operator");
+    assert.equal(recoveredBody.actorId, "operator-synthetic");
+    assert.doesNotMatch(JSON.stringify(recoveredBody), new RegExp(nextRefreshToken));
+    const recoveredCookies = recoveredSession.headers.getSetCookie();
+    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
+    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_session=${token};`) && /httponly/i.test(value)));
+    const rejectedRecovery = await fetch(`${base}/api/auth/session`, {
+      headers: { cookie: `bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` },
+    });
+    assert.equal(rejectedRecovery.status, 401);
+    assert.match(rejectedRecovery.headers.get("set-cookie") ?? "", /bthwani_operator_refresh=;/);
+    const guestWorkspace = await fetch(`${base}/workspace?city=sanaa`, { signal: AbortSignal.timeout(7000) });
+    const guestWorkspaceHtml = await guestWorkspace.text();
+    assert.equal(guestWorkspace.status, 200);
+    assert.match(guestWorkspaceHtml, /الوصول إلى هذه المساحة غير متاح/);
+    assert.doesNotMatch(guestWorkspaceHtml, /متجر الاختبار المنشور|لمحة السوق المنشور/);
+    assert.equal(publicReads.length, 0, "unauthenticated page cannot read DSH");
+
+    // This is a real empty browser-style POST: Next materializes its body as a
+    // readable stream even when no bytes were sent. It must reach Identity.
+    const passkeyOptions = await fetch(`${base}/api/auth/passkey/options`, {
+      method: "POST", headers: { origin: base }, signal: AbortSignal.timeout(7000),
+    });
+    assert.equal(passkeyOptions.status, 200, "empty Passkey options POST must not be rejected as a body");
+    const beginOptions = await passkeyOptions.json();
+    assert.equal(beginOptions.options.publicKey.rpId, "localhost");
+    assert.equal(optionsCalls, 1, "exactly one Identity ceremony should be requested");
+    for (const mutation of [
+      { headers: { origin: "http://attacker.invalid" } },
+      { headers: { origin: base }, body: "forged" },
+    ]) {
+      const denied = await fetch(`${base}/api/auth/passkey/options`, {
+        method: "POST", ...mutation, signal: AbortSignal.timeout(7000),
+      });
+      assert.equal(denied.status, 400, "forged or non-empty options POST must be rejected");
+    }
+    assert.equal(optionsCalls, 1, "invalid browser requests must not begin extra ceremonies");
+
+    // Only the synthetic Identity test owner accepts this non-hardware proof.
+    // Exercise the real Next BFF flow, not WebAuthn authenticator security.
+    const assertion = {
+      ceremonyId: "B".repeat(43),
+      credential: { type: "public-key", id: "synthetic-credential", rawId: "synthetic-credential", response: {} },
+    };
+    const forbiddenAssertion = await fetch(`${base}/api/auth/passkey/authentication`, {
+      method: "POST",
+      headers: { origin: base, "content-type": "application/json" },
+      body: JSON.stringify({ ...assertion, actorId: "other-operator" }),
+      signal: AbortSignal.timeout(7000),
+    });
+    assert.equal(forbiddenAssertion.status, 400, "caller cannot choose the authenticated actor");
+    assert.equal(authenticationCalls, 0, "forged proof must not contact Identity");
+    const authentication = await fetch(`${base}/api/auth/passkey/authentication`, {
+      method: "POST",
+      headers: { origin: base, "content-type": "application/json" },
+      body: JSON.stringify(assertion),
+      signal: AbortSignal.timeout(7000),
+    });
+    assert.equal(authentication.status, 200, "valid synthetic proof must complete BFF admission");
+    assert.equal(authenticationCalls, 1);
+    const cookie = authentication.headers.get("set-cookie") ?? "";
+    assert.match(cookie, /bthwani_operator_session=/);
+    assert.match(cookie, /bthwani_operator_refresh=/);
+    assert.match(cookie, /httponly/i, "Identity bearer must remain server-managed");
+    assert.match(cookie, /samesite=strict/i);
+    const sessionReadback = await fetch(`${base}/api/auth/session`, {
+      headers: { cookie: `bthwani_operator_session=${token}` }, signal: AbortSignal.timeout(7000),
+    });
+    assert.equal(sessionReadback.status, 200);
+    const verifiedSession = await sessionReadback.json();
+    assert.equal(verifiedSession.authenticated, true);
+    assert.equal(verifiedSession.actorId, "operator-synthetic");
+    assert.equal(verifiedSession.role, "operator");
+    assert.doesNotMatch(JSON.stringify(verifiedSession), new RegExp(token));
+
+    const signedInRoot = await fetch(`${base}/`, {
+      headers: { cookie: `bthwani_operator_session=${token}` },
+      redirect: "manual", signal: AbortSignal.timeout(7000),
+    });
+    assert.equal(signedInRoot.status, 307);
+    assert.equal(signedInRoot.headers.get("location"), "/workspace");
+
+    async function read(route, extra = {}) {
+      const response = await fetch(base + route, {
+        headers: { cookie: `bthwani_operator_session=${token}`, ...extra },
+        cache: "no-store", signal: AbortSignal.timeout(7000),
+      });
+      const html = await response.text();
+      assert.equal(response.status, 200, `${route}: ${html.slice(0, 350)}`);
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+      return html;
+    }
+    let html = await read("/operations");
+    assert.doesNotMatch(html, /الوصول إلى هذه المساحة غير متاح/);
+    assert.match(html, /href="\/operations"/);
+    assert.match(html, /تسجيل الخروج/, "authenticated workspace must offer a visible sign-out action");
+    assert.doesNotMatch(html, /href="\/finance"/);
+    assert.equal((html.match(/<nav\b[^>]*aria-label="التنقل الرئيسي"/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /aria-label="تبويبات الأقسام"/);
+    assert.ok(html.includes('href="/workspace"'));
+    assert.doesNotMatch(html, /aria-label="تبويبات الوظائف"/);
+    assert.ok(calls.includes("/v1/operators/me/permissions/operations"));
+    html = await read("/workspace");
+    assert.match(html, /مرحبًا بك في لوحة تحكم بثواني/);
+    assert.match(html, /إدارة العمل من مساحة واحدة، وفق صلاحياتك المؤكدة من Identity/);
+    assert.match(html, /العمليات/);
+    assert.match(html, /href="\/operations"/);
+    assert.match(html, /href="\/captains"/);
+    assert.doesNotMatch(html, /href="\/(?:finance|access|policies)"/);
+
+    // The same real document requests exercise admission, the owner's
+    // complete category total, bounded page counts and independent revisions.
+    const marketRoute = "/workspace?city=sanaa";
+    const noMarket = await read(marketRoute);
+    assert.doesNotMatch(noMarket, /لمحة السوق المنشور/);
+    assert.equal(publicReads.length, 0, "operations grant must not trigger market reads");
+
+    const assertPageCounts = page => {
+      assert.match(page, /<dd data-testid="market-page-open">6<\/dd>/);
+      assert.match(page, /<dd data-testid="market-page-paused">4<\/dd>/);
+      assert.match(page, /<p data-testid="market-page-scope">حالات المتاجر في الصفحة المعروضة:/);
+      assert.match(page, /توجد صفحات أخرى/);
+      assert.match(page, /هذه الأعداد تخص نتائج الصفحة ولا تثبت أهلية إتمام الطلب/);
+    };
+    const assertTotal = (page, value) => {
+      assert.ok(page.includes('<dd data-testid="market-published-total">' + value + "</dd>"),
+        "rendered total must match the complete owner category snapshot");
+    };
+
+    allowed.add("merchant");
+    const merchantHtml = await read("/merchants");
+    assert.match(merchantHtml, /aria-label="تبويبات الوظائف"/);
+    assert.ok(merchantHtml.includes('href="/merchants/public-stores"'));
+    assert.ok(!merchantHtml.includes('href="/finance"'));
+
+    const marketHtml = await read(marketRoute);
+    assert.match(marketHtml, /لمحة السوق المنشور/);
+    assert.match(marketHtml, /متجر الاختبار المنشور/);
+    assert.match(marketHtml, /عدد النتائج/);
+    assert.ok(marketHtml.includes('href="/merchants/public-stores?city=sanaa"'));
+    assertTotal(marketHtml, "12");
+    assertPageCounts(marketHtml);
+    assert.match(marketHtml, /جميع تصنيفات السوق المنشور في المدينة/);
+    assert.ok(publicReads.includes("/v1/public/stores"));
+    assert.ok(publicReads.includes("/v1/public/verticals"));
+
+    verticalPageIncomplete = true;
+    const incompleteMarket = await read(marketRoute);
+    assertTotal(incompleteMarket, "غير متاح");
+    assertPageCounts(incompleteMarket);
+    assert.match(incompleteMarket, /الإجمالي غير مؤكد/);
+    verticalPageIncomplete = false;
+
+    verticalRevision = 4;
+    const mismatchedMarket = await read(marketRoute);
+    assertTotal(mismatchedMarket, "12");
+    assertPageCounts(mismatchedMarket);
+    assert.match(mismatchedMarket, /مراجعتا قائمة المتاجر والتصنيفات مختلفتان/);
+    assert.match(mismatchedMarket, /لا تُدمج القراءتان في نسبة أو نتيجة واحدة/);
+    verticalRevision = 3;
+
+    const successfulMarketReads = publicReads.length;
+    const invalidMarket = await read("/workspace?city=..%2Faccess");
+    assert.match(invalidMarket, /معاملات المدينة غير صالحة/);
+    assert.equal(publicReads.length, successfulMarketReads, "invalid city must not reach DSH");
+
+    dshAvailable = false;
+    const unavailableMarket = await read(marketRoute);
+    assert.match(unavailableMarket, /تعذّر تأكيد المتاجر المنشورة من DSH/);
+    assert.doesNotMatch(unavailableMarket, /متجر الاختبار المنشور/);
+    assertTotal(unavailableMarket, "غير متاح");
+    assert.doesNotMatch(unavailableMarket, /data-testid="market-page-open"/);
+    dshAvailable = true;
+
+    allowed.delete("merchant");
+    allowed.add("catalog");
+    const catalogOnlyMarket = await read(marketRoute);
+    assert.ok(catalogOnlyMarket.includes('href="/catalog/categories?city=sanaa"'));
+    assert.ok(!catalogOnlyMarket.includes('href="/merchants/public-stores?city=sanaa"'));
+    assertTotal(catalogOnlyMarket, "12");
+    assertPageCounts(catalogOnlyMarket);
+
+    const products = await read("/catalog/products");
+    assert.match(products, /اختيار متجر منشور/);
+    assert.match(products, /<option value="sanaa"/);
+    assert.match(products, /action="\/catalog\/products"/);
+    const productStores = await read("/catalog/products?city=sanaa");
+    assert.match(productStores, /href="\/catalog\/products\?store=market-sanaa"/);
+    const productQuery = "/catalog/products?store=market-sanaa&q=%D8%AF%D9%82%D9%8A%D9%82";
+    const productOffers = await read(productQuery);
+    assert.match(productOffers, /دقيق الاختبار/);
+    assert.match(productOffers, /1350/);
+    assert.ok(publicReads.includes("/v1/public/stores/market-sanaa/offers"));
+
+    dshAvailable = false;
+    const productsOffline = await read(productQuery);
+    assert.match(productsOffline, /تعذّر تأكيد المتجر أو عروضه المنشورة/);
+    assert.doesNotMatch(productsOffline, /دقيق الاختبار/);
+    dshAvailable = true;
+
+    allowed.delete("catalog");
+    const readsBeforeRevocation = publicReads.length;
+    const revokedProducts = await read(productQuery);
+    assert.match(revokedProducts, /الوصول إلى هذه المساحة غير متاح/);
+    assert.doesNotMatch(revokedProducts, /دقيق الاختبار/);
+    assert.equal(publicReads.length, readsBeforeRevocation, "catalog revocation stops Product reads");
+
+    html = await read("/finance", { "x-bthwani-route": "/operations" });
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/);
+    assert.doesNotMatch(html, /href="\/finance"/);
+
+    allowed.delete("operations");
+    html = await read("/operations");
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/, "grant revocation takes effect on next request");
+    html = await read("/");
+    assert.match(html, /تم التحقق من حسابك/);
+    assert.match(html, /تسجيل الخروج/);
+    assert.doesNotMatch(html, /href="\/(?:workspace|operations|captains)"/);
+    allowed.add("operations");
+
+    role = "merchant";
+    html = await read("/operations");
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/, "wrong Identity role");
+    role = "operator";
+
+    actorMismatch = true;
+    html = await read("/operations");
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/, "cross-actor grant spoof");
+    actorMismatch = false;
+
+    ownerAvailable = false;
+    html = await read("/operations");
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/, "owner outage cannot grant permission");
+    assert.match(html, /تعذّر التحقق من الجلسة والصلاحيات لدى Identity/);
+    assert.doesNotMatch(html, /href="\/(?:workspace|operations|captains)"/);
+    html = await read("/");
+    assert.match(html, /تعذّر التحقق من الجلسة والصلاحيات لدى Identity/);
+    ownerAvailable = true;
+    assert.match(await read("/operations"), /href="\/captains"/, "owner recovery restores current grants");
+
+    const rejected = await fetch(`${base}/api/auth/session`, {
+      method: "POST",
+      headers: { origin: "http://attacker.invalid", cookie: `bthwani_operator_session=${token}` },
+    });
+    assert.equal(rejected.status, 400, "cross-origin logout must not revoke a session");
+    assert.equal(revokeCalls, 0);
+
+    const withBody = await fetch(`${base}/api/auth/session`, {
+      method: "POST",
+      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      body: "unexpected payload",
+    });
+    assert.equal(withBody.status, 400, "logout must reject a non-empty body");
+    assert.equal(revokeCalls, 0);
+
+    ownerAvailable = false;
+    const unconfirmed = await fetch(`${base}/api/auth/session`, {
+      method: "POST",
+      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+    });
+    assert.equal(unconfirmed.status, 503, "Identity outage must not be reported as a successful logout");
+    assert.equal(revokeCalls, 0);
+    ownerAvailable = true;
+
+    const logout = await fetch(`${base}/api/auth/session`, {
+      method: "POST",
+      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+    });
+    assert.equal(logout.status, 204, "browser logout must invoke Identity revocation");
+    assert.match(logout.headers.get("set-cookie") ?? "", /bthwani_operator_session=;/);
+    assert.equal(revokeCalls, 1, "logout must send a single DELETE to Identity");
+    html = await read("/operations");
+    assert.match(html, /الوصول إلى هذه المساحة غير متاح/, "revoked cookie cannot reopen workspace");
+  });
+});

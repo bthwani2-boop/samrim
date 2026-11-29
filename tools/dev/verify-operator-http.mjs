@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isolatedSsrEnvironment, mimeEssence, requestSsr, scriptKind } from "./ssr-document.mjs";
 
 
-async function freePort() {
+export async function freePort() {
   const socket = createServer();
   await new Promise((resolve, reject) => {
     socket.once("error", reject);
