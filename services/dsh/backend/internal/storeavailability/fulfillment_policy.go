@@ -92,11 +92,19 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 	return err == nil
 }
 
-func validFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, reason string) bool {
-	_, valid := canonicalFulfillmentModes(modes)
-	return valid && identityaccess.ValidActorID(actor) && cityPolicyIDRule.MatchString(city) &&
-		validRegistrationRelation(relation) && operationIDRule.MatchString(operation) &&
-		expected >= 0 && expected < maxCityPolicyVersion && validFulfillmentReason(reason)
+func admitFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, rawReason string) ([]string, string, bool) {
+	if !utf8.ValidString(rawReason) || utf8.RuneCountInString(rawReason) > 300 ||
+		!identityaccess.ValidActorID(actor) || !cityPolicyIDRule.MatchString(city) ||
+		!validRegistrationRelation(relation) || !operationIDRule.MatchString(operation) ||
+		expected < 0 || expected >= maxCityPolicyVersion {
+		return nil, "", false
+	}
+	normalized, valid := canonicalFulfillmentModes(modes)
+	reason := strings.TrimSpace(rawReason)
+	if !valid || !validFulfillmentReason(reason) {
+		return nil, "", false
+	}
+	return normalized, reason, true
 }
 
 func matchesFulfillmentChange(policy CityFulfillmentPolicy, actor, city, relation string, expected int64, modes []string, reason string) bool {
@@ -175,11 +183,10 @@ func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Contex
 // The City lock serializes competing writes. The immutable version is also
 // the operation receipt, so retries never need a second table or new key.
 func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Context, actor, city, relation, operation string, expected int64, modes []string, reason string) (CityFulfillmentPolicy, bool, error) {
-	reason = strings.TrimSpace(reason)
-	if !validFulfillmentChange(actor, city, relation, operation, expected, modes, reason) {
+	normalized, reason, valid := admitFulfillmentChange(actor, city, relation, operation, expected, modes, reason)
+	if !valid {
 		return CityFulfillmentPolicy{}, false, ErrInvalidChange
 	}
-	normalized, _ := canonicalFulfillmentModes(modes)
 	tx, err := source.beginFulfillmentPolicy(ctx, true)
 	if err != nil {
 		return CityFulfillmentPolicy{}, false, err
@@ -292,12 +299,11 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		reason := strings.TrimSpace(input.Reason)
-		if !validFulfillmentChange(actor, city, relation, input.OperationID, *input.ExpectedVersion, *input.AllowedModes, reason) {
+		normalized, reason, valid := admitFulfillmentChange(actor, city, relation, input.OperationID, *input.ExpectedVersion, *input.AllowedModes, input.Reason)
+		if !valid {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		normalized, _ := canonicalFulfillmentModes(*input.AllowedModes)
 		if !stillAuthorized() {
 			return
 		}

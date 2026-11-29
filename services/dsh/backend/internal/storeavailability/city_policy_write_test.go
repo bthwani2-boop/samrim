@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -341,6 +342,54 @@ func TestPolicyWritersRejectInvalidActorBeforeDatabase(t *testing.T) {
 			_, _, err = owner.ApplyCityDeliveryPolicy(context.Background(), actor, "city-a", "delivery-actor-001", 0, 100, []DistanceBand{{RatePerKmMinor: 100}}, "Synthetic")
 			if !errors.Is(err, ErrInvalidChange) {
 				t.Errorf("delivery owner admission: %v", err)
+			}
+		})
+	}
+}
+
+func TestFulfillmentReasonWireAdmission(t *testing.T) {
+	const path = "/v1/operators/cities/city-a/fulfillment-policy/DIRECT"
+	for _, tc := range []struct {
+		name, reason, normalized string
+		status                   int
+	}{
+		{"raw limit", " " + strings.Repeat("ع", 298) + " ", strings.Repeat("ع", 298), 200},
+		{"supplementary limit", strings.Repeat("😀", 300), strings.Repeat("😀", 300), 200},
+		{"raw over limit", " " + strings.Repeat("ع", 299) + " ", "", 400},
+		{"padding over limit", strings.Repeat(" ", 300) + "x", "", 400},
+		{"blank", "\u0085 \t", "", 400},
+		{"interior control", "a\u0085b", "", 400},
+		{"edge whitespace", "\u0085review\t", "review", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity, owner := &fulfillmentTransportIdentity{}, &fulfillmentTransportOwner{}
+			handler, err := NewCityPolicyHandler(identity, owner, &recordingPolicyWriter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]any{"operationId": "mode-policy-001", "expectedVersion": 2, "allowedModes": []string{}, "reason": tc.reason})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPatch, path, bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer verified")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Errorf("status=%d want=%d body=%s", rec.Code, tc.status, rec.Body.String())
+			}
+			if tc.status == 400 {
+				if owner.writes != 0 {
+					t.Error("invalid reason dispatched")
+				}
+				var source *PostgresPolicySource
+				_, _, err := source.ApplyCityFulfillmentPolicy(context.Background(), "operator-a", "city-a", "DIRECT", "mode-policy-001", 2, []string{}, tc.reason)
+				if !errors.Is(err, ErrInvalidChange) {
+					t.Errorf("direct owner rejection: %v", err)
+				}
+			} else if owner.writes != 1 || owner.reason != tc.normalized {
+				t.Error("canonical reason not dispatched")
 			}
 		})
 	}
