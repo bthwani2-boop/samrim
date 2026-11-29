@@ -191,6 +191,8 @@ services:
     image: bthwani/payment-mock:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
     build:
       context: ../tests/infra/payment-mock
+      args:
+        BTHWANI_BUILD_SHA: ${BTHWANI_BUILD_SHA:?verified committed source SHA required}
     restart: "no"
     pull_policy: never
     logging: *logging

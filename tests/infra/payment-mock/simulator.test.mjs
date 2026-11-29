@@ -30,6 +30,8 @@ test("synthetic payment image owns exactly the admitted evidence fixtures", () =
   assert.match(dockerfile, /^FROM wiremock\/wiremock:3\.13\.2-2@sha256:[a-f0-9]{64}$/m);
   assert.match(dockerfile, /^COPY mappings\/ \/home\/wiremock\/mappings\/$/m);
   assert.match(dockerfile, /^USER 1000:1000$/m);
+  assert.match(dockerfile, /^ARG BTHWANI_BUILD_SHA$/m);
+  assert.match(dockerfile, /^LABEL org\.opencontainers\.image\.revision="\$BTHWANI_BUILD_SHA" com\.bthwani\.source-sha="\$BTHWANI_BUILD_SHA"$/m);
   const mappings = allMappings();
   assert.equal(mappings.length, expected.size);
   const remaining = new Set(expected.keys());

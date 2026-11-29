@@ -158,15 +158,31 @@ export async function verifyProvider(port) {
   verifyResponse(await requestFunding(port, accepted), cases.get(accepted), accepted);
 }
 
-function docker(args, timeout = 30000) {
-  return execFileSync("docker", args, { encoding: "utf8", windowsHide: true, timeout }).trim();
+function docker(args, timeout = 30000, input) {
+  return execFileSync("docker", args, { encoding: "utf8", windowsHide: true, timeout, input }).trim();
+}
+
+function committedProviderSource() {
+  const git = args => execFileSync("git", ["-C", root, ...args], { windowsHide: true, timeout: 10000 });
+  const revision = git(["rev-parse", "--verify", "HEAD"]).toString("utf8").trim();
+  assert.match(revision, /^[a-f0-9]{40}$/, "PAYMENT_SOURCE_REVISION");
+  if (process.env.GITHUB_ACTIONS === "true") {
+    assert.equal(revision, process.env.GITHUB_SHA, "PAYMENT_CI_SOURCE_REVISION");
+  }
+  assert.equal(git(["status", "--porcelain", "--untracked-files=all", "--", "."]).toString("utf8").trim(),
+    "", "PAYMENT_SOURCE_DIRTY");
+  assert.equal(git(["ls-files", "--others", "--ignored", "--exclude-standard", "--", "mappings"]).toString("utf8").trim(),
+    "", "PAYMENT_SOURCE_IGNORED_FIXTURE");
+  const archive = git(["archive", "--format=tar", revision + ":tests/infra/payment-mock"]);
+  return { revision, archive };
 }
 
 async function runDockerSmoke() {
   const context = docker(["context", "show"]);
   const endpoint = docker(["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"]);
   assert.match(endpoint, /^(unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/)/, "PAYMENT_DOCKER_MUST_BE_LOCAL");
-  const run = (args, timeout) => docker(["--context", context, ...args], timeout);
+  const { revision, archive } = committedProviderSource();
+  const run = (args, timeout, input) => docker(["--context", context, ...args], timeout, input);
   const token = randomUUID();
   const name = "bthwani-payment-mock-ci-" + token;
   const image = "bthwani-payment-mock-ci:" + token;
@@ -176,9 +192,12 @@ async function runDockerSmoke() {
   assert.equal(containers(), "", "PAYMENT_CONTAINER_ALREADY_EXISTS");
   assert.equal(images(), "", "PAYMENT_IMAGE_ALREADY_EXISTS");
   try {
-    run(["build", "--file", join(root, "Dockerfile"), "--tag", image, root], 180000);
+    run(["build", "--build-arg", "BTHWANI_BUILD_SHA=" + revision, "--tag", image, "-"], 180000, archive);
     const imageId = run(["image", "inspect", "--format", "{{.Id}}", image]);
     assert.match(imageId, /^sha256:[a-f0-9]{64}$/, "PAYMENT_IMAGE_ID");
+    const labels = JSON.parse(run(["image", "inspect", "--format", "{{json .Config.Labels}}", imageId]));
+    assert.equal(labels["org.opencontainers.image.revision"], revision, "PAYMENT_IMAGE_REVISION");
+    assert.equal(labels["com.bthwani.source-sha"], revision, "PAYMENT_IMAGE_SOURCE");
     const container = run(["run", "--rm", "-d", "--name", name, "--label", label + "=" + token,
       "--publish", loopback + "::8080", image]);
     assert.match(container, /^[a-f0-9]{64}$/, "PAYMENT_CONTAINER_ID");
