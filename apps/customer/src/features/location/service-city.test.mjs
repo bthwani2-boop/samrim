@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { capturePublicSearchDraft, normalizeServiceCityId, readPublicSearch, readPublicStoreId, readStoreBrowseScope, serviceCityLabel } from "./serviceability.ts";
+import { capturePublicSearchDraft, normalizeBrowseId, publicVerticalLabel, readPublicSearch, readPublicStoreId, readStoreBrowseScope, serviceCityLabel } from "./serviceability.ts";
 
 test("city scope is normalized but never asserts serviceability", () => {
-  assert.equal(normalizeServiceCityId(" SANAA "), "sanaa");
-  assert.equal(normalizeServiceCityId("sanaa-1"), "sanaa-1");
+  assert.equal(normalizeBrowseId(" SANAA "), "sanaa");
+  assert.equal(normalizeBrowseId("sanaa-1"), "sanaa-1");
   for (const city of ["", "../sanaa", "sanaa/other", "صنعاء", "a".repeat(65)]) {
-    assert.equal(normalizeServiceCityId(city), "");
+    assert.equal(normalizeBrowseId(city), "");
   }
 });
 
@@ -55,4 +55,22 @@ test("Store identifiers use owner admission without coercion", () => {
   assert.equal(readPublicSearch("�".repeat(80)), "�".repeat(80));
   assert.equal(serviceCityLabel("constructor"), "constructor");
   assert.equal(serviceCityLabel("aden"), "عدن");
+});
+
+test("all admitted owner city and vertical IDs survive route restoration", () => {
+  for (const id of ["-", "-aden", "constructor", "a".repeat(64)]) {
+    assert.equal(readPublicStoreId(id), id);
+    assert.equal(normalizeBrowseId(id), id);
+    assert.deepEqual(readStoreBrowseScope({ city: id, vertical: id }, "sanaa"), {
+      city: id, vertical: id, q: "",
+    });
+  }
+});
+test("public labels preserve exact owner IDs without inherited object properties", () => {
+  for (const [id, expected] of [["sanaa", "صنعاء"], ["aden", "عدن"], ["constructor", "constructor"], ["-", "-"]]) {
+    assert.equal(serviceCityLabel(id), expected);
+  }
+  for (const [id, expected] of [["grocery", "المقاضي"], ["restaurant", "المطاعم"], ["pharmacy", "الصيدليات"], ["constructor", "constructor"], ["-aden", "-aden"], ["bakery", "bakery"]]) {
+    assert.equal(publicVerticalLabel(id), expected);
+  }
 });

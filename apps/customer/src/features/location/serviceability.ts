@@ -1,9 +1,9 @@
 import { isPublicId } from "@bthwani/dsh";
 
-/** A city scope is not evidence that delivery or checkout is available. */
-export function normalizeServiceCityId(value: string): string {
+/** Normalize a browse-route selector, using the owner's public ID domain. */
+export function normalizeBrowseId(value: string): string {
   const normalized = value.trim().toLowerCase();
-  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(normalized) ? normalized : "";
+  return isPublicId(normalized) ? normalized : "";
 }
 
 /** Store route identifiers follow DSH's PublicId contract; never coerce an alias. */
@@ -55,8 +55,8 @@ export function capturePublicSearchDraft(value: string): string {
 type BrowseParams = { city?: string | string[]; q?: string | string[]; vertical?: string | string[] };
 
 export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) {
-  const city = typeof params.city === "string" ? normalizeServiceCityId(params.city) : "";
-  const vertical = typeof params.vertical === "string" ? normalizeServiceCityId(params.vertical) : "";
+  const city = typeof params.city === "string" ? normalizeBrowseId(params.city) : "";
+  const vertical = typeof params.vertical === "string" ? normalizeBrowseId(params.vertical) : "";
   return {
     city: city || defaultCity,
     ...(vertical ? { vertical } : {}),
@@ -64,8 +64,19 @@ export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) 
   };
 }
 
-const cityLabels: Readonly<Record<string, string>> = { sanaa: "صنعاء", aden: "عدن" };
+export function serviceCityLabel(city: string): string {
+  switch (city) {
+    case "sanaa": return "صنعاء";
+    case "aden": return "عدن";
+    default: return city;
+  }
+}
 
-export function serviceCityLabel(city: string) {
-  return Object.hasOwn(cityLabels, city) ? cityLabels[city] : city;
+export function publicVerticalLabel(vertical: string): string {
+  switch (vertical) {
+    case "grocery": return "المقاضي";
+    case "restaurant": return "المطاعم";
+    case "pharmacy": return "الصيدليات";
+    default: return vertical;
+  }
 }

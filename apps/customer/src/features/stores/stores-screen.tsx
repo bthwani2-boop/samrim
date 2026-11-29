@@ -6,14 +6,12 @@ import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 import ServiceCityScope from "../location/service-city-scope";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readPublicSearch, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readPublicSearch, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
 
 const INITIAL_CITY = process.env.EXPO_PUBLIC_DSH_CITY_ID ?? "sanaa";
 type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicStore[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
 type VerticalState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicVertical[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
-const verticalLabels: Readonly<Record<string, string>> = { grocery: "المقاضي", restaurant: "المطاعم", pharmacy: "الصيدليات" };
-function verticalLabel(id: string) { return verticalLabels[id] ?? id; }
 function isCursorRejection(code?: string) {
   return code === "STALE_CURSOR" || code === "INVALID_CURSOR";
 }
@@ -275,11 +273,11 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
               {visibleVerticals.items.map(item => (
                 <Pressable key={item.id} testID={`vertical-option-${item.id}`}
                   accessibilityRole="button" accessibilityState={{ selected: vertical === item.id }}
-                  accessibilityLabel={`عرض متاجر ${verticalLabel(item.id)}`}
+                  accessibilityLabel={`عرض متاجر ${publicVerticalLabel(item.id)}`}
                   onPress={() => setVertical(item.id)}
                   style={{ ...buttonStyle, backgroundColor: vertical === item.id ? theme.actionSoft : theme.surface }}>
                   <Text style={{ color: vertical === item.id ? theme.interactiveText : theme.color }}>
-                    {verticalLabel(item.id)} ({item.storeCount})
+                    {publicVerticalLabel(item.id)} ({item.storeCount})
                   </Text>
                 </Pressable>
               ))}
