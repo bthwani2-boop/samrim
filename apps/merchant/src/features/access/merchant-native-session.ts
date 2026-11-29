@@ -1,4 +1,4 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, validOwnerActorId } from "@bthwani/dsh";
 import {
   establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
@@ -56,7 +56,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       try {
         const value = JSON.parse(raw) as Partial<Binding> | null;
         if (value && Object.keys(value).length === 2 && value.origin === identity &&
-          typeof value.actorId === "string" && value.actorId.length > 0) {
+          validOwnerActorId(value.actorId)) {
           binding = { origin: value.origin, actorId: value.actorId };
         }
       } catch { /* Preserve unknown stored state; never send it to another owner. */ }
@@ -207,7 +207,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
   async function withSession<T>(
     signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
   ): Promise<T> {
-    if (typeof actorId !== "string" || !actorId.trim()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     if (!identity || !dsh || new URL(dsh).port === new URL(identity).port) throw unavailable();
     const before = await serial(() => readCurrent(signal));
     if (!before) throw new IdentityClientError(401, "UNAUTHORIZED");

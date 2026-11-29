@@ -5,6 +5,7 @@ import { identityOperations as ops } from "@bthwani/identity";
 import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
 import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session.ts";
 import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
+import { customerWebConfig, readCustomerContext, trustedCustomerRequest } from "./customer-web-boundary.ts";
 
 const browser = "http://localhost:18101";
 const token = n => Buffer.alloc(32, n).toString("base64url");
@@ -267,4 +268,38 @@ test("native rotation to a different actor is rejected and quarantined", async t
   assert.equal(owner.family(), null);
   assert.equal(local.values.get(pendingKey), "refreshing");
   assert.equal((await native.read(signal())).session, null);
+});
+
+test("Customer DSH context admits exactly canonical UTF-8 actor IDs", () => {
+  const read = value => readCustomerContext(request("GET", undefined, undefined, {"X-Customer-Context":value}));
+  for (const actorId of ["a".repeat(128), "\u0634".repeat(64), "\u{1f600}".repeat(32), "\ufeff", "a%b", "a\u00a0b"]) {
+    assert.equal(read(encodeURIComponent(actorId)), actorId);
+  }
+  for (const actorId of ["a".repeat(129), "\u0634".repeat(65), "\u{1f600}".repeat(33), "a\u0000b", "\u0085a", "a ", "\u00a0a"]) {
+    assert.equal(read(encodeURIComponent(actorId)), null);
+  }
+  for (const encoded of ["", "%", "%FF", "%ED%A0%80", "%61"]) assert.equal(read(encoded), null);
+});
+
+test("Customer context request boundary accepts only the configured origin and permitted query", async t => {
+  const f = await fixture(t);
+  const target = { browser, owner: f.origin };
+  assert.deepEqual(customerWebConfig(), target);
+  const path = "/api/customer-auth";
+  const url = browser + path;
+  const check = (input, allowQuery = false) => trustedCustomerRequest(input, target, "GET", path, allowQuery);
+  assert.equal(check(request("GET", undefined, undefined, { Origin: browser, "X-Forwarded-Host": new URL(browser).host, "X-Forwarded-Proto": "http" })), true);
+  assert.equal(check(request("GET", undefined, undefined, {}, url + "?page=2")), false);
+  assert.equal(check(request("GET", undefined, undefined, {}, url + "?page=2"), true), true);
+  assert.equal(check(request("GET", undefined, undefined, {}, url + "#fragment")), false);
+  assert.equal(check(request("GET", undefined, undefined, {}, browser + "/wrong")), false);
+  assert.equal(check(request("POST")), false);
+  for (const headers of [{ Origin: "http://localhost:18103" }, { "X-Forwarded-Host": "foreign.invalid" }, { "X-Forwarded-Proto": "https" }, { "X-Role": "customer" }, { "X-Operator-Role": "operator" }]) {
+    assert.equal(check(request("GET", undefined, undefined, headers)), false);
+  }
+  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin]) {
+    process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN = origin;
+    assert.equal(customerWebConfig(), null);
+  }
+  assert.equal(f.calls.length, 0);
 });

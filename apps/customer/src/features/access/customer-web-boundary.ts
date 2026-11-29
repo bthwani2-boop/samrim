@@ -1,3 +1,4 @@
+import { validOwnerActorId } from "@bthwani/dsh";
 import { IdentityClientError, readVerifiedIdentitySession } from "@bthwani/identity";
 
 export type CustomerWebConfig = Readonly<{ browser: string; owner: string }>;
@@ -42,7 +43,7 @@ export function readCustomerContext(request: Request): string | null {
   if (!encoded) return null;
   try {
     const actor = decodeURIComponent(encoded);
-    return actor && encodeURIComponent(actor) === encoded ? actor : null;
+    return validOwnerActorId(actor) && encodeURIComponent(actor) === encoded ? actor : null;
   } catch {
     return null;
   }

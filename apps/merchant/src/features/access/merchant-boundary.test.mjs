@@ -304,7 +304,7 @@ test("native owner dispatch rejects absent or malformed expected actor before an
   const native = createMerchantNativeSession(storage(), f.origin, f.dsh);
   await native.verify(ticket, "123456", signal());
   const calls = f.calls.length;
-  for (const invalid of [undefined, null, "", " ", false, 123, {}]) {
+  for (const invalid of [undefined, null, "", " ", false, 123, {}, "\u0634".repeat(65), "a\u0000b", "\u0085a", "a ", "\ud800"]) {
     let dispatched = false;
     await assert.rejects(native.withSession(signal(), async () => {
       dispatched = true;
@@ -564,4 +564,26 @@ test("Merchant availability BFF confirms only the exact authorized Store command
   assert.equal(accepted.status, 200);
   assert.deepEqual(await accepted.json(), {availability,replay:true});
   assert.equal(f.commerce.filter(c => c.method === "PATCH").length, 4);
+});
+
+test("Merchant native binding rejects malformed actors without clearing or forwarding credentials", async t => {
+  const f = await fixture(t);
+  for (const invalid of ["a".repeat(129), "\u0634".repeat(65), "\u{1f600}".repeat(33), "a\u0000b", "\u0085a", "a ", "\ud800"]) {
+    const entries = [[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({origin:f.origin, actorId:invalid})]];
+    const stored = storage(entries);
+    await assert.rejects(createMerchantNativeSession(stored, f.origin, f.dsh).withSession(signal(), () => assert.fail("unexpected dispatch"), actor), {code:"SIGN_OUT_REQUIRED"});
+    assert.deepEqual([...stored.values], entries);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.commerce.length, 0);
+});
+
+test("Merchant native preserves a valid 128-byte actor starting with BOM", async t => {
+  const actorId = "\ufeff" + "a".repeat(125);
+  const f = await fixture(t, actorId);
+  const stored = storage([[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId })]]);
+  const native = createMerchantNativeSession(stored, f.origin, f.dsh);
+  assert.deepEqual(await native.withSession(signal(), (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actorId), { actorId, stores: [] });
+  assert.equal(f.commerce.length, 1);
+  assert.equal(f.commerce[0].bearer, access);
 });
