@@ -8,7 +8,7 @@ CREATE TABLE __SCHEMA__.operator_permissions (
         permission IN ('operations','merchant','catalog','marketing','finance','hr','platform_policies')
     ),
     state text NOT NULL DEFAULT 'ACTIVE' CHECK (state IN ('ACTIVE','REVOKED')),
-    version bigint NOT NULL DEFAULT 1 CHECK (version > 0),
+    version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND 9007199254740991),
     granted_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (actor_id, permission),
@@ -36,14 +36,14 @@ CREATE TABLE __SCHEMA__.operator_permission_commands (
         'operations','merchant','catalog','marketing','finance','hr','platform_policies'
     )),
     state text NOT NULL CHECK (state IN ('ACTIVE','REVOKED')),
-    expected_version bigint NOT NULL CHECK (expected_version >= 0),
+    expected_version bigint NOT NULL CHECK (expected_version BETWEEN 0 AND 9007199254740990),
     reason text NOT NULL CHECK (
         char_length(reason) BETWEEN 10 AND 500
         AND reason = btrim(reason)
         AND position(chr(10) in reason) = 0
         AND position(chr(13) in reason) = 0
     ),
-    result_version bigint NOT NULL CHECK (result_version = expected_version + 1),
+    result_version bigint NOT NULL CHECK (result_version BETWEEN 1 AND 9007199254740991 AND result_version = expected_version + 1),
     previous_state text CHECK (previous_state IS NULL OR previous_state IN ('ACTIVE','REVOKED')),
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );

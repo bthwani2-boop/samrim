@@ -315,4 +315,49 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		t.Fatalf("audit not exactly grant+revoke: count=%d err=%v", auditCount, err)
 	}
 	t.Logf("PASS two synthetic Operator principals; original-only admin; one concurrent writer; revocation; independent owner PostgreSQL readback version=%d audit=%d", version, auditCount)
+	// Use a separate synthetic target and the real owner HTTP path to prove
+	// the final representable transition, exact replay, refusal and persistence.
+	if _, err = db.ExecContext(ctx, "UPDATE "+actors+" SET status='ACTIVE' WHERE id=$1", original); err != nil {
+		t.Fatal(err)
+	}
+	const terminal = int64(9007199254740991)
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','finance','ACTIVE',$2)", independentTarget, terminal-1); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/finance"
+	last := OperatorPermissionCommand{
+		TargetActorID: independentTarget, Permission: "finance", State: "REVOKED", ExpectedVersion: terminal - 1,
+		OperationID: "operator-s02-terminal", Reason: "Synthetic terminal revision transition",
+	}
+	final := call(rootBearer, last, 200)
+	if final.Version != terminal || final.State != "REVOKED" || final.TargetActorID != independentTarget || call(rootBearer, last, 200) != final {
+		t.Fatalf("terminal receipt or replay differs: %+v", final)
+	}
+	if got := review(rootBearer, independentTarget, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"finance", "REVOKED", terminal}) {
+		t.Fatalf("terminal owner readback differs: %+v", got)
+	}
+	for _, invalid := range []int64{terminal, terminal + 1, 9223372036854775807} {
+		next := last
+		next.State = "ACTIVE"
+		next.ExpectedVersion = invalid
+		next.OperationID = "operator-s02-terminal-denial"
+		call(rootBearer, next, 400)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+permissions+" SET version=$1 WHERE actor_id=$2 AND permission='finance'", terminal+1, independentTarget); err == nil {
+		t.Fatal("fresh SQL permission domain accepted an unsafe revision")
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+commands+"(operation_id,admin_actor_id,target_actor_id,permission,state,expected_version,reason,result_version,previous_state) VALUES('operator-s02-unsafe-sql',$1,$2,'finance','ACTIVE',$3,'Synthetic unsafe revision',$4,'REVOKED')", original, independentTarget, terminal, terminal+1); err == nil {
+		t.Fatal("fresh SQL audit domain accepted an unsafe transition")
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='finance'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal {
+		t.Fatalf("terminal rejection altered owner state: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", independentTarget).Scan(&roleVersion); err != nil || roleVersion != 2 {
+		t.Fatalf("terminal replay or rejection changed role revision: %d %v", roleVersion, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1", independentTarget).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("terminal transition did not retain exactly one audit: %d %v", auditCount, err)
+	}
+
 }

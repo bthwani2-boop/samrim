@@ -201,3 +201,24 @@ func TestOperatorPermissionStrictUnicodeWire(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorPermissionVersionDomainBeforeOwner(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{
+		{"0", 200}, {"9007199254740990", 200}, {"9007199254740991", 400},
+		{"9007199254740992", 400}, {"9223372036854775807", 400},
+		{"-1", 400}, {"1.5", 400}, {"1.00000000000000001", 400}, {"9223372036854775808", 400},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			body := strings.Replace(validOperatorAdminBody(), `"expectedVersion":0`, `"expectedVersion":`+tc.version, 1)
+			rr := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, "/v1/operators/synthetic-operator-b/permissions/operations", body))
+			if rr.Code != tc.want || (tc.want == 400 && spy.called != 0) || (tc.want == 200 && spy.called != 1) {
+				t.Errorf("status=%d want=%d owner calls=%d", rr.Code, tc.want, spy.called)
+			}
+		})
+	}
+}

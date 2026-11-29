@@ -18,6 +18,14 @@ var (
 	ErrOperatorAdminInvalid        = errors.New("invalid Operator permission command")
 )
 
+// Permission revisions cross the JSON-number boundary. The final exact
+// integer is readable and replayable; no new command may increment it.
+const maxOperatorPermissionVersion int64 = 1<<53 - 1
+
+func validOperatorPermissionRevision(version int64) bool {
+	return version >= 1 && version <= maxOperatorPermissionVersion
+}
+
 var operatorAdminID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 var operatorAdminOperationID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`)
 
@@ -44,7 +52,7 @@ func validateOperatorPermissionCommand(command OperatorPermissionCommand) error 
 	if !operatorAdminID.MatchString(command.TargetActorID) ||
 		!isOperatorPermission(command.Permission) ||
 		(command.State != "ACTIVE" && command.State != "REVOKED") ||
-		command.ExpectedVersion < 0 ||
+		(command.ExpectedVersion < 0 || command.ExpectedVersion >= maxOperatorPermissionVersion) ||
 		!operatorAdminOperationID.MatchString(command.OperationID) ||
 		command.Reason != strings.TrimSpace(command.Reason) ||
 		!utf8.ValidString(command.Reason) ||
@@ -131,6 +139,9 @@ func (r *PostgresReader) ManageOperatorPermission(
 			storedExpected != command.ExpectedVersion || storedReason != command.Reason {
 			return OperatorPermissionResult{}, ErrOperatorAdminConflict
 		}
+		if !validOperatorPermissionRevision(storedResultVersion) || storedResultVersion != command.ExpectedVersion+1 {
+			return OperatorPermissionResult{}, errors.New("unexpected stored Operator permission revision")
+		}
 		if err = tx.Commit(); err != nil {
 			return OperatorPermissionResult{}, err
 		}
@@ -159,6 +170,8 @@ func (r *PostgresReader) ManageOperatorPermission(
 	}
 	if missing {
 		previousVersion = 0
+	} else if !validOperatorPermissionRevision(previousVersion) {
+		return OperatorPermissionResult{}, errors.New("unexpected Operator permission revision")
 	}
 	if previousVersion != command.ExpectedVersion || (!missing && previousState == command.State) ||
 		(missing && command.State == "REVOKED") {
