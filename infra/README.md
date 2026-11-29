@@ -1,184 +1,373 @@
 # Native development infrastructure
 
-The development checkout and application runtimes live on Surface. Lenovo owns
-the Linux Docker Engine. Use the verified native Docker context
-`bthwani-lenovo`; no second engine, source mirror, custom launcher or
-automatic source-triggered restart is required.
+This is the operator runbook for the BThwani development environment, not a
+second architecture, policy, migration engine or acceptance registry.
+[Engineering](../governance/engineering.md), [safety](../governance/safety.md)
+and the individual service owners govern changes and protected effects.
+[Compose](compose.yaml) is the sole executable environment definition;
+[.env.example](.env.example) is its non-secret configuration shape.
+Actual acceptance and remaining work belong to private issue #9.
 
 ## Runtime model
 
-`compose.yaml` is the sole environment definition. Its default services are
-PostgreSQL 18, Identity, DSH and WLT. All six declared services belong to the single bthwani Compose project; optional profiles remain opt-in. The database network is internal; the
-database has no published host port. The owner HTTP endpoints are bound only
-to Lenovo loopback (3201, 3202 and 3203). Cross-host application access still
-requires an admitted transport and TLS/firewall proof; an SSH Docker context
-is not an application API transport.
-
-Mailpit is an explicit `phone` profile for synthetic phone authentication.
-Payment Mock is an explicit `payment-test` profile with its own internal
-network, no database access and no published port; the disposable provider
-test is separate. No PostGIS, media container or bootstrap service is admitted
-without a distinct verified consumer. PostgreSQL and trust volumes are native
-project-owned volumes, not historical external volume prerequisites.
-
-## Configuration and build
-
-`.env.example` is the non-secret configuration shape. Blank credentials
-are intentional; the previous local `.env` is protected and is not a valid
-new-model configuration until a separately verified credential/retention
-transition. Never overwrite or print it merely to make Compose start.
-
-The PostgreSQL administrator password uses the native Compose secret sourced
-from `POSTGRES_ADMIN_PASSWORD`; it is not passed as a container environment
-variable. Identity/DSH/WLT currently consume limited database credentials
-through their existing Go environment contracts. Their secret-file migration
-requires a complete owner contract and test transition.
-
-## Selective updates
-
-| Change | Native Compose action |
+| Responsibility | Canonical owner |
 | --- | --- |
-| Identity, DSH or WLT build inputs | Build the affected owner image, then reconcile that service. |
-| Effective container configuration only | Reuse the verified image and reconcile the affected service with `--no-build`. |
-| App UI, SDK, tests or documentation outside effective image and container inputs | Skip Docker updates. Run affected source and contract checks independently. |
-| Shared dependency or base image | Check the effective inputs of each consumer and build only the affected images. Verify compatibility with services that reuse their images. |
+| Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
+| Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
+| Runtime composition | One Compose project, `bthwani` |
+| Database server | One official PostgreSQL 18 image, pinned by digest |
+| Identity / DSH / WLT | Three Go services, separate images and databases |
+| Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
+| Optional payment-provider verification | Payment Mock, explicit `payment-test` profile, isolated network |
 
-Compare each image's verified source commit with the desired committed
-candidate using `git diff --name-status <image-source> <candidate> -- <service-context>`.
-Check the Dockerfile, effective ignore rules, resolved Compose build settings,
-platform, build arguments and pinned external inputs at both revisions.
-The Go images consume their Dockerfile, ignore rules, Go manifests and
-non-test Go sources. DSH also packages its schema SQL. Payment Mock consumes
-its Dockerfile, ignore rules and admitted mappings. Verify affected owner
-contracts and SQL outside the image separately. Image equivalence does not
-establish schema, grant or API compatibility.
+There are four default serving containers. The two optional services are
+not required for default startup. The database network is internal and has
+no published host port. PostgreSQL data and the three trust volumes belong
+to the project; no external historical volume is implied. Owner containers
+run non-root, read-only, without Linux capabilities, with no-new-privileges.
+The current restart policy is `no`; do not claim unattended recovery.
+Compose health and dependency conditions establish ordering, not complete
+business readiness.
 
-For routine changes, leave `BTHWANI_BUILD_SHA` empty. Supply the four
-service-specific `BTHWANI_*_BUILD_SHA` values in the effective Compose
-environment. Compose interpolates the project before selecting services,
-including the disabled Payment Mock profile. Set the changed image's SHA
-to the verified committed source used to build it and keep each reusable
-image's original SHA. Use the common default only for an explicitly scoped
-full-candidate check or build whose full scope is required. A label or
-ancestor SHA alone does not establish image inputs. If equivalence or
-provenance cannot be proved, build the affected service from the reviewed
-candidate. Use its committed checkout or an isolated native Git archive.
+Use PostgreSQL without PostGIS until a concrete owner contract requires
+spatial indexing or queries. DSH currently stores coordinates in ordinary
+columns and calculates pairwise delivery distance in Go
+([serviceability](../services/dsh/backend/internal/customercart/serviceability.go)).
+PostGIS adds extensions to PostgreSQL, not a different database engine or
+a remedy for PostgreSQL/base-image vulnerabilities. Similarly, do not
+restore SeaweedFS or another storage service without a verified media
+consumer, retention and access contract. Preserve historical media/data.
 
-For example, for a DSH-only change, use the approved private environment
-file for the admitted Lenovo project as `$runtimeEnvFile`. Set the DSH SHA
-for the intended image while preserving the other service SHAs. Inspect
-the resolved hashes and the existing service state:
+The archived branch is read-only provenance. It provided role provisioning,
+three migration jobs, first-operator bootstrap, persistent storage and
+application reachability. Preserve necessary responsibilities, not the
+retired shared-database model, five old one-shot definitions, launchers,
+remote source mirror, application tunnels or scheduled synchronizer. Do not
+restore the old stack, introduce a second engine, copy schema histories, or
+create a custom lifecycle coordinator to compensate for missing admission.
+
+## Connection boundaries
+
+| Path | Current Compose model |
+| --- | --- |
+| Owner databases | Internal `postgres:5432`, distinct database and role per owner |
+| Identity public development HTTP | Lenovo loopback `3201` to container `3302` |
+| DSH public development HTTP | Lenovo loopback `3202` to container `8080` |
+| WLT development HTTP | Lenovo loopback `3203` to container `8080` |
+| DSH to Identity verifier | `https://identity:3343`, trusted certificate and hostname |
+| WLT to peers | Current isolated HTTP origin contract: `http://identity:3302` and `http://dsh:8080` |
+
+The SSH Docker context is an engine-control transport, not an application
+API transport. Lenovo loopback ports cannot be reached directly from
+Surface or Android merely by selecting that context. The cross-host API
+path remains unaccepted: establish one necessary, explicitly authorized
+transport with exact host/port, authenticated encrypted path where required,
+firewall scope and actual client readback. Do not publish private verifier or
+database routes, widen bind addresses, restore retired application tunnels,
+disable TLS checks or invent a proxy simply to obtain HTTP 200. Preserve
+existing network and credential boundaries. Verify Web and Android from
+their real runtimes, including account isolation and reconnection. Native
+Metro Fast Refresh and Next.js HMR are separate from Docker reconciliation.
+
+## Configuration and image admission
+
+Use PowerShell 7 on Surface and the approved Docker context. Verify the
+actual checkout, owner source, local engine and existing consumers before
+changing anything. The previous local `.env` is protected and not a valid
+new-model configuration until a separately verified credential/retention
+transition. Do not overwrite it, print it, copy it into Git or reuse its
+credentials implicitly. Use an approved private environment file, with
+restricted access, for the intended environment. The example contains
+blank credentials on purpose. The administrator secret is sourced from
+`POSTGRES_ADMIN_PASSWORD` and mounted by native Compose, not passed as a
+container environment value. Go owners currently consume restricted database
+credentials through their environment contracts; a secret-file transition
+requires owner contract and test changes. Do not expose resolved secret
+values through config output or inspect/log dumps.
+
+Before admitting a new image, verify the actual platform, immutable
+manifest/config, build inputs, source revision, base image and native
+HIGH/CRITICAL vulnerability scan using current advisory data. An official
+image is not automatically safe; a scan finding is not proof of exploitability.
+Evaluate affected packages, vendor fixes, reachability and risk within the
+actual isolated runtime. Prefer a compatible maintained official digest;
+compare any alternative on the same platform and scan scope. Resolve
+material findings under the safety owner; do not silently waive them,
+switch database engines, add a customized base image without demonstrated
+necessity, or repeatedly replace images on raw counts alone. A scan that
+fails to produce a report is NOT_RUN or FAIL, not acceptance.
+
+The currently pinned PostgreSQL image and replacement candidates remain
+subject to this admission. The live findings, report identity and decisions
+are recorded at issue #9 rather than repeated as a stale CVE list here.
+Update all active consumers of a changed digest (including the isolated CI
+test pin if affected); keep test/runtime differences explicit and justified.
+For an authorized replacement, prove data compatibility, native isolated
+bootstrap and restore before changing the persistent owner. Remove the
+superseded image only after verifying rollback/retention needs and absence of
+all consumers; preserve named volumes. No global prune or force removal.
+
+## Explicit fresh provisioning
+
+This is the first-install lifecycle, not the routine update procedure.
+Start with a specifically authorized isolated empty project. Verify the
+actual named volume contents, ownership, existing writers and retained
+backups; `Created`, an empty-looking container, or a healthcheck alone does
+not prove an empty database. Do not replay a baseline over retained data.
+
+| Owner | Database | Serving principal | Fresh SQL source |
+| --- | --- | --- | --- |
+| Identity | `bthwani_identity_dev` | `bthwani_identity_runtime` | [Identity baseline](../services/identity/database/schema/) |
+| DSH | `bthwani_dsh_dev` | `bthwani_dsh_runtime` | [DSH baseline](../services/dsh/database/schema/) |
+| WLT | `bthwani_wlt_test` | `bthwani_wlt_reader` | [WLT baseline](../services/wlt/database/schema/) |
+
+The three databases share one PostgreSQL server and no shared business
+tables. Native PostgreSQL roles are cluster-wide: grant only the required
+database connection, schema usage and owner-specific object privileges,
+with separate non-serving ownership. Revoke inappropriate PUBLIC access;
+prove no cross-owner access, object ownership, DDL, elevated role membership
+or unauthorized writes by a serving role. Do not grant broad privileges
+to pass a startup check. WLT remains reader-only; command and sandbox
+principals are separate and dormant in the default runtime.
+
+Perform the lifecycle in the following order, with each prerequisite proven
+before its consumer starts:
+
+1. Admit the pinned PostgreSQL image, private configuration and selected
+   owner image references; verify the empty project and scope. Preview and
+   start only PostgreSQL using the native Compose commands below.
+2. Use the native PostgreSQL owner procedure to create the three databases
+   and restricted principals, apply each canonical baseline in its declared
+   order under the appropriate non-serving owner, and admit the exact
+   grants. Verify schema, constraints, roles, actual allowed operations and
+   denials. The test fixture is not the persistent provisioning procedure.
+   The Identity fixture in
+   [verify-isolated-postgres.ps1](../tests/infra/verify-isolated-postgres.ps1)
+   grants only two tables for its particular isolation proof, while the
+   [serving admission](../services/identity/backend/internal/session/postgres.go)
+   requires the complete owner runtime privilege set. Do not use that
+   fixture grant set as a serving configuration or interpret its PASS as
+   owner startup. Apply the same distinction to DSH restore fixtures.
+   WLT grants belong to its schema and exact reader admission.
+3. Prepare only the required private trust material for the admitted owner
+   paths. Identity needs `server.pem` and `server-key.pem` in its trust
+   volume; DSH needs `identity-ca.pem` in its trust volume. Verify the
+   private key/certificate pair, CA or explicit trust anchor, DNS identity,
+   validity and least-privilege file access. Captain and phone trust files
+   are required only for those separately admitted features, at the actual
+   paths in Compose and the owning entrypoints. Keep the serving mounts
+   read-only. The installed Compose client previously rejected environment
+   secret injection into a read-only owner; do not weaken read-only
+   protection or bypass a denied operation.
+4. Admit Identity's image, role and TLS configuration. Its
+   `verify-development-db` mode checks the dedicated database without
+   serving. Start Identity and verify health, real session/permission
+   behavior and denial using admitted synthetic owner fixtures. Initial
+   Operator enrollment belongs to the explicit Identity ceremony and
+   human-supervised ticket authorization, not automatic startup or an
+   administrator SQL shortcut. See the [Identity guide](../services/identity/README.md).
+5. Admit DSH's image and grants. The existing explicit `bootstrap` mode
+   installs its packaged SQL only into an admitted fresh isolated schema;
+   choose this native owner path or its canonical SQL application, never both
+   against the same namespace. `verify-development-db` checks the dedicated
+   role; verify complete baseline and owner behavior separately. Start DSH
+   after Identity readiness and prove authorized and rejected calls through
+   the actual verifier. `isolated-seed` is an explicit synthetic operation,
+   not an implicit startup side effect. See the [DSH guide](../services/dsh/README.md).
+6. Admit WLT's image and exact reader role/projections. Start after the
+   required peers and verify allowed reads, rejection of unauthorized
+   commands and current session/Store authorization. Do not activate
+   financial writes or sandbox funding simply to make a journey appear green.
+   See the [WLT guide](../services/wlt/backend/README.md).
+7. Prove actual client/API/database readback, authorization, durable state,
+   applicable retry, interruption/recovery and Web/Android integration for
+   each admitted journey. Record missing features separately; a development
+   baseline does not imply feature completeness or production readiness.
+
+The official PostgreSQL image supports first-initialization SQL under
+`/docker-entrypoint-initdb.d/` only when its data directory is empty.
+That mechanism is not a retained-data migration engine. The current
+Compose model does not install owner SQL through it. In a remote engine,
+bind sources are on the daemon host, not Surface; do not assume a local
+repository bind mount works through SSH or restore a source mirror to make
+it work. Use the native owner commands/SQL without a parallel schema source.
+A bounded one-shot using an existing image and native Compose completion
+condition is valid only if its responsibility is necessary and not already
+covered, and its authority, failure and cleanup behavior are proven.
+No five permanent bootstrap containers or new custom launcher is required.
+The complete persistent provisioning and grant transition remains open
+until the actual owner procedure and serving proof succeed.
+
+## Native commands
+
+Use the approved private file as `$runtimeEnvFile` (not the blank example).
+Supply verified owner-specific image source SHAs through that file or the
+effective shell environment. Compose interpolates the whole model before
+selecting services, including the disabled payment profile.
 
 ```powershell
 $compose = @('--context', 'bthwani-lenovo', 'compose', '--project-name', 'bthwani',
              '--env-file', $runtimeEnvFile, '-f', 'infra/compose.yaml')
+docker @compose config --quiet
 docker @compose config --hash '*'
-docker @compose ps --all postgres identity dsh
+docker @compose ps --all
 ```
 
-For changed build inputs, check and build only DSH. `build --print dsh`
-can preview the selected Bake targets under `group.default.targets`.
-Build only after the native check succeeds.
+For the explicitly authorized, verified fresh PostgreSQL startup, after
+image admission and configuration preparation:
+
+```powershell
+docker @compose --dry-run up -d --no-build --no-deps --pull never postgres
+docker @compose up -d --no-build --no-deps --pull never --wait postgres
+```
+
+These commands do not provision three owner databases, privileges or TLS.
+Complete the lifecycle above before starting owners. For each ready owner,
+use the same scoped preview and `up` form with the individual service name,
+in order Identity, DSH, WLT. Check dependency readiness independently when
+using `--no-deps`; it deliberately prevents implicit peer updates. A missing
+local image must be admitted and made available first. A failed or unknown
+operation requires actual readback before retry, not a broader restart.
+
+## Selective updates
+
+Do not synchronize backend source on every edit, use a custom watcher,
+or make a new commit SHA trigger a full stack rebuild. Docker Compose
+reconciles configuration/image changes when invoked; BuildKit reuses
+unchanged build layers. Neither rewrites a running Go binary on source edit.
+
+| Change | Native action |
+| --- | --- |
+| Effective Identity/DSH/WLT build inputs | Build and reconcile only affected owner images |
+| Effective container configuration only | Reuse verified image; reconcile affected service with `--no-build` |
+| App UI, SDK, tests or documentation outside image inputs | No Docker change; run affected native checks |
+| SQL or grants | Owner-specific verified SQL-01 transition; build only if image consumes changed SQL |
+| Shared dependency/base image/platform | Determine actual consumers, rebuild only affected images |
+| PostgreSQL image | Separate database compatibility, security, restore and scoped replacement |
+
+Compare each image's actual verified source commit to the desired committed
+candidate using `git diff --name-status <image-source> <candidate> -- <service-context>`.
+Check the Dockerfile, effective ignore rules, resolved build settings,
+platform, build arguments and pinned external inputs. Go images consume
+Dockerfile, ignore rules, Go manifests and non-test Go sources; DSH also
+packages its baseline SQL. Payment Mock consumes its Dockerfile, ignore
+rules and admitted mappings. Verify owner contracts and SQL independently.
+A source label or ancestor SHA alone is not proof of build equivalence.
+Build from the reviewed committed inputs or isolated native Git archive;
+do not include concurrent unreviewed edits.
+
+Leave `BTHWANI_BUILD_SHA` empty for routine updates; set each of the four
+`BTHWANI_*_BUILD_SHA` references to the actual verified image source. Keep
+the old SHA for an equivalent reusable image. Use the common default only
+for an explicitly scoped full-candidate check/build when needed.
+
+For a DSH-only change, after the affected owner checks and exact inputs
+are established, update only its image reference. Preview the build target
+with `docker @compose build --print dsh` if needed. Run:
 
 ```powershell
 docker @compose build --check dsh
 docker @compose build dsh
 ```
 
-For a container-only change, skip both build commands and keep the current
-verified DSH image. Before applying either kind of change, record the
-previous admitted image ID and configuration, confirm that PostgreSQL and
-Identity are running and healthy, verify the required owner tests and trust,
-and confirm specific restart authority. Verify any new image ID, source
-labels, binary Go version and image scan before replacing the service.
-Preview the container action, then apply it separately:
+Skip both build commands for configuration-only changes. Verify new image
+ID, source label, actual binary Go version and image security admission.
+Record previous admitted image/configuration, dependency readiness and
+rollback boundary; confirm scoped restart authority. Then:
 
 ```powershell
 docker @compose --dry-run up -d --no-build --no-deps --pull never dsh
-```
-
-```powershell
 docker @compose up -d --no-build --no-deps --pull never --wait dsh
 ```
 
-If more than one service needs replacement, apply each affected service in
-dependency order and verify readiness before its dependents. Read back the
-changed container's image ID, health and owner behavior. Compare other
-containers' IDs and start times with the pre-update inventory, including
-PostgreSQL. Keep the prior image and configuration for authorized rollback
-and reconcile an unknown outcome before retrying. Use the separate fresh
-provisioning path for services that have never been admitted.
+Read back the exact image, effective configuration (without secrets),
+health, owner behavior and durable data. Compare unaffected container IDs
+and start times, including PostgreSQL. Preserve prior admitted image and
+configuration until rollback/retention obligations are resolved. Repeat only
+for another genuinely affected service, in dependency order. An authorized
+Go preview uses its separately bounded uncommitted-source procedure under
+engineering policy, never committed-candidate acceptance.
 
-## Explicit fresh provisioning
+## Retained data, interruption and recovery
 
-Start only PostgreSQL in a new, specifically authorized empty project.
-Provision three distinct owner databases and their restricted runtime roles:
-Identity `bthwani_identity_dev` / `bthwani_identity_runtime`,
-DSH `bthwani_dsh_dev` / `bthwani_dsh_runtime`,
-WLT `bthwani_wlt_test` / `bthwani_wlt_reader`.
-WLT remains reader-only until its transactional command admission is proven.
-Use the canonical `services/<owner>/database/schema/` files and the native
-PostgreSQL owner procedure. The actual fresh owner provisioning and grant
-transition remains unaccepted; the server health check is not schema or
-permission acceptance. Never start owners by granting admin or DDL rights
-to runtime principals. DSH's explicit current owner bootstrap still requires
-its owner SQL packaged in the image; no Compose bootstrap service is created.
-
-Before starting Identity and DSH, populate only their project-owned trust
-volumes using verified synthetic owner certificates and keys. Identity
-requires `server.pem` and `server-key.pem` for its private TLS listener;
-DSH requires `identity-ca.pem`. If the Captain/phone paths are admitted,
-provide the corresponding private TLS keys/certificates and CA files at
-the exact paths in Compose, with restricted access and owner DNS identity.
-Mounts remain read-only; do not disable certificate or hostname checks.
-No automatic generation or reuse of historical secrets is implied.
-The native Compose environment-secret injection into a read-only service
-was rejected by the installed client; do not weaken read-only protection.
-
-Only after owner SQL, trust material, effective configuration and permission
-proof, use native Compose to start the affected owners. Rebuilding an image
-does not authorize a database replay or replacement of a running owner.
-Retained data, credentials, media, backups and migrations follow the
-[SQL-01 and lifecycle owner](../governance/engineering.md) and
-[safety owner](../governance/safety.md). Never use general reset, prune,
-`down -v` or baseline replay over retained data.
+Use [SQL-01 and local lifecycle](../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades)
+and [safety](../governance/safety.md). Fresh baseline changes are tested
+against a separate empty owner namespace. Existing retained data requires
+a separately authorized, reviewed ordered migration/restore transition,
+verified restricted restorable backup, owner readback and rollback proof.
+Never replay the baseline into an existing owner schema, run a general
+reset, prune resources, use `down -v`, or replace credentials or volumes
+merely to recover startup. No blind retries, automatic source-triggered
+restart or hidden fallback environment. Use the same canonical owner for
+recovery; verify health, grants, persisted data and affected journeys after
+interruption. Do not confuse a VHDX or a backup file with a tested restore.
 
 ## Local provider verification
 
-Use the existing Payment Mock probe on Surface with the exact reviewed
-image reference already available on Lenovo:
+Use the existing Payment Mock probe from Surface with the exact admitted
+image reference already on Lenovo:
 
-    node tests/infra/payment-mock/smoke.mjs --image bthwani/payment-mock:<verified-source-sha>
+```powershell
+node tests/infra/payment-mock/smoke.mjs --image bthwani/payment-mock:<verified-source-sha>
+```
 
 The probe uses native curl and Docker exec in a disposable network-none
-container. It checks all nine synthetic cases, rejection, connected
-timeout and recovery without building images, publishing ports, installing
-a host runtime on Lenovo or touching the shared Compose service. The
-native fixture tests remain source checks; the Docker probe is local only.
-Image vulnerability admission remains a separate local obligation.
+container. It checks nine synthetic cases, rejection, connected timeout
+and recovery without building images, publishing ports, installing a host
+runtime on Lenovo or touching the shared Compose service. The provider
+fixture checks and local image admission remain separate.
 
 ## Local Docker verification and CI
 
-Run the development Compose proof from the Surface Git Bash shell with
-Windows OpenSSH and the approved Lenovo context.
+Use the existing native checks, not duplicate validators. Run the
+development Compose proof on Surface in Git Bash with Windows OpenSSH:
 
 ```bash
 PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
-It checks the actual resolved model and verifies PostgreSQL authentication,
-absence of a host DB port, data survival across recreation and cleanup of
-its own disposable project. Use the existing PowerShell fresh database
-proof for isolated owner baselines, restore and restricted roles.
+This verifies the resolved model, authentication, no host DB port, data
+survival across recreation and cleanup of its own disposable project.
+For isolated fresh baselines, DSH restore and restricted fixture roles:
 
-GitHub Actions pins its PostgreSQL test image in the workflow. CI and
-Sonar coverage use isolated owner tests and their exact-candidate reports.
-Native BuildKit checks, exact image provenance, image contents and
-HIGH/CRITICAL vulnerability scanning remain local image admission obligations.
+```powershell
+pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bthwani-lenovo
+```
 
-Use the [engineering references](../docs/reference/engineering-references.md)
-and [repository placement owner](../REPOSITORY-STRUCTURE.md). Record actual
-acceptance and remaining work in private issue #9, not in a second tracker.
-The new definitions do not establish owner startup, Web/Android parity,
-retained archive restore, full CI or production acceptance.
+These proofs do not accept the persistent serving environment. The existing
+CI workflow owns source checks and hosted owner PostgreSQL integration;
+Sonar consumes exact-candidate coverage. Do not spoof hosted CI conditions,
+remove owner integration coverage without an accepted replacement or add
+Docker image builds/scans or Graphify to CI. Native BuildKit, image/source
+provenance, vulnerability scanning and runtime admission are local
+obligations. Reuse verified unaffected evidence, run changed and mandatory
+direct checks, and keep blocked evidence scoped.
+
+## Acceptance boundary
+
+| Claim | Required actual evidence |
+| --- | --- |
+| Image matches source | Verified immutable build inputs, platform, actual image ID and source provenance |
+| Container matches image/configuration | Native inspect/readback, effective settings, unchanged unaffected owners |
+| Fresh database ready | Exact owner schema/grants, restricted operations and denials, restore proof |
+| Serving owner ready | Actual startup, current health and owner-backed behavior |
+| Application integration | Real Web/Android API paths, authorization, durable effects and recovery |
+| Environment baseline accepted | All applicable environment obligations on the exact candidate |
+| Journey or production accepted | Separate capability/operational gates in governance |
+
+Do not infer any claim from a document, scan, build, passing source CI,
+healthy container or isolated fixture alone. Record actual acceptance,
+remaining work, and evidence in private issue #9, not this guide or a second
+tracker. A missing necessary implementation is an open defect, not a reason
+to reinstate obsolete components. The goal is a continuously usable
+development environment, with service-scoped updates and no unnecessary
+intermediaries, not a promise that all product capabilities are complete.
+
+See the [engineering reference catalog](../docs/reference/engineering-references.md)
+and [repository placement owner](../REPOSITORY-STRUCTURE.md). Applicable
+native documentation: [PostgreSQL 18 privileges](https://www.postgresql.org/docs/18/ddl-priv.html),
+[official PostgreSQL image](https://github.com/docker-library/docs/blob/master/postgres/README.md),
+[Compose startup order](https://docs.docker.com/compose/how-tos/startup-order/),
+[Compose up](https://docs.docker.com/reference/cli/docker/compose/up/), and
+[remote bind-mount constraints](https://docs.docker.com/engine/storage/bind-mounts/).
