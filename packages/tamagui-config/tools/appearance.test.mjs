@@ -54,7 +54,7 @@ test("restoration reads the original key and initializes the selected theme", as
   await controller.restore();
   assert.deepEqual(reads, ["test.theme"]);
   assert.deepEqual(controller.getSnapshot(), {
-    preference: "dark", themeName: "dark", theme: resolveTheme("dark"), ready: true,
+    preference: "dark", themeName: "dark", theme: resolveTheme("dark"), ready: true, saveState: "idle",
   });
   assert.deepEqual(applied, ["dark"]);
   unmount();
@@ -207,13 +207,16 @@ for (const outcome of ["success", "failure"]) {
 test("subscribers observe changes; unsubscribe and invalid choice leave state intact", async () => {
   const { controller, applied, unmount } = harness();
   const observed = [];
-  const unsubscribe = controller.subscribe(() => observed.push(controller.getSnapshot().preference));
+  const unsubscribe = controller.subscribe(() => {
+    const { preference, saveState } = controller.getSnapshot();
+    observed.push([preference, saveState]);
+  });
   await controller.restore();
   await controller.setPreference("dark");
   unsubscribe();
   await controller.setPreference("light");
   await assert.rejects(controller.setPreference("invalid"), /Invalid theme preference/);
-  assert.deepEqual(observed, ["system", "dark"]);
+  assert.deepEqual(observed, [["system", "idle"], ["dark", "saving"], ["dark", "idle"]]);
   assert.deepEqual(applied, ["unspecified", "dark", "light"]);
   assert.equal(controller.getSnapshot().preference, "light");
   unmount();
@@ -403,4 +406,31 @@ test("independent app keys persist and recover without mutating the other prefer
     closeCustomer();
     closeMerchant();
   }
+});
+
+test("save admission and failure remain visible to a newly mounted preference surface", async () => {
+  const pending = deferred();
+  const { controller, unmount } = harness({
+    getItem: () => "light",
+    setItem: () => pending.promise,
+  });
+  assert.equal(controller.canSelectPreference(), false);
+  await controller.restore();
+  assert.equal(controller.canSelectPreference(), true);
+  assert.equal(controller.getSnapshot().saveState, "idle");
+  const saving = controller.setPreference("dark");
+  const failure = assert.rejects(saving, /storage failure/);
+  assert.equal(controller.getSnapshot().saveState, "saving");
+  assert.equal(controller.canSelectPreference(), false);
+  unmount();
+  const close = controller.mount();
+  try {
+    assert.equal(controller.getSnapshot().saveState, "saving");
+    assert.equal(controller.canSelectPreference(), false);
+    pending.reject(new Error("storage failure"));
+    await failure;
+    assert.equal(controller.getSnapshot().preference, "light");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(controller.canSelectPreference(), true);
+  } finally { close(); }
 });

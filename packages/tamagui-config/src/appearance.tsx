@@ -33,12 +33,13 @@ function useAppearanceController(
 
 const AppearanceContext = React.createContext<MobileAppearanceController | null>(null);
 
-// A stable server snapshot makes SSR and the initial hydration render agree.
+// SSR and initial hydration use the same immutable, not-yet-restored snapshot.
 const serverAppearance: MobileAppearanceSnapshot = {
   preference: "system",
   themeName: "light",
   theme: resolveTheme("light"),
   ready: false,
+  saveState: "idle",
 };
 const getServerAppearance = () => serverAppearance;
 
@@ -52,12 +53,14 @@ export function AppearanceProvider({ controller, children }: { controller: Mobil
 }
 
 export function useMobileAppearance(): MobileAppearanceSnapshot & {
+  canSelectPreference(): boolean;
   setPreference(preference: ThemePreference): Promise<void>;
 } {
   const controller = React.useContext(AppearanceContext);
   if (!controller) throw new Error("AppearanceProvider required");
   return {
     ...React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, getServerAppearance),
+    canSelectPreference: controller.canSelectPreference,
     setPreference: controller.setPreference,
   };
 }
@@ -71,7 +74,6 @@ export function MobileThemeProvider({ children }: { children: React.ReactNode })
   );
 }
 
-// The renderer owns appearance only; apps retain their route trees and keys.
 export function createMobileAppearanceRoot(
   key: string,
   nativeGetItem: AppearanceStorage["getItem"],

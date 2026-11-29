@@ -1,4 +1,3 @@
-import { useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { useMobileAppearance } from "./appearance";
 import { createRadioGroup, type RadioKeyboardSelection } from "./radio-group";
@@ -9,36 +8,26 @@ const choices = [
   ["dark", "داكن"],
 ] as const;
 
-// One preference writer; Web adds the APG radio keyboard interaction to native semantics.
+// Render the shared owner's lifecycle; navigation must not reset a pending save.
 export default function AppearancePreferences() {
-  const { preference, setPreference, theme, ready } = useMobileAppearance();
-  const saving = useRef(false);
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { preference, setPreference, canSelectPreference, theme, ready, saveState } = useMobileAppearance();
+  const pending = saveState === "saving";
   const disabled = !ready || pending;
-  const web = Platform.OS === "web";
 
   async function change(next: typeof preference, keyboard?: RadioKeyboardSelection) {
-    if (!ready || saving.current || next === preference) return;
-    saving.current = true;
-    setPending(true);
-    setFailed(false);
+    if (!canSelectPreference() || next === preference) return;
     try {
       await setPreference(next);
     } catch {
-      setFailed(true);
       const document = keyboard?.target.ownerDocument;
       if (document && "activeElement" in document && document.activeElement === keyboard?.target) {
         keyboard.previous?.focus();
       }
-    } finally {
-      saving.current = false;
-      setPending(false);
     }
   }
 
-  const radio = createRadioGroup({ values: choices.map(([value]) => value), selected: preference, disabled, web,
-    canSelect: () => !saving.current, onSelect: change });
+  const radio = createRadioGroup({ values: choices.map(([value]) => value), selected: preference, disabled,
+    web: Platform.OS === "web", canSelect: canSelectPreference, onSelect: change });
 
   return (
     <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor,
@@ -62,7 +51,7 @@ export default function AppearancePreferences() {
         })}
       </View>
       {pending ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ حفظ المظهر…</Text> : null}
-      {failed ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر حفظ المظهر. حاول مجددًا.</Text> : null}
+      {saveState === "failed" ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر حفظ المظهر. حاول مجددًا.</Text> : null}
     </View>
   );
 }
