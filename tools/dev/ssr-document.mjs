@@ -229,7 +229,7 @@ export function isolatedSsrEnvironment(source = process.env, mode = "production"
 
 export function assertIsolatedSsrEnvironment(source, mode = "production") {
   const expected = isolatedSsrEnvironment(source, mode);
-  assert.deepEqual(Object.keys(source).sort(), Object.keys(expected).sort(),
+  assert.deepEqual(new Set(Object.keys(source)), new Set(Object.keys(expected)),
     "SSR worker environment is not isolated");
   for (const [name, value] of Object.entries(expected)) {
     assert.ok(source[name] === value, "Invalid isolated SSR setting: " + name);

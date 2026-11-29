@@ -122,7 +122,12 @@ export function listGoFiles(directory) {
     }
   }
   walk(root);
-  return files.sort();
+  // Source paths use ordinal UTF-16 order, independent of locale.
+  return files.sort((left, right) => {
+    if (left < right) return -1;
+    if (left > right) return 1;
+    return 0;
+  });
 }
 
 function run(executable, args, cwd, env, timeout = 300000) {

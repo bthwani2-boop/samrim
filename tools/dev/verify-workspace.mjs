@@ -42,7 +42,7 @@ function sourceReader(base) {
 export function verifyServicePlacement(base) {
   const serviceRoot = join(base, "services");
   requireDirectory(serviceRoot);
-  assert.deepEqual(readdirSync(serviceRoot).sort(), [...owners].sort(), "Service owner inventory");
+  assert.deepEqual(new Set(readdirSync(serviceRoot)), new Set(owners), "Service owner inventory");
   const issues = [];
   function walk(owner, folder, parent = []) {
     for (const entry of readdirSync(folder)) {
@@ -83,7 +83,7 @@ export function verifyServicePlacement(base) {
     requireDirectory(folder);
     walk(owner, folder);
   }
-  assert.deepEqual(issues.sort(), [], "Service placement violations");
+  assert.deepEqual(issues, [], "Service placement violations");
 }
 
 export function verifyGitIgnore(base, source = sourceReader(base)) {
@@ -206,7 +206,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
       expected.set(project, pkg.name);
     }
     if (scope !== "packages")
-      assert.deepEqual(readdirSync(join(base, scope)).sort(), [...required].sort(), "Actor/service inventory");
+      assert.deepEqual(new Set(readdirSync(join(base, scope))), new Set(required), "Actor/service inventory");
   }
   assert.equal(compilerPins.size, 1, "Native compiler pins differ");
   for (const owner of owners) {
