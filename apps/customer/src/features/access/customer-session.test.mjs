@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { identityOperations as ops } from "@bthwani/identity";
+import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
+import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session.ts";
+import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
+
+const browser = "http://localhost:18101";
+const token = n => Buffer.alloc(32, n).toString("base64url");
+const access = token(1);
+const refresh = token(2);
+const nextAccess = token(3);
+const nextRefresh = token(4);
+const ticket = "f".repeat(48);
+const actor = "fixture-customer-a";
+const expiry = seconds => new Date(Date.now() + seconds * 1000).toISOString();
+const session = (seconds = 600, actorId = actor, role = "customer") => ({ actorId, role, sessionExpiresAt: expiry(seconds) });
+const cookiePair = (a = access, r = refresh) => customerCookieName + "=" + a + "; " + customerRefreshCookieName + "=" + r;
+const signal = () => new AbortController().signal;
+
+function request(method = "GET", data, cookie, overrides = {}, url = browser + "/api/customer-auth") {
+  return new Request(url, { method, headers: {
+    Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
+    ...(method === "GET" ? {} : { Origin: browser }),
+    ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+    ...(cookie === undefined ? {} : { Cookie: cookie }), ...overrides,
+  }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
+}
+
+async function fixture(t) {
+  const calls = [];
+  let live = access;
+  let family = refresh;
+  let verified = session();
+  let outage = false;
+  let rotatedActor = actor;
+  let revokeFailure = false;
+  let enrollFailure = false;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const key = req.headers.authorization?.slice(7);
+    calls.push({ path: req.url, method: req.method, key });
+    const json = (status, value) => {
+      res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(JSON.stringify(value));
+    };
+    const empty = () => { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); };
+    const denied = () => json(401, { error: "UNAUTHORIZED" });
+    if (outage) return json(503, { error: "OWNER_UNAVAILABLE" });
+    switch (req.url) {
+      case ops.issueCustomerPhoneChallenge.path:
+        return json(201, { ticket });
+      case ops.verifyCustomerPhoneChallenge.path:
+        live = access; verified = session();
+        return json(200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+      case ops.establishPersistentIdentitySession.path:
+        if (enrollFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
+        if (key !== live) return denied();
+        family = refresh;
+        return json(201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
+      case ops.getVerifiedIdentitySession.path:
+        if (req.method === "GET") return key === live ? json(200, verified) : denied();
+        if (key !== live) return denied();
+        live = null; return empty();
+      case ops.rotatePersistentIdentitySession.path:
+        if (key !== family) return denied();
+        if (req.method === "DELETE") {
+          if (revokeFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
+          family = null; live = null; return empty();
+        }
+        live = nextAccess; family = nextRefresh; verified = session(600, rotatedActor);
+        return json(200, { accessToken: live, refreshToken: family,
+          sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
+      default: return json(404, { error: "NOT_FOUND" });
+    }
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin };
+  const old = Object.fromEntries(Object.keys(config).map(name => [name, process.env[name]]));
+  Object.assign(process.env, config);
+  t.after(() => {
+    for (const [name, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  });
+  return { origin, calls, short: () => { verified = session(60); },
+    outage: value => { outage = value; }, actor: value => { rotatedActor = value; },
+    wrongRole: () => { verified = session(600, actor, "merchant"); },
+    revokeFailure: value => { revokeFailure = value; }, enrollFailure: value => { enrollFailure = value; },
+    current: () => live, family: () => family };
+}
+
+test("cookie admission rejects ambiguity and noncanonical credentials", () => {
+  assert.deepEqual(readCustomerCookies(request()), { access: null, refresh: null });
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair())), { access, refresh });
+  for (const value of [customerCookieName + "=invalid", customerCookieName + "=" + token(1).slice(0, -1) + "B",
+    cookiePair() + "; " + customerCookieName + "=" + access, cookiePair() + "; " + customerRefreshCookieName + "=" + refresh,
+    customerCookieName + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
+    assert.equal(readCustomerCookies(request("GET", undefined, value)), null);
+  }
+});
+
+test("disabled or foreign browser boundaries cannot call Identity", async t => {
+  const owner = await fixture(t);
+  process.env.BTHWANI_ISOLATED_TEST_MODE = "false";
+  assert.deepEqual(await (await GET(request())).json(), { enabled: false, session: null, renewalRequired: false });
+  assert.equal((await POST(request("POST", { phone: "+967770000001" }))).status, 503);
+  process.env.BTHWANI_ISOLATED_TEST_MODE = "true";
+  for (const overrides of [{ Host: "foreign.invalid" }, { "Sec-Fetch-Site": "same-site" },
+    { Origin: "http://localhost:18102" }, { Authorization: "Bearer caller" }, { "X-Actor-Id": "other" },
+    { "X-Forwarded-Host": "other.invalid" }, { "X-Forwarded-Proto": "https" }]) {
+    assert.equal((await GET(request("GET", undefined, cookiePair(), overrides))).status, 403);
+    assert.equal((await POST(request("POST", { refresh: true }, cookiePair(), overrides))).status, 403);
+  }
+  assert.equal((await GET(request("GET", undefined, cookiePair(), {}, browser + "/api/customer-auth?x=1"))).status, 403);
+  assert.equal((await GET(request("GET", undefined, cookiePair() + "; " + customerCookieName + "=" + access))).status, 400);
+  assert.equal((await DELETE(request("DELETE", { unexpected: true }, cookiePair()))).status, 400);
+  assert.equal(owner.calls.length, 0);
+});
+
+test("Web authenticates via original SDK, GET is observation, renewal and logout are explicit", async t => {
+  const owner = await fixture(t);
+  const challenge = await POST(request("POST", { phone: "+967770000001" }));
+  assert.equal(challenge.status, 201);
+  assert.deepEqual(await challenge.json(), { ticket });
+  const login = await POST(request("POST", { ticket, code: "123456" }));
+  assert.equal(login.status, 200);
+  assert.equal(login.headers.get("Cache-Control"), "no-store");
+  const cookies = login.headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.ok(cookies.every(value => value.includes("HttpOnly; SameSite=Strict") && !value.includes("Domain=")));
+  const body = await login.json();
+  assert.equal(body.session.actorId, actor);
+  assert.ok(!JSON.stringify(body).includes(access) && !JSON.stringify(body).includes(refresh));
+  assert.equal((await POST(request("POST", { ticket, code: "123456" }, cookiePair()))).status, 409);
+  owner.short();
+  const observed = await GET(request("GET", undefined, cookiePair()));
+  assert.equal((await observed.json()).renewalRequired, true);
+  assert.equal(observed.headers.getSetCookie().length, 0);
+  assert.ok(!owner.calls.some(call => call.path === ops.rotatePersistentIdentitySession.path));
+  const renewed = await POST(request("POST", { refresh: true }, cookiePair()));
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).session.actorId, actor);
+  assert.ok(renewed.headers.getSetCookie()[0].includes(nextAccess));
+  const logout = await DELETE(request("DELETE", undefined, cookiePair(nextAccess, nextRefresh)));
+  assert.equal(logout.status, 204);
+  assert.ok(logout.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
+  assert.equal(owner.current(), null);
+  assert.equal(owner.family(), null);
+});
+
+test("Web fails closed on wrong role, mixed actor renewal, owner outage and unconfirmed logout", async t => {
+  const owner = await fixture(t);
+  owner.outage(true);
+  assert.equal((await GET(request("GET", undefined, cookiePair()))).status, 503);
+  assert.equal((await DELETE(request("DELETE", undefined, cookiePair()))).headers.getSetCookie().length, 0);
+  owner.outage(false);
+  owner.revokeFailure(true);
+  const deniedLogout = await DELETE(request("DELETE", undefined, cookiePair()));
+  assert.equal(deniedLogout.status, 503);
+  assert.equal(deniedLogout.headers.getSetCookie().length, 0);
+  owner.revokeFailure(false);
+  owner.short(); owner.actor("fixture-other");
+  const rejected = await POST(request("POST", { refresh: true }, cookiePair()));
+  assert.equal(rejected.status, 403);
+  assert.equal(owner.family(), null);
+  assert.equal(owner.current(), null);
+});
+
+test("Web wrong-role proof and failed enrollment never issue browser credentials", async t => {
+  const owner = await fixture(t);
+  owner.wrongRole();
+  assert.equal((await GET(request("GET", undefined, cookiePair()))).status, 403);
+  owner.enrollFailure(true);
+  const result = await POST(request("POST", { ticket, code: "123456" }));
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(owner.current(), null);
+});
+
+const accessKey = "bthwani.customer.synthetic-identity.v1";
+const refreshKey = accessKey + ".refresh.v1";
+const pendingKey = accessKey + ".pending.v1";
+const bindingKey = accessKey + ".binding.v1";
+function storage(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  let failWrite = null;
+  const store = { get: async key => values.get(key) ?? null,
+    put: async (key, value) => { if (key === failWrite) throw new Error("synthetic storage failure"); values.set(key, value); },
+    remove: async key => { values.delete(key); } };
+  return { store, values, fail: key => { failWrite = key; } };
+}
+test("native unbound prior credentials remain untouched and never reach a different origin", async t => {
+  const owner = await fixture(t);
+  const old = storage({ [accessKey]: access, [refreshKey]: refresh });
+  const native = createCustomerNativeSession(old.store, owner.origin);
+  await assert.rejects(native.read(signal()), /OWNER_UNAVAILABLE/);
+  await assert.rejects(native.signOut(signal()), /OWNER_UNAVAILABLE/);
+  assert.equal(old.values.get(accessKey), access);
+  assert.equal(old.values.get(refreshKey), refresh);
+  assert.equal(owner.calls.length, 0);
+  for (const raw of ["https://example.invalid:1234", "http://127.0.0.1", "http://127.0.0.1:8080/", "http://u@localhost:8080"]) {
+    assert.equal(isolatedCustomerNativeOrigin(raw), null);
+  }
+});
+
+test("native persistent enrollment, cold read, rotation, stale owner result and durable logout", async t => {
+  const owner = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store, owner.origin);
+  assert.equal(await native.requestCode("+967770000001", signal()), ticket);
+  assert.equal((await native.verify(ticket, "123456", signal())).actorId, actor);
+  assert.equal(local.values.get(accessKey), access);
+  assert.equal(local.values.get(refreshKey), refresh);
+  assert.equal(local.values.has(pendingKey), false);
+  assert.equal(JSON.parse(local.values.get(bindingKey)).actorId, actor);
+  const cold = createCustomerNativeSession(local.store, owner.origin);
+  assert.equal((await cold.read(signal())).session.actorId, actor);
+  owner.short();
+  assert.equal((await cold.read(signal())).session.actorId, actor);
+  assert.equal(local.values.get(accessKey), nextAccess);
+  assert.equal(local.values.get(refreshKey), nextRefresh);
+  assert.deepEqual(await cold.withRead(signal(), async () => ({ actorId: "fixture-other" })), { kind: "signed-out" });
+  let resolve;
+  let entered;
+  const started = new Promise(done => { entered = done; });
+  const late = cold.withRead(signal(), () => { entered(); return new Promise(done => { resolve = done; }); }, actor);
+  await started;
+  await cold.signOut(signal());
+  resolve({ actorId: actor });
+  assert.deepEqual(await late, { kind: "signed-out" });
+  assert.equal(local.values.size, 0);
+  assert.equal(owner.family(), null);
+});
+
+test("native storage write failure and unconfirmed logout cannot admit a session", async t => {
+  const owner = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store, owner.origin);
+  local.fail(refreshKey);
+  await assert.rejects(native.verify(ticket, "123456", signal()), /storage failure/);
+  assert.equal(owner.family(), null);
+  assert.equal(local.values.size, 0);
+  local.fail(null);
+  await native.verify(ticket, "123456", signal());
+  owner.revokeFailure(true);
+  await assert.rejects(native.signOut(signal()));
+  assert.equal(local.values.get(pendingKey), "sign-out");
+  await assert.rejects(createCustomerNativeSession(local.store, owner.origin).read(signal()));
+  owner.revokeFailure(false);
+  assert.equal((await native.read(signal())).session, null);
+  assert.equal(local.values.size, 0);
+});
+
+test("native rotation to a different actor is rejected and quarantined", async t => {
+  const owner = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store, owner.origin);
+  await native.verify(ticket, "123456", signal());
+  owner.short(); owner.actor("fixture-other");
+  await assert.rejects(native.read(signal()));
+  assert.equal(owner.family(), null);
+  assert.equal(local.values.get(pendingKey), "refreshing");
+  assert.equal((await native.read(signal())).session, null);
+});
