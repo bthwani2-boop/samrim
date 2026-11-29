@@ -564,3 +564,47 @@ test("financial owner byte admission rejects invalid UTF-8 without normalizing i
   response = Response.json(valid,opts);
   assert.deepEqual(await readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)),valid);
 });
+
+test("WLT reader finalization cannot replace established success, denial or cancellation", async t => {
+  const caller = new AbortController();
+  const cases = [
+    { status: 200, text: JSON.stringify(agreement), expected: agreement },
+    { status: 401, text: JSON.stringify({error:"UNAUTHORIZED"}), error: 401 },
+    { status: 200, text: "{bad", error: 502 },
+    { status: 200, text: "x".repeat(4097), error: 502, cancel: 1 },
+  ];
+  for (const item of cases) {
+    const body = new Response(item.text, opts).body;
+    const reader = body.getReader();
+    let cancels = 0, releases = 0;
+    t.mock.method(globalThis, "fetch", async () => ({status:item.status, headers:new Headers(opts.headers), body:{
+      getReader:()=>({read:()=>reader.read(),cancel(){cancels++;return reader.cancel();},
+        releaseLock(){releases++;reader.releaseLock();throw new Error("synthetic adapter release failure");}}),
+    }}));
+    if (item.error) await assert.rejects(()=>readAgreement(caller.signal),{status:item.error});
+    else assert.deepEqual(await readAgreement(caller.signal),item.expected);
+    assert.equal(cancels,item.cancel??0);
+    assert.equal(releases,1);
+    assert.equal(body.locked,false);
+    assert.equal(getEventListeners(caller.signal,"abort").length,0);
+    t.mock.restoreAll();
+  }
+  const entered=deferred(), stalled=deferred();
+  let cancels=0,releases=0;
+  t.mock.method(globalThis,"fetch",async()=>({status:200,headers:new Headers(opts.headers),body:{
+    getReader:()=>({read(){entered.resolve();return stalled.promise;},cancel(){cancels++;return Promise.reject(new Error("cancel failure"));},
+      releaseLock(){releases++;throw new Error("release failure");}}),
+  }}));
+  const aborting=new AbortController();
+  const pending=assert.rejects(()=>readAgreement(aborting.signal),{status:503});
+  await entered.promise;
+  aborting.abort();
+  await pending;
+  stalled.resolve({done:true});
+  assert.equal(cancels,1);
+  assert.equal(releases,1);
+  assert.equal(getEventListeners(aborting.signal,"abort").length,0);
+  t.mock.restoreAll();
+  t.mock.method(globalThis,"fetch",async()=>Response.json(agreement,opts));
+  assert.deepEqual(await readAgreement(caller.signal),agreement);
+});

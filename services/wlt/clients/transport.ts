@@ -76,20 +76,32 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
   return { url, token, maxBytes: method === "GET" && history ? 8192 : 4096 };
 }
 
-// Cleanup must not replace the admitted error or delay cancellation.
-async function cancelStream(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
+// Finalization is best effort: neither cancellation nor lock release may
+// replace the established transport outcome or extend the read deadline.
+function cancelStream(stream: { cancel(): Promise<void> }): void {
   try {
-    await acquire()?.cancel();
+    void stream.cancel().catch(() => {});
   } catch {
-    // A noncooperative transport is already rejected.
+    // A noncooperative adapter cannot delay the caller.
   }
 }
 
 function discardResponse(response: Response): void {
-  void cancelStream(() => {
+  try {
     const body = response.body;
-    return body && !body.locked ? body : null;
-  });
+    if (body && !body.locked) cancelStream(body);
+  } catch {
+    // The response has not been admitted.
+  }
+}
+
+function finalizeReader(reader: ReadableStreamDefaultReader<Uint8Array>, complete: boolean): void {
+  if (!complete) cancelStream(reader);
+  try {
+    reader.releaseLock();
+  } catch {
+    // A faulty adapter cannot change already established owner evidence.
+  }
 }
 
 function admitFrame(response: Response, limit: number, statuses: readonly number[]): Frame {
@@ -221,11 +233,7 @@ async function consumeResponse(response: Response, limit: number, signal: AbortS
     if (signal.aborted) throw new WltReadError(503);
     throw error instanceof WltReadError ? error : new WltReadError(502);
   } finally {
-    const acquired = reader;
-    if (acquired) {
-      if (!complete) void cancelStream(() => acquired);
-      acquired.releaseLock();
-    }
+    if (reader) finalizeReader(reader, complete);
   }
 }
 
