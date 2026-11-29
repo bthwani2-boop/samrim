@@ -3,6 +3,7 @@ package storeavailability
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -243,6 +244,30 @@ func TestFulfillmentPolicyTransportContract(t *testing.T) {
 						t.Fatalf("invalid policy receipt: %+v %v", result, err)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestPolicyWritersRejectInvalidActorBeforeDatabase(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner, err := NewPostgresPolicySource(db, "dsh_test_policy_actor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{"operator\u0001", "operator\x00x", "operator\u0085actor"} {
+		t.Run(actor, func(t *testing.T) {
+			_, _, err := owner.ApplyCityPolicy(context.Background(), actor, CityPolicyChange{CityID: "city-a", OperationID: "policy-actor-001", Reason: "Synthetic"})
+			if !errors.Is(err, ErrInvalidChange) {
+				t.Errorf("operational owner admission: %v", err)
+			}
+			_, _, err = owner.ApplyCityDeliveryPolicy(context.Background(), actor, "city-a", "delivery-actor-001", 0, 100, []DistanceBand{{RatePerKmMinor: 100}}, "Synthetic")
+			if !errors.Is(err, ErrInvalidChange) {
+				t.Errorf("delivery owner admission: %v", err)
 			}
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
 
@@ -105,7 +106,7 @@ func (source *PostgresPolicySource) ApplyCityDeliveryPolicy(ctx context.Context,
 	if source == nil || source.db == nil {
 		return CityDeliveryPolicy{}, false, ErrPolicyUnavailable
 	}
-	if !validDeliveryPolicyChange(city, operation, expected, radius, bands, reason) || actor == "" || len(actor) > 128 || !utf8.ValidString(actor) || strings.TrimSpace(actor) != actor {
+	if !validDeliveryPolicyChange(city, operation, expected, radius, bands, reason) || !identityaccess.ValidActorID(actor) {
 		return CityDeliveryPolicy{}, false, ErrInvalidChange
 	}
 	reason = strings.TrimSpace(reason)

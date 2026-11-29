@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -124,5 +125,81 @@ func TestCityPolicyReadDeniesUnsupportedMethods(t *testing.T) {
 	}
 	if _, err = NewCityPolicyHandler(identity, nil); !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatal("nil DSH source accepted")
+	}
+}
+
+func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
+	const path = "/v1/operators/cities/city-a/store-availability-policy"
+	const payload = `{"operationId":"city-policyaaa","expectedVersion":0,"maxPauseSeconds":0,"maxPreparationMinutes":0,"reason":"Reviewed"}`
+	for _, tc := range []struct {
+		name     string
+		identity IdentitySessions
+		want     int
+	}{
+		{"valid", &fulfillmentTransportIdentity{}, 200},
+		{"revoked", &fulfillmentTransportIdentity{secondResolveErr: ErrUnauthorized}, 401},
+		{"changed", &fulfillmentTransportIdentity{secondActor: "operator-b"}, 403},
+		{"grant-revoked", &fulfillmentTransportIdentity{secondPermissionErr: ErrForbidden}, 403},
+		{"identity-unavailable", &fulfillmentTransportIdentity{secondResolveErr: ErrIdentityUnavailable}, 503},
+		{"empty-actor", policyTestIdentity{actor: VerifiedActor{Role: OperatorRole}}, 401},
+		{"control-actor", policyTestIdentity{actor: VerifiedActor{Subject: "operator\u0001", Role: OperatorRole}}, 401},
+		{"invalid-utf8", policyTestIdentity{actor: VerifiedActor{Subject: "operator\xff", Role: OperatorRole}}, 401},
+		{"oversize-actor", policyTestIdentity{actor: VerifiedActor{Subject: strings.Repeat("ش", 65), Role: OperatorRole}}, 401},
+		{"exact-byte-boundary", policyTestIdentity{actor: VerifiedActor{Subject: strings.Repeat("ش", 64), Role: OperatorRole}}, 200},
+	} {
+		for _, method := range []string{"GET", "PATCH"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				// Each request gets its own current-session sequence.
+				id := tc.identity
+				if seq, ok := id.(*fulfillmentTransportIdentity); ok {
+					copy := *seq
+					id = &copy
+				}
+				reader := &recordedCityPolicyReader{value: CityPolicy{Version: 1}}
+				writer := &recordingPolicyWriter{}
+				h, err := NewCityPolicyHandler(id, reader, writer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(method, path, nil)
+				if method == "PATCH" {
+					req = httptest.NewRequest(method, path, strings.NewReader(payload))
+					req.Header.Set("Content-Type", "application/json")
+				}
+				req.Header.Set("Authorization", "Bearer verified")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				wantWrites := 0
+				if method == "PATCH" && tc.want == 200 {
+					wantWrites = 1
+				}
+				if w.Code != tc.want || writer.count != wantWrites || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("status=%d want=%d writes=%d want=%d body=%s", w.Code, tc.want, writer.count, wantWrites, w.Body.String())
+				}
+				if tc.want != 200 && strings.Contains(w.Body.String(), `"version"`) {
+					t.Fatal("private policy leaked")
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ method, suffix, body string }{
+		{"GET", "?", ""}, {"GET", "", "unexpected"}, {"PATCH", "?", payload},
+	} {
+		t.Run("framing/"+tc.method+tc.suffix, func(t *testing.T) {
+			reader := &recordedCityPolicyReader{}
+			writer := &recordingPolicyWriter{}
+			h, err := NewCityPolicyHandler(policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, reader, writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(tc.method, path+tc.suffix, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer verified")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != 400 || reader.reads != 0 || writer.count != 0 {
+				t.Fatalf("status=%d reads=%d writes=%d", w.Code, reader.reads, writer.count)
+			}
+		})
 	}
 }

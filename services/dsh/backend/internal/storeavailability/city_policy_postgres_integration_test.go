@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,45 @@ func TestRealPostgresVersionedCityPolicyWriterAndConcurrency(t *testing.T) {
 	if !validInitial {
 		t.Fatal("invalid fixture")
 	}
+	t.Run("ExactActorAdmissionAndDurableReadback", func(t *testing.T) {
+		const actorCity = "policy-actor-a02"
+		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES ($1,true,'Asia/Aden')", actorCity); err != nil {
+			t.Fatal(err)
+		}
+		change := CityPolicyChange{CityID: actorCity, OperationID: "actor-policy-001", Reason: "Synthetic actor admission"}
+		for _, actor := range []string{"operator\u0001", "operator\u0085actor", strings.Repeat("ش", 65)} {
+			if _, _, err := owner.ApplyCityPolicy(ctx, actor, change); !errors.Is(err, ErrInvalidChange) {
+				t.Errorf("inadmissible operational actor bytes=%d: %v", len(actor), err)
+			}
+			if _, _, err := owner.ApplyCityDeliveryPolicy(ctx, actor, actorCity, "actor-delivery-001", 0, 100, initialBands, "Synthetic actor admission"); !errors.Is(err, ErrInvalidChange) {
+				t.Errorf("inadmissible delivery actor bytes=%d: %v", len(actor), err)
+			}
+		}
+		for _, table := range []string{"store_operational_limits", "store_operational_limits_audit", "store_operational_policy_commands", "service_city_delivery_policies", "service_city_delivery_policy_commands"} {
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+"."+table+" WHERE city_id=$1", actorCity).Scan(&count); err != nil || count != 0 {
+				t.Errorf("rejected actor left %s rows=%d err=%v", table, count, err)
+			}
+		}
+		if t.Failed() {
+			return
+		}
+		actor := strings.Repeat("ش", 64)
+		p, replay, err := owner.ApplyCityPolicy(ctx, actor, change)
+		if err != nil || replay || p.Version != 1 || p.ChangedByActor != actor {
+			t.Fatalf("valid operational actor: %+v %v %v", p, replay, err)
+		}
+		d, replay, err := owner.ApplyCityDeliveryPolicy(ctx, actor, actorCity, "actor-delivery-001", 0, 100, initialBands, "Synthetic actor admission")
+		if err != nil || replay || d.Version != 1 {
+			t.Fatalf("valid delivery actor: %+v %v %v", d, replay, err)
+		}
+		for _, table := range []string{"store_operational_policy_commands", "service_city_delivery_policy_commands"} {
+			var stored string
+			if err := db.QueryRowContext(ctx, "SELECT acting_actor_id FROM "+schema+"."+table+" WHERE city_id=$1", actorCity).Scan(&stored); err != nil || stored != actor {
+				t.Errorf("exact actor readback in %s: bytes=%d err=%v", table, len(stored), err)
+			}
+		}
+	})
 	initial, initialReplay, e := owner.ApplyCityDeliveryPolicy(ctx, "operator-a", firstCity, "initial-command-001", 0, 30000, initialBands, "Synthetic initial policy")
 	if e != nil || initialReplay || initial.Version != 1 {
 		t.Fatalf("initial write %+v %v %v", initial, initialReplay, e)

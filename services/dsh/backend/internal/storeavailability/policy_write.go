@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
 
@@ -60,8 +61,7 @@ func (source *PostgresPolicySource) ApplyCityPolicy(
 	if source == nil || source.db == nil {
 		return CityPolicy{}, false, ErrPolicyUnavailable
 	}
-	if !validCityPolicyChange(change) || !utf8.ValidString(actorID) ||
-		len(actorID) > 128 || strings.TrimSpace(actorID) != actorID || actorID == "" {
+	if !validCityPolicyChange(change) || !identityaccess.ValidActorID(actorID) {
 		return CityPolicy{}, false, ErrInvalidChange
 	}
 	change.Reason = strings.TrimSpace(change.Reason)

@@ -3,12 +3,13 @@ package storeavailability
 import (
 	"errors"
 	"net/http"
-	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 // NewCityPolicyHandler exposes DSH city policy read and, only when a DSH
-// writer is supplied, a versioned full-replacement command. Both operations
-// require the same current Identity Operator/platform_policies authority.
+// writer is supplied, a versioned full-replacement command. All private
+// policy surfaces require the current Identity Operator/platform_policies grant.
 func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, writers ...CityPolicyWriter) (http.Handler, error) {
 	if identity == nil {
 		return nil, ErrUnauthorized
@@ -21,10 +22,9 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 		writer = writers[0]
 	}
 	mux := http.NewServeMux()
-	path := "/v1/operators/cities/{cityID}/store-availability-policy"
+	const path = "/v1/operators/cities/{cityID}/store-availability-policy"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		// Go ServeMux implicitly treats HEAD as GET; this contract is GET only.
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -34,19 +34,22 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 		if !ok {
 			return
 		}
-		_ = actor
 		current, err := policies.ReadCityPolicy(r.Context(), r.PathValue("cityID"))
 		if err != nil {
 			writeFailure(w, err)
 			return
 		}
+		// A read must not disclose data after its original authorization changes.
+		if !recheckCityPolicyOperator(w, r, identity, actor) {
+			return
+		}
 		writeJSON(w, http.StatusOK, current)
 	})
 	if owner, ok := policies.(cityFulfillmentPolicyOwner); ok {
-		path := "/v1/operators/cities/{cityID}/fulfillment-policy/{relation}"
-		mux.HandleFunc("GET "+path, cityFulfillmentPolicyHandler(identity, owner))
+		const fulfillmentPath = "/v1/operators/cities/{cityID}/fulfillment-policy/{relation}"
+		mux.HandleFunc("GET "+fulfillmentPath, cityFulfillmentPolicyHandler(identity, owner))
 		if writer != nil {
-			mux.HandleFunc("PATCH "+path, cityFulfillmentPolicyHandler(identity, owner))
+			mux.HandleFunc("PATCH "+fulfillmentPath, cityFulfillmentPolicyHandler(identity, owner))
 		}
 	}
 	if history, ok := policies.(CityPolicyHistoryReader); ok {
@@ -62,7 +65,7 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 	if writer != nil {
 		mux.HandleFunc("PATCH "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			actorID, ok := authorizeCityPolicyOperator(w, r, identity)
+			actor, ok := authorizeCityPolicyOperator(w, r, identity)
 			if !ok {
 				return
 			}
@@ -80,16 +83,19 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			}
 			change := CityPolicyChange{
 				CityID: r.PathValue("cityID"), OperationID: input.OperationID,
-				ExpectedVersion:       *input.ExpectedVersion,
-				MaxPauseSeconds:       *input.MaxPauseSeconds,
-				MaxPreparationMinutes: *input.MaxPreparationMinutes,
-				Reason:                input.Reason,
+				ExpectedVersion: *input.ExpectedVersion, MaxPauseSeconds: *input.MaxPauseSeconds,
+				MaxPreparationMinutes: *input.MaxPreparationMinutes, Reason: input.Reason,
 			}
 			if !validCityPolicyChange(change) {
 				writeFailure(w, ErrInvalidChange)
 				return
 			}
-			result, replay, err := writer.ApplyCityPolicy(r.Context(), actorID, change)
+			// Recheck after parsing, immediately before invoking the sole owner.
+			// An already dispatched command retains its immutable receipt semantics.
+			if !recheckCityPolicyOperator(w, r, identity, actor) {
+				return
+			}
+			result, replay, err := writer.ApplyCityPolicy(r.Context(), actor, change)
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -107,28 +113,40 @@ func authorizeCityPolicyOperator(w http.ResponseWriter, r *http.Request, identit
 	return authorizePolicyOperator(w, r, identity, r.URL.RawQuery == "")
 }
 
-// queryAllowed is determined at the endpoint boundary: writes reject all
-// selectors, while history reads accept only validated pagination selectors.
+func recheckCityPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string) bool {
+	current, ok := authorizeCityPolicyOperator(w, r, identity)
+	if !ok {
+		return false
+	}
+	if current != actor {
+		writeFailure(w, ErrForbidden)
+		return false
+	}
+	return true
+}
+
+// queryAllowed is determined by the endpoint: history accepts validated
+// pagination only; other operations reject selectors. All reject bare queries
+// and GET request content before reaching the policy owner.
 func authorizePolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, queryAllowed bool) (string, bool) {
 	token, ok := bearerToken(r)
 	if !ok {
 		writeFailure(w, ErrUnauthorized)
 		return "", false
 	}
-	if !queryAllowed || !cityPolicyIDRule.MatchString(r.PathValue("cityID")) {
+	if !queryAllowed || r.URL.ForceQuery || !cityPolicyIDRule.MatchString(r.PathValue("cityID")) {
 		writeFailure(w, ErrInvalidChange)
 		return "", false
 	}
 	actor, err := identity.ResolveCurrentSession(r.Context(), token)
-	if err != nil {
-		if errors.Is(err, ErrIdentityUnavailable) {
-			writeFailure(w, ErrIdentityUnavailable)
-		} else {
-			writeFailure(w, ErrUnauthorized)
-		}
+	switch {
+	case errors.Is(err, ErrIdentityUnavailable):
+		writeFailure(w, ErrIdentityUnavailable)
 		return "", false
-	}
-	if actor.Role != OperatorRole || actor.Subject == "" || strings.TrimSpace(actor.Subject) != actor.Subject {
+	case err != nil || !identityaccess.ValidActorID(actor.Subject):
+		writeFailure(w, ErrUnauthorized)
+		return "", false
+	case actor.Role != OperatorRole:
 		writeFailure(w, ErrForbidden)
 		return "", false
 	}
@@ -141,6 +159,10 @@ func authorizePolicyOperator(w http.ResponseWriter, r *http.Request, identity Id
 		default:
 			writeFailure(w, ErrForbidden)
 		}
+		return "", false
+	}
+	if r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+		writeFailure(w, ErrInvalidChange)
 		return "", false
 	}
 	return actor.Subject, true
