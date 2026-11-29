@@ -114,3 +114,24 @@ test("all Go owners expose native build and one verification target", () => {
     );
   }
 });
+
+test("design verification follows all direct renderer and manifest consumers", () => {
+  const design = "@bthwani/design-system";
+  for (const file of [
+    "apps/control-panel/app/layout.tsx",
+    "apps/control-panel/app/providers.tsx",
+    "packages/tamagui-config/src/index.ts",
+    "packages/tamagui-config/src/appearance.tsx",
+    "packages/tamagui-config/src/animations.ts",
+    "packages/tamagui-config/src/animations.native.ts",
+    "packages/tamagui-config/src/animations.web.ts",
+    "apps/customer/package.json",
+    "apps/merchant/package.json",
+    "apps/captain/package.json",
+  ]) {
+    assert.ok(affected(file).includes(design), file);
+    assert.deepEqual(affected(file, "theme:verify"), [design], file);
+  }
+  assert.deepEqual(affected("apps/merchant/src/features/catalog/product-editor.tsx", "theme:verify"), []);
+  assert.deepEqual(affected("apps/control-panel/app/providers.tsx", "theme:check"), []);
+});

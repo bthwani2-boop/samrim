@@ -30,9 +30,32 @@
         "inputs": [
           "default",
           "^default",
-          "nodeToolchain"
+          "nodeToolchain",
+          "designAuthorityConsumers"
+        ]
+      },
+      "theme:verify": {
+        "inputs": [
+          "default",
+          "^default",
+          "nodeToolchain",
+          "designAuthorityConsumers"
         ]
       }
+    },
+    "namedInputs": {
+      "designAuthorityConsumers": [
+        "{workspaceRoot}/apps/control-panel/app/layout.tsx",
+        "{workspaceRoot}/apps/control-panel/app/providers.tsx",
+        "{workspaceRoot}/packages/tamagui-config/src/index.ts",
+        "{workspaceRoot}/packages/tamagui-config/src/appearance.tsx",
+        "{workspaceRoot}/packages/tamagui-config/src/animations.ts",
+        "{workspaceRoot}/packages/tamagui-config/src/animations.native.ts",
+        "{workspaceRoot}/packages/tamagui-config/src/animations.web.ts",
+        "{workspaceRoot}/apps/customer/package.json",
+        "{workspaceRoot}/apps/merchant/package.json",
+        "{workspaceRoot}/apps/captain/package.json"
+      ]
     }
   }
 }
