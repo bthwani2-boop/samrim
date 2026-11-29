@@ -103,3 +103,14 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
 test("merchant-local feature change does not select unrelated owner or app tests", () => {
   assert.deepEqual(affected("apps/merchant/src/features/catalog/product-editor.tsx"), ["@bthwani/merchant"]);
 });
+
+test("all Go owners expose native build and one verification target", () => {
+  assert.deepEqual(projects("--with-target=build").filter(name => goProjects.includes(name)), goProjects);
+  assert.deepEqual(projects("--with-target=vet").filter(name => goProjects.includes(name)), []);
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    assert.deepEqual(
+      affected(`services/${owner}/backend/go.mod`, "build").filter(name => goProjects.includes(name)),
+      [`${owner}-backend`],
+    );
+  }
+});
