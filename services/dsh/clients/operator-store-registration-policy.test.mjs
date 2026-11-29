@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy,
-  isOperatorStoreRegistrationPolicy, validOperatorStoreRegistrationChange,
+  isOperatorStoreRegistrationPolicy, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange,
 } from "./operator-store-registration-policy.ts";
 
 const origin = "http://127.0.0.1:33222";
@@ -156,4 +156,55 @@ test("GET fails closed on a forged snapshot; a retained read cannot confirm a wr
   reply = owner({ policy: retained, replay: true });
   await assert.rejects(changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, change),
     { code: "OPERATION_RESULT_UNKNOWN" });
+});
+
+// The caller may change while the asynchronous owner call is in flight.
+test("immutable wire command cannot be confirmed by a substituted receipt", async t => {
+  const input = { ...change };
+  let requested;
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    requested = JSON.parse(init.body);
+    input.reason = "Different reason";
+    return owner({ policy: { ...policy, changeReason: input.reason }, replay: false });
+  });
+  await assert.rejects(changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, input),
+    { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.deepEqual(requested, change);
+  assert.equal(calls.mock.callCount(), 1);
+  input.reason = change.reason;
+  calls.mock.mockImplementation(async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), change);
+    input.reason = "Different reason";
+    return owner({ policy, replay: true });
+  });
+  assert.deepEqual(await changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, input), { policy, replay: true });
+});
+test("policy commands require exact own data fields without evaluating getters or serializers", async t => {
+  let evaluated = 0;
+  const getter = { ...change };
+  Object.defineProperty(getter, "reason", { enumerable: true, get() { evaluated++; return change.reason; } });
+  const hidden = { ...change };
+  Object.defineProperty(hidden, "extra", { value: 1 });
+  const symbol = { ...change, [Symbol("extra")]: 1 };
+  const custom = { ...change, toJSON() { evaluated++; return change; } };
+  const calls = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid command dispatched"));
+  for (const value of [Object.create(change), getter, hidden, symbol, custom]) {
+    assert.equal(validOperatorStoreRegistrationChange(value), false);
+    await assert.rejects(changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, value),
+      { code: "INVALID_STORE_REGISTRATION" });
+  }
+  assert.equal(evaluated, 0);
+  assert.equal(calls.mock.callCount(), 0);
+  const prepared = prepareOperatorStoreRegistrationChange(change);
+  assert.deepEqual(prepared, change);
+  assert.equal(Object.isFrozen(prepared), true);
+});
+test("policy snapshots reject inherited or accessor-backed audit evidence", () => {
+  let evaluated = 0;
+  const getter = { ...policy };
+  Object.defineProperty(getter, "updatedAt", { enumerable: true, get() { evaluated++; return policy.updatedAt; } });
+  assert.equal(isOperatorStoreRegistrationPolicy(Object.create(empty), city, relation), false);
+  assert.equal(isOperatorStoreRegistrationPolicy(Object.create(policy), city, relation), false);
+  assert.equal(isOperatorStoreRegistrationPolicy(getter, city, relation), false);
+  assert.equal(evaluated, 0);
 });

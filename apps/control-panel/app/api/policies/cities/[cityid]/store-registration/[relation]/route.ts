@@ -1,16 +1,15 @@
-import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 import {
   changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
   listOperatorStoreRegistrationPolicyHistory,
   type OperatorStoreRegistrationChange,
-  validOperatorStoreRegistrationChange,
+  prepareOperatorStoreRegistrationChange,
 } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccess } from "../../../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
-import { unavailableSessionResponse } from "../../../../../../../src/server/request-security";
+import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,7 +39,7 @@ async function boundedChange(request: NextRequest): Promise<OperatorStoreRegistr
   if (!raw || Buffer.byteLength(raw, "utf8") > 24576) return null;
   try {
     const data: unknown = JSON.parse(raw);
-    return validOperatorStoreRegistrationChange(data) ? data : null;
+    return prepareOperatorStoreRegistrationChange(data);
   } catch { return null; }
 }
 

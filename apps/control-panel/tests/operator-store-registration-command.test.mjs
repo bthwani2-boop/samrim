@@ -393,3 +393,43 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
   await assert.rejects(readRegistrationHistory(endpoint, "sanaa", "DIRECT", "operator-1"),
     /Identity rejected/);
 });
+
+test("browser and storage reject accessor and hidden commands before execution", async t => {
+  const {savePendingRegistrationPolicy, readPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  let evaluated=0;
+  const getter={...change};
+  Object.defineProperty(getter,"reason",{enumerable:true,get(){evaluated++;return change.reason;}});
+  const hidden={...change};
+  Object.defineProperty(hidden,"extra",{value:1});
+  const calls=t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid command dispatched"));
+  const data=new Map();
+  const storage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};
+  for(const input of [Object.create(change),getter,hidden,{...change,[Symbol("extra")]:true}]){
+    assert.deepEqual(await reconcileRegistrationPolicy(endpoint,city,relation,actor,input),{status:"rejected"});
+    assert.throws(()=>savePendingRegistrationPolicy(storage,actor,{cityId:city,relation,change:input}));
+  }
+  assert.throws(()=>savePendingRegistrationPolicy(storage,actor,Object.create({cityId:city,relation,change})));
+  assert.equal(evaluated,0);
+  assert.equal(calls.mock.callCount(),0);
+  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+});
+test("recovery persists and clears only the captured command despite synchronous storage callbacks",async()=>{
+  const {savePendingRegistrationPolicy,readPendingRegistrationPolicy,clearPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  const data=new Map();
+  const input={...change};
+  const pending={cityId:city,relation,change:input};
+  const storage={
+    getItem:key=>{input.reason="Altered during storage read";return data.get(key)??null;},
+    setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key),
+  };
+  savePendingRegistrationPolicy(storage,actor,pending);
+  const stored=readPendingRegistrationPolicy(storage,actor);
+  assert.deepEqual(stored,{cityId:city,relation,change});
+  assert.equal(Object.isFrozen(stored),true);
+  assert.equal(Object.isFrozen(stored.change),true);
+  assert.throws(()=>clearPendingRegistrationPolicy(storage,actor,pending),/mismatch/);
+  assert.deepEqual(readPendingRegistrationPolicy(storage,actor),stored);
+  input.reason=change.reason;
+  clearPendingRegistrationPolicy(storage,actor,pending);
+  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+});

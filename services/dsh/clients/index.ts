@@ -52,7 +52,7 @@ export {
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
 export { isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";
 export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
-export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyActor, matchesOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
+export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyActor, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 export type { PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicVertical } from "./public-discovery.ts";
