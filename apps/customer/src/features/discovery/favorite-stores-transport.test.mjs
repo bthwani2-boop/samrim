@@ -31,8 +31,8 @@ async function listen(t, handler) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   return `http://127.0.0.1:${server.address().port}`;
 }
-async function owners(t) {
-  let identity = session();
+async function owners(t, activeActor = actorId) {
+  let identity = { ...session(), actorId: activeActor };
   let revoked = false;
   let revokeOnMutation = false;
   let mismatch = false;
@@ -50,7 +50,7 @@ async function owners(t) {
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     if (outage) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
     const url = new URL(req.url, "http://localhost");
-    const current = mismatch ? "foreign-customer" : actorId;
+    const current = mismatch ? "foreign-customer" : activeActor;
     if (url.pathname === ownerPath) {
       const after = url.searchParams.get("after") ?? "";
       const ids = [...values].sort().filter(id => id > after);
@@ -269,4 +269,33 @@ test("native adapter does not extend a shorter initial verified session lease", 
   assert.equal(result.expiresAt, initial);
   assert.deepEqual(result.value, { actorId, storeIds: [] });
   assert.equal(f.calls.length, 1);
+});
+
+
+test("favorite Web context round-trips Unicode and rejects noncanonical context before owner mutation", async t => {
+  const unicode = "عميل😀%";
+  const f = await owners(t, unicode);
+  const current = { ...session(), actorId: unicode };
+  const encoded = encodeURIComponent(unicode);
+  for (const invalid of ["%", "%FF", "%73ynthetic-customer", encoded.toLowerCase(), encoded + ",foreign"]) {
+    const result = await PUT(request("?storeId=store-a&favorite=true", "PUT", { "X-Customer-Context": invalid }));
+    assert.equal(result.status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal((await PUT(request("?storeId=store-a&favorite=true", "PUT", { "X-Customer-Context": "foreign" }))).status, 403);
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator); else delete globalThis.navigator; });
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
+      return (init.method === "PUT" ? PUT : GET)(request(url.slice(path.length), init.method, init.headers));
+    }
+    return originalFetch(url, init);
+  });
+  assert.deepEqual((await readFavoriteStores(signal())).value, { actorId: unicode, storeIds: [] });
+  assert.equal((await writeFavoriteStore(signal(), unicode, "store-a", true)).value.favorite, true);
+  assert.equal(f.calls.length, 2);
 });

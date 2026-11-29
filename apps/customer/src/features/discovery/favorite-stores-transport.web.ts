@@ -16,7 +16,7 @@ function execute<T extends { actorId: string }>(
     dispatch();
     const reply = await fetch(`/api/customer-auth/favorite-stores?${query.toString()}`, {
       method, credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
-      headers: { "X-Customer-Context": before.actorId },
+      headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
     });
     try {
       lifetime.throwIfAborted();

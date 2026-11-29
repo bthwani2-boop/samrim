@@ -3,7 +3,7 @@ import {
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
+import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const path = "/api/customer-auth/favorite-stores";
@@ -38,7 +38,7 @@ async function handle(request: Request, method: "GET" | "PUT") {
   const cookies = readCustomerCookies(request);
   if (!cookies) return failure(400, "INVALID_REQUEST");
   if (!cookies.access) return failure(401, "UNAUTHORIZED");
-  const expected = request.headers.get("X-Customer-Context");
+  const expected = readCustomerContext(request);
   if (!expected) return failure(400, "INVALID_REQUEST");
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   let dispatched = false;

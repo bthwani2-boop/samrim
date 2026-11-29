@@ -2,7 +2,7 @@ import { DshPublicError, reviewCurrentCustomerCheckout, validCustomerCheckoutRev
 import { IdentityClientError } from "@bthwani/identity";
 import { readBoundedCustomerJSON } from "../../../src/features/access/bounded-customer-json.ts";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
+import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const reject = (status: number, code = status === 400 ? "INVALID_REQUEST" :
@@ -25,13 +25,8 @@ export async function POST(request: Request): Promise<Response> {
   const query = new URL(request.url).searchParams;
   const store = query.get("storeId");
   if (query.size !== 1 || !store || !/^[a-z0-9-]{1,64}$/.test(store) || request.headers.has("Content-Encoding")) return reject(400);
-  const context = request.headers.get("X-Customer-Context");
-  if (!context) return reject(400);
-  let expected: string;
-  try {
-    expected = decodeURIComponent(context);
-    if (!expected || encodeURIComponent(expected) !== context) return reject(400);
-  } catch { return reject(400); }
+  const expected = readCustomerContext(request);
+  if (!expected) return reject(400);
   const cookies = readCustomerCookies(request);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);

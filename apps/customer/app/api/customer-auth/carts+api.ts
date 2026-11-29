@@ -1,7 +1,7 @@
 import { DshPublicError, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
+import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const reject = (status: number) => Response.json({ error: status === 400 ? "INVALID_REQUEST"
@@ -23,7 +23,7 @@ export async function GET(request: Request): Promise<Response> {
   const query = new URL(request.url).searchParams;
   const after = query.get("after");
   if (query.size !== (after === null ? 0 : 1) || (after !== null && !/^[a-z0-9-]{1,64}$/.test(after))) return reject(400);
-  const expected = request.headers.get("X-Customer-Context");
+  const expected = readCustomerContext(request);
   if (!expected) return reject(400);
   const cookies = readCustomerCookies(request);
   if (!cookies) return reject(400);

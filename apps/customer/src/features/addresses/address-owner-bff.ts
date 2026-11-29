@@ -5,7 +5,7 @@ import {
 import { IdentityClientError } from "@bthwani/identity";
 import { readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
+import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
 import { definitiveAddressRejection } from "./address-session.ts";
 
 type Command =
@@ -64,13 +64,8 @@ export async function handleCustomerAddressOwner(request: Request, method: Metho
   const cookies = readCustomerCookies(request);
   if (!cookies) return reject(400, "INVALID_REQUEST");
   if (!cookies.access) return reject(401, "UNAUTHORIZED");
-  const encoded = request.headers.get("X-Customer-Context");
-  let expected: string;
-  try {
-    if (!encoded) return reject(400, "INVALID_REQUEST");
-    expected = decodeURIComponent(encoded);
-    if (!expected || encodeURIComponent(expected) !== encoded) return reject(400, "INVALID_REQUEST");
-  } catch { return reject(400, "INVALID_REQUEST"); }
+  const expected = readCustomerContext(request);
+  if (!expected) return reject(400, "INVALID_REQUEST");
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   let dispatched = false;
   try {

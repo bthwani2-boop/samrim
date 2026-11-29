@@ -58,7 +58,7 @@ export function readVerifiedCartDirectory(caller: AbortSignal, after?: string, a
     const path = "/api/customer-auth/carts" + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
     const reply = await fetch(path, {
       method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
-      headers: { "X-Customer-Context": before.actorId },
+      headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
     });
     try {
       signal.throwIfAborted();

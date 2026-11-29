@@ -35,6 +35,19 @@ export function trustedCustomerRequest(request: Request, target: CustomerWebConf
   } catch { return false; }
 }
 
+// The context is an opaque actor expectation, not authorization. Use the
+// same canonical URI-component representation on every Customer Web route.
+export function readCustomerContext(request: Request): string | null {
+  const encoded = request.headers.get("X-Customer-Context");
+  if (!encoded) return null;
+  try {
+    const actor = decodeURIComponent(encoded);
+    return actor && encodeURIComponent(actor) === encoded ? actor : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readCurrentCustomer(target: CustomerWebConfig, bearer: string, signal: AbortSignal) {
   const session = await readVerifiedIdentitySession(target.owner, bearer, signal);
   if (session.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");

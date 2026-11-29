@@ -29,9 +29,9 @@ async function listen(t, handler) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   return "http://127.0.0.1:" + server.address().port;
 }
-async function owners(t) {
-  let current = session();
-  let value = page;
+async function owners(t, activeActor = actorId) {
+  let current = { ...session(), actorId: activeActor };
+  let value = { ...page, actorId: activeActor };
   let revoked = false;
   let revokeAfter = false;
   let status = 200;
@@ -249,4 +249,31 @@ test("browser refuses an expired initial proof even after a fresh same-actor ses
     return json(page);
   });
   await assert.rejects(readVerifiedCartDirectory(signal()), { code: "UNAUTHORIZED" });
+});
+
+
+test("directory Web context round-trips a verified Unicode actor without accepting alternate wire spellings", async t => {
+  const unicode = "عميل😀%";
+  const f = await owners(t, unicode);
+  const state = browserSession(t, { ...session(), actorId: unicode });
+  const encoded = encodeURIComponent(unicode);
+  for (const invalid of ["%", "%FF", "%73ynthetic-customer", encoded.toLowerCase(), encoded + ",foreign"]) {
+    const result = await GET(request("", { "X-Customer-Context": invalid }));
+    assert.equal(result.status, 400);
+  }
+  assert.equal(f.identityCalls.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await GET(request("", { "X-Customer-Context": encodeURIComponent("foreign") }))).status, 403);
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return state.state();
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
+      return GET(request(url.slice(path.length), init.headers));
+    }
+    return original(url, init);
+  });
+  const result = await readVerifiedCartDirectory(signal(), undefined, unicode);
+  assert.deepEqual(result.value, { ...page, actorId: unicode });
+  assert.equal(f.calls.length, 1);
 });
