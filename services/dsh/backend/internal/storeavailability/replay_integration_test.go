@@ -137,11 +137,28 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 		orphan[k] = v
 	}
 	orphan["operationId"] = "orphan-command-001"
+	// Match the actual direct repository request hash. A wrong hash alone
+	// would not distinguish audit validation from mere command deduplication.
+	orphanChange := AuthorizedChange{
+		Change: Change{
+			StoreID: id, OperationID: "orphan-command-001", ExpectedVersion: 1,
+			Timezone: "Europe/London", Weekly: input["weekly"].([]WeeklyWindow),
+			PausedUntil: original.PausedUntil, PreparationMinutes: 10, Reason: original.Reason,
+		},
+		ActorID: "synthetic-replay-owner", AuthoritySource: "MERCHANT_STORE_GRANT", PolicyVersion: 2,
+	}
+	orphanHash, err := commandHash(orphanChange)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s.store_operational_commands
 		(store_id,operation_id,request_hash,resulting_version,result_snapshot)
-		SELECT store_id,$2,request_hash,resulting_version,result_snapshot FROM %s.store_operational_commands
-		WHERE store_id=$1 AND operation_id=$3`, schema, schema), id, orphan["operationId"], input["operationId"]); err != nil {
+		SELECT store_id,$2,$3,resulting_version,result_snapshot FROM %s.store_operational_commands
+		WHERE store_id=$1 AND operation_id=$4`, schema, schema), id, orphanChange.OperationID, orphanHash, input["operationId"]); err != nil {
 		t.Fatal(err)
+	}
+	if got, replay, err := repo.Apply(ctx, orphanChange); !errors.Is(err, ErrUnknownResult) || replay || got.Version != 0 {
+		t.Fatalf("direct writer trusted command without audit: %+v replay=%v err=%v", got, replay, err)
 	}
 	if code, _, _ := patch(orphan); code != http.StatusServiceUnavailable {
 		t.Fatalf("orphan command did not fail closed: status=%d", code)
