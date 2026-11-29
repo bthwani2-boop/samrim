@@ -1,6 +1,6 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
-import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
+import { type CustomerCartMerchandiseEstimate, isCustomerCartStoreId, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -39,9 +39,6 @@ function exact(value: Record<string, unknown>, keys: readonly string[]): boolean
 }
 function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-function storeValid(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
 function recipientText(value: unknown, max: number): value is string {
   return typeof value === "string" && value === value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") &&
@@ -168,14 +165,14 @@ function reviewFrom(raw: unknown, storeId: string, actorId: string, input: Custo
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
   input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   const submitted = submission(input);
-  if (!submitted || !storeValid(storeId)) invalid();
+  if (!submitted || !isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId)) invalid();
   return reviewFrom(raw, storeId, actorId, submitted);
 }
 
 export async function reviewCurrentCustomerCheckout(origin: string, bearer: string, actorId: string,
   storeId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutReview> {
   const submitted = submission(input);
-  if (!storeValid(storeId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.reviewCurrentCustomerCheckout;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");

@@ -170,3 +170,23 @@ test("known owner rejection and ambiguous HTTP failure preserve distinct outcome
     { status: 503, code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(calls.length, 2);
 });
+
+
+test("profile read and change admit only canonical actor context before HTTP", async t => {
+  const invalidActors = [null,123,true,["merchant-a"],{},"","a "," a","a\u0000b","a\u0085b","\uD800","\u0639".repeat(65),"\u{1F600}".repeat(33),"a".repeat(129)];
+  const validActors = ["merchant-a","\u0639".repeat(64),"\u{1F600}".repeat(32),"\uFEFFactor","a\uFFFDb","a b","a".repeat(128)];
+  for (const id of validActors) {
+    const value={...profile,actorId:id};
+    assert.equal(parseMerchantStoreProfile(value,storeId,id).actorId,id);
+    assert.equal(confirmMerchantStoreProfileResult({profile:value,replay:false},storeId,id,command).profile.actorId,id);
+  }
+  const {calls,origin}=await ownerFixture(t,call=>({body:call.method==="GET"?profile:{profile,replay:false}}));
+  for (const id of invalidActors) {
+    const value={...profile,actorId:id};
+    assert.throws(()=>parseMerchantStoreProfile(value,storeId,id),{code:"OWNER_RESPONSE_INVALID"});
+    assert.throws(()=>confirmMerchantStoreProfileResult({profile:value,replay:false},storeId,id,command),{code:"OPERATION_RESULT_UNKNOWN"});
+    await assert.rejects(getMerchantStoreProfile(origin,storeId,id,bearer),{status:400,code:"INVALID_STORE_PROFILE"});
+    await assert.rejects(changeMerchantStoreProfile(origin,storeId,id,bearer,command),{status:400,code:"INVALID_STORE_PROFILE"});
+  }
+  assert.equal(calls.length,0);
+});

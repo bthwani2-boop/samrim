@@ -1,4 +1,4 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -91,7 +91,7 @@ export function prepareMerchantStoreProfileChange(value: unknown): Readonly<Merc
 export function parseMerchantStoreProfile(value: unknown, storeId: string, actorId: string): MerchantStoreProfile {
   const p = dataRecord(value, profileKeys);
   if (!p || !storeID(p.storeId) || p.storeId !== storeId ||
-      typeof p.actorId !== "string" || !p.actorId || p.actorId !== actorId ||
+      !validOwnerActorId(p.actorId) || p.actorId !== actorId ||
       !validText(p.name, 1, 120) || !validText(p.description, 0, 1000) ||
       typeof p.published !== "boolean" || !version(p.version)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -120,8 +120,9 @@ export function confirmMerchantStoreProfileResult(
   }
 }
 
-function pathFor(path: string, storeId: string): string {
+function pathFor(path: string, storeId: string, actorId: string): string {
   if (!storeID(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
+  if (!validOwnerActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
   return path.replace("{storeID}", storeId);
 }
 
@@ -129,7 +130,7 @@ export async function getMerchantStoreProfile(
   origin: string, storeId: string, actorId: string, bearer: string, signal?: AbortSignal,
 ): Promise<MerchantStoreProfile> {
   const body = await privateOwnerRequest(
-    origin, pathFor(dshOperations.getMerchantStoreProfile.path, storeId), bearer, "GET", undefined, signal,
+    origin, pathFor(dshOperations.getMerchantStoreProfile.path, storeId, actorId), bearer, "GET", undefined, signal,
   );
   return parseMerchantStoreProfile(body, storeId, actorId);
 }
@@ -140,7 +141,7 @@ export async function changeMerchantStoreProfile(
 ): Promise<MerchantStoreProfileResult> {
   const command = prepareMerchantStoreProfileChange(change);
   const body = await privateOwnerRequest(
-    origin, pathFor(dshOperations.changeMerchantStoreProfile.path, storeId), bearer, "PATCH", command, signal,
+    origin, pathFor(dshOperations.changeMerchantStoreProfile.path, storeId, actorId), bearer, "PATCH", command, signal,
   );
   return confirmMerchantStoreProfileResult(body, storeId, actorId, command);
 }

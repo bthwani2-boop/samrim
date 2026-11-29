@@ -1,5 +1,5 @@
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { consumeOwnerResponse, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+import { consumeOwnerResponse, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 export interface CustomerCartLine {
@@ -76,7 +76,7 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
   if (!value || typeof value !== "object" || Array.isArray(value)) throw ownerError();
   const cart = value as Record<string, unknown>;
   if (!exactKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
-    cart.actorId !== expectedActor || cart.storeId !== expectedStore ||
+    cart.actorId !== expectedActor || !validOwnerActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(cart.version) || (cart.version as number) < 0 ||
     !Array.isArray(cart.lines) || cart.lines.length > 20) throw ownerError();
   const ids = new Set<string>();
@@ -104,7 +104,7 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   if (!value || typeof value !== "object" || Array.isArray(value)) throw ownerError();
   const estimate = value as Record<string, unknown>;
   if (!exactKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
-    estimate.actorId !== expectedActor || estimate.storeId !== expectedStore ||
+    estimate.actorId !== expectedActor || !validOwnerActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(estimate.cartVersion) || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !Array.isArray(estimate.lines) ||
     estimate.lines.length < 1 || estimate.lines.length > 20 ||
@@ -209,8 +209,7 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
   method: "GET" | "PUT" | "ESTIMATE", signal: AbortSignal, change?: CustomerCartChange,
   expectedVersion?: number): Promise<CustomerCart | CustomerCartResult | CustomerCartMerchandiseEstimate> {
   const url = urlForCart(origin, storeId, method, expectedVersion);
-  if (!bearerRule.test(bearer) || typeof expectedActor !== "string" ||
-    expectedActor.length < 1 || expectedActor.length > 128 || expectedActor.trim() !== expectedActor) {
+  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(expectedActor)) {
     throw new DshCartError(401, "UNAUTHORIZED");
   }
   const command = method === "PUT" ? prepareCustomerCartChange(change) : undefined;

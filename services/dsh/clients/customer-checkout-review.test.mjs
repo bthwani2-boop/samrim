@@ -119,3 +119,17 @@ test("serviceability and fee evidence remain version-bound and non-payable", () 
   assert.deepEqual(parseCustomerCheckoutReview(zero,"store-a","customer-a",command),zero);
   assert.throws(()=>parseCustomerCheckoutReview({...zero,distanceFeeEstimate:Object.assign(Object.create({feeYer:"0"}),{policyVersion:7,distanceMetres:0,extra:true})},"store-a","customer-a",command),{status:502,code:"OWNER_RESPONSE_INVALID"});
 });
+
+
+test("checkout rejects malformed actor context before transport or nested readback", async t => {
+  const invalidActors = [null,123,true,["customer-a"],{},"","a "," a","a\u0000b","a\u0085b","\uD800","\u0639".repeat(65),"\u{1F600}".repeat(33),"a".repeat(129)];
+  const validActors = ["customer-a","\u0639".repeat(64),"\u{1F600}".repeat(32),"\uFEFFactor","a\uFFFDb","a b","a".repeat(128)];
+  const bodyFor = actorId => ({...result,actorId,merchandise:{...result.merchandise,actorId}});
+  for (const actorId of validActors) assert.equal(parseCustomerCheckoutReview(bodyFor(actorId),"store-a",actorId,input).actorId,actorId);
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid context must not dispatch"));
+  for (const actorId of invalidActors) {
+    assert.throws(()=>parseCustomerCheckoutReview(bodyFor(actorId),"store-a",actorId,input),{status:502,code:"OWNER_RESPONSE_INVALID"});
+    await assert.rejects(reviewCurrentCustomerCheckout(origin,bearer,actorId,"store-a",input),{status:400,code:"INVALID_REQUEST"});
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});

@@ -180,3 +180,29 @@ test("malformed or mismatched owner errors cannot prove cart command rejection",
   response=()=>Response.json({error:"CART_VERSION_OR_OPERATION_CONFLICT"},{status:409});
   await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
 });
+
+
+test("cart actor and Store context are exact canonical references on every boundary", async t => {
+  const invalidActors = [null, 123, true, ["customer-a"], {}, "", "a ", " a", "a\u0000b", "a\u0085b", "\uD800", "\u0639".repeat(65), "\u{1F600}".repeat(33), "a".repeat(129)];
+  const validActors = ["customer-a", "\u0639".repeat(64), "\u{1F600}".repeat(32), "\uFEFFactor", "a\uFFFDb", "a b", "a".repeat(128)];
+  for (const id of validActors) {
+    assert.equal(parseCustomerCart({...cart,actorId:id},store,id).actorId,id);
+    assert.equal(parseCustomerCartResult({cart:{...cart,actorId:id},replay:false},store,id,change).cart.actorId,id);
+    assert.equal(parseCustomerCartMerchandiseEstimate({...estimate,actorId:id},store,id,4).actorId,id);
+  }
+  const fetch = t.mock.method(globalThis,"fetch",()=>assert.fail("invalid actor or Store must not dispatch"));
+  for (const id of invalidActors) {
+    assert.throws(()=>parseCustomerCart({...cart,actorId:id},store,id),invalid);
+    assert.throws(()=>parseCustomerCartResult({cart:{...cart,actorId:id},replay:false},store,id,change),invalid);
+    assert.throws(()=>parseCustomerCartMerchandiseEstimate({...estimate,actorId:id},store,id,4),invalid);
+    await assert.rejects(readCurrentCustomerCart(origin,bearer,store,id,signal()),{code:"UNAUTHORIZED"});
+    await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,id,change,signal()),{code:"UNAUTHORIZED"});
+    await assert.rejects(readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,id,4,signal()),{code:"UNAUTHORIZED"});
+  }
+  for (const id of [123,null,["store-a"],"","../other"]) {
+    assert.throws(()=>parseCustomerCart({...cart,storeId:id},id,actor),invalid);
+    assert.throws(()=>parseCustomerCartMerchandiseEstimate({...estimate,storeId:id},id,actor,4),invalid);
+  }
+  await assert.rejects(readCurrentCustomerCart(origin,[bearer],store,actor,signal()),{code:"UNAUTHORIZED"});
+  assert.equal(fetch.mock.callCount(),0);
+});
