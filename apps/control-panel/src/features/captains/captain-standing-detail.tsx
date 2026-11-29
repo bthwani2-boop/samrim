@@ -1,17 +1,14 @@
 "use client";
 
+import type { OperatorCaptainStanding as CaptainStanding } from "@bthwani/dsh";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  type CaptainStanding,
-  captainStatusLabels, isCaptainStanding, readCaptainJson,
-} from "./captains-read-client";
+import { captainStatusLabels, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
 type ReviewDraft = { target: ReviewTarget; reason: string };
 
 export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<{ actorId: string; operatorId: string }>) {
-  const operatorBinding = encodeURIComponent(operatorId);
   const [standing, setStanding] = useState<CaptainStanding | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -47,10 +44,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
     setStanding(null);
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const value = await readCaptainJson(`/api/captains/${encodeURIComponent(actorId)}/standing`, signal, operatorBinding);
-      if (!isCaptainStanding(value) || value.actorId !== actorId) {
-        throw new Error("استجابة تفاصيل الكابتن غير صالحة.");
-      }
+      const value = await readCaptainStanding(actorId, operatorId, signal);
       if (!controller.signal.aborted) {
         activeStanding.current = value;
         setStanding(value);
@@ -66,7 +60,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
       if (!controller.signal.aborted) setLoading(false);
       if (request.current === controller) request.current = null;
     }
-  }, [actorId, operatorBinding, replaceDraft]);
+  }, [actorId, operatorId, replaceDraft]);
 
   useEffect(() => {
     mounted.current = true;
@@ -97,57 +91,38 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
     const controller = new AbortController();
     const operationId = crypto.randomUUID();
     try {
-      const response = await fetch(`/api/captains/${encodeURIComponent(actorId)}/standing`, {
-        method: "PATCH", credentials: "same-origin", cache: "no-store",
-        headers: { "Content-Type": "application/json", "X-BThwani-Operator": operatorBinding },
-        body: JSON.stringify({ status: target, expectedVersion: standing.version, operationId, reason: reason.trim() }),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-      });
+      const result = await submitCaptainStanding(actorId, operatorId, {
+        status: target, expectedVersion: standing.version, operationId, reason: reason.trim(),
+      }, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (!mounted.current) return;
-      if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
-          activeStanding.current = null;
-          setStanding(null);
-          throw new Error(response.status === 401 ? "انتهت جلسة المشغّل؛ سجّل الدخول مجددًا."
-            : "تعذّر تأكيد صلاحية جلسة المشغّل لهذه المراجعة. أعد فتح الملف.");
-        }
-        if (response.status === 400) throw new Error("الطلب غير صالح؛ تحقق من السبب والحالة.");
-        if (response.status === 409) {
-          blockWrite();
-          throw new Error("تغيرت الحالة أثناء المراجعة؛ حدّث الملف قبل أي قرار آخر.");
-        }
+      if (result.status === "denied") {
+        activeStanding.current = null;
+        setStanding(null);
+        setWriteError(result.httpStatus === 401 ? "انتهت جلسة المشغّل؛ سجّل الدخول مجددًا."
+          : "تعذّر تأكيد صلاحية جلسة المشغّل لهذه المراجعة. أعد فتح الملف.");
+      } else if (result.status === "rejected") {
+        setWriteError("الطلب غير صالح؛ تحقق من السبب والحالة.");
+      } else if (result.status === "conflict") {
         blockWrite();
-        throw new Error(`نتيجة العملية غير مؤكدة (المعرف: ${operationId}). افحص حالة DSH قبل أي إجراء آخر.`);
-      }
-      let result: unknown;
-      try { result = await response.json(); } catch {
-        if (!mounted.current) return;
-        blockWrite();
-        throw new Error(`تعذر تأكيد نتيجة العملية (المعرف: ${operationId}). افحص حالة DSH.`);
-      }
-      if (!mounted.current) return;
-      if (response.headers.get("X-BThwani-Operator") !== operatorBinding || !isCaptainStanding(result) ||
-        result.actorId !== actorId || result.status !== target || result.version !== standing.version + 1) {
-        blockWrite();
-        throw new Error(`تعذر تأكيد نتيجة العملية (المعرف: ${operationId}). افحص حالة DSH.`);
-      }
-      activeStanding.current = null;
-      replaceDraft({ target: result.status === "APPROVED" ? "SUSPENDED" : "APPROVED", reason: "" });
-      void load();
-    } catch (cause) {
-      if (!mounted.current) return;
-      if (!(cause instanceof Error) || cause.name === "TimeoutError" || cause.name === "AbortError" || cause instanceof TypeError) {
+        setWriteError("تغيرت الحالة أثناء المراجعة؛ حدّث الملف قبل أي قرار آخر.");
+      } else if (result.status === "confirmed") {
+        activeStanding.current = null;
+        replaceDraft({ target: result.standing.status === "APPROVED" ? "SUSPENDED" : "APPROVED", reason: "" });
+        void load();
+      } else {
         blockWrite();
         setWriteError(`نتيجة العملية غير مؤكدة (المعرف: ${operationId}). افحص حالة DSH قبل أي إجراء آخر.`);
-      } else {
-        setWriteError(cause.message);
       }
+    } catch {
+      if (!mounted.current) return;
+      blockWrite();
+      setWriteError(`نتيجة العملية غير مؤكدة (المعرف: ${operationId}). افحص حالة DSH قبل أي إجراء آخر.`);
     } finally {
       controller.abort();
       submittingRef.current = false;
       if (mounted.current) setSubmitting(false);
     }
-  }, [actorId, blockWrite, draft, load, operatorBinding, reason, replaceDraft, standing, submitting, target, writeBlocked]);
+  }, [actorId, blockWrite, draft, load, operatorId, reason, replaceDraft, standing, submitting, target, writeBlocked]);
 
   return (
     <main style={{ padding: 24, maxWidth: 900, marginInline: "auto" }} aria-labelledby="captain-detail-heading">

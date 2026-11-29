@@ -1,27 +1,25 @@
 "use client";
 
+
+import { captainStandingStatuses, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
 import { Alert, Button, Card, Select, Space, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { captainStatusLabels as labels, readCaptainPage, readCaptainStanding } from "./captain-standing-browser";
 
-import {
-  captainStatusLabels as labels, type CaptainPage as Page, readCaptainPage,
-  readCaptainJson as readJson,
-  type CaptainStanding as Standing, type CaptainStatus as Status,captainStatuses as statuses, isCaptainStanding as valid,
-} from "./captains-read-client";
+const statuses = captainStandingStatuses.map(value => ({ value, label: labels[value] }));
 
-export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly<{ title?: string }>) {
+export default function CaptainsWorkspace({ operatorId, title = "الكباتن" }: Readonly<{ operatorId: string; title?: string }>) {
   const [status, setStatus] = useState<Status>("PENDING");
   const [cursors, setCursors] = useState([""]);
   const cursor = cursors.at(-1) ?? "";
-  const [page, setPage] = useState<(Page & { operatorBinding: string }) | null>(null);
+  const [page, setPage] = useState<Page | null>(null);
   const [selected, setSelected] = useState<Standing | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const detailAbort = useRef<AbortController | null>(null);
   const listAbort = useRef<AbortController | null>(null);
-  const activePage = useRef<(Page & { operatorBinding: string }) | null>(null);
-  const binding = useRef<string | undefined>(undefined);
+  const activePage = useRef<Page | null>(null);
 
   const invalidate = useCallback(() => {
     listAbort.current?.abort();
@@ -34,7 +32,6 @@ export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly
   }, []);
   const refresh = useCallback(() => {
     invalidate();
-    binding.current = undefined;
     setCursors([""]);
     setRevision(value => value + 1);
   }, [invalidate]);
@@ -56,21 +53,11 @@ export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly
     invalidate();
     const controller = new AbortController();
     listAbort.current = controller;
-    const query = new URLSearchParams({ status, limit: "20" });
-    if (cursor) query.set("cursor", cursor);
-    void readCaptainPage(`/api/captains?${query.toString()}`, controller.signal, binding.current)
-      .then(({ value, operatorBinding }) => {
+    void readCaptainPage(status, cursor || undefined, operatorId, controller.signal)
+      .then(value => {
         if (controller.signal.aborted) return;
-        if (typeof value !== "object" || value === null || !Array.isArray((value as Page).items) ||
-          !(value as Page).items.every(valid) ||
-          ((value as Page).nextCursor !== undefined &&
-            (typeof (value as Page).nextCursor !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test((value as Page).nextCursor ?? "")))) {
-          throw new Error("استجابة غير صالحة من خدمة الكباتن.");
-        }
-        const current = { ...(value as Page), operatorBinding };
-        binding.current = operatorBinding;
-        activePage.current = current;
-        setPage(current);
+        activePage.current = value;
+        setPage(value);
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "تعذّرت القراءة.");
@@ -80,11 +67,10 @@ export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly
         if (listAbort.current === controller) listAbort.current = null;
       });
     return () => { controller.abort(); detailAbort.current?.abort(); activePage.current = null; };
-  }, [status, cursor, revision, invalidate]);
+  }, [status, cursor, revision, invalidate, operatorId]);
 
   const showDetail = useCallback(async (actorId: string) => {
     if (!page || activePage.current !== page || !page.items.some(item => item.actorId === actorId)) return;
-    const { operatorBinding } = page;
     detailAbort.current?.abort();
     const controller = new AbortController();
     detailAbort.current = controller;
@@ -92,8 +78,7 @@ export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly
     setError("");
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const value = await readJson(`/api/captains/${encodeURIComponent(actorId)}/standing`, signal, operatorBinding);
-      if (!valid(value) || value.actorId !== actorId) throw new Error("تفاصيل غير صالحة من خدمة الكباتن.");
+      const value = await readCaptainStanding(actorId, operatorId, signal);
       if (!controller.signal.aborted && activePage.current === page) setSelected(value);
     } catch (reason) {
       if (!controller.signal.aborted && activePage.current === page) {
@@ -104,7 +89,7 @@ export default function CaptainsWorkspace({ title = "الكباتن" }: Readonly
     } finally {
       if (detailAbort.current === controller) detailAbort.current = null;
     }
-  }, [page]);
+  }, [page, operatorId]);
 
   const navigate = (next: string[]) => {
     if (!page || activePage.current !== page || next.at(-1) === cursor) return;
