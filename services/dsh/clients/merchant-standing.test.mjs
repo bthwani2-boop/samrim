@@ -77,3 +77,22 @@ test("Merchant SDK reads the exact owner route, rejects denial and invalid succe
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test("Merchant standing admits only the canonical UTF-8 actor representation", () => {
+  for (const id of ["actor", "م".repeat(64), "\uFEFFactor", "a\uFFFDb"]) {
+    assert.deepEqual(standingFrom({ actorId: id, stores: [] }), { actorId: id, stores: [] });
+  }
+  for (const id of ["م".repeat(65), "a\u0000b", "a\u0085b", "\u0085actor", "\uD800", "actor\u00a0"]) {
+    assert.throws(() => standingFrom({ actorId: id, stores: [] }), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+});
+
+test("Merchant standing requires exact own fields and a dense Store projection", () => {
+  const inheritedActor = Object.assign(Object.create({ actorId }), { stores: [] });
+  const inheritedStore = Object.assign(Object.create({ id: store.id }), {
+    name: store.name, relation: store.relation, published: store.published,
+  });
+  for (const value of [inheritedActor, { actorId, stores: [inheritedStore] }, { actorId, stores: Array(1) }]) {
+    assert.throws(() => standingFrom(value), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+});
