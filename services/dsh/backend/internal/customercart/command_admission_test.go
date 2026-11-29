@@ -145,3 +145,53 @@ func TestCustomerCommandDecoderBoundaries(t *testing.T) {
 		})
 	}
 }
+
+type actorAdmissionIdentity struct {
+	subject string
+}
+
+func (i actorAdmissionIdentity) ResolveCurrentSession(_ context.Context, _ string) (identityaccess.VerifiedActor, error) {
+	return identityaccess.VerifiedActor{Subject: i.subject, Role: identityaccess.CustomerRole}, nil
+}
+
+func TestCustomerActorAdmissionMatchesIdentityDomain(t *testing.T) {
+	for _, tc := range []struct {
+		name, id string
+		admitted bool
+	}{
+		{"ASCII128", strings.Repeat("a", 128), true},
+		{"ASCII129", strings.Repeat("a", 129), false},
+		{"Arabic64", strings.Repeat("\u0639", 64), true},
+		{"Arabic65", strings.Repeat("\u0639", 65), false},
+		{"astral32", strings.Repeat("\U0001f600", 32), true},
+		{"astral33", strings.Repeat("\U0001f600", 33), false},
+		{"BOM", "\ufeffactor", true},
+		{"interior space", "a b", true},
+		{"empty", "", false},
+		{"leading NBSP", "\u00a0actor", false},
+		{"trailing EM space", "actor\u2003", false},
+		{"C1 control", "a\u0085b", false},
+		{"C0 control", "a\u001fb", false},
+		{"NUL", "a\x00b", false},
+		{"invalid UTF8", "a\xffb", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{identity: actorAdmissionIdentity{subject: tc.id}}
+			got, status := h.actor(t.Context(), strings.Repeat("A", 43))
+			want := http.StatusUnauthorized
+			if tc.admitted {
+				want = http.StatusOK
+			}
+			if status != want || (tc.admitted && got != tc.id) || (!tc.admitted && got != "") {
+				t.Errorf("actor admission=%q status=%d want=%d", got, status, want)
+			}
+			if status = h.stillCurrent(t.Context(), strings.Repeat("A", 43), tc.id); status != want {
+				t.Errorf("current actor admission status=%d want=%d", status, want)
+			}
+		})
+	}
+	h := &Handler{identity: actorAdmissionIdentity{subject: "customer-a"}}
+	if status := h.stillCurrent(t.Context(), strings.Repeat("A", 43), "customer-b"); status != http.StatusUnauthorized {
+		t.Fatal("changed actor admitted")
+	}
+}

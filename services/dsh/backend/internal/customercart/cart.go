@@ -117,7 +117,7 @@ func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 		return "", http.StatusUnauthorized
 	case subject.Role != identityaccess.CustomerRole:
 		return "", http.StatusForbidden
-	case subject.Subject == "" || len(subject.Subject) > 128 || strings.TrimSpace(subject.Subject) != subject.Subject:
+	case !identityaccess.ValidActorID(subject.Subject):
 		return "", http.StatusUnauthorized
 	default:
 		return subject.Subject, http.StatusOK
