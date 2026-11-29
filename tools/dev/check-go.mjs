@@ -103,20 +103,26 @@ export function discoverModules(root, moduleName) {
   return selected;
 }
 
+// One owner module is the source boundary for native ./... operations.
+// A nested go.mod silently removes its packages from those operations.
 export function listGoFiles(directory) {
+  const root = resolve(directory);
   const files = [];
-  function walk(path) {
-    requireDirectory(path);
-    for (const entry of readdirSync(path, { withFileTypes: true })) {
+  function walk(folder) {
+    requireDirectory(folder);
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
       if (["vendor", ".git"].includes(entry.name)) continue;
-      const file = join(path, entry.name);
+      const file = join(folder, entry.name);
       if (entry.isSymbolicLink()) throw new Error("Linked Go owner source: " + file);
+      if (folder !== root && entry.name.toLowerCase() === "go.mod") {
+        throw new Error("Nested Go module boundary: " + file);
+      }
       if (entry.isDirectory()) walk(file);
       else if (entry.isFile() && entry.name.endsWith(".go")) files.push(file);
     }
   }
-  walk(directory);
-  return files.sort((left, right) => left < right ? -1 : Number(left > right));
+  walk(root);
+  return files.sort();
 }
 
 function run(executable, args, cwd, env, timeout = 300000) {

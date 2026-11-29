@@ -95,6 +95,26 @@ test("Go file listing preserves code-unit ordering and excludes other file types
   }
 });
 
+test("Go owner source inventory rejects nested module boundaries before native checks", () => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-go-module-boundary-"));
+  try {
+    const nested = join(root, "internal", "domain");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(root, "go.mod"), "module example.invalid/owner\n");
+    writeFileSync(join(root, "value.go"), "package owner\n");
+    writeFileSync(join(nested, "hidden_test.go"), "package domain\n");
+    assert.deepEqual(listGoFiles(root), [join(nested, "hidden_test.go"), join(root, "value.go")]);
+    for (const name of ["go.mod", "Go.Mod"]) {
+      const marker = join(nested, name);
+      writeFileSync(marker, "module example.invalid/hidden\n");
+      assert.throws(() => listGoFiles(root), /Nested Go module boundary/);
+      rmSync(marker);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Go owner execution reports every independent outcome and returns no partial coverage inventory", () => {
   for (const failing of [[], ["identity"], ["dsh"], ["wlt"], [...services]]) {
     const visited = [], errors = [], passed = [];
@@ -296,6 +316,12 @@ test("native owner CLI admits measured coverage and rejects incomplete or failed
     const dsh = join(root, "services", "dsh", "backend");
     const coverage = join(root, "coverage");
     main(["--quick", "--module=dsh"], root);
+    const nested = join(dsh, "internal", "hidden");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "go.mod"), "module example.invalid/hidden\ngo " + pin + "\n");
+    writeFileSync(join(nested, "hidden_test.go"), 'package hidden\n\nimport "testing"\n\nfunc TestHidden(t *testing.T) {\n\tt.Fatal("omitted test")\n}\n');
+    assert.throws(() => main(["--quick", "--module=dsh"], root), /Go owner verification failed: dsh/);
+    rmSync(nested, { recursive: true });
     main(["--coverage", "--sonar-report"], root);
     assert.deepEqual(readdirSync(coverage).sort(), services.map(name => name + "-go.out").sort());
     for (const name of services) assert.match(readFileSync(join(coverage, name + "-go.out"), "utf8"), /^mode: atomic\n/);
