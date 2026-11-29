@@ -1,12 +1,11 @@
-import { identityOperations } from "@bthwani/identity";
+import { identityOperations, type OperatorPermissionChange } from "@bthwani/identity";
 import { type OperatorPermission, operatorPermissions } from "../features/session/operator-permissions.ts";
 import type { OperatorPasskeyConfig } from "./operator-passkey-config.ts";
 
 const limits = { owner: 5000, assertion: 2000, empty: 1000, json: 65536 } as const;
-
 type OwnerOperation = Readonly<{ method: string; path: string }>;
-type BodyMode = "owner-json" | "request" | "empty";
-type BodyPolicy = Readonly<{ maxBytes: number; timeoutMs: number; mode: BodyMode }>;
+type BodyPolicy = Readonly<{ maxBytes: number; timeoutMs: number; mode: "owner-json" | "request" | "empty" }>;
+type BodyFrame = Readonly<{ limit: number; declared: number | null }>;
 
 export function operatorPermissionOperation(permission: OperatorPermission): OwnerOperation {
   const operation = identityOperations.getEffectiveOperatorPermission;
@@ -29,13 +28,12 @@ const ownerOperations = new Map<string, number>([
   ...operatorPermissions.map(permission => [operationKey(operatorPermissionOperation(permission)), 200] as const),
 ]);
 
-// A single cleanup boundary covers both native getters and cancellation
-// promises; a failed cleanup cannot replace the authoritative outcome.
+// Cleanup must never delay the caller or replace the authoritative outcome.
 async function discard(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
   try {
     await acquire()?.cancel();
   } catch {
-    // Cleanup is best effort and never delays the caller.
+    // A noncooperative source is already rejected.
   }
 }
 
@@ -51,14 +49,34 @@ function privateReply(headers: Headers): boolean {
     .some(directive => directive.trim().toLowerCase() === "no-store") ?? false;
 }
 
-function emptyDeclaration(headers: Headers): boolean {
+// One representation frame for every bounded Operator request and owner
+// response. Do not normalize compressed content or conflicting declarations.
+function bodyFrame(headers: Headers, policy: BodyPolicy): BodyFrame {
+  if (!Number.isSafeInteger(policy.maxBytes) || policy.maxBytes < 0 || policy.maxBytes > limits.json) {
+    throw new Error("Invalid body limit");
+  }
   const length = headers.get("content-length");
-  return (length === null || length === "0") && !headers.has("transfer-encoding");
+  const transfer = headers.get("transfer-encoding");
+  const encoding = headers.get("content-encoding");
+  if ((encoding !== null && encoding.toLowerCase() !== "identity") ||
+      (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked"))) {
+    throw new Error("Unexpected body encoding");
+  }
+  const declared = length === null ? null : Number(length);
+  if (length !== null && (!/^[0-9]+$/.test(length) || declared === null ||
+      !Number.isSafeInteger(declared) || declared > policy.maxBytes)) {
+    throw new Error("Unexpected body length");
+  }
+  if (policy.mode === "empty" && (transfer !== null || (declared !== null && declared !== 0))) {
+    throw new Error("Unexpected empty body declaration");
+  }
+  if (policy.mode === "owner-json" && (!privateReply(headers) ||
+      headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) {
+    throw new Error("Unexpected owner representation");
+  }
+  return { limit: declared ?? policy.maxBytes, declared };
 }
 
-// Exact status is the first admission boundary. Non-admitted status bodies
-// stay owned by the transport. A successful empty receipt must independently
-// establish privacy and absence of a representation before it is returned.
 export async function operatorIdentityRequest(
   config: OperatorPasskeyConfig,
   operation: OwnerOperation,
@@ -78,9 +96,12 @@ export async function operatorIdentityRequest(
     discardResponse(response);
   } else if (expected === 204) {
     try {
-      if (!privateReply(response.headers) || !emptyDeclaration(response.headers) || response.body !== null) {
+      bodyFrame(response.headers, { maxBytes: 0, timeoutMs: limits.empty, mode: "empty" });
+      if (!privateReply(response.headers) || response.body !== null) {
         throw new Error("Unexpected Identity empty receipt");
       }
+    } catch (cause) {
+      throw new Error("Unexpected Identity empty receipt", { cause });
     } finally {
       discardResponse(response);
     }
@@ -88,36 +109,31 @@ export async function operatorIdentityRequest(
   return response;
 }
 
-function admitsDeclaration(headers: Headers, policy: BodyPolicy): boolean {
-  if (!Number.isSafeInteger(policy.maxBytes) || policy.maxBytes < 0 || policy.maxBytes > limits.json) return false;
-  if (policy.mode === "empty") return emptyDeclaration(headers);
-  if (policy.mode === "owner-json" && (!privateReply(headers) ||
-      headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) return false;
-  const length = headers.get("content-length");
-  return length === null || (/^\d+$/.test(length) && Number(length) <= policy.maxBytes);
-}
-
-// One bounded reader for requests and owner responses. Metadata is verified
-// before reading any bytes; acquire first so rejected declarations are disposed.
+// The acquired reader owns cancellation and release on every exit. Never
+// allocate or consume beyond the admitted frame; verify the exact byte count
+// when a length was declared. Both deadlines and declared limits are bounded.
 async function admittedBytes(message: Request | Response, policy: BodyPolicy): Promise<Uint8Array> {
   const reader = message.body?.getReader();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let complete = false;
   try {
-    if (!admitsDeclaration(message.headers, policy)) throw new Error("Unexpected body declaration");
+    const frame = bodyFrame(message.headers, policy);
     if (!reader) {
       if (policy.mode !== "empty") throw new Error("Missing body");
       return new Uint8Array(0);
     }
     const expires = performance.now() + policy.timeoutMs;
     const consume = async (): Promise<Uint8Array> => {
-      const buffer = new Uint8Array(policy.maxBytes);
+      const buffer = new Uint8Array(frame.limit);
       let size = 0;
       for (;;) {
         if (performance.now() >= expires) throw new Error("Body read deadline exceeded");
         const { done, value } = await reader.read();
-        if (done) return buffer.subarray(0, size);
-        if (policy.mode === "empty" || value.byteLength > policy.maxBytes - size) {
+        if (done) {
+          if (frame.declared !== null && frame.declared !== size) throw new Error("Body length mismatch");
+          return buffer.subarray(0, size);
+        }
+        if (policy.mode === "empty" || value.byteLength > buffer.length - size) {
           throw new Error("Unexpected body size");
         }
         buffer.set(value, size);
@@ -140,7 +156,9 @@ async function admittedBytes(message: Request | Response, policy: BodyPolicy): P
 }
 
 function decode(bytes: Uint8Array): string {
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (text.startsWith("\uFEFF")) throw new Error("Unexpected byte order mark");
+  return text;
 }
 
 export async function boundedResponseJSON(response: Response): Promise<unknown> {
@@ -165,4 +183,30 @@ export async function isEmptyRequestBody(request: Request): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// URLSearchParams implements tolerant web form decoding. Before it can
+// replace invalid UTF-8 or discard empty fields, admit the exact wire
+// representation. Identity remains the authority for command semantics.
+export async function boundedOperatorPermissionCommand(request: Request): Promise<OperatorPermissionChange | null> {
+  const raw = await boundedRequestBody(request, 8192);
+  if (!raw || raw.startsWith("?")) return null;
+  const segments = raw.split("&");
+  if (segments.length !== 4 || segments.some(segment => segment.indexOf("=") < 1)) return null;
+  try {
+    decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const fields = new URLSearchParams(raw);
+  const state = fields.get("state");
+  const version = fields.get("expectedVersion");
+  const operationId = fields.get("operationId");
+  const reason = fields.get("reason");
+  if (fields.size !== 4 || (state !== "ACTIVE" && state !== "REVOKED") ||
+      version === null || !/^(0|[1-9][0-9]{0,15})$/.test(version) ||
+      operationId === null || reason === null) return null;
+  const expectedVersion = Number(version);
+  if (!Number.isSafeInteger(expectedVersion) || expectedVersion >= Number.MAX_SAFE_INTEGER) return null;
+  return { state, expectedVersion, operationId, reason };
 }

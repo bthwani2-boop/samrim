@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { identityOperations, identityOperatorPermissions } from "@bthwani/identity";
 import { resolveIsolatedOperatorConfig } from "./operator-passkey-config.ts";
 import {
-  boundedRequestBody, boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest, operatorPermissionOperation,
+  boundedOperatorPermissionCommand, boundedRequestBody, boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest, operatorPermissionOperation,
 } from "./operator-passkey-transport.ts";
 
 const goodEnv = {
@@ -358,5 +358,60 @@ test("exact byte limits admit the boundary and reject the next byte", async () =
   assert.equal(await boundedRequestBody(request(arabic), 1), null);
   for (const cap of [-1, 1.5, 65537, Number.NaN]) {
     assert.equal(await boundedRequestBody(request("a"), cap), null);
+  }
+});
+
+test("bounded Operator frames reject declaration mismatch and ambiguous encodings", async () => {
+  const url = "http://localhost:13000/api/auth/passkey/authentication";
+  const cases = [
+    { body: "abcd", headers: { "content-length": "2" } },
+    { body: "ab", headers: { "content-length": "4" } },
+    { body: "{}", headers: { "content-length": "2", "transfer-encoding": "chunked" } },
+    { body: "{}", headers: { "transfer-encoding": "gzip" } },
+    { body: "{}", headers: { "content-encoding": "gzip" } },
+    { body: new Uint8Array([239, 187, 191, 123, 125]), headers: {} },
+  ];
+  for (const { body, headers } of cases) {
+    const request = new Request(url, { method: "POST", body, headers });
+    assert.equal(await boundedRequestBody(request), null, JSON.stringify(headers));
+    await assert.rejects(() => boundedResponseJSON(ownerResponse(body, { headers })), JSON.stringify(headers));
+  }
+  for (const headers of [
+    { "content-length": "2" },
+    { "transfer-encoding": "chunked" },
+    { "content-encoding": "identity" },
+    {},
+  ]) {
+    assert.equal(await boundedRequestBody(new Request(url, { method: "POST", body: "{}", headers })), "{}");
+    assert.deepEqual(await boundedResponseJSON(ownerResponse("{}", { headers })), {});
+  }
+});
+
+test("operator permission forms preserve exact audit text and reject ambiguous input", async () => {
+  const request = (body) => new Request("http://localhost:13000/api/access/operators/synthetic/permissions/operations", {
+    method: "PATCH", body, headers: { "content-type": "application/x-www-form-urlencoded" },
+  });
+  const valid = {
+    state: "ACTIVE", expectedVersion: 0, operationId: "permission-fixture",
+    reason: "synthetic audit + & = العربية \uFFFD",
+  };
+  const form = new URLSearchParams({ ...valid, expectedVersion: "0" }).toString();
+  assert.deepEqual(await boundedOperatorPermissionCommand(request(form)), valid);
+  assert.deepEqual(await boundedOperatorPermissionCommand(request(form.split("&").reverse().join("&"))), valid);
+  assert.deepEqual(await boundedOperatorPermissionCommand(request(form.replace("expectedVersion=0", "expectedVersion=9007199254740990"))), {
+    ...valid, expectedVersion: 9007199254740990,
+  });
+  const prefix = "state=ACTIVE&expectedVersion=0&operationId=permission-fixture&reason=";
+  for (const body of [
+    null, "", "?" + form, "&" + form, form + "&", form.replace("&", "&&"),
+    form + "&reason=duplicate", form.replace("operationId=", "other="),
+    form.replace("operationId=", "%72eason="), form.replace("operationId=", "operationId"),
+    form.replace("state=ACTIVE", "state=INVALID"),
+    ...["00", "-1", "1e0", "9007199254740991", "9007199254740992"].map(
+      (version) => form.replace("expectedVersion=0", "expectedVersion=" + version)),
+    ...["%", "%GG", "%FF", "%ED%A0%80", "%C0%AF", "%F0%9F"].map((value) => prefix + value),
+    prefix + "a".repeat(8192),
+  ]) {
+    assert.equal(await boundedOperatorPermissionCommand(request(body)), null, String(body).slice(0, 120));
   }
 });
