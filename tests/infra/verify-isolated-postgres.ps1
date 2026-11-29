@@ -39,7 +39,7 @@ function Assert-Pg([string]$Database,[string]$Role,[string]$Sql,[string]$Expecte
 function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
     $result = & docker --context $DockerContext exec $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
     if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch '\b42501\b') {
-        throw "Expected insufficient privilege (42501): $Database / $Role"
+        throw "Expected insufficient privilege (42501): $Database / $Role / $Sql / observed exit=$LASTEXITCODE; $($result | Out-String)"
     }
 }
 function Assert-ConnectDenied([string]$Database,[string]$Role) {
@@ -259,7 +259,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_registration_terms SET body='unauthorized' WHERE false;"
-    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_operational_audit SET id=1 WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_operational_audit SET reason='unauthorized' WHERE false;"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "TRUNCATE $dshSchema.stores;"
     Assert-WrongPassword $dshDb 'bthwani_dsh_runtime'
     Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
