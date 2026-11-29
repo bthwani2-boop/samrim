@@ -321,3 +321,38 @@ test("registration outcomes retire only a verified validation rejection, not an 
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_CONFLICT")), "conflict");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(503, "OPERATION_RESULT_UNKNOWN")), "unknown");
 });
+
+test("employee audit admits exactly the DSH owner actor reference domain", async t => {
+  const { parseEmployeeRegistrationAudit } = await import("./employees.ts");
+  const event = { employeeId: id(1), registeredByActorId: "actor-a", recordedAt: "2026-11-24T01:00:00Z" };
+  let response = json(event);
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const actor of ["a".repeat(128), "\u0639".repeat(64), "\uFEFFactor", "\uFFFD"]) {
+    const value = { ...event, registeredByActorId: actor };
+    response = json(value);
+    assert.deepEqual(parseEmployeeRegistrationAudit(value, id(1)), value);
+    assert.deepEqual(await getCompanyEmployeeRegistrationAudit(owner, token, id(1)), value);
+  }
+  for (const actor of ["a".repeat(129), "\u0639".repeat(65), " actor", "actor\u0085", "actor\u0000", "\uD800", "", 42]) {
+    const value = { ...event, registeredByActorId: actor };
+    response = json(value);
+    assert.throws(() => parseEmployeeRegistrationAudit(value, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+    await rejects(() => getCompanyEmployeeRegistrationAudit(owner, token, id(1)), 502, "OWNER_RESPONSE_INVALID");
+  }
+});
+
+test("employee request and receipt boundaries reject non-scalar text and malformed selectors", async t => {
+  const { parseEmployeePage, parseEmployeeDetail, listMerchantEmployees, validEmployeeRegistration } = await import("./employees.ts");
+  const input = { operationId: id(10), displayName: "Example", department: "Support", jobTitle: "Agent", startDate: "2026-11-20" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return json({ id: id(20) }); });
+  for (const field of ["displayName", "department", "jobTitle"]) {
+    const invalid = { ...input, [field]: "\uD800" };
+    assert.equal(validEmployeeRegistration(invalid), false);
+    await rejects(() => registerCompanyEmployee(owner, token, invalid), 400, "EMPLOYEE_REGISTRATION_INVALID");
+    assert.throws(() => parseEmployeeDetail({ ...employee(1), [field]: "\uD800" }, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => parseEmployeePage({ items: [employee(1)], nextCursor: null }, ""), { code: "OWNER_RESPONSE_INVALID" });
+  await rejects(() => listMerchantEmployees(owner, token, ["store-a"]), 400, "EMPLOYEE_QUERY_INVALID");
+  assert.equal(calls, 0);
+});
