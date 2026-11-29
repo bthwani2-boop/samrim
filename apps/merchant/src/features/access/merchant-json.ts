@@ -1,12 +1,13 @@
-/** Merchant owns the bounded same-origin HTTP body admission and disposal boundary. */
+/** Merchant's bounded HTTP JSON body admission and disposal boundary. */
+type Message = Pick<Request, "body" | "headers">;
 type Cancelable = { cancel(): Promise<void> };
+type Frame = { ceiling: number; expected: number | null };
 
 async function cancelBestEffort(acquire: () => Cancelable | null): Promise<void> {
   try {
-    const target = acquire();
-    if (target) await target.cancel();
+    await acquire()?.cancel();
   } catch {
-    // A cleanup failure must never replace the admitted or rejected outcome.
+    // Cleanup cannot replace an established outcome or delay rejection.
   }
 }
 
@@ -17,62 +18,93 @@ export function discardMerchantResponse(response: Pick<Response, "body" | "bodyU
   });
 }
 
+function admitFrame(message: Message, limit: number): Frame | null {
+  if (!Number.isSafeInteger(limit) || limit <= 0) return null;
+  const { headers } = message;
+  if (headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
+
+  const length = headers.get("Content-Length");
+  const transfer = headers.get("Transfer-Encoding");
+  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
+
+  const declared = length === null ? null : Number(length);
+  if (length !== null && (!/^\d+$/.test(length) || !Number.isSafeInteger(declared) || declared === 0)) return null;
+
+  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? null;
+  if (encoding === null || encoding === "identity") {
+    if (declared !== null && declared > limit) return null;
+    return { ceiling: declared ?? limit, expected: declared };
+  }
+
+  // Fetch exposes decoded response bytes with potentially encoded wire length.
+  // Requests are not transparently decoded at this boundary.
+  if (!(message instanceof Response) || !["gzip", "deflate", "br", "zstd"].includes(encoding)) return null;
+  return { ceiling: limit, expected: null };
+}
+
+async function consume(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  frame: Frame,
+  lifetime: AbortSignal,
+  finished: () => void,
+): Promise<unknown> {
+  const bytes = new Uint8Array(frame.ceiling);
+  let used = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (lifetime.aborted) return null;
+    if (chunk.done) {
+      finished();
+      if (frame.expected !== null && used !== frame.expected) return null;
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used))) as unknown;
+    }
+    if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > bytes.length - used) return null;
+    bytes.set(chunk.value, used);
+    used += chunk.value.byteLength;
+  }
+}
+
 export async function readMerchantJSON(
-  message: Pick<Request, "body" | "headers">,
+  message: Message,
   signal: AbortSignal,
   limit: number,
   deadlineMs: number,
 ): Promise<unknown> {
+  let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let deadline: AbortSignal | undefined;
+  let lifetime: AbortSignal | undefined;
   let interrupt: (() => void) | undefined;
   let complete = false;
   try {
-    const { body, headers } = message;
+    body = message.body;
     if (!body || body.locked) return null;
-    const declared = headers.get("Content-Length");
-    if (
-      signal.aborted ||
-      headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json" ||
-      (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > limit))
-    ) {
-      void cancelBestEffort(() => body);
-      return null;
-    }
+    const frame = admitFrame(message, limit);
+    if (!frame || signal.aborted || !Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > 2147483647) return null;
 
-    const acquired = body.getReader();
-    reader = acquired;
-    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
-    deadline = lifetime;
+    reader = body.getReader();
+    lifetime = AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
     const stopped = new Promise<null>(resolve => { interrupt = () => resolve(null); });
-    lifetime.addEventListener("abort", interrupt!, { once: true });
-
-    async function consume(): Promise<unknown> {
-      const bytes = new Uint8Array(limit);
-      let used = 0;
-      for (;;) {
-        const chunk = await acquired.read();
-        if (lifetime.aborted) return null;
-        if (chunk.done) {
-          complete = true;
-          return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used))) as unknown;
-        }
-        if (chunk.value.byteLength > bytes.length - used) return null;
-        bytes.set(chunk.value, used);
-        used += chunk.value.byteLength;
-      }
-    }
-
+    if (interrupt) lifetime.addEventListener("abort", interrupt, { once: true });
     if (lifetime.aborted) return null;
-    const result = await Promise.race([consume(), stopped]);
+    const result = await Promise.race([
+      consume(reader, frame, lifetime, () => { complete = true; }),
+      stopped,
+    ]);
     return lifetime.aborted ? null : result;
   } catch {
     return null;
   } finally {
-    if (deadline && interrupt) deadline.removeEventListener("abort", interrupt);
+    if (lifetime && interrupt) lifetime.removeEventListener("abort", interrupt);
     if (reader) {
-      if (!complete) void cancelBestEffort(() => reader ?? null);
-      try { reader.releaseLock(); } catch { /* Never change the response outcome during release. */ }
+      const acquired = reader;
+      if (!complete) void cancelBestEffort(() => acquired);
+      try {
+        acquired.releaseLock();
+      } catch {
+        // Preserve the admitted or rejected result.
+      }
+    } else {
+      void cancelBestEffort(() => body && !body.locked ? body : null);
     }
   }
 }
