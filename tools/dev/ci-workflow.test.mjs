@@ -47,7 +47,7 @@ test("local image construction and security admission are not CI dependencies", 
   assert.equal(Object.hasOwn(workflow.jobs, "containers"), false);
   for (const job of Object.values(workflow.jobs)) {
     for (const entry of job.steps ?? []) {
-      assert.doesNotMatch(entry.run ?? "", /\btrivy\b|\bBTHWANI_BUILD_SHA\b|\bdocker\s+(?:image\s+)?build\b|\$\{?compose\[@\]\}?"?\s+build\b/i);
+      assert.doesNotMatch(entry.run ?? "", /payment-mock\/smoke\.mjs|\btrivy\b|\bBTHWANI_BUILD_SHA\b|\bdocker\s+(?:image\s+)?build\b|\$\{?compose\[@\]\}?"?\s+build\b/i);
     }
   }
 });

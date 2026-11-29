@@ -126,6 +126,20 @@ Retained data, credentials, media, backups and migrations follow the
 [safety owner](../governance/safety.md). Never use general reset, prune,
 `down -v` or baseline replay over retained data.
 
+## Local provider verification
+
+Use the existing Payment Mock probe on Surface with the exact reviewed
+image reference already available on Lenovo:
+
+    node tests/infra/payment-mock/smoke.mjs --image bthwani/payment-mock:<verified-source-sha>
+
+The probe uses native curl and Docker exec in a disposable network-none
+container. It checks all nine synthetic cases, rejection, connected
+timeout and recovery without building images, publishing ports, installing
+a host runtime on Lenovo or touching the shared Compose service. The
+native fixture tests remain source checks; the Docker probe is local only.
+Image vulnerability admission remains a separate local obligation.
+
 ## Existing verification and CI
 
 `tests/infra/test-owner-postgres-output.sh` exercises positive and negative
