@@ -277,6 +277,11 @@ docker @compose up -d --no-build --no-deps --pull never --wait postgres
 ```
 
 These commands do not provision three owner databases, privileges or TLS.
+Fresh clusters use PostgreSQL peer authentication on the local socket and
+SCRAM-SHA-256 on TCP. For authorized local administration, use the matching
+operating-system user with `docker @compose exec -T --user postgres postgres psql -X -U postgres`.
+Initialization flags apply only to a fresh cluster. The retained cluster's
+authentication rules require their own authorized transition and readback.
 Complete the lifecycle above before starting owners. For each ready owner,
 use the same scoped preview and `up` form with the individual service name,
 in order Identity, DSH, WLT. Check dependency readiness independently when

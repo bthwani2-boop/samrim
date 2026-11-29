@@ -62,7 +62,7 @@ validate_compose_model() {
       (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
       .command == null and .entrypoint == null and .restart == "no" and
       .environment == {"POSTGRES_USER":"postgres","POSTGRES_DB":"postgres",
-        "POSTGRES_PASSWORD_FILE":"/run/secrets/postgres_admin","POSTGRES_INITDB_ARGS":"--auth-host=scram-sha-256"} and
+        "POSTGRES_PASSWORD_FILE":"/run/secrets/postgres_admin","POSTGRES_INITDB_ARGS":"--auth-local=peer --auth-host=scram-sha-256"} and
       .secrets == [{"source":"postgres_admin","target":"/run/secrets/postgres_admin"}] and
       .volumes == [{"type":"volume","source":"postgres-data","target":"/var/lib/postgresql","volume":{}}] and
       .healthcheck.test == ["CMD","pg_isready","-h","127.0.0.1","-U","postgres","-d","postgres"]) and
@@ -188,7 +188,14 @@ verify_compose_postgres() (
     echo 'COMPOSE_POSTGRES accepted invalid credential' >&2; exit 1
   fi
   [[ "$bad" == *"password authentication failed"* ]]
-  "${compose[@]}" exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  if bad="$("${compose[@]}" exec -T --user nobody postgres psql \
+    -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SELECT 1' 2>&1)"; then
+    echo 'COMPOSE_POSTGRES accepted a mismatched local operating-system user' >&2; exit 1
+  fi
+  [[ "$bad" == *"Peer authentication failed for user"* ]]
+  [[ "$("${compose[@]}" exec -T --user postgres postgres psql -X -qAt -v ON_ERROR_STOP=1 \
+    -U postgres -d postgres -c "SELECT count(*) FILTER (WHERE type='local') > 0 AND count(*) FILTER (WHERE type LIKE 'host%') > 0 AND bool_and(error IS NULL AND auth_method = CASE WHEN type='local' THEN 'peer' ELSE 'scram-sha-256' END) FROM pg_hba_file_rules")" == t ]]
+  "${compose[@]}" exec -T --user postgres postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c 'CREATE TABLE public.compose_proof(id integer PRIMARY KEY); INSERT INTO public.compose_proof VALUES (1);'
   "${compose[@]}" up -d --no-build --no-deps --pull never --force-recreate --wait --wait-timeout 180 postgres
   second="$("${compose[@]}" ps -q postgres)"
@@ -252,6 +259,7 @@ if [[ $# -eq 1 && "$1" == --development-compose ]]; then
     '.services.postgres.image = "postgis/postgis:18-3.7"'
     '.services.postgres.ports = [{"target":5432,"published":"5432","host_ip":"0.0.0.0"}]'
     '.services.postgres.environment.POSTGRES_HOST_AUTH_METHOD = "trust"'
+    '.services.postgres.environment.POSTGRES_INITDB_ARGS = "--auth-local=trust --auth-host=scram-sha-256"'
     '.services.identity.user = "0:0"'
     '.services.dsh.read_only = false'
     '.services.dsh.privileged = true'
