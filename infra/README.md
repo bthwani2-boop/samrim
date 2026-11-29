@@ -8,7 +8,7 @@ automatic source-triggered restart is required.
 ## Runtime model
 
 `compose.yaml` is the sole environment definition. Its default services are
-PostgreSQL 18, Identity, DSH and WLT. All six declared services belong to the single bthwani-final Compose project; optional profiles remain opt-in. The database network is internal; the
+PostgreSQL 18, Identity, DSH and WLT. All six declared services belong to the single bthwani Compose project; optional profiles remain opt-in. The database network is internal; the
 database has no published host port. The owner HTTP endpoints are bound only
 to Lenovo loopback (3201, 3202 and 3203). Cross-host application access still
 requires an admitted transport and TLS/firewall proof; an SSH Docker context
