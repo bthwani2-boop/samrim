@@ -100,16 +100,31 @@ function partitionTests(files) {
   return suites;
 }
 
-export function discoverNodeSourceTests(root, folder) {
-  return partitionTests(discover(root, [folder])).source;
+export function discoverNodeSourceTests(root, folder, suites) {
+  const scope = relativeSource(resolve(root), resolve(folder));
+  return (suites ?? discoverWorkspaceTestSuites(root)).source
+    .filter(file => !scope || file.startsWith(scope + "/"));
 }
 
-export function discoverWorkspaceTestSuites(root) {
-  return partitionTests(discover(root, roots.map(area => join(resolve(root), area))));
+// The same physical inventory feeds every execution mode. When supplied by
+// the source owner, its admitted Git census must agree in both directions.
+export function discoverWorkspaceTestSuites(root, admittedFiles) {
+  const files = discover(root, roots.map(area => join(resolve(root), area)));
+  if (admittedFiles !== undefined) {
+    const admitted = new Set(admittedFiles.filter(file => testCandidate.test(file)));
+    const discovered = new Set(files);
+    for (const file of files) {
+      if (!admitted.has(file)) throw new Error("TEST_SOURCE_NOT_ADMITTED " + file);
+    }
+    for (const file of admitted) {
+      if (!discovered.has(file)) throw new Error("SOURCE_TEST_NOT_DISCOVERED " + file);
+    }
+  }
+  return partitionTests(files);
 }
 
-export function discoverWindowsPlatformTests(root) {
-  const source = new Set(discoverWorkspaceTestSuites(root).source);
+export function discoverWindowsPlatformTests(root, suites) {
+  const source = new Set((suites ?? discoverWorkspaceTestSuites(root)).source);
   for (const file of windowsPlatformOwners) {
     if (!source.has(file)) throw new Error("WINDOWS_PLATFORM_TEST_MISSING " + file);
   }

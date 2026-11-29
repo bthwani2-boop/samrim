@@ -206,6 +206,23 @@ function coverageFixture(callback) {
   }
 }
 
+test("canonical inventory rejects admitted tests outside all execution owners", () => coverageFixture(({ add, report, run, runFrom, root }) => {
+  const misplaced = "misplaced.test.mjs";
+  add(misplaced, 'import test from "node:test"; test("must not be silently omitted", () => {});');
+  add("apps/customer/customer.test.mjs", 'import test from "node:test"; test("customer", () => {});');
+  add("tests/operator-runtime/runtime.test.mjs", 'import test from "node:test"; test("runtime", () => {});');
+  for (const result of [
+    run("--check-discovery"),
+    runFrom(join(root, "apps/customer"), ["--project"]),
+    run("--operator-runtime"),
+    run(),
+  ]) {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /SOURCE_TEST_NOT_DISCOVERED misplaced\.test\.mjs/);
+    assert.doesNotMatch(result.stdout, /NATIVE_NODE_TEST_EXECUTION_PASS|SOURCE_TEST_DISCOVERY_PASS/);
+  }
+  assert.equal(existsSync(report), false);
+}));
 test("one exhaustive inventory separates source, runtime and local developer tests", () => coverageFixture(({ root, add, report, run }) => {
   const runtime = "tests/operator-runtime/real-http.test.mjs";
   const source = "apps/control-panel/tests/source.test.mjs";

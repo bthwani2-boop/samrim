@@ -110,37 +110,32 @@ function nativeTests(root, files, concurrency, measure = false) {
   return measure ? result.stdout.toString("utf8") : undefined;
 }
 
-function sourceFiles(root) {
-  return discoverWorkspaceTestSuites(root).source;
-}
-
-function candidate(root, files) {
-  assert.ok(files.length, "No admitted source tests");
+function candidate(root, select) {
   const snapshot = captureSourceSnapshot(root);
   assert.ok(!snapshot.unsafeTracked && !snapshot.unsafeUntracked, "TEST_SOURCE_ADMISSION_FAILED");
-  const admitted = new Set(snapshot.files);
-  for (const file of files) assert.ok(admitted.has(file), "TEST_SOURCE_NOT_ADMITTED " + file);
-  return snapshot;
+  const suites = discoverWorkspaceTestSuites(root, snapshot.files);
+  const files = select(suites);
+  assert.ok(files.length, "No admitted source tests");
+  return { snapshot, suites, files };
 }
 
-function checkCandidate(root, before, inventory) {
-  assert.deepEqual(candidate(root, inventory()), before, "TEST_SOURCE_CHANGED_DURING_EXECUTION");
+function checkCandidate(root, before, select) {
+  assert.deepEqual(candidate(root, select), before, "TEST_SOURCE_CHANGED_DURING_EXECUTION");
 }
 
-function testSuite(root, inventory, concurrency) {
-  const files = inventory();
-  const before = candidate(root, files);
-  nativeTests(root, files, concurrency);
-  checkCandidate(root, before, inventory);
-  console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + files.length);
-  return files.length;
+function testSuite(root, select, concurrency) {
+  const before = candidate(root, select);
+  nativeTests(root, before.files, concurrency);
+  checkCandidate(root, before, select);
+  console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + before.files.length);
+  return before.files.length;
 }
 
-function projectInventory(root, cwd) {
+function projectInventory(root, cwd, suites) {
   const folder = resolve(cwd);
   const project = relative(root, folder).replaceAll("\\", "/");
   assert.match(project, /^(apps|packages|services)\/[a-zA-Z0-9_-]+$/, "Run --project from a workspace project root");
-  return discoverNodeSourceTests(root, folder);
+  return discoverNodeSourceTests(root, folder, suites);
 }
 
 function directoryIdentity(root, directory) {
@@ -315,16 +310,16 @@ function normalizeLCOV(root, raw, scope, admitted) {
 }
 
 function publishCoverage(root) {
-  const inventory = () => sourceFiles(root);
+  const select = suites => suites.source;
   const { count, result } = withPublication(root, () => {
-    const files = inventory();
-    const before = candidate(root, files);
+    const before = candidate(root, select);
+    const files = before.files;
     const scope = sonarScope(root);
     const raw = nativeTests(root, files, 4, true);
-    checkCandidate(root, before, inventory);
-    const result = normalizeLCOV(root, raw, scope, new Set(before.files));
+    checkCandidate(root, before, select);
+    const result = normalizeLCOV(root, raw, scope, new Set(before.snapshot.files));
     assert.ok(result.bytes.length <= maxReportBytes, "Normalized LCOV exceeds bounded report size");
-    return { bytes: result.bytes, verify: () => checkCandidate(root, before, inventory), result: { count: files.length, result } };
+    return { bytes: result.bytes, verify: () => checkCandidate(root, before, select), result: { count: files.length, result } };
   });
   console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + count);
   console.log("LCOV_EXTERNAL_RECORDS_EXCLUDED count=" + result.external);
@@ -342,24 +337,23 @@ export function runCoverage(args, checkout = repositoryRoot, cwd = process.cwd()
     "Usage: node tools/dev/run-coverage.mjs [--check-discovery | --project (from project root) | --operator-runtime | --windows-platform]");
   switch (args[0]) {
     case "--check-discovery": {
-      const suites = discoverWorkspaceTestSuites(root);
-      candidate(root, [...suites.source, ...suites.operatorRuntime, ...suites.localDeveloper]);
+      const { suites } = candidate(root, suites => [...suites.source, ...suites.operatorRuntime, ...suites.localDeveloper]);
       assert.ok(suites.source.length, "No admitted source tests");
       console.log("SOURCE_TEST_DISCOVERY_PASS count=" + (suites.source.length + suites.operatorRuntime.length + suites.localDeveloper.length) +
         " source=" + suites.source.length + " operator_runtime=" + suites.operatorRuntime.length + " local_developer=" + suites.localDeveloper.length);
       break;
     }
     case "--project":
-      testSuite(root, () => projectInventory(root, cwd), 2);
+      testSuite(root, suites => projectInventory(root, cwd, suites), 2);
       break;
     case "--operator-runtime": {
-      const count = testSuite(root, () => discoverWorkspaceTestSuites(root).operatorRuntime, 1);
+      const count = testSuite(root, suites => suites.operatorRuntime, 1);
       console.log("OPERATOR_RUNTIME_TESTS_PASS files=" + count);
       break;
     }
     case "--windows-platform": {
       assert.equal(process.platform, "win32", "Windows platform tests require Windows");
-      const count = testSuite(root, () => discoverWindowsPlatformTests(root), 2);
+      const count = testSuite(root, suites => discoverWindowsPlatformTests(root, suites), 2);
       console.log("WINDOWS_PLATFORM_TESTS_PASS files=" + count + " powershell_coverage=NOT_MEASURED");
       break;
     }
