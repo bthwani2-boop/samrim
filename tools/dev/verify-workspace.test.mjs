@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -41,6 +41,16 @@ test("native workspace admission verifies current repository and frozen lock", (
   assert.ok(result.projects >= 10);
   assert.equal(result.lock, "NATIVE_FROZEN_LOCK_ONLY");
   assert.equal(result.localGoVerified, false);
+});
+
+test("native workspace CLI admits exact toolchain and rejects unsupported options", () => {
+  const cli = join(root, "tools/dev/verify-workspace.mjs");
+  const strict = spawnSync(process.execPath, [cli, "--require-exact-toolchain"], { cwd: root, encoding: "utf8" });
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.equal(JSON.parse(strict.stdout.trim().slice("WORKSPACE_SOURCE_PASS ".length)).localGoVerified, true);
+  const invalid = spawnSync(process.execPath, [cli, "--unsupported"], { cwd: root, encoding: "utf8" });
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /Unsupported workspace option/);
 });
 
 test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
@@ -90,7 +100,7 @@ test("native Git admission rejects an ignored tracked file", t => {
   assert.throws(() => verifyGitIgnore(base), /Ignored tracked source/);
 });
 
-function workspaceFixture(t) {
+function workspaceFixture(t, omitted = "") {
   const base = serviceFixture(t);
   function copy(name) {
     mkdirSync(dirname(join(base, name)), { recursive: true });
@@ -100,8 +110,12 @@ function workspaceFixture(t) {
     "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "nx.json", "tsconfig.base.json", "biome.json", "knip.jsonc",
     "tools/mobile/define-bthwani-expo-app.cjs", "docs/README.md"]) copy(name);
   for (const name of readdirSync(join(root, "patches"))) copy("patches/" + name);
-  for (const project of ["apps/customer", "apps/merchant", "apps/captain", "apps/control-panel",
-    "packages/design-system", "packages/tamagui-config", "services/identity", "services/dsh", "services/wlt"]) copy(project + "/package.json");
+  for (const scope of ["apps", "packages", "services"]) {
+    for (const name of readdirSync(join(root, scope))) {
+      const project = scope + "/" + name;
+      if (project !== omitted) copy(project + "/package.json");
+    }
+  }
   for (const owner of ["identity", "dsh", "wlt"]) {
     for (const name of ["README.md", "clients/index.ts", "clients/README.md", "backend/Dockerfile", "backend/go.mod", "tsconfig.json",
       "contracts/openapi/" + owner + ".openapi.yaml"]) copy("services/" + owner + "/" + name);
@@ -128,9 +142,24 @@ test("local Nx admission rejects telemetry, cloud connection and custom runner c
   }
 });
 
+test("native workspace admission rejects missing local dependency owners", t => {
+  const base = workspaceFixture(t, "packages/http-json");
+  assert.throws(() => verifyWorkspace(base), /Missing or mismatched native workspace dependency: .*@bthwani\/http-json/);
+});
+
+test("native workspace admission rejects misdirected local dependency links", t => {
+  const base = workspaceFixture(t);
+  const lock = readFileSync(join(base, "pnpm-lock.yaml"), "utf8");
+  const changed = lock.replace("link:../../packages/http-json", "link:../../packages/tamagui-config");
+  assert.notEqual(changed, lock);
+  put(base, "pnpm-lock.yaml", changed);
+  assert.throws(() => verifyWorkspace(base), /Missing or mismatched native workspace dependency: .*@bthwani\/http-json/);
+});
+
 test("native frozen resolution rejects actual manifest and lock divergence", t => {
   const base = workspaceFixture(t);
   const manifest = JSON.parse(readFileSync(join(base, "package.json"), "utf8"));
+  assert.equal(verifyWorkspace(base).lock, "NATIVE_FROZEN_LOCK_ONLY");
   manifest.devDependencies.nx = "24.0.8";
   put(base, "package.json", JSON.stringify(manifest));
   const originalLock = readFileSync(join(base, "pnpm-lock.yaml"));

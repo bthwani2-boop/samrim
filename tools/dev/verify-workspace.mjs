@@ -231,7 +231,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
     assert.equal(config[key], value, "Effective pnpm setting: " + key);
   for (const key of ["nxCloudId", "nxCloudAccessToken", "nxCloudUrl"])
     assert.ok(!Object.hasOwn(config, key), "Nx settings do not belong to pnpm");
-  const rows = JSON.parse(nativePnpm(base, pnpm, ["list", "-r", "--depth", "-1", "--json"]));
+  const rows = JSON.parse(nativePnpm(base, pnpm, ["list", "-r", "--depth", "0", "--lockfile-only", "--json"]));
   const actual = new Map();
   for (const row of rows) {
     const rel = relative(base, row.path).replaceAll("\\", "/");
@@ -239,6 +239,18 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
     actual.set(rel, row.name);
   }
   assert.deepEqual(actual, expected, "Native pnpm membership");
+  // A frozen lock may admit sparse workspaces. Every native local edge must
+  // terminate at a real admitted owner, not just a lockfile link target.
+  for (const row of rows) {
+    for (const group of ["dependencies", "devDependencies", "optionalDependencies"]) {
+      for (const [name, dependency] of Object.entries(row[group] ?? {})) {
+        const linked = dependency.version.startsWith("link:");
+        if (!linked && !name.startsWith("@bthwani/")) continue;
+        assert.ok(linked && expected.get(relative(base, dependency.path).replaceAll("\\", "/")) === name && dependency.from === name,
+          "Missing or mismatched native workspace dependency: " + row.name + " -> " + name);
+      }
+    }
+  }
   requireDirectory(join(base, "patches"));
   const patches = new Set();
   for (const file of Object.values(config.patchedDependencies ?? {})) {
