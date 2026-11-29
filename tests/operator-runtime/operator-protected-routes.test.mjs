@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { freePort, operatorInvocation, withOperatorHost } from "../../../../tools/dev/verify-operator-http.mjs";
-import { workspaceRegistry } from "../../src/features/navigation/workspace-registry.ts";
+import { workspaceRegistry } from "../../apps/control-panel/src/features/navigation/workspace-registry.ts";
+import { freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 
 
 

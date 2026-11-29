@@ -202,7 +202,7 @@ function coverageFixture(callback) {
 }
 
 test("one exhaustive inventory separates source, runtime and local developer tests", () => coverageFixture(({ root, add, report, run }) => {
-  const runtime = "apps/control-panel/tests/runtime/real-http.test.mjs";
+  const runtime = "tests/operator-runtime/real-http.test.mjs";
   const source = "apps/control-panel/tests/source.test.mjs";
   const local = "tools/dev/graphify-local.test.mjs";
   add(local, 'throw new Error("LOCAL_DEVELOPER_TEST_MUST_NOT_RUN_IN_CI");');
@@ -491,7 +491,7 @@ test("native outcome admission rejects skipped, todo and empty suites without pu
 
 test("operator runtime cannot accept an all-skipped or empty suite", () => coverageFixture(({ add, report, run }) => {
   for (const body of ['import test from "node:test"; test.skip("optional", () => {});', "export {};"]) {
-    add("apps/control-panel/tests/runtime/only.test.mjs", body);
+    add("tests/operator-runtime/only.test.mjs", body);
     const result = run("--operator-runtime");
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, /NATIVE_NODE_TEST_(?:EXECUTION_(?:EMPTY|INCOMPLETE)|SKIPPED|TODO)/);

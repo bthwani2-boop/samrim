@@ -10,7 +10,7 @@ const generated = new Set([
   "coverage", "dist", "build", "graphify-out", ".cache", ".tmp", ".artifacts",
 ]);
 const testCandidate = /\.(?:test|spec)\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/i;
-const operatorRuntimeRoot = "apps/control-panel/tests/runtime/";
+const operatorRuntimeRoot = "tests/operator-runtime/";
 const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 
 // Current Windows verification responsibilities. Retired Start-App and

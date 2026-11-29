@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { freePort, operatorInvocation, withOperatorHost } from "../../../../tools/dev/verify-operator-http.mjs";
+import { freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 
 const token = Buffer.alloc(32, 9).toString("base64url");
 const otherToken = Buffer.alloc(32, 10).toString("base64url");
