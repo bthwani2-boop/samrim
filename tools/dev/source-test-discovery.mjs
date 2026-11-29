@@ -13,13 +13,15 @@ const testCandidate = /\.(?:test|spec)\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/i;
 const operatorRuntimeRoot = "tests/operator-runtime/";
 const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 
-// Current Windows verification responsibilities. Retired Start-App and
-// Lenovo source-sync launchers have no active implementation or consumer.
-// The missing existing Customer Docker/Web integration is still mandatory.
+// Windows-native proof complements the cross-platform source suite. Every
+// required owner must be present; local Graphify never enters CI.
+// Preserve the Customer Cart obligation until its owner proves replacement.
+// SSR verifies actual Windows child-process environment isolation.
 const windowsPlatformOwners = [
   "apps/customer/tests/customer-cart-docker-web.test.mjs",
   "tools/dev/git-hooks.test.mjs",
   "tools/dev/source-snapshot.test.mjs",
+  "tools/mobile/verify-expo-web-http.test.mjs",
   "tools/security/verify-secrets.test.mjs",
 ];
 

@@ -500,11 +500,12 @@ test("operator runtime cannot accept an all-skipped or empty suite", () => cover
   }
 }));
 
-test("Windows native source safety is mandatory but local Graphify is never a Windows CI input", () => fixture(({ root }) => {
+test("Windows native source and SSR safety require every owner and exclude local Graphify", () => fixture(({ root }) => {
   const expected = [
     "apps/customer/tests/customer-cart-docker-web.test.mjs",
     "tools/dev/git-hooks.test.mjs",
     "tools/dev/source-snapshot.test.mjs",
+    "tools/mobile/verify-expo-web-http.test.mjs",
     "tools/security/verify-secrets.test.mjs",
   ];
   const local = "tools/dev/graphify-local.test.mjs";
@@ -514,9 +515,13 @@ test("Windows native source safety is mandatory but local Graphify is never a Wi
     writeFileSync(target, "");
   }
   assert.deepEqual(discoverWindowsPlatformTests(root), expected);
-  assert.ok(!discoverWindowsPlatformTests(root).includes(local));
   rmSync(join(root, local));
   assert.deepEqual(discoverWindowsPlatformTests(root), expected);
-  rmSync(join(root, "tools/dev/source-snapshot.test.mjs"));
-  assert.throws(() => discoverWindowsPlatformTests(root), /WINDOWS_PLATFORM_TEST_MISSING tools\/dev\/source-snapshot\.test\.mjs/);
+  for (const file of expected) {
+    const target = join(root, file);
+    rmSync(target);
+    assert.throws(() => discoverWindowsPlatformTests(root), { message: `WINDOWS_PLATFORM_TEST_MISSING ${file}` });
+    writeFileSync(target, "");
+    assert.deepEqual(discoverWindowsPlatformTests(root), expected);
+  }
 }));
