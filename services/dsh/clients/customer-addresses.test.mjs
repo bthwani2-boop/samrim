@@ -143,3 +143,68 @@ test("serviceability binds geographic evidence and exact owner route", async t =
   await assert.rejects(evaluateDeliveryServiceability(origin, bearer, actor, "store-a", "invalid"), { code: "INVALID_REQUEST" });
   assert.equal(calls, 1);
 });
+
+test("address scope cannot be established by matching invalid actor references", async t => {
+  const badActors = ["", " actor", "actor\u0085", "a\u0000b", "a".repeat(129), "\u0639".repeat(65), "\ud800", ["actor"]];
+  const network = t.mock.method(globalThis, "fetch", async () => json(page));
+  for (const bad of badActors) {
+    assert.throws(() => parseCustomerAddressPage({ ...page, actorId: bad }, bad), invalid);
+    assert.throws(() => parseCustomerAddress({ ...read, actorId: bad }, bad, id), invalid);
+    assert.throws(() => parseCustomerAddressResult({ ...receipt, actorId: bad }, bad, id, change), unknown);
+    assert.throws(() => parseDeliveryServiceability({ actorId: bad, storeId: "store-a", addressId: id, status: "UNAVAILABLE" }, bad, "store-a", id), invalid);
+    for (const invoke of [
+      () => listCustomerAddresses(origin, bearer, bad),
+      () => getCustomerAddress(origin, bearer, bad, id),
+      () => saveCustomerAddress(origin, bearer, bad, id, change),
+      () => evaluateDeliveryServiceability(origin, bearer, bad, "store-a", id),
+    ]) await assert.rejects(invoke(), { status: 401, code: "UNAUTHENTICATED" });
+  }
+  assert.equal(network.mock.callCount(), 0);
+  for (const valid of ["a".repeat(128), "\u0639".repeat(64), "\ufeffactor"]) {
+    const scoped = { ...page, actorId: valid };
+    assert.deepEqual(parseCustomerAddressPage(scoped, valid), scoped);
+  }
+});
+
+test("address and geographic receipt parsers reject invalid requested selectors independently", () => {
+  for (const after of [null, 7, ["a"], "a", id+"\n"]) assert.throws(() => parseCustomerAddressPage(page, actor, after), invalid);
+  for (const storeId of ["../store", "", ["store-a"]]) {
+    assert.throws(() => parseDeliveryServiceability({ actorId: actor, storeId, addressId: id, status: "UNAVAILABLE" }, actor, storeId, id), invalid);
+  }
+  assert.throws(() => parseDeliveryServiceability({ actorId: actor, storeId: "store-a", addressId: "bad", status: "UNAVAILABLE" }, actor, "store-a", "bad"), invalid);
+});
+
+test("address commands and receipts accept only exact own enumerable scalar data", async t => {
+  let evaluated = 0;
+  const getter = { ...change };
+  Object.defineProperty(getter, "label", { enumerable: true, get() { evaluated++; return change.label; } });
+  const hidden = { ...change };
+  Object.defineProperty(hidden, "extra", { value: true });
+  const symbol = { ...change, [Symbol("extra")]: true };
+  const inherited = Object.assign(Object.create({ toJSON() { throw Error("unexpected serializer"); } }), change);
+  const mock = t.mock.method(globalThis, "fetch", async () => json(receipt));
+  for (const candidate of [getter, hidden, symbol, inherited]) {
+    assert.equal(validCustomerAddressChange(candidate), false);
+    await assert.rejects(saveCustomerAddress(origin, bearer, actor, id, candidate), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(evaluated, 0);
+  assert.equal(mock.mock.callCount(), 0);
+  const received = { ...address };
+  Object.defineProperty(received, "extra", { value: true });
+  assert.throws(() => parseCustomerAddress({ ...read, address: received }, actor, id), invalid);
+  const pageResult = parseCustomerAddressPage(page, actor);
+  assert.notEqual(pageResult, page);
+  assert.notEqual(pageResult.items[0], address);
+});
+
+test("address normalization checks the canonical text length after owner whitespace normalization", async t => {
+  const padded = { ...change, label: " ".repeat(80) + "x".repeat(80), details: " ".repeat(300) + "y".repeat(300) };
+  assert.equal(validCustomerAddressChange(padded), true);
+  const expected = { ...change, label: "x".repeat(80), details: "y".repeat(300) };
+  const saved = { ...receipt, address: { ...address, label: expected.label, details: expected.details } };
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), expected);
+    return json(saved);
+  });
+  assert.deepEqual(await saveCustomerAddress(origin, bearer, actor, id, padded), saved);
+});
