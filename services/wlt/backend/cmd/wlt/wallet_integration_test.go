@@ -418,6 +418,37 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, merchant, path, 403)
 		readWallet(t, ctx, server.URL, one, path, 403)
 		readWallet(t, ctx, server.URL, finance, path+"?actorId=other-operator", 400)
+		// A corrupt owner projection must fail closed, not return a zero or
+		// unencodable timestamp as a successful review. Only this disposable
+		// owner fixture is changed; the original view is restored and checked.
+		t.Run("invalid agreement instant projection", func(t *testing.T) {
+			var definition string
+			if err := owner.QueryRowContext(ctx, "SELECT pg_get_viewdef('wlt.latest_commercial_agreement_reviews'::regclass, false)").Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			definition = strings.TrimSuffix(strings.TrimSpace(definition), ";")
+			const replaceView = "CREATE OR REPLACE VIEW wlt.latest_commercial_agreement_reviews WITH (security_barrier=true) AS "
+			defer executeFixture(t, ctx, owner, replaceView+definition)
+			for _, stamp := range []string{
+				"0001-01-01 00:00:00+00",
+				"0001-12-31 23:59:59+00 BC",
+				"10000-01-01 00:00:00+00",
+				"infinity",
+				"-infinity",
+			} {
+				projection := "SELECT store_id,version,operation_id,store_relation,fee_model,collector,currency," +
+					"commission_basis_points,subscription_amount_yer,subscription_period_days,fulfillment_modes," +
+					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state FROM (" + definition + ") AS original"
+				executeFixture(t, ctx, owner, replaceView+projection)
+				body := readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
+				var failure map[string]string
+				if err := json.Unmarshal(body, &failure); err != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+					t.Fatalf("invalid instant %q leaked an agreement: %s %v", stamp, body, err)
+				}
+				readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-b/commercial-agreement", http.StatusOK)
+			}
+		})
+		readWallet(t, ctx, server.URL, finance, path, http.StatusOK)
 		// The second current-grant verification must discard a completed SQL read
 		// when Finance access was revoked while that read was blocked.
 		lock, err := owner.BeginTx(ctx, nil)
@@ -817,7 +848,10 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		{"customer_funding_journal", "customer_funding_posted_at_domain"},
 		{"customer_funding_journal", "customer_funding_actor_domain"},
 		{"store_commercial_agreement_proposals", "commercial_proposal_actor_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_effective_at_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_reason_domain"},
 		{"store_commercial_agreement_decisions", "commercial_decision_actor_domain"},
+		{"store_commercial_agreement_decisions", "commercial_decision_reason_domain"},
 		{"order_payment_allocations", "order_payment_actor_domain"},
 	} {
 		name := check.name

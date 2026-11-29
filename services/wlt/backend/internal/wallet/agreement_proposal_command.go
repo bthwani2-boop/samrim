@@ -40,8 +40,7 @@ func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) 
 	input.ProposedEffectiveAt = input.ProposedEffectiveAt.UTC()
 	// PostgreSQL stores microseconds. Reject a timestamp that would be
 	// rounded before comparison with a future replay of the original input.
-	at := input.ProposedEffectiveAt
-	if at.IsZero() || at.Year() < 1 || at.Year() > 9999 || at.Nanosecond()%1000 != 0 {
+	if !validFinancialInstant(input.ProposedEffectiveAt) {
 		return AgreementProposal{}, false
 	}
 	input.FulfillmentModes = slices.Clone(input.FulfillmentModes)

@@ -8,6 +8,17 @@ BEGIN
 END;
 $isolation$;
 
+-- Match the agreement command's Unicode scalar-count and whitespace domain.
+-- PostgreSQL UTF8 text already rejects NUL and invalid scalar encodings.
+-- Explicit code points make validation independent of the database locale.
+CREATE FUNCTION wlt.valid_agreement_reason(reason text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $reason$
+    SELECT char_length(reason) BETWEEN 1 AND 300
+       AND reason COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
+       AND reason COLLATE "C" = btrim(reason, U&'\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') COLLATE "C";
+$reason$;
+REVOKE ALL ON FUNCTION wlt.valid_agreement_reason(text) FROM PUBLIC;
+
 CREATE TABLE wlt.store_commercial_agreement_proposals (
     store_id text NOT NULL CHECK (store_id ~ '^[a-z0-9-]{1,64}$'),
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
@@ -29,10 +40,12 @@ CREATE TABLE wlt.store_commercial_agreement_proposals (
             + ('PARTNER_CAPTAIN' = ANY(fulfillment_modes))::integer
             + ('CUSTOMER_PICKUP' = ANY(fulfillment_modes))::integer
     ),
-    proposed_effective_at timestamptz NOT NULL CHECK (isfinite(proposed_effective_at)),
+    proposed_effective_at timestamptz NOT NULL CONSTRAINT commercial_proposal_effective_at_domain CHECK (
+        proposed_effective_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+        AND proposed_effective_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'
+    ),
     proposed_by_actor text NOT NULL CONSTRAINT commercial_proposal_actor_domain CHECK (wlt.valid_actor_id(proposed_by_actor)),
-    change_reason text NOT NULL CHECK (char_length(change_reason) BETWEEN 1 AND 300
-        AND btrim(change_reason)=change_reason AND change_reason !~ '[[:cntrl:]]'),
+    change_reason text NOT NULL CONSTRAINT commercial_proposal_reason_domain CHECK (wlt.valid_agreement_reason(change_reason)),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (store_id, version),
     CHECK (
@@ -133,8 +146,7 @@ CREATE TABLE wlt.store_commercial_agreement_decisions (
         CASE WHEN decision IN ('ACCEPTED','DECLINED') THEN 'MERCHANT' ELSE 'FINANCE' END
     ) STORED,
     actor_id text NOT NULL CONSTRAINT commercial_decision_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
-    reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 300
-        AND btrim(reason)=reason AND reason !~ '[[:cntrl:]]'),
+    reason text NOT NULL CONSTRAINT commercial_decision_reason_domain CHECK (wlt.valid_agreement_reason(reason)),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (store_id,version,stage),
     FOREIGN KEY (store_id,version) REFERENCES wlt.store_commercial_agreement_proposals(store_id,version)
@@ -166,8 +178,7 @@ BEGIN
        OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_decision IS NULL OR p_decision NOT IN ('ACCEPTED','DECLINED','FINANCE_APPROVED','FINANCE_REJECTED')
        OR wlt.valid_actor_id(p_actor) IS NOT TRUE
-       OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300
-       OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
+       OR wlt.valid_agreement_reason(p_reason) IS NOT TRUE THEN
         RAISE EXCEPTION 'invalid agreement decision' USING ERRCODE='23514';
     END IF;
     -- Share the proposal writer's lock. A new version cannot race a consent.

@@ -49,6 +49,9 @@ func readAgreement(ctx context.Context, db *sql.DB, store string) (agreementResu
 	if err != nil {
 		return result, err
 	}
+	if !validFinancialInstant(p.ProposedEffectiveAt) {
+		return result, errors.New("invalid agreement effective instant")
+	}
 	p.ProposedEffectiveAt = p.ProposedEffectiveAt.UTC()
 	result.Proposal = &p
 	return result, nil

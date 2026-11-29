@@ -121,6 +121,7 @@ WITH
       ('wlt.release_order_payment(text,text,text,text)'),
       ('wlt.available_order_wallet_yer(text)'),
       ('wlt.valid_actor_id(text)'),
+      ('wlt.valid_agreement_reason(text)'),
       ('wlt.reject_funding_rewrite()'),
       ('wlt.verify_funding_reversal()'),
       ('wlt.guard_reserved_funding_reversal()')
@@ -137,7 +138,10 @@ WITH
       ('customer_funding_journal','customer_funding_posted_at_domain'),
       ('customer_funding_journal','customer_funding_actor_domain'),
       ('store_commercial_agreement_proposals','commercial_proposal_actor_domain'),
+      ('store_commercial_agreement_proposals','commercial_proposal_effective_at_domain'),
+      ('store_commercial_agreement_proposals','commercial_proposal_reason_domain'),
       ('store_commercial_agreement_decisions','commercial_decision_actor_domain'),
+      ('store_commercial_agreement_decisions','commercial_decision_reason_domain'),
       ('order_payment_allocations','order_payment_actor_domain')
   )
 SELECT
