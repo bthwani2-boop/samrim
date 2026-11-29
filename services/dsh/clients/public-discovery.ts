@@ -77,10 +77,23 @@ export function publicStorefrontUrl(storeId: unknown, origin?: unknown): string 
     return null;
   }
 }
-function boundedName(value: unknown, maximum: number): value is string {
-  if (typeof value !== "string") return false;
-  const length = Array.from(value).length;
-  return length >= 1 && length <= maximum;
+// Public owner text is bounded in Unicode scalars, not UTF-16 units.
+// PostgreSQL UTF-8 text cannot contain NUL or isolated surrogate halves.
+// Apply the same representation boundary to queries and projected names.
+function validPublicText(value: unknown, maximum: number): value is string {
+  if (typeof value !== "string" || value.length > maximum * 2) return false;
+  let count = 0;
+  for (const scalar of value) {
+    const code = scalar.charCodeAt(0);
+    if (++count > maximum || code === 0 ||
+      (scalar.length === 1 && code >= 0xd800 && code <= 0xdfff)) return false;
+  }
+  return true;
+}
+function isPublicName(value: unknown, maximum: number): value is string {
+  // The durable name constraint uses PostgreSQL trim (ASCII space).
+  // Preserve the exact original name; do not normalize a received projection.
+  return validPublicText(value, maximum) && /[^ ]/.test(value);
 }
 function isOrderability(value: unknown): value is PublicStore["orderabilityStatus"] {
   return typeof value === "string" && orderabilityStates.some(state => state === value);
@@ -161,7 +174,7 @@ function isStore(value: unknown): value is PublicStore {
   const v = record(value);
   return v !== null &&
     onlyKeys(v, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"]) &&
-    isPublicId(v.id) && boundedName(v.name, 120) && isPublicId(v.cityId) &&
+    isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
     isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
 }
 function isVertical(value: unknown): value is PublicVertical {
@@ -173,7 +186,7 @@ function isOffer(value: unknown): value is PublicOffer {
   const v = record(value);
   return v !== null &&
     onlyKeys(v, ["id", "storeId", "name", "variantId", "priceYer", "available"]) &&
-    isPublicId(v.id) && isPublicId(v.storeId) && boundedName(v.name, 160) &&
+    isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
     isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
 }
 function readPage<T>(
@@ -208,10 +221,9 @@ function validateStoreId(storeId: string): void {
 function validateCityId(cityId: string): void {
   if (!isPublicId(cityId)) throw new DshPublicError(400, "INVALID_CITY");
 }
-function validatePublicSearch(query: string | undefined): void {
-  // Reject invalid wire input before URLSearchParams replaces lone surrogates.
-  if (query !== undefined && (typeof query !== "string" || Array.from(query).length > 80 ||
-    query.includes("\u0000") || /[\uD800-\uDFFF]/u.test(query))) {
+function validatePublicSearch(query: unknown): void {
+  // Validate the raw wire value before URLSearchParams can replace invalid scalars.
+  if (query !== undefined && !validPublicText(query, 80)) {
     throw new DshPublicError(400, "INVALID_SEARCH");
   }
 }

@@ -706,3 +706,44 @@ test("public pages validate against the original dispatched scope even if caller
     return json({ items: [{ ...store, verticalId: "bakery" }], revision: 1 });
   }, () => rejectsAs(() => listPublicStores(base, "sanaa", options), 502, "OWNER_RESPONSE_INVALID"));
 });
+
+test("public text rejects impossible durable names and preserves exact valid Unicode", async () => {
+  for (const [maximum, item, read, envelope] of [
+    [120, store, () => getPublicStore(base, store.id), value => value],
+    [120, store, () => listPublicStores(base, "sanaa"), value => ({ items: [value], revision: 1 })],
+    [160, offer, () => listPublicOffers(base, store.id), value => ({ items: [value], revision: 1 })],
+  ]) {
+    for (const name of [null, 42, "", "   ", "a\u0000b", "\ud800", "\udfff", "a".repeat(maximum + 1), "😀".repeat(maximum + 1)]) {
+      await withFetch(async () => json(envelope({ ...item, name })),
+        () => rejectsAs(read, 502, "OWNER_RESPONSE_INVALID"));
+    }
+    for (const name of ["متجر بثواني", "  دقيق  ", "\ufffd", "\ufeff", "😀".repeat(maximum)]) {
+      const expected = envelope({ ...item, name });
+      await withFetch(async () => json(expected), async () => assert.deepEqual(await read(), expected));
+    }
+  }
+});
+
+test("public search preserves raw owner text and rejects non-scalar or oversized input before dispatch", async () => {
+  let calls = 0;
+  let expected = "";
+  await withFetch(async url => {
+    calls++;
+    assert.equal(new URL(url).searchParams.get("q"), expected);
+    return json({ items: [], revision: 1 });
+  }, async () => {
+    for (const read of [
+      query => listPublicStores(base, "sanaa", { query }),
+      query => listPublicOffers(base, store.id, { query }),
+    ]) {
+      for (const query of [null, 42, "\u0000", "\ud800", "\udfff", "😀".repeat(81), " ".repeat(81)]) {
+        await rejectsAs(() => read(query), 400, "INVALID_SEARCH");
+      }
+      for (const query of ["", " ", "\u0085مخبز\u0085", "\ufeff", "\ufffd", "😀".repeat(80)]) {
+        expected = query;
+        await read(query);
+      }
+    }
+  });
+  assert.equal(calls, 12);
+});
