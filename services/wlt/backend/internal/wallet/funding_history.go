@@ -3,7 +3,6 @@ package wallet
 import (
 	"encoding/base64"
 	"errors"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -31,19 +30,15 @@ type historyCursor struct {
 
 var fundingIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
-// The cursor is a bounded canonical keyset position, never an actor selector.
-// Every query still uses the current verified Identity actor as its first predicate.
+// A page cursor is a canonical, bounded ASCII keyset position, not an actor
+// selector. Its base64url alphabet needs no query escaping or normalization.
 func parseHistoryCursor(raw string) (*historyCursor, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	query, err := url.ParseQuery(raw)
-	if err != nil || len(query) != 1 || len(query["cursor"]) != 1 {
+	encoded, ok := strings.CutPrefix(raw, "cursor=")
+	if !ok || len(encoded) < 20 || len(encoded) > 240 {
 		return nil, errors.New("invalid history query")
-	}
-	encoded := query.Get("cursor")
-	if len(encoded) < 20 || len(encoded) > 240 {
-		return nil, errors.New("invalid cursor length")
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil || base64.RawURLEncoding.EncodeToString(decoded) != encoded {
@@ -61,6 +56,5 @@ func parseHistoryCursor(raw string) (*historyCursor, error) {
 }
 
 func makeHistoryCursor(entry fundingTransaction) string {
-	text := entry.PostedAt.UTC().Format(time.RFC3339Nano) + "|" + entry.FundingID
-	return base64.RawURLEncoding.EncodeToString([]byte(text))
+	return base64.RawURLEncoding.EncodeToString([]byte(entry.PostedAt.UTC().Format(time.RFC3339Nano) + "|" + entry.FundingID))
 }

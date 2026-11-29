@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -819,5 +820,37 @@ func TestOwnerTransportRejectsRedirectAndCancellation(t *testing.T) {
 	cancel()
 	if p, status := reader.read(ctx, token); status != 503 || p.ActorID != "" || calls.Load() != 1 {
 		t.Fatal("cancelled owner read admitted or reached network")
+	}
+}
+
+func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
+	item := fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)}
+	cursor := makeHistoryCursor(item)
+	h, err := newHandlerWithHistory("http://127.0.0.1:1", func(context.Context, string) (walletAmounts, error) {
+		t.Fatal("unexpected balance read")
+		return walletAmounts{}, nil
+	}, func(context.Context, string, *historyCursor) (fundingHistory, error) {
+		t.Fatal("unexpected history read")
+		return fundingHistory{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, query string
+		want        int
+	}{
+		{"first", "", 401}, {"canonical", "?cursor=" + cursor, 401}, {"empty", "?", 400},
+		{"leading", "?&cursor=" + cursor, 400}, {"trailing", "?cursor=" + cursor + "&", 400}, {"multiple", "?&&cursor=" + cursor + "&&", 400},
+		{"encoded_name", "?%63ursor=" + cursor, 400}, {"encoded_value", "?cursor=%" + fmt.Sprintf("%02X", cursor[0]) + cursor[1:], 400},
+		{"duplicate", "?cursor=" + cursor + "&cursor=" + cursor, 400}, {"unknown", "?cursor=" + cursor + "&actorId=wallet-two", 400}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/wallets/me/transactions"+c.query, nil))
+			if w.Code != c.want {
+				t.Errorf("status=%d want=%d", w.Code, c.want)
+			}
+		})
 	}
 }
