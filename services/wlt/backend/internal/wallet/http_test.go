@@ -83,6 +83,9 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", scenario.cache)
+				if writeIdentityRejectionFixture(w, scenario.identityStatus) {
+					return
+				}
 				w.WriteHeader(scenario.identityStatus)
 				_, _ = w.Write([]byte(scenario.principal))
 			}))
@@ -141,6 +144,9 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 				w.Header().Set("Cache-Control", "no-store")
 				if calls.Add(1) == 1 {
 					_, _ = w.Write([]byte(session))
+					return
+				}
+				if writeIdentityRejectionFixture(w, scenario.identity) {
 					return
 				}
 				w.WriteHeader(scenario.identity)
@@ -446,12 +452,18 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == sessionPath {
+					if writeIdentityRejectionFixture(w, tc.sessionStatus) {
+						return
+					}
 					w.WriteHeader(tc.sessionStatus)
 					_, _ = w.Write([]byte(session))
 					return
 				}
 				if r.URL.Path != financePermissionPath {
 					t.Error("unexpected permission path")
+				}
+				if writeIdentityRejectionFixture(w, tc.grantStatus) {
+					return
 				}
 				w.WriteHeader(tc.grantStatus)
 				_, _ = w.Write([]byte(tc.grant))
@@ -631,6 +643,9 @@ func TestFinanceObservationRejectsSessionChangeDuringGrant(t *testing.T) {
 				switch r.URL.Path {
 				case sessionPath:
 					if grants.Load() > 0 {
+						if writeIdentityRejectionFixture(w, tc.status) {
+							return
+						}
 						w.WriteHeader(tc.status)
 						_, _ = w.Write([]byte(tc.successor))
 						return
@@ -671,6 +686,8 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 		{"unannounced media", "Content-Type", "text/plain", false, true},
 		{"unannounced cache", "Cache-Control", "public", false, true},
 		{"unannounced encoding", "Content-Encoding", "gzip", false, true},
+		{"announced challenge", "WWW-Authenticate", "Basic", true, true},
+		{"unannounced challenge", "WWW-Authenticate", "Basic", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Exercise each boundary independently. In particular, a malformed
@@ -763,8 +780,8 @@ func TestFinanceStoreStandingRequiresExactOwnerFacts(t *testing.T) {
 		{"ambiguous owner", replace("merchant-a", "merchant-a\",\"ownerActorId\":\"merchant-b"), "no-store", 200, 503},
 		{"unknown member", strings.TrimSuffix(valid, "}") + ",\"amount\":1}", "no-store", 200, 503},
 		{"cached", valid, "public", 200, 503},
-		{"revoked session", "", "no-store", 401, 401},
-		{"revoked grant", "", "no-store", 403, 403},
+		{"revoked session", "{\"code\":\"UNAUTHENTICATED\"}", "no-store", 401, 401},
+		{"revoked grant", "{\"code\":\"STORE_OPERATION_FORBIDDEN\"}", "no-store", 403, 403},
 		{"owner outage", "", "no-store", 503, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -905,4 +922,179 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOwnerDenialRepresentation(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	const session = "{\"actorId\":\"operator-a\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}"
+	const challenge = "Bearer realm=\"identity\""
+	for _, boundary := range []struct {
+		name, path, field, unauthorized, forbidden string
+		identity                                   bool
+	}{
+		{"session", sessionPath, "error", "UNAUTHORIZED", "", true},
+		{"permission", financePermissionPath, "error", "UNAUTHORIZED", "FORBIDDEN", true},
+		{"merchant standing", "/v1/stores/mine", "code", "UNAUTHENTICATED", "STORE_OPERATION_FORBIDDEN", false},
+		{"financial standing", "/v1/operators/stores/store-a/financial-standing", "code", "UNAUTHENTICATED", "STORE_OPERATION_FORBIDDEN", false},
+	} {
+		for _, status := range []int{401, 403} {
+			code := boundary.unauthorized
+			if status == 403 {
+				code = boundary.forbidden
+			}
+			body := fmt.Sprintf("{%q:%q}", boundary.field, code)
+			validChallenge := ""
+			if boundary.identity && status == 401 {
+				validChallenge = challenge
+			}
+			want := status
+			if code == "" {
+				want = 503
+			}
+			for _, tc := range []struct {
+				name, body, cache, media, encoding, challenge string
+				want                                          int
+			}{
+				{"canonical", body, "no-store", "application/json; charset=utf-8", "", validChallenge, want},
+				{"empty", "", "no-store", "application/json", "", validChallenge, 503},
+				{"wrong code", fmt.Sprintf("{%q:%q}", boundary.field, "OWNER_UNAVAILABLE"), "no-store", "application/json", "", validChallenge, 503},
+				{"wrong field", "{\"unexpected\":\"UNAUTHORIZED\"}", "no-store", "application/json", "", validChallenge, 503},
+				{"unknown member", strings.TrimSuffix(body, "}") + ",\"detail\":\"unexpected\"}", "no-store", "application/json", "", validChallenge, 503},
+				{"duplicate field", strings.TrimSuffix(body, "}") + fmt.Sprintf(",%q:%q}", boundary.field, code), "no-store", "application/json", "", validChallenge, 503},
+				{"null", fmt.Sprintf("{%q:null}", boundary.field), "no-store", "application/json", "", validChallenge, 503},
+				{"trailing body", body + " {}", "no-store", "application/json", "", validChallenge, 503},
+				{"cached", body, "public", "application/json", "", validChallenge, 503},
+				{"wrong media", body, "no-store", "text/html", "", validChallenge, 503},
+				{"wrong charset", body, "no-store", "application/json; charset=iso-8859-1", "", validChallenge, 503},
+				{"unknown media parameter", body, "no-store", "application/json; profile=unknown", "", validChallenge, 503},
+				{"wrong encoding", body, "no-store", "application/json", "gzip", validChallenge, 503},
+				{"oversize", strings.Repeat(" ", int(maxOwnerReplyLimit)) + body, "no-store", "application/json", "", validChallenge, 503},
+			} {
+				t.Run(fmt.Sprintf("%s/%d/%s", boundary.name, status, tc.name), func(t *testing.T) {
+					owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Cache-Control", "no-store")
+						w.Header().Set("Content-Type", "application/json")
+						if boundary.path != sessionPath && r.URL.Path == sessionPath {
+							_, _ = io.WriteString(w, session)
+							return
+						}
+						if r.URL.Path != boundary.path {
+							t.Errorf("unexpected path %s", r.URL.Path)
+						}
+						w.Header().Set("Cache-Control", tc.cache)
+						w.Header().Set("Content-Type", tc.media)
+						if tc.encoding != "" {
+							w.Header().Set("Content-Encoding", tc.encoding)
+						}
+						if tc.challenge != "" {
+							w.Header().Set("WWW-Authenticate", tc.challenge)
+						}
+						w.WriteHeader(status)
+						_, _ = io.WriteString(w, tc.body)
+					}))
+					defer owner.Close()
+					reader, err := newIdentityReader(owner.URL, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got int
+					switch boundary.name {
+					case "session":
+						actor, result := reader.readRole(t.Context(), token, "operator")
+						got = result
+						if actor != (principal{}) {
+							t.Fatal("rejection disclosed principal")
+						}
+					case "permission":
+						actor, result := reader.finance(t.Context(), token)
+						got = result
+						if actor != (principal{}) {
+							t.Fatal("rejection disclosed grant")
+						}
+					case "merchant standing":
+						relation, result := ownedStoreRelation(t.Context(), reader, owner.URL+boundary.path, token, "merchant-a", "store-a")
+						got = result
+						if relation != "" {
+							t.Fatal("rejection disclosed relation")
+						}
+					case "financial standing":
+						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+						got = result
+						if standing != (financialStanding{}) {
+							t.Fatal("rejection disclosed standing")
+						}
+					}
+					if got != tc.want {
+						t.Fatalf("owner classification=%d want=%d", got, tc.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Mirror the actual Identity response contract in synthetic HTTP fixtures.
+func TestIdentityDenialChallenge(t *testing.T) {
+	const challenge = "Bearer realm=\"identity\""
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name       string
+		challenges []string
+		trailer    bool
+		want       int
+	}{
+		{"canonical", []string{challenge}, false, 401},
+		{"missing", nil, false, 503},
+		{"wrong", []string{"Basic"}, false, 503},
+		{"duplicate", []string{challenge, challenge}, false, 503},
+		{"late challenge", []string{challenge}, true, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				for _, value := range tc.challenges {
+					w.Header().Add("WWW-Authenticate", value)
+				}
+				if tc.trailer {
+					w.Header().Set("Trailer", "WWW-Authenticate")
+				}
+				w.WriteHeader(401)
+				if tc.trailer {
+					w.(http.Flusher).Flush()
+				}
+				_, _ = io.WriteString(w, "{\"error\":\"UNAUTHORIZED\"}")
+				if tc.trailer {
+					w.Header().Set("WWW-Authenticate", "Basic")
+				}
+			}))
+			defer owner.Close()
+			reader, err := newIdentityReader(owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor, got := reader.readRole(t.Context(), token, "operator")
+			if got != tc.want || actor != (principal{}) {
+				t.Fatalf("classification=%d want=%d actor=%v", got, tc.want, actor)
+			}
+		})
+	}
+}
+
+func writeIdentityRejectionFixture(w http.ResponseWriter, status int) bool {
+	code := ""
+	switch status {
+	case http.StatusUnauthorized:
+		code = "UNAUTHORIZED"
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+	case http.StatusForbidden:
+		code = "FORBIDDEN"
+	default:
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, "{\"error\":%q}", code)
+	return true
 }

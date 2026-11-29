@@ -48,7 +48,7 @@ func ownedStoreRelation(ctx context.Context, identity identityReader, endpoint, 
 		return "", http.StatusServiceUnavailable
 	}
 	var standing merchantStanding
-	if status := identity.readBoundedOwner(ctx, auth, endpoint, &standing, 262144); status != http.StatusOK {
+	if status := identity.readBoundedOwner(ctx, auth, endpoint, &standing, maxOwnerReplyLimit, dshStandingDocument); status != http.StatusOK {
 		return "", status
 	}
 	if standing.ActorID != actorID || standing.Stores == nil || len(standing.Stores) > 100 {

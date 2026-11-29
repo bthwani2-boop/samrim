@@ -122,7 +122,7 @@ func financeStoreStanding(ctx context.Context, identity identityReader, origin, 
 		return standing, http.StatusServiceUnavailable
 	}
 	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
-	status := identity.readBoundedOwner(ctx, auth, endpoint, &standing, identityReplyLimit)
+	status := identity.readBoundedOwner(ctx, auth, endpoint, &standing, identityReplyLimit, dshStandingDocument)
 	if status != http.StatusOK {
 		return financialStanding{}, status
 	}

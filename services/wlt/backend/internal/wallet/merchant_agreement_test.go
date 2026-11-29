@@ -40,7 +40,7 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 					if tc.changeAfter > 0 && checks.Load() >= tc.changeAfter {
 						switch tc.change {
 						case "revoked":
-							w.WriteHeader(http.StatusUnauthorized)
+							writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 							return
 						case "actor":
 							actor = "merchant-two"

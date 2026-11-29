@@ -36,20 +36,32 @@ type identityReader struct {
 	client   *http.Client
 }
 
+// The caller selects its actual owner contract, not a guessed contract from
+// an HTTP status or a shared error vocabulary. Public health and provider
+// evidence admit only successful documents.
+type ownerDocumentContract uint8
+
+const (
+	identitySessionDocument ownerDocumentContract = iota + 1
+	identityFinanceDocument
+	dshStandingDocument
+	identityHealthDocument
+	sandboxProviderDocument
+)
+
 // Isolated direct owners emit uncompressed JSON. Never silently decompress,
 // follow redirects, or use an ambient proxy for authority-bearing evidence.
 func ownerHTTPClient(dialTimeout, totalTimeout time.Duration, keepAlive bool) *http.Client {
-	transport := &http.Transport{
-		Proxy:                  nil,
-		DialContext:            (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
-		DisableCompression:     true,
-		DisableKeepAlives:      !keepAlive,
-		MaxIdleConns:           16,
-		IdleConnTimeout:        90 * time.Second,
-		MaxResponseHeaderBytes: 16384,
-	}
 	return &http.Client{
-		Transport:     transport,
+		Transport: &http.Transport{
+			Proxy:                  nil,
+			DialContext:            (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			DisableCompression:     true,
+			DisableKeepAlives:      !keepAlive,
+			MaxIdleConns:           16,
+			IdleConnTimeout:        90 * time.Second,
+			MaxResponseHeaderBytes: 16384,
+		},
 		Timeout:       totalTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -68,8 +80,7 @@ func validLoopbackOwnerOrigin(origin string) bool {
 	return err == nil && port > 0
 }
 
-// Every consumer must explicitly select its isolated runtime boundary.
-// The container service and local preview origins are mutually exclusive.
+// Select precisely one isolated runtime boundary.
 func newIdentityReader(origin string, containerMode bool) (identityReader, error) {
 	if containerMode {
 		if origin != "http://identity:3302" {
@@ -90,8 +101,7 @@ func validBearer(header string) bool {
 	return err == nil && len(digest) == 32
 }
 
-// Identity owns the opaque actor identifier. WLT admits its exact UTF-8
-// representation at every authority boundary without normalization.
+// Identity owns the opaque actor identifier; never normalize it in WLT.
 func validActorID(id string) bool {
 	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
 		strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
@@ -103,7 +113,7 @@ func (identity identityReader) read(ctx context.Context, auth string) (principal
 
 func (identity identityReader) readRole(ctx context.Context, auth, role string) (principal, int) {
 	var actor principal
-	status := identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit)
+	status := identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit, identitySessionDocument)
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -116,9 +126,8 @@ func (identity identityReader) readRole(ctx context.Context, auth, role string) 
 	return actor, http.StatusOK
 }
 
-// Finance authority is one observation of an explicit grant bracketed by
-// current Identity session reads. A delayed grant cannot revive an expired,
-// revoked, replaced or differently scoped operator session.
+// The explicit Finance grant is bracketed by current Identity sessions.
+// A delayed grant cannot revive a revoked, expired or replaced session.
 func (identity identityReader) finance(ctx context.Context, auth string) (principal, int) {
 	before, status := identity.readRole(ctx, auth, "operator")
 	if status != http.StatusOK {
@@ -129,7 +138,7 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 		Permission *string `json:"permission"`
 	}
 	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + financePermissionPath
-	if status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit); status != http.StatusOK {
+	if status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit, identityFinanceDocument); status != http.StatusOK {
 		return principal{}, status
 	}
 	if grant.ActorID == nil || grant.Permission == nil {
@@ -152,24 +161,18 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	return after, http.StatusOK
 }
 
-func (identity identityReader) readBoundedOwner(ctx context.Context, auth, endpoint string, destination any, limit int64) int {
+func (identity identityReader) readBoundedOwner(ctx context.Context, auth, endpoint string, destination any, limit int64, contract ownerDocumentContract) int {
 	if !validBearer(auth) {
 		return http.StatusUnauthorized
 	}
-	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, destination, limit, true)
+	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, destination, limit, contract)
 	if err != nil {
 		return http.StatusServiceUnavailable
 	}
-	switch status {
-	case http.StatusOK, http.StatusUnauthorized, http.StatusForbidden:
-		return status
-	default:
-		return http.StatusServiceUnavailable
-	}
+	return status
 }
 
-// CheckDevelopmentIdentityHealth observes the exact isolated Identity
-// readiness document. It grants no session, financial or serving authority.
+// Development readiness grants no session, serving or financial authority.
 func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
 	if origin != "http://identity:3302" && !validLoopbackOwnerOrigin(origin) {
 		return errors.New("invalid isolated Identity health origin")
@@ -177,19 +180,18 @@ func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
 	var health struct {
 		Status string `json:"status"`
 	}
-	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, true)
+	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, identityHealthDocument)
 	if err != nil || status != http.StatusOK || health.Status != "ok" {
 		return errors.New("Identity development dependency unavailable")
 	}
 	return nil
 }
 
-// The caller admits the fixed destination before entering this common
-// transport. Bearer admission and required response cache policy are distinct:
-// private Identity/DSH documents and public Identity health require no-store;
-// the synthetic provider retains its own separately admitted contract.
-func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, requireNoStore bool) (int, error) {
-	if client == nil || ctx.Err() != nil {
+// A status is returned without an error only after the complete response
+// representation establishes the selected owner's success or denial.
+// Unconfirmed responses are not evidence of a revoked credential or grant.
+func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, contract ownerDocumentContract) (int, error) {
+	if client == nil || ctx.Err() != nil || contract < identitySessionDocument || contract > sandboxProviderDocument {
 		return 0, errors.New("owner request unavailable")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -207,28 +209,70 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 		return 0, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return response.StatusCode, nil
-	}
-	if requireNoStore {
+	if contract != sandboxProviderDocument {
 		cache := response.Header.Values("Cache-Control")
 		if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
 			return 0, errors.New("invalid owner cache policy")
 		}
 	}
-	if err := decodeBoundedOwnerReply(response, destination, limit); err != nil {
+	if response.StatusCode == http.StatusOK {
+		err = decodeBoundedOwnerReply(response, destination, limit)
+	} else {
+		err = decodeOwnerDenial(response, contract, limit)
+	}
+	if err != nil {
 		return 0, err
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	return http.StatusOK, nil
+	return response.StatusCode, nil
 }
 
-// net/http owns raw HTTP framing. Admit only the bounded, complete JSON
-// representation and its initial metadata. RFC 9110 §6.5.1 does not permit
-// late fields to redefine response controls or content format. Check trailers
-// after EOF, including fields not declared in advance.
+// Identity and DSH publish different exact error envelopes. The session
+// endpoint does not publish 403; only the permission endpoint does.
+// A denial never populates the caller's success destination.
+func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, limit int64) error {
+	field, code := "", ""
+	switch contract {
+	case identitySessionDocument, identityFinanceDocument:
+		field = "error"
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			challenge := response.Header.Values("WWW-Authenticate")
+			if len(challenge) != 1 || challenge[0] != "Bearer realm=\"identity\"" {
+				return errors.New("invalid Identity bearer challenge")
+			}
+			code = "UNAUTHORIZED"
+		case http.StatusForbidden:
+			if contract == identityFinanceDocument {
+				code = "FORBIDDEN"
+			}
+		}
+	case dshStandingDocument:
+		field = "code"
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			code = "UNAUTHENTICATED"
+		case http.StatusForbidden:
+			code = "STORE_OPERATION_FORBIDDEN"
+		}
+	}
+	if code == "" {
+		return errors.New("unconfirmed owner response status")
+	}
+	var denial map[string]string
+	if err := decodeBoundedOwnerReply(response, &denial, limit); err != nil {
+		return err
+	}
+	if len(denial) != 1 || denial[field] != code {
+		return errors.New("invalid owner denial document")
+	}
+	return nil
+}
+
+// net/http owns HTTP framing. Admit one complete bounded JSON object and
+// its initial metadata, never a late redefinition of response controls.
 func decodeBoundedOwnerReply(response *http.Response, destination any, limit int64) error {
 	if response == nil || response.Body == nil || limit <= 0 || limit > maxOwnerReplyLimit {
 		return errors.New("invalid owner response bound")
@@ -246,9 +290,14 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 	if len(contentTypes) != 1 {
 		return errors.New("invalid owner response metadata")
 	}
-	media, _, err := mime.ParseMediaType(contentTypes[0])
+	media, params, err := mime.ParseMediaType(contentTypes[0])
 	if err != nil || media != "application/json" {
 		return errors.New("invalid owner response media type")
+	}
+	for key, value := range params {
+		if key != "charset" || !strings.EqualFold(value, "utf-8") {
+			return errors.New("invalid owner response media parameter")
+		}
 	}
 	ceiling := limit
 	if length >= 0 {
@@ -258,12 +307,12 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 	if err != nil || int64(len(body)) > ceiling || (length >= 0 && int64(len(body)) != length) {
 		return errors.New("invalid owner response size")
 	}
-	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding"} {
-		if _, present := response.Trailer[field]; present {
+	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
+		if _, present := response.Trailer[http.CanonicalHeaderKey(field)]; present {
 			return errors.New("invalid owner response trailer")
 		}
 	}
-	trimmed := bytes.TrimSpace(body)
+	trimmed := bytes.Trim(body, " \t\r\n")
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return errors.New("owner response must be a JSON object")
 	}
