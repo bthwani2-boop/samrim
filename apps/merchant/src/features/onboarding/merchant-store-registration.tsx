@@ -1,5 +1,5 @@
 import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantStoreRegistration } from "@bthwani/dsh";
-import { DshPublicError, type PendingRegistration } from "@bthwani/dsh";
+import { DshPublicError, type PendingRegistration, parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import * as Crypto from "expo-crypto";
@@ -7,11 +7,6 @@ import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
-import {
-  parseStoredMerchantRegistration,
-  type StoredMerchantRegistration,
-  sameRegistrationGeneration,
-} from "./merchant-registration-attempt";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";
 
@@ -35,22 +30,22 @@ async function attemptStorageKey(actorId: string) {
   const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, actorId);
   return attemptStoragePrefix + digest;
 }
-type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: StoredMerchantRegistration | null }>;
+type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: RegistrationAttempt | null }>;
 
-async function readStoredAttempt(key: string): Promise<StoredMerchantRegistration | null> {
+async function readStoredAttempt(key: string): Promise<RegistrationAttempt | null> {
   const raw = Platform.OS === "web"
     ? window.localStorage.getItem(key)
     : await SecureStore.getItemAsync(key, secureOptions);
-  return parseStoredMerchantRegistration(raw);
+  return parseRegistrationAttempt(raw);
 }
 
-async function writeStoredAttempt(key: string, record: StoredMerchantRegistration) {
+async function writeStoredAttempt(key: string, record: RegistrationAttempt) {
   const value = JSON.stringify(record);
   if (Platform.OS === "web") window.localStorage.setItem(key, value);
   else await SecureStore.setItemAsync(key, value, secureOptions);
 }
 
-async function settleStoredAttempt(key: string, pending: PendingRegistration): Promise<StoredMerchantRegistration> {
+async function settleStoredAttempt(key: string, pending: PendingRegistration): Promise<RegistrationAttempt> {
   return withMutationRecoveryLock(Platform.OS, key, async () => {
     const current = await readStoredAttempt(key);
     const settled = { ...pending, settled: true as const };
@@ -214,7 +209,7 @@ export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Re
           const pending = previous ?? { fingerprint, operationId: Crypto.randomUUID() };
           if (!previous) {
             // Persist the new opaque generation before any owner dispatch.
-            if (!parseStoredMerchantRegistration(JSON.stringify(pending))) throw new Error("Invalid registration identity");
+            parseRegistrationAttempt(JSON.stringify(pending));
             await writeStoredAttempt(key, pending);
           }
           controller.signal.throwIfAborted();

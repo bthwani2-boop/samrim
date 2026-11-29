@@ -24,7 +24,7 @@ export type { CustomerCartDirectory, CustomerCartDirectoryEntry } from "./custom
 export { listCurrentCustomerCarts, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 export type { CheckoutFulfillmentMode, CheckoutRecipientPurpose, CheckoutSalesChannel, CustomerCheckoutBlocker, CustomerCheckoutReview, CustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 export { parseCustomerCheckoutReview, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
-export type { EmployeeRegistrationAttempt, EmployeeRegistrationDraft, EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
+export type { EmployeeRegistrationDraft, EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
 export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
 export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeRecord, EmployeeRegistration } from "./employees.ts";
 export { getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployees, listMerchantEmployees, parseEmployeeDetail, parseEmployeePage, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
@@ -59,8 +59,8 @@ export {
   estimatePublicOffer, getPublicStore,
   isPublicId, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals,parseOfferEstimateQuantity, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
-export type { PendingRegistration } from "./registration-attempt.ts";
-export { matchingPendingRegistration, parsePendingRegistration } from "./registration-attempt.ts";
+export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
+export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";

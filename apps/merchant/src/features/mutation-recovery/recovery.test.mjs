@@ -1,39 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseStoredMerchantRegistration, sameRegistrationGeneration } from "../onboarding/merchant-registration-attempt.ts";
 import { withMutationRecoveryLock } from "./recovery-lock.ts";
 
-const pending = { fingerprint: "a".repeat(64), operationId: "123e4567-e89b-42d3-a456-426614174000" };
-const settled = { ...pending, settled: true };
-const encode = JSON.stringify;
 const deferred = () => Promise.withResolvers();
-
-test("retained registration metadata distinguishes empty, pending and settled generations", () => {
-  assert.equal(parseStoredMerchantRegistration(null), null);
-  assert.deepEqual(parseStoredMerchantRegistration(encode(pending)), pending);
-  assert.deepEqual(parseStoredMerchantRegistration(encode(settled)), settled);
-  assert.equal(sameRegistrationGeneration(null, null), true);
-  for (const pair of [[null, pending], [pending, null], [pending, settled], [settled, pending]]) {
-    assert.equal(sameRegistrationGeneration(...pair), false);
-  }
-  for (const record of [pending, settled]) {
-    assert.equal(sameRegistrationGeneration(record, { ...record }), true);
-    assert.equal(sameRegistrationGeneration(record, { ...record, fingerprint: "b".repeat(64) }), false);
-    assert.equal(sameRegistrationGeneration(record, { ...record, operationId: "123e4567-e89b-42d3-a456-426614174001" }), false);
-  }
-});
-
-test("corrupted or expanded recovery metadata cannot be treated as a new registration", () => {
-  const invalid = [
-    "", "{", "[]", "null", "{}", encode({ ...pending, storeName: "synthetic private value" }),
-    encode({ ...pending, fingerprint: "g".repeat(64) }),
-    encode({ ...pending, operationId: "not-a-uuid" }),
-    encode({ ...pending, operationId: "123e4567-e89b-12d3-a456-426614174000" }),
-    encode({ ...settled, settled: false }), encode({ ...settled, extra: true }),
-    encode({ ...settled, fingerprint: "bad" }), encode({ ...settled, operationId: null }),
-  ];
-  for (const raw of invalid) assert.throws(() => parseStoredMerchantRegistration(raw));
-});
 
 test("same native recovery key excludes concurrent actions, including a queued action after rejection", async () => {
   const entered = deferred();
