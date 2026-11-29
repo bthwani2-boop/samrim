@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDeviceLocationController } from "./device-location-controller.ts";
+import { createDeviceLocationController, createDeviceNotificationController } from "./device-readiness.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -220,4 +220,141 @@ test("a superseded focus cannot dispose the current scope or publish a late resu
   assert.equal(owner.getSnapshot().granted, true);
   assert.equal(calls.permission, 2);
   next.dispose();
+});
+
+function notificationHarness(platform = "android", permission = { granted: false }) {
+  let current = permission;
+  const calls = { reads: 0, opens: 0 };
+  const port = {
+    read: async () => current,
+    open: async () => {},
+  };
+  const owner = createDeviceNotificationController({
+    platform,
+    limitedStatuses: [3, 4],
+    getPermission: () => { calls.reads++; return port.read(); },
+    openSettings: () => { calls.opens++; return port.open(); },
+  });
+  return { owner, calls, port, setPermission(value) { current = value; } };
+}
+
+test("notification scope reads native permission only when supported and active", async () => {
+  for (const platform of ["web", "windows"]) {
+    const { owner, calls } = notificationHarness(platform);
+    const focus = owner.focus(true);
+    focus.setActive(false);
+    focus.setActive(true);
+    await settle();
+    await owner.refresh(owner.getSnapshot());
+    await owner.command(owner.getSnapshot());
+    assert.deepEqual(calls, { reads: 0, opens: 0 });
+    focus.dispose();
+  }
+  const { owner, calls } = notificationHarness();
+  const focus = owner.focus(false);
+  await settle();
+  assert.equal(calls.reads, 0);
+  focus.setActive(true);
+  focus.setActive(true);
+  await settle();
+  assert.deepEqual(calls, { reads: 1, opens: 0 });
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "denied" });
+  focus.dispose();
+  assert.equal(owner.getSnapshot().kind, "checking");
+});
+
+test("iOS limited authorization never becomes unrestricted; Android ignores iOS metadata", async () => {
+  for (const [platform, permission, expected] of [
+    ["ios", { granted: true, ios: { status: 3 } }, "limited"],
+    ["ios", { granted: false, ios: { status: 4 } }, "limited"],
+    ["ios", { granted: true, ios: { status: 2 } }, "granted"],
+    ["ios", { granted: false }, "denied"],
+    ["android", { granted: true, ios: { status: 3 } }, "granted"],
+  ]) {
+    const { owner } = notificationHarness(platform, permission);
+    const focus = owner.focus(true);
+    await settle();
+    assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: expected });
+    focus.dispose();
+  }
+});
+
+test("notification settings launch is explicit single flight and completion reads fresh facts", async () => {
+  const { owner, calls, port, setPermission } = notificationHarness();
+  const focus = owner.focus(true);
+  await settle();
+  const old = owner.getSnapshot();
+  const dialog = deferred();
+  port.open = () => dialog.promise;
+  const pending = owner.command(old);
+  await owner.command(old);
+  await owner.refresh(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().kind, "opening");
+  assert.deepEqual(calls, { reads: 1, opens: 1 });
+  focus.setActive(false);
+  focus.setActive(true);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "opening");
+  assert.equal(calls.reads, 1);
+  setPermission({ granted: true });
+  dialog.resolve();
+  await pending;
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+  await owner.command(old);
+  assert.deepEqual(calls, { reads: 2, opens: 1 });
+  focus.dispose();
+});
+
+test("notification settings may recover read failure; native launch failure is distinct", async () => {
+  const { owner, calls, port } = notificationHarness();
+  port.read = async () => { throw Error("read"); };
+  const focus = owner.focus(true);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  port.open = async () => { throw Error("open"); };
+  await owner.command(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().kind, "settings-failed");
+  port.read = async () => ({ granted: true });
+  await owner.refresh(owner.getSnapshot());
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+  port.open = async () => {};
+  await owner.command(owner.getSnapshot());
+  assert.deepEqual(calls, { reads: 3, opens: 2 });
+  focus.dispose();
+});
+
+test("old notification reads cannot publish across a newer active focus", async () => {
+  const { owner, port } = notificationHarness();
+  const delayed = deferred();
+  port.read = () => delayed.promise;
+  const first = owner.focus(true);
+  first.setActive(false);
+  port.read = async () => ({ granted: false });
+  first.setActive(true);
+  await settle();
+  delayed.resolve({ granted: true });
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "denied" });
+  first.dispose();
+});
+
+test("obsolete notification settings failure does not contaminate a replacement focus", async () => {
+  const { owner, calls, port, setPermission } = notificationHarness();
+  const first = owner.focus(true);
+  await settle();
+  const old = owner.getSnapshot();
+  const dialog = deferred();
+  port.open = () => dialog.promise;
+  const pending = owner.command(old);
+  first.dispose();
+  const replacement = owner.focus(true);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "opening");
+  setPermission({ granted: true });
+  dialog.reject(Error("obsolete"));
+  await pending;
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+  await owner.command(old);
+  assert.deepEqual(calls, { reads: 2, opens: 1 });
+  replacement.dispose();
 });

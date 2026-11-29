@@ -3,7 +3,7 @@ import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
-import { createDeviceLocationController } from "./device-location-controller";
+import { createDeviceLocationController } from "../device/device-readiness";
 
 /** Device readiness only: no position collection, background tracking or dispatch authority. */
 export default function CaptainDeviceLocationReadiness() {
@@ -34,9 +34,9 @@ export default function CaptainDeviceLocationReadiness() {
       <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700", fontSize: 18 }}>الموقع على الجهاز</Text>
       {Platform.OS === "web" ? (
         <Text style={{ color: theme.colorSecondary }}>تحقق من إعدادات الموقع في تطبيق الهاتف.</Text>
-      ) : reading.kind === "checking" ? (
+      ) : reading.kind === "checking" || reading.kind === "opening" ? (
         <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من إعدادات الموقع…</Text>
-      ) : reading.kind === "unavailable" ? (
+      ) : reading.kind === "unavailable" || reading.kind === "settings-failed" ? (
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر التحقق من الموقع. أعد المحاولة.</Text>
       ) : (
         <>
@@ -58,7 +58,7 @@ export default function CaptainDeviceLocationReadiness() {
           {!reading.servicesEnabled ? <Text style={{ color: theme.colorSecondary }}>فعّل خدمات الموقع من إعدادات الجهاز.</Text> : null}
         </>
       )}
-      {Platform.OS !== "web" && reading.kind !== "checking" ? (
+      {Platform.OS !== "web" && reading.kind !== "checking" && reading.kind !== "opening" ? (
         <Pressable accessibilityRole="button" testID="captain-location-refresh" onPress={() => void owner.refresh(reading)} style={actionStyle}>
           <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
         </Pressable>
