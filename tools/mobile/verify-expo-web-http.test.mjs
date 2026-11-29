@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -29,6 +31,70 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body, "wrong"), page), /wrong document title/);
   assert.throws(() => assertHtmlDocument(document(page.body, page.title, 'lang="ar" dir="ltr"'), page), /RTL/);
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
+});
+
+test("actual pinned React streaming errors never establish SSR proof", { timeout: 5000 }, async () => {
+  const require = createRequire(new URL("../../apps/customer/package.json", import.meta.url));
+  const React = require("react");
+  const { renderToPipeableStream } = require("react-dom/server");
+  const h = React.createElement;
+  for (const scenario of ["complete", "early-error", "late-error", "late-success"]) {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let ready = false;
+    const Component = () => {
+      if (scenario === "early-error") throw Error("isolated render failure");
+      if (scenario.startsWith("late-")) {
+        if (!ready) throw pending;
+        if (scenario === "late-error") throw Error("isolated render failure");
+      }
+      return h("main", null, page.body);
+    };
+    const tree = h("html", { lang: "ar", dir: "rtl" },
+      h("head", null, h("title", null, page.title)),
+      h("body", null, h(React.Suspense, { fallback: h("main", null, page.body) }, h(Component))));
+    const output = new PassThrough();
+    let markup = "";
+    let errors = 0;
+    output.on("data", chunk => { markup += chunk; });
+    const complete = new Promise((resolve, reject) => {
+      output.once("end", resolve);
+      output.once("error", reject);
+    });
+    const stream = renderToPipeableStream(tree, {
+      onError() { errors++; },
+      onShellError(error) { output.destroy(error); },
+      onShellReady() {
+        stream.pipe(output);
+        if (scenario.startsWith("late-")) setImmediate(() => { ready = true; release(); });
+      },
+    });
+    await complete;
+    if (scenario.endsWith("-error")) {
+      assert.equal(errors, 1, scenario);
+      assert.ok(markup.includes(scenario === "early-error" ? "<!--$!-->" : '$RX("B:'), scenario);
+      assert.throws(() => assertHtmlDocument(markup, page), /client rendering/, scenario);
+    } else {
+      assert.equal(errors, 0, scenario);
+      assert.doesNotThrow(() => assertHtmlDocument(markup, page), scenario);
+    }
+  }
+});
+
+test("SSR rejects active React client-render instructions, not inert lookalikes", () => {
+  for (const markup of [
+    '<!--$!--><template></template>' + page.body + '<!--/$-->',
+    page.body + '<template data-rxi="" data-bid="B:0"></template>',
+    page.body + '<script>$RX("B:0")</script>',
+  ]) assert.throws(() => assertHtmlDocument(document(markup), page), /client rendering/);
+  for (const markup of [
+    '<!--$-->' + page.body + '<!--/$-->',
+    page.body + '<script>const sample = \'$RX("B:0")\';</script>',
+    page.body + '<script type="application/json">"$RX(B:0)"</script>',
+    page.body + '<template><!--$!--><template data-rxi="" data-bid="B:0"></template></template>',
+    page.body + '<textarea><!--$!--></textarea>',
+    page.body + '<script>$RX=function(){};</script>',
+  ]) assert.doesNotThrow(() => assertHtmlDocument(document(markup), page));
 });
 
 test("protected routes redirect only to the exact same-origin public root", () => {

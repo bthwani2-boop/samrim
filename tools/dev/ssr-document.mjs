@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
+import { parse as parseJavaScript } from "@babel/parser";
 import { parse } from "parse5";
 
 const htmlNamespace = "http://www.w3.org/1999/xhtml";
@@ -12,11 +13,18 @@ export const htmlElement = (node, tag) => node.namespaceURI === htmlNamespace &&
 export const child = (node, tag) => node.childNodes?.find(item => htmlElement(item, tag));
 export const attr = (node, name) => node.attrs?.find(item => item.name === name && !item.namespace)?.value;
 
-export function* elements(node) {
-  if (node.tagName && node.namespaceURI !== htmlNamespace) return;
+// A structural walk never enters inert HTML template or noscript contents.
+function* documentNodes(node, htmlOnly = false) {
+  if (htmlOnly && node.tagName && node.namespaceURI !== htmlNamespace) return;
+  yield node;
   if (htmlElement(node, "template") || htmlElement(node, "noscript")) return;
-  if (node.tagName) yield node;
-  for (const item of node.childNodes ?? []) yield* elements(item);
+  for (const item of node.childNodes ?? []) yield* documentNodes(item, htmlOnly);
+}
+
+export function* elements(node) {
+  for (const item of documentNodes(node, true)) {
+    if (item.tagName && !htmlElement(item, "template") && !htmlElement(item, "noscript")) yield item;
+  }
 }
 
 export function bodyText(node) {
@@ -24,6 +32,28 @@ export function bodyText(node) {
   if (node.tagName && (node.namespaceURI !== htmlNamespace ||
     excludedText.has(node.tagName) || attr(node, "hidden") !== undefined)) return "";
   return (node.childNodes ?? []).map(bodyText).join(" ");
+}
+
+function assertServerRendering(doc, route) {
+  // React DOM 19.3 emits an immediate client boundary marker or a streamed
+  // client-render instruction. Production omits diagnostic messages entirely.
+  // A deliberate client-only boundary also cannot establish full SSR proof.
+  const failure = route + ": React boundary requires client rendering";
+  for (const node of documentNodes(doc)) {
+    assert.ok(node.nodeName !== "#comment" || node.data !== "$!", failure);
+    if (htmlElement(node, "template")) {
+      assert.ok(attr(node, "data-rxi") === undefined || attr(node, "data-bid") === undefined, failure);
+    }
+    if (!htmlElement(node, "script") || scriptKind(node) !== "classic" || attr(node, "src") !== undefined) continue;
+    const source = (node.childNodes ?? []).map(item => item.value ?? "").join("");
+    if (!source.includes("$RX")) continue;
+    // Parse only candidate instruction scripts; strings, comments and the
+    // runtime's function definition are not an emitted client-render call.
+    const program = parseJavaScript(source, { sourceType: "script" }).program;
+    assert.ok(!program.body.some(statement => statement.type === "ExpressionStatement" &&
+      statement.expression.type === "CallExpression" &&
+      statement.expression.callee.type === "Identifier" && statement.expression.callee.name === "$RX"), failure);
+  }
 }
 
 export function assertHtmlDocument(html, { body, title, route }) {
@@ -34,6 +64,7 @@ export function assertHtmlDocument(html, { body, title, route }) {
   const head = child(doc, "head");
   const rendered = child(doc, "body");
   assert.ok(rendered?.sourceCodeLocation?.startTag, route + ": missing rendered body");
+  assertServerRendering(doc, route);
   assert.ok(bodyText(rendered).includes(body), route + ": required product body text missing");
   if (title) {
     const titleNode = head && child(head, "title");

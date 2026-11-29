@@ -103,6 +103,13 @@ test("actual executable elements and rendered product text establish SSR proof",
   ]) assert.throws(() => assertOperatorDocument(markup, expected), undefined, markup);
 });
 
+test("operator SSR rejects React client fallback despite correct policy and body", () => {
+  for (const markup of [
+    '<!--$!--><template></template>' + body + '<!--/$-->' + script,
+    body + script + '<script nonce="' + nonce + '">$RX("B:0")</script>',
+  ]) assert.throws(() => assertOperatorDocument(html(markup), expected), /client rendering/);
+});
+
 test("404 recovery must be a real Arabic link to the public root", () => {
   const notFound = { ...expected, expectedStatus: 404 };
   const link = '<a href="/">العودة إلى لوحة المشغّل</a>';
