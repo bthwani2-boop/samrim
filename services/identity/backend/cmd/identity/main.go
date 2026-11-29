@@ -101,13 +101,15 @@ func runIdentity(verifyOnly bool) error {
 	db.SetConnMaxLifetime(5 * time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	if err = db.PingContext(ctx); err != nil {
-		return errors.New("Identity isolated database unreachable")
-	}
-	if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || verifyOnly {
-		if err = session.VerifyDevelopmentRuntime(ctx, db, schema); err != nil {
-			return err
+	dedicated := os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || verifyOnly
+	probe := func(ctx context.Context) error {
+		if dedicated {
+			return session.VerifyDevelopmentRuntime(ctx, db, schema)
 		}
+		return session.VerifyIsolatedBaseline(ctx, db, schema)
+	}
+	if err = probe(ctx); err != nil {
+		return err
 	}
 	if verifyOnly {
 		fmt.Println("IDENTITY_DEVELOPMENT_DATABASE_PASS")
@@ -118,7 +120,7 @@ func runIdentity(verifyOnly bool) error {
 		return errors.New("Identity scope invalid")
 	}
 	routes := http.NewServeMux()
-	routes.Handle("/health", isolatedHealthHandler(db))
+	routes.Handle("/health", isolatedHealthHandler(probe))
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {

@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-type healthPingFunc func(context.Context) error
-
-func (ping healthPingFunc) PingContext(ctx context.Context) error {
-	return ping(ctx)
-}
-
 func TestIsolatedHealthReadiness(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, target, body string
@@ -30,14 +24,15 @@ func TestIsolatedHealthReadiness(t *testing.T) {
 		{name: "POST", method: http.MethodPost, target: "/health", status: http.StatusMethodNotAllowed, allow: "GET"},
 		{name: "HEAD", method: http.MethodHead, target: "/health", status: http.StatusMethodNotAllowed, allow: "GET"},
 		{name: "query", method: http.MethodGet, target: "/health?debug=true", status: http.StatusBadRequest},
+		{name: "empty query", method: http.MethodGet, target: "/health?", status: http.StatusBadRequest},
 		{name: "body", method: http.MethodGet, target: "/health", body: "payload", status: http.StatusBadRequest},
 		{name: "chunked body", method: http.MethodGet, target: "/health", body: "payload", chunked: true, status: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			var db healthPinger
+			var db readinessProbe
 			if !tc.absent {
-				db = healthPingFunc(func(context.Context) error {
+				db = readinessProbe(func(context.Context) error {
 					calls++
 					return tc.pingErr
 				})
@@ -66,7 +61,7 @@ func TestIsolatedHealthReadiness(t *testing.T) {
 
 func TestIsolatedHealthBoundsDatabaseContext(t *testing.T) {
 	var observed context.Context
-	db := healthPingFunc(func(ctx context.Context) error {
+	db := readinessProbe(func(ctx context.Context) error {
 		observed = ctx
 		deadline, ok := ctx.Deadline()
 		if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 2*time.Second {
@@ -84,14 +79,38 @@ func TestIsolatedHealthBoundsDatabaseContext(t *testing.T) {
 	cancel()
 	calls := 0
 	response = httptest.NewRecorder()
-	isolatedHealthHandler(healthPingFunc(func(ctx context.Context) error {
+	isolatedHealthHandler(readinessProbe(func(ctx context.Context) error {
 		calls++
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			t.Fatal("request cancellation did not reach the database probe")
 		}
 		return ctx.Err()
 	})).ServeHTTP(response, httptest.NewRequestWithContext(parent, http.MethodGet, "/health", nil))
-	if calls != 1 || response.Code != http.StatusServiceUnavailable || response.Body.String() != `{"status":"unavailable"}` {
+	if calls != 0 || response.Code != http.StatusServiceUnavailable || response.Body.String() != `{"status":"unavailable"}` {
 		t.Fatal("cancelled request reported readiness")
+	}
+}
+
+func TestCancelledHealthCannotReportReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	response := httptest.NewRecorder()
+	isolatedHealthHandler(readinessProbe(func(context.Context) error { return nil })).ServeHTTP(
+		response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/health", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cancelled readiness reported %d", response.Code)
+	}
+}
+
+func TestCancelledHealthDuringProbeCannotReportReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	response := httptest.NewRecorder()
+	isolatedHealthHandler(func(context.Context) error {
+		cancel()
+		return nil
+	}).ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/health", nil))
+	if response.Code != http.StatusServiceUnavailable || response.Body.String() != "{\"status\":\"unavailable\"}" {
+		t.Fatal("cancelled probe reported readiness")
 	}
 }

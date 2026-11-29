@@ -7,7 +7,7 @@ paths:
       security: []
       responses:
         '200':
-          description: Isolated PostgreSQL connection responds
+          description: Isolated Identity baseline and connected principal pass readiness checks
           content:
             application/json:
               schema:
@@ -19,7 +19,7 @@ paths:
         '400':
           description: Health request contained a query or body (empty response)
         '503':
-          description: Isolated PostgreSQL dependency is unavailable
+          description: Isolated Identity baseline, principal or PostgreSQL dependency is unavailable
           content:
             application/json:
               schema:

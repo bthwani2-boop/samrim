@@ -8,11 +8,9 @@ import (
 
 // Only the isolated development verifier can expose this readiness endpoint.
 // It reveals no identity or database details and does not authorize sessions.
-type healthPinger interface {
-	PingContext(context.Context) error
-}
+type readinessProbe func(context.Context) error
 
-func isolatedHealthHandler(db healthPinger) http.Handler {
+func isolatedHealthHandler(probe readinessProbe) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -22,13 +20,13 @@ func isolatedHealthHandler(db healthPinger) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if r.URL.RawQuery != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		if db == nil || db.PingContext(ctx) != nil {
+		if probe == nil || ctx.Err() != nil || probe(ctx) != nil || ctx.Err() != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte("{\"status\":\"unavailable\"}"))
 			return
