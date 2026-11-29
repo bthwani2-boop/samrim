@@ -50,7 +50,7 @@ export async function readMerchantCatalogPage(
   const { document } = await requestMerchantOwnerDocument({
     query, actorId, method: "GET", signal, byteLimit: catalogPageByteLimit,
   });
-  return parseMerchantCatalogPage(document.catalog, actorId, storeId, options.status);
+  return parseMerchantCatalogPage(document.catalog, actorId, storeId, options);
 }
 
 /** A lost acknowledgement is unknown: the caller retains one stable operation ID. */

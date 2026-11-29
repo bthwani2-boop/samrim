@@ -313,12 +313,12 @@ test("catalog status projection distinguishes eligible, unpublished, unavailable
   for (const [row, status] of [[available, "available"], [available, "published"], [offer, "unpublished"],
     [{ ...available, available: false }, "unavailable"], [{ ...available, stockUnits: 0 }, "stockout"]]) {
     const value = { ...page, items: [row] };
-    assert.deepEqual(parseMerchantCatalogPage(value, "merchant-a", "store-a", status), value);
+    assert.deepEqual(parseMerchantCatalogPage(value, "merchant-a", "store-a", { status }), value);
   }
   for (const change of [{ available: false }, { productActive: false }, { variantSellable: false },
     { requiredAttributesValid: false }, { priceYer: "0" }, { stockUnits: 0 }]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...available, ...change }] },
-      "merchant-a", "store-a", "available"), { code: "OWNER_RESPONSE_INVALID" });
+      "merchant-a", "store-a", { status: "available" }), { code: "OWNER_RESPONSE_INVALID" });
   }
 });
 
@@ -380,4 +380,54 @@ test("catalog resource selectors and search cannot coerce caller values", async 
     await assert.rejects(listMerchantCatalog(origin, "store-a", actor, bearer, { query: invalid }), { status: 400 });
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("catalog page admission binds owner rows and continuation to the requested keyset", async t => {
+  const second = { ...offer, id: "of-b" };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(page, { headers: { "Cache-Control": "no-store" } }));
+  const read = options => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer", options);
+  for (const [body, options] of [
+    [page, { cursor: "of-a", limit: 1 }],
+    [page, { cursor: "of-b", limit: 1 }],
+    [{ ...page, items: [offer, second] }, { limit: 1 }],
+    [{ ...page, nextCursor: "of-a" }, { limit: 2 }],
+    [{ ...page, items: Array.from({ length: 21 }, (_, i) => ({ ...offer, id: "of-" + String(i).padStart(2, "0") })) }, {}],
+  ]) {
+    fetch.mock.mockImplementation(async () => Response.json(body, { headers: { "Cache-Control": "no-store" } }));
+    await assert.rejects(read(options), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+  const full = { ...page, items: [second], nextCursor: "of-b" };
+  fetch.mock.mockImplementation(async () => Response.json(full, { headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await read({ cursor: "of-a", limit: 1 }), full);
+  const empty = { ...page, items: [] };
+  fetch.mock.mockImplementation(async () => Response.json(empty, { headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await read({ cursor: "of-b", limit: 1 }), empty);
+});
+
+test("catalog transports a complete bounded fifty-row Unicode owner page", async () => {
+  const body = { ...page, items: Array.from({ length: 50 }, (_, i) => ({
+    ...offer, id: "of-" + String(i).padStart(2, "0"), name: "\u{1F600}".repeat(160),
+    productId: "p-" + "x".repeat(126), variantId: "v-" + "y".repeat(126),
+  })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 32 * 1024);
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push(req.url);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    assert.deepEqual(await listMerchantCatalog(origin, "store-a", "merchant-a", "synthetic-bearer", {
+      limit: 50, signal: AbortSignal.timeout(3000),
+    }), body);
+    assert.deepEqual(calls, ["/v1/stores/store-a/catalog?limit=50"]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
