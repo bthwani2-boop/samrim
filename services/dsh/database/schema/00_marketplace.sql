@@ -3,7 +3,7 @@
 CREATE SCHEMA __SCHEMA__;
 CREATE TABLE __SCHEMA__.public_revision (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991)
 );
 INSERT INTO __SCHEMA__.public_revision(singleton,revision) VALUES (true,0);
 CREATE TABLE __SCHEMA__.service_cities (

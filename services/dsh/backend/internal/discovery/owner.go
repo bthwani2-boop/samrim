@@ -72,10 +72,34 @@ func OpenFromEnvironment() (*sql.DB, error) {
 	return sql.Open("postgres", u.String())
 }
 
+// Public page revisions are exact JSON numbers shared with the SDK.
+// The same closed domain is enforced at the fresh SQL owner.
+const maxPublicRevision int64 = 1<<53 - 1
+
 func (o *Owner) revision(ctx context.Context, tx *sql.Tx) (int64, error) {
-	var v int64
-	err := tx.QueryRowContext(ctx, "SELECT revision FROM public_revision WHERE singleton=true").Scan(&v)
-	return v, err
+	var revision int64
+	if err := tx.QueryRowContext(ctx, "SELECT revision FROM public_revision WHERE singleton").Scan(&revision); err != nil {
+		return 0, err
+	}
+	if revision < 0 || revision > maxPublicRevision {
+		return 0, errors.New("public revision outside exact JSON domain")
+	}
+	return revision, nil
+}
+
+// Both isolated seed operations advance the same singleton in their existing
+// transaction. A missing, invalid or exhausted revision denies the entire
+// write, including its accompanying catalog changes. The conditional UPDATE
+// is rechecked by PostgreSQL after competing writes acquire the row lock.
+func advancePublicRevision(ctx context.Context, tx *sql.Tx) error {
+	var revision int64
+	err := tx.QueryRowContext(ctx, `UPDATE public_revision SET revision=revision+1
+		WHERE singleton AND revision >= 0 AND revision < $1
+		RETURNING revision`, maxPublicRevision).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("public revision missing, invalid or exhausted")
+	}
+	return err
 }
 
 // ImportSynthetic is an explicit DSH-owner-only isolated verification operation.
@@ -168,7 +192,7 @@ func (o *Owner) ImportSynthetic(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE public_revision SET revision=revision+1 WHERE singleton=true"); err != nil {
+	if err = advancePublicRevision(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -228,12 +252,14 @@ func (o *Owner) ImportSyntheticDemo(ctx context.Context) error {
 		 right(p.id,2)<>'02',true,100+50*right(p.id,2)::integer,
 		 CASE WHEN right(p.id,2)='03' THEN 0 ELSE 10+right(p.id,2)::integer END
 		 FROM products p JOIN variants v ON v.product_id=p.id`,
-		`UPDATE public_revision SET revision=revision+1 WHERE singleton`,
 	}
 	for _, query := range queries {
 		if _, err = tx.ExecContext(ctx, query); err != nil {
 			return err
 		}
+	}
+	if err = advancePublicRevision(ctx, tx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

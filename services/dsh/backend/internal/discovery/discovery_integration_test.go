@@ -355,6 +355,118 @@ func TestOwnerBackedConcurrentReadsAndSafeFailures(t *testing.T) {
 	if resp.StatusCode != 405 {
 		t.Fatalf("public write accepted: %d", resp.StatusCode)
 	}
+	t.Run("public-revision-domain", testPublicRevisionDomain)
+}
+
+func testPublicRevisionDomain(t *testing.T) {
+	const maxSafeRevision int64 = 9007199254740991
+	owner, server := seededDiscoveryFixture(t)
+	ctx := t.Context()
+	table := owner.Schema + ".public_revision"
+	store := owner.Schema + ".stores"
+	setRevision := func(v int64) {
+		t.Helper()
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readRevision := func(want int64) {
+		t.Helper()
+		var got int64
+		if err := owner.DB.QueryRowContext(ctx, "SELECT revision FROM "+table+" WHERE singleton").Scan(&got); err != nil || got != want {
+			t.Fatalf("revision readback=%d, want=%d, error=%v", got, want, err)
+		}
+	}
+	setName := func(name string) {
+		t.Helper()
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+store+" SET name=$1 WHERE id='market-sanaa'", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readName := func(want string) {
+		t.Helper()
+		var got string
+		if err := owner.DB.QueryRowContext(ctx, "SELECT name FROM "+store+" WHERE id='market-sanaa'").Scan(&got); err != nil || got != want {
+			t.Fatalf("Store readback=%q, want=%q, error=%v", got, want, err)
+		}
+	}
+	paths := []string{"/v1/public/cities?limit=1", "/v1/public/verticals?city_id=sanaa&limit=1", "/v1/public/stores?city_id=sanaa&limit=1", "/v1/public/stores/market-sanaa/offers?limit=1"}
+	readPages := func(want int64) {
+		t.Helper()
+		for _, path := range paths {
+			var result page[json.RawMessage]
+			readDiscoveryJSON(t, server, path, http.StatusOK, &result)
+			if result.Revision != want {
+				t.Fatalf("%s revision=%d, want=%d", path, result.Revision, want)
+			}
+		}
+	}
+	rejectPages := func() {
+		t.Helper()
+		for _, path := range append([]string{"/health"}, paths...) {
+			body := readDiscoveryPage(t, server, path, http.StatusServiceUnavailable)
+			if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+				t.Fatalf("%s exposed invalid revision: %v", path, body)
+			}
+		}
+	}
+	// At the last writable version, concurrent owner imports must commit
+	// exactly once. The losing transaction must never publish a new snapshot.
+	setRevision(maxSafeRevision - 1)
+	readPages(maxSafeRevision - 1)
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { results <- owner.ImportSynthetic(ctx) })
+	}
+	wg.Wait()
+	close(results)
+	committed := 0
+	for err := range results {
+		if err == nil {
+			committed++
+		}
+	}
+	if committed != 1 {
+		t.Fatalf("terminal concurrent revision admitted %d commits, want one", committed)
+	}
+	readRevision(maxSafeRevision)
+	readPages(maxSafeRevision)
+	for _, bad := range []int64{-1, maxSafeRevision + 1, 9223372036854775807} {
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", bad); err == nil {
+			t.Fatalf("fresh owner accepted out-of-domain revision %d", bad)
+		}
+		readRevision(maxSafeRevision)
+	}
+	const sentinel = "Unchanged isolated revision sentinel"
+	setName(sentinel)
+	if err := owner.ImportSynthetic(ctx); err == nil {
+		t.Fatal("terminal revision silently advanced")
+	}
+	readRevision(maxSafeRevision)
+	readName(sentinel)
+	// The disposable fixture alone models an older/corrupt schema to prove
+	// fail-closed reads. No retained schema or data is changed by this test.
+	if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT public_revision_revision_check"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []int64{-1, maxSafeRevision + 1} {
+		setRevision(bad)
+		rejectPages()
+		if err := owner.ImportSynthetic(ctx); err == nil {
+			t.Fatalf("invalid persisted revision %d admitted write", bad)
+		}
+		readRevision(bad)
+		readName(sentinel)
+	}
+	if _, err := owner.DB.ExecContext(ctx, "DELETE FROM "+table+" WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	rejectPages()
+	if err := owner.ImportSynthetic(ctx); err == nil {
+		t.Fatal("missing revision row admitted owner mutation")
+	}
+	readName(sentinel)
 }
 
 func TestOwnerScopedTransactionSearchPathResetsOnPooledConnection(t *testing.T) {

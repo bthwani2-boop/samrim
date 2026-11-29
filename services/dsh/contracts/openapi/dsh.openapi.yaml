@@ -970,7 +970,7 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/PublicVertical' }
-        revision: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     StorePage:
       type: object
@@ -981,7 +981,7 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/PublicStore' }
-        revision: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     OfferPage:
       type: object
@@ -992,7 +992,7 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/PublicOffer' }
-        revision: { type: integer, minimum: 0 }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     Error:
       type: object
