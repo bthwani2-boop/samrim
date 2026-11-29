@@ -192,3 +192,70 @@ func TestEmployeeReadWireAdmission(t *testing.T) {
 		t.Fatal("invalid record ID admitted")
 	}
 }
+
+func TestEmployeeFailureResponseContract(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+		body string
+	}{
+		{"unauthorized", identityaccess.ErrUnauthorized, 401, "{\"code\":\"UNAUTHENTICATED\"}"},
+		{"forbidden", identityaccess.ErrForbidden, 403, "{\"code\":\"EMPLOYEE_SCOPE_FORBIDDEN\"}"},
+		{"identity unavailable", identityaccess.ErrIdentityUnavailable, 503, "{\"code\":\"IDENTITY_OWNER_UNAVAILABLE\"}"},
+		{"unknown", errors.New("private internal detail"), 503, "{\"code\":\"IDENTITY_OWNER_UNAVAILABLE\"}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			identityFailure(w, tc.err)
+			wantChallenge := ""
+			if tc.want == 401 {
+				wantChallenge = "Bearer realm=\"dsh\""
+			}
+			if w.Code != tc.want || w.Body.String() != tc.body || w.Header().Get("WWW-Authenticate") != wantChallenge ||
+				w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				w.Header().Get("Content-Type") != "application/json" {
+				t.Fatalf("response=%d %v %s", w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	reply(w, http.StatusOK, make(chan int))
+	if w.Code != 503 || w.Body.String() != "{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}" ||
+		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("failed serialization=%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestEmployeeAllFailureCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code     failureCode
+		status   int
+		wantCode string
+	}{
+		{unauthenticated, 401, "UNAUTHENTICATED"},
+		{scopeForbidden, 403, "EMPLOYEE_SCOPE_FORBIDDEN"},
+		{queryInvalid, 400, "EMPLOYEE_QUERY_INVALID"},
+		{registrationInvalid, 400, "EMPLOYEE_REGISTRATION_INVALID"},
+		{employeeNotFound, 404, "EMPLOYEE_NOT_FOUND"},
+		{operationReused, 409, "EMPLOYEE_OPERATION_REUSED"},
+		{registrationUnconfirmed, 503, "EMPLOYEE_REGISTRATION_UNCONFIRMED"},
+		{ownerUnavailable, 503, "EMPLOYEE_OWNER_UNAVAILABLE"},
+		{identityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE"},
+		{"private unrecognized detail", 503, "EMPLOYEE_OWNER_UNAVAILABLE"},
+	} {
+		t.Run(string(tc.code), func(t *testing.T) {
+			w := httptest.NewRecorder()
+			failure(w, tc.code)
+			wantChallenge := ""
+			if tc.status == 401 {
+				wantChallenge = "Bearer realm=\"dsh\""
+			}
+			if w.Code != tc.status || w.Body.String() != "{\"code\":\""+tc.wantCode+"\"}" ||
+				w.Header().Get("WWW-Authenticate") != wantChallenge ||
+				w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("response=%d %v %s", w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+}

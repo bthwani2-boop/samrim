@@ -91,7 +91,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		return func(w http.ResponseWriter, r *http.Request) {
 			headers := r.Header.Values("Authorization")
 			if len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
-				failure(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+				failure(w, unauthenticated)
 				return
 			}
 			token := strings.TrimPrefix(headers[0], "Bearer ")
@@ -109,7 +109,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			if merchant {
 				storeID := r.PathValue("storeID")
 				if !storeIDRule.MatchString(storeID) {
-					failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+					failure(w, queryInvalid)
 					return
 				}
 				scope = employerScope{kind: "MERCHANT", id: actor.Subject, storeID: storeID}
@@ -181,7 +181,7 @@ func recordSelector(r *http.Request) (string, bool) {
 func (a employeeAccess) list(w http.ResponseWriter, r *http.Request) {
 	cursor, endState, valid := listSelectors(r)
 	if !valid {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		failure(w, queryInvalid)
 		return
 	}
 	result, err := a.owner.list(r.Context(), cursor, endState)
@@ -191,7 +191,7 @@ func (a employeeAccess) list(w http.ResponseWriter, r *http.Request) {
 func (a employeeAccess) detail(w http.ResponseWriter, r *http.Request) {
 	id, valid := recordSelector(r)
 	if !valid {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		failure(w, queryInvalid)
 		return
 	}
 	result, err := a.owner.get(r.Context(), id)
@@ -201,7 +201,7 @@ func (a employeeAccess) detail(w http.ResponseWriter, r *http.Request) {
 func (a employeeAccess) audit(w http.ResponseWriter, r *http.Request) {
 	id, valid := recordSelector(r)
 	if !valid {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		failure(w, queryInvalid)
 		return
 	}
 	result, err := a.owner.registrationAudit(r.Context(), id)
@@ -223,7 +223,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "EMPLOYEE_NOT_FOUND")
+		failure(w, employeeNotFound)
 		return
 	}
 	reply(w, http.StatusOK, result)
@@ -258,7 +258,7 @@ func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bo
 func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 	input, valid := registrationInput(w, r)
 	if !valid {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_REGISTRATION_INVALID")
+		failure(w, registrationInvalid)
 		return
 	}
 	if !a.confirmHTTP(w, r) {
@@ -269,11 +269,11 @@ func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, identityaccess.ErrUnauthorized), errors.Is(err, identityaccess.ErrForbidden), errors.Is(err, identityaccess.ErrIdentityUnavailable):
 		identityFailure(w, err)
 	case errors.Is(err, errScope):
-		failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
+		failure(w, scopeForbidden)
 	case errors.Is(err, errConflict):
-		failure(w, http.StatusConflict, "EMPLOYEE_OPERATION_REUSED")
+		failure(w, operationReused)
 	case err != nil:
-		failure(w, http.StatusServiceUnavailable, "EMPLOYEE_REGISTRATION_UNCONFIRMED")
+		failure(w, registrationUnconfirmed)
 	default:
 		reply(w, http.StatusOK, map[string]string{"id": id})
 	}
@@ -294,34 +294,70 @@ func normalizeText(value *string, limit int) bool {
 
 func directoryFailure(w http.ResponseWriter, err error) {
 	if errors.Is(err, errScope) {
-		failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
+		failure(w, scopeForbidden)
 		return
 	}
-	failure(w, http.StatusServiceUnavailable, "EMPLOYEE_OWNER_UNAVAILABLE")
+	failure(w, ownerUnavailable)
 }
 
 func identityFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identityaccess.ErrUnauthorized):
-		failure(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+		failure(w, unauthenticated)
 	case errors.Is(err, identityaccess.ErrForbidden):
-		failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
+		failure(w, scopeForbidden)
 	default:
-		failure(w, http.StatusServiceUnavailable, "IDENTITY_OWNER_UNAVAILABLE")
+		failure(w, identityUnavailable)
 	}
 }
 
-func failure(w http.ResponseWriter, status int, code string) {
-	reply(w, status, map[string]string{"code": code})
+type failureCode string
+
+const (
+	unauthenticated         failureCode = "UNAUTHENTICATED"
+	scopeForbidden          failureCode = "EMPLOYEE_SCOPE_FORBIDDEN"
+	queryInvalid            failureCode = "EMPLOYEE_QUERY_INVALID"
+	registrationInvalid     failureCode = "EMPLOYEE_REGISTRATION_INVALID"
+	employeeNotFound        failureCode = "EMPLOYEE_NOT_FOUND"
+	operationReused         failureCode = "EMPLOYEE_OPERATION_REUSED"
+	registrationUnconfirmed failureCode = "EMPLOYEE_REGISTRATION_UNCONFIRMED"
+	ownerUnavailable        failureCode = "EMPLOYEE_OWNER_UNAVAILABLE"
+	identityUnavailable     failureCode = "IDENTITY_OWNER_UNAVAILABLE"
+)
+
+// The owner chooses a stable error code, never an independent HTTP status.
+func failure(w http.ResponseWriter, code failureCode) {
+	status := http.StatusServiceUnavailable
+	switch code {
+	case unauthenticated:
+		status = http.StatusUnauthorized
+	case scopeForbidden:
+		status = http.StatusForbidden
+	case queryInvalid, registrationInvalid:
+		status = http.StatusBadRequest
+	case employeeNotFound:
+		status = http.StatusNotFound
+	case operationReused:
+		status = http.StatusConflict
+	case registrationUnconfirmed, ownerUnavailable, identityUnavailable:
+	default:
+		code = ownerUnavailable
+	}
+	reply(w, status, map[string]failureCode{"code": code})
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		status = http.StatusServiceUnavailable
-		data = []byte(`{"code":"EMPLOYEE_OWNER_UNAVAILABLE"}`)
+		data = []byte("{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}")
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "application/json")
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }

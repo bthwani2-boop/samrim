@@ -34,10 +34,10 @@ paths:
                     anyOf:
                       - { $ref: '#/components/schemas/EmployeeId' }
                       - { type: 'null' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
     post:
       operationId: registerCompanyEmployee
       summary: Register a company employee and audit the author in one transaction
@@ -71,11 +71,11 @@ paths:
                 required: [id]
                 properties:
                   id: { $ref: '#/components/schemas/EmployeeId' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '409': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeRegistrationInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '409': { $ref: '#/components/responses/EmployeeConflict' }
+        '503': { $ref: '#/components/responses/EmployeeWriteUnavailable' }
   /v1/operators/employees/{id}:
     get:
       operationId: getCompanyEmployee
@@ -96,11 +96,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Employee' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/operators/employees/{id}/registration-audit:
     get:
       operationId: getCompanyEmployeeRegistrationAudit
@@ -128,11 +128,11 @@ paths:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
                   registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/stores/{storeID}/employees:
     get:
       operationId: listMerchantEmployees
@@ -172,10 +172,10 @@ paths:
                     anyOf:
                       - { $ref: '#/components/schemas/EmployeeId' }
                       - { type: 'null' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
     post:
       operationId: registerMerchantEmployee
       summary: Register an individual Merchant employee and audit the author in one transaction
@@ -214,11 +214,11 @@ paths:
                 required: [id]
                 properties:
                   id: { $ref: '#/components/schemas/EmployeeId' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '409': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeMerchantRegistrationInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '409': { $ref: '#/components/responses/EmployeeConflict' }
+        '503': { $ref: '#/components/responses/EmployeeWriteUnavailable' }
   /v1/stores/{storeID}/employees/{id}:
     get:
       operationId: getMerchantEmployee
@@ -243,11 +243,11 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Employee' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/stores/{storeID}/employees/{id}/registration-audit:
     get:
       operationId: getMerchantEmployeeRegistrationAudit
@@ -279,11 +279,11 @@ paths:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
                   registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
 components:
   schemas:
     EmployeeId:
@@ -304,8 +304,11 @@ components:
           type: [string, 'null']
           format: date
   responses:
-    EmployeeError:
-      description: Invalid request, access denied, employee not found, conflicting registration, or unconfirmed owner result
+    EmployeeQueryInvalid:
+      description: Invalid read selector or Store path
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
       content:
         application/json:
           schema:
@@ -313,4 +316,109 @@ components:
             additionalProperties: false
             required: [code]
             properties:
-              code: { type: string }
+              code: { type: string, enum: [EMPLOYEE_QUERY_INVALID] }
+    EmployeeRegistrationInvalid:
+      description: Invalid company registration command
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_REGISTRATION_INVALID] }
+    EmployeeMerchantRegistrationInvalid:
+      description: Invalid registration command or Store selector
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_REGISTRATION_INVALID, EMPLOYEE_QUERY_INVALID] }
+    EmployeeUnauthorized:
+      description: Missing, invalid, expired or revoked Identity bearer
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+        WWW-Authenticate: { required: true, schema: { type: string, const: 'Bearer realm="dsh"' } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [UNAUTHENTICATED] }
+    EmployeeForbidden:
+      description: No current employer authority
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_SCOPE_FORBIDDEN] }
+    EmployeeNotFound:
+      description: Record or event absent in the current scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_NOT_FOUND] }
+    EmployeeConflict:
+      description: Operation identity reused for different input
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_OPERATION_REUSED] }
+    EmployeeReadUnavailable:
+      description: Identity or DSH cannot confirm the read
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [IDENTITY_OWNER_UNAVAILABLE, EMPLOYEE_OWNER_UNAVAILABLE] }
+    EmployeeWriteUnavailable:
+      description: Registration result unconfirmed; retry the original operation
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [IDENTITY_OWNER_UNAVAILABLE, EMPLOYEE_REGISTRATION_UNCONFIRMED, EMPLOYEE_OWNER_UNAVAILABLE] }

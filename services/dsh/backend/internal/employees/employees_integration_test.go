@@ -118,7 +118,13 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect := func(method, path, token, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		w := request(method, path, token, body)
-		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+		wantChallenge := ""
+		if status == 401 {
+			wantChallenge = "Bearer realm=\"dsh\""
+		}
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			w.Header().Get("WWW-Authenticate") != wantChallenge {
 			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
 		}
 		return w
