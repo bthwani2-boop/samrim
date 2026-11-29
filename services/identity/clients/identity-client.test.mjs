@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  admitCurrentCustomerAsCaptain,
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
   establishPersistentIdentitySession,
@@ -9,6 +10,7 @@ import {
   normalizeYemeniMobile,
   readPersistentIdentityRole,
   readVerifiedIdentitySession,
+  resumeCurrentCustomerCaptainSession,
   resumeCurrentCustomerMerchantSession,
   reviewOriginalOperatorPermissions,
   revokePersistentIdentitySession,
@@ -149,6 +151,53 @@ test("Operator permission writes preserve the command and only acknowledge a mat
     () => rejectsAs(send, 0, "OPERATION_RESULT_UNKNOWN"));
 });
 
+test("Operator permission read rejects malformed envelopes, rows and noncanonical target identifiers", async () => {
+  const target = "operator-123";
+  const row = { permission: "finance", state: "ACTIVE", version: 1 };
+  const envelope = { targetActorId: target, permissions: [row] };
+  for (const value of [null, [], false, {}, { ...envelope, extra: true },
+    { ...envelope, permissions: null }, { ...envelope, permissions: Array(8).fill(row) },
+    { ...envelope, permissions: [null] }, { ...envelope, permissions: [[]] },
+    { ...envelope, permissions: [{ ...row, extra: true }] },
+    { ...envelope, permissions: [{ ...row, state: "UNKNOWN" }] },
+    { ...envelope, permissions: [{ ...row, version: "1" }] },
+    { ...envelope, permissions: [{ ...row, version: 1.5 }] },
+    { ...envelope, permissions: [{ ...row, version: Number.MAX_SAFE_INTEGER + 1 }] },
+  ]) {
+    await withFetch(async () => response(value),
+      () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, target), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => response({ targetActorId: target, permissions: [] }),
+    async () => assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), []));
+  for (const id of [null, "", "-first", "operator/id", "x".repeat(129)]) {
+    await withFetch(async () => assert.fail("invalid target dispatched"),
+      () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, id), 400, "INVALID_REQUEST"));
+  }
+});
+
+test("Operator permission write rejects invalid command fields before dispatch and rejects unverified receipts", async () => {
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-op-2", reason: "Synthetic permission test" };
+  for (const [actor, scope, input] of [
+    ["operator/id", "finance", command], [target, "unknown", command],
+    [target, "finance", { ...command, state: "UNKNOWN" }],
+    [target, "finance", { ...command, expectedVersion: -1 }],
+    [target, "finance", { ...command, expectedVersion: 0.5 }],
+    [target, "finance", { ...command, expectedVersion: Number.MAX_SAFE_INTEGER }],
+    [target, "finance", { ...command, expectedVersion: "0" }],
+    [target, "finance", { ...command, operationId: "short" }],
+    [target, "finance", { ...command, reason: null }],
+  ]) {
+    await withFetch(async () => assert.fail("invalid command dispatched"),
+      () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, actor, scope, input), 400, "INVALID_REQUEST"));
+  }
+  const receipt = { targetActorId: target, permission: "finance", state: "ACTIVE", version: 1 };
+  for (const value of [null, [], false, {}, { ...receipt, extra: true }]) {
+    await withFetch(async () => response(value),
+      () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, target, "finance", command), 502, "OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
 test("session scope is parsed from exactly the three owner fields and never implies Store rights", async () => {
   const valid = principal();
   await withFetch(async () => response(valid), async () => {
@@ -215,53 +264,83 @@ test("phone proof carries exact JSON without credentials and logout requires a n
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
 });
 
-test("Merchant admission performs exact POST with verified Customer token and no implicit Store grant", async () => {
-  await withFetch(async (url, options) => {
-    assert.equal(new URL(url).pathname, "/v1/actors/me/merchant-role");
-    assert.equal(options.method, "POST");
-    assert.equal(options.headers.Authorization, "Bearer " + bearer);
-    assert.equal(options.credentials, "omit");
-    assert.equal(options.redirect, "error");
-    assert.equal("body" in options, false);
-    return response(admission(), 201);
-  }, async () => {
-    const newMerchant = await admitCurrentCustomerAsMerchant(origin, bearer);
-    assert.deepEqual(Object.keys(newMerchant).sort(), ["accessToken", "sessionExpiresAt"]);
-    assert.equal(newMerchant.accessToken, rotatedBearer);
-    assert.equal("storeId" in newMerchant, false);
-  });
-});
+const roleOperations = [
+  { role: "Merchant", phase: "admission", path: "/v1/actors/me/merchant-role", status: 201,
+    invoke: admitCurrentCustomerAsMerchant, denials: [[403, "VERIFICATION_REQUIRED"], [409, "ALREADY_PROVISIONED"]] },
+  { role: "Merchant", phase: "re-entry", path: "/v1/actors/me/merchant-session", status: 200,
+    invoke: resumeCurrentCustomerMerchantSession, denials: [[403, "MERCHANT_NOT_ACTIVE"]] },
+  { role: "Captain", phase: "admission", path: "/v1/actors/me/captain-role", status: 201,
+    invoke: admitCurrentCustomerAsCaptain, denials: [[403, "VERIFICATION_REQUIRED"], [403, "CAPTAIN_NOT_APPROVED"], [409, "ALREADY_PROVISIONED"]] },
+  { role: "Captain", phase: "re-entry", path: "/v1/actors/me/captain-session", status: 200,
+    invoke: resumeCurrentCustomerCaptainSession, denials: [[403, "CAPTAIN_NOT_APPROVED"], [403, "CAPTAIN_NOT_ACTIVE"]] },
+];
 
-test("Merchant re-entry has a distinct endpoint and expected status, never provisions a Store", async () => {
-  await withFetch(async (url, options) => {
-    assert.equal(new URL(url).pathname, "/v1/actors/me/merchant-session");
-    assert.equal(options.method, "POST");
-    return response(admission(), 200);
-  }, async () => {
-    const current = await resumeCurrentCustomerMerchantSession(origin, bearer);
-    assert.equal(current.accessToken, rotatedBearer);
-    assert.equal("storeGrant" in current, false);
+for (const { role, phase, path, status, invoke, denials } of roleOperations) {
+  test(role + " " + phase + " uses only its canonical owner route and exact issued credential", async () => {
+    const issued = admission();
+    let requests = 0;
+    await withFetch(async (url, options) => {
+      requests++;
+      assert.equal(new URL(url).pathname, path);
+      assert.equal(new URL(url).search, "");
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      assert.equal(options.headers.Accept, "application/json");
+      assert.equal(options.headers["Cache-Control"], "no-store");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      assert.equal("body" in options, false);
+      return response(issued, status);
+    }, async () => assert.deepEqual(await invoke(origin, bearer), issued));
+    assert.equal(requests, 1);
   });
-});
 
-test("Merchant response rejects malformed tokens, expired credentials, extra fields and wrong status", async () => {
-  for (const value of [
-    null, [], {},
-    { ...admission(), accessToken: "short" },
-    { ...admission(), sessionExpiresAt: "2035-01-01" },
-    { ...admission(), sessionExpiresAt: new Date(Date.now() - 1000).toISOString() },
-    { ...admission(), walletBalance: 10_000 },
-    { ...admission(), storeAccess: "superuser" },
-  ]) {
-    await withFetch(async () => response(value, 201),
-      // Even malformed issued credentials may indicate a committed owner role/session mutation.
-      () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-  }
-  await withFetch(async () => response(admission(), 200),
-    () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-  await withFetch(async () => response(admission(), 201),
-    () => rejectsAs(() => resumeCurrentCustomerMerchantSession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-});
+  test(role + " " + phase + " rejects malformed or unverified receipts without retry", async () => {
+    const issued = admission();
+    const cases = [
+      [null, status], [[], status], [{}, status],
+      [{ ...issued, accessToken: "short" }, status],
+      [{ ...issued, sessionExpiresAt: "2035-01-01" }, status],
+      [{ ...issued, sessionExpiresAt: new Date(Date.now() - 1000).toISOString() }, status],
+      [{ ...issued, walletBalance: 10000 }, status],
+      [{ ...issued, storeAccess: "superuser" }, status],
+      [{ ...issued, actorId: "unverified" }, status],
+      [{ ...issued, role: "operator" }, status],
+      [issued, status === 201 ? 200 : 201],
+    ];
+    for (const [value, replyStatus] of cases) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response(value, replyStatus);
+      }, () => rejectsAs(() => invoke(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+      assert.equal(requests, 1);
+    }
+  });
+
+  test(role + " " + phase + " preserves owner denial and uncertainty without replay", async () => {
+    for (const [replyStatus, code] of [[400, "INVALID_REQUEST"], [401, "UNAUTHORIZED"], ...denials, [503, "OWNER_UNAVAILABLE"]]) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response({ error: code }, replyStatus);
+      }, () => rejectsAs(() => invoke(origin, bearer), replyStatus,
+        replyStatus === 503 ? "OPERATION_RESULT_UNKNOWN" : code));
+      assert.equal(requests, 1);
+    }
+    const signal = new AbortController();
+    signal.abort();
+    await withFetch(async () => assert.fail("cancelled admission dispatched"),
+      () => rejectsAs(() => invoke(origin, bearer, signal.signal), 0, "OPERATION_RESULT_UNKNOWN"));
+    let requests = 0;
+    await withFetch(async () => {
+      requests++;
+      throw new Error("synthetic transport outage");
+    }, () => rejectsAs(() => invoke(origin, bearer), 0, "OPERATION_RESULT_UNKNOWN"));
+    assert.equal(requests, 1);
+  });
+}
 
 test("owner error codes are allowlisted and cannot expose raw private server data", async () => {
   for (const [status, code] of [[401, "UNAUTHORIZED"], [403, "VERIFICATION_REQUIRED"], [409, "ALREADY_PROVISIONED"]]) {
