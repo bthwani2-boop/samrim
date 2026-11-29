@@ -20,8 +20,11 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let optionsCalls = 0;
   let authenticationCalls = 0;
   let refreshCalls = 0;
+  let malformedRefreshRejection = false;
   const refreshToken = Buffer.alloc(32, 8).toString("base64url");
   const nextRefreshToken = Buffer.alloc(32, 9).toString("base64url");
+  const ceremonyId = Buffer.alloc(32, 11).toString("base64url");
+  const challenge = Buffer.alloc(32, 12).toString("base64url");
   let dshAvailable = true;
   let verticalPageIncomplete = false;
   let verticalRevision = 3;
@@ -46,7 +49,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
   function publicMarketResponse(route, requestUrl, send) {
     publicReads.push(route);
-    if (!dshAvailable) return send(503, { error: "DSH_UNAVAILABLE" });
+    if (!dshAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
     if (route === "/v1/public/cities") {
       return send(200, { items: ["sanaa"], revision: 3 });
     }
@@ -55,7 +58,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
     if (route === "/v1/public/stores/market-sanaa/offers") {
       if (requestUrl.searchParams.get("q") !== "دقيق" || requestUrl.searchParams.get("limit") !== "20") {
-        return send(400, { error: "INVALID_QUERY" });
+        return send(400, { error: "INVALID_REQUEST" });
       }
       return send(200, { items: [{
         id: "offer-flour", storeId: "market-sanaa", variantId: "flour-sack",
@@ -86,22 +89,35 @@ test("production Operator UI rechecks isolated Identity grants on every document
     return send(404, { error: "NOT_FOUND" });
   }
 
+  // The loopback fixture serves two distinct owner contracts. Only the
+  // explicit fault-injection case emits an invalid Identity error envelope.
   const owner = createServer((request, response) => {
     const requestUrl = new URL(request.url ?? "/", "http://127.0.0.1");
     const route = requestUrl.pathname;
     calls.push(route);
-    response.setHeader("Content-Type", "application/json");
-    response.setHeader("Cache-Control", "no-store");
-    const send = (status, data) => { response.writeHead(status); response.end(JSON.stringify(data)); };
-    if (!ownerAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
-    if (request.method === "GET" && route.startsWith("/v1/public/")) {
+    const send = (status, data) => {
+      response.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.end(JSON.stringify(data));
+    };
+    const unauthorized = () => {
+      response.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return send(401, { error: "UNAUTHORIZED" });
+    };
+    if (route.startsWith("/v1/public/")) {
+      if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
       return publicMarketResponse(route, requestUrl, send);
     }
+    if (!ownerAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
+
     if (route === "/v1/operators/passkey/authentication/options" && request.method === "POST") {
       optionsCalls++;
       return send(200, {
-        ceremonyId: "B".repeat(43),
-        options: { publicKey: { challenge: "C".repeat(43), rpId: "localhost", userVerification: "required" } },
+        ceremonyId,
+        options: { publicKey: { challenge, rpId: "localhost", userVerification: "required" } },
       });
     }
     if (route === "/v1/operators/passkey/authentication" && request.method === "POST") {
@@ -110,7 +126,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
         let raw = "";
         for await (const chunk of request) raw += chunk.toString();
         const supplied = JSON.parse(raw);
-        if (supplied.ceremonyId !== "B".repeat(43) || supplied.credential?.type !== "public-key") {
+        if (supplied.ceremonyId !== ceremonyId || supplied.credential?.type !== "public-key") {
           return send(401, { error: "UNAUTHORIZED" });
         }
         return send(200, { accessToken: token, sessionExpiresAt: expiry });
@@ -120,14 +136,16 @@ test("production Operator UI rechecks isolated Identity grants on every document
     if (route === "/v1/sessions/refresh" && request.method === "POST") {
       refreshCalls++;
       if (request.headers.authorization !== `Bearer ${refreshToken}`) {
-        return send(401, { code: "UNAUTHORIZED" });
+        if (malformedRefreshRejection) return send(401, { code: "UNAUTHORIZED" });
+        return unauthorized();
       }
-      return send(200, { accessToken: token, sessionExpiresAt: expiry,
-        refreshToken: nextRefreshToken, refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() });
+      return send(200, {
+        accessToken: token, sessionExpiresAt: expiry,
+        refreshToken: nextRefreshToken, refreshExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+      });
     }
-    if (request.headers.authorization !== `Bearer ${token}`) {
-      return send(401, { error: "UNAUTHORIZED" });
-    }
+
+    if (request.headers.authorization !== `Bearer ${token}` || revoked) return unauthorized();
     if (route === "/v1/sessions/persistent" && request.method === "POST") {
       return send(201, { refreshToken, refreshExpiresAt: new Date(Date.now() + 3600000).toISOString() });
     }
@@ -135,18 +153,22 @@ test("production Operator UI rechecks isolated Identity grants on every document
       if (request.method === "DELETE") {
         revokeCalls++;
         revoked = true;
-        response.writeHead(204);
+        response.writeHead(204, { "Cache-Control": "no-store" });
         return response.end();
       }
-      if (revoked) return send(401, { error: "UNAUTHORIZED" });
+      if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
       return send(200, { actorId: "operator-synthetic", role, sessionExpiresAt: expiry });
     }
     const prefix = "/v1/operators/me/permissions/";
-    if (route.startsWith(prefix)) {
+    if (route.startsWith(prefix) && request.method === "GET") {
       const permission = route.slice(prefix.length);
       return allowed.has(permission)
         ? send(200, { actorId: actorMismatch ? "other-actor" : "operator-synthetic", permission })
         : send(403, { error: "FORBIDDEN" });
+    }
+    if (route === "/v1/operators/operator-synthetic/permissions" && request.method === "GET") {
+      // This fixture is an ordinary Operator, not the original Root Owner.
+      return send(403, { error: "FORBIDDEN" });
     }
     return send(404, { error: "NOT_FOUND" });
   });
@@ -196,13 +218,18 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const recoveredBody = await recoveredSession.json();
     assert.equal(recoveredBody.role, "operator");
     assert.equal(recoveredBody.actorId, "operator-synthetic");
+    assert.equal(recoveredBody.originalOperator, false);
     assert.doesNotMatch(JSON.stringify(recoveredBody), new RegExp(nextRefreshToken));
     const recoveredCookies = recoveredSession.headers.getSetCookie();
     assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
     assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_session=${token};`) && /httponly/i.test(value)));
-    const rejectedRecovery = await fetch(`${base}/api/auth/session`, {
-      headers: { cookie: `bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` },
-    });
+    const invalidRefresh = { cookie: `bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` };
+    malformedRefreshRejection = true;
+    const uncertainRecovery = await fetch(`${base}/api/auth/session`, { headers: invalidRefresh });
+    assert.equal(uncertainRecovery.status, 503, "malformed rejection cannot prove credential invalidity");
+    assert.equal(uncertainRecovery.headers.get("set-cookie"), null, "unknown outcome must not discard retained cookies");
+    malformedRefreshRejection = false;
+    const rejectedRecovery = await fetch(`${base}/api/auth/session`, { headers: invalidRefresh });
     assert.equal(rejectedRecovery.status, 401);
     assert.match(rejectedRecovery.headers.get("set-cookie") ?? "", /bthwani_operator_refresh=;/);
     const guestWorkspace = await fetch(`${base}/workspace?city=sanaa`, { signal: AbortSignal.timeout(7000) });
@@ -235,7 +262,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     // Only the synthetic Identity test owner accepts this non-hardware proof.
     // Exercise the real Next BFF flow, not WebAuthn authenticator security.
     const assertion = {
-      ceremonyId: "B".repeat(43),
+      ceremonyId,
       credential: { type: "public-key", id: "synthetic-credential", rawId: "synthetic-credential", response: {} },
     };
     const forbiddenAssertion = await fetch(`${base}/api/auth/passkey/authentication`, {
@@ -267,6 +294,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.equal(verifiedSession.authenticated, true);
     assert.equal(verifiedSession.actorId, "operator-synthetic");
     assert.equal(verifiedSession.role, "operator");
+    assert.equal(verifiedSession.originalOperator, false);
     assert.doesNotMatch(JSON.stringify(verifiedSession), new RegExp(token));
 
     const signedInRoot = await fetch(`${base}/`, {
