@@ -1,0 +1,101 @@
+-- Dedicated DSH development serving ACL. Apply explicitly as the owner after
+-- fresh baseline creation and PostGIS installation. Never activates a login.
+DO $scope$
+BEGIN
+    IF current_database() <> 'bthwani_dsh_dev'
+        OR current_user <> 'bthwani_dsh_owner'
+        OR '__SCHEMA__' !~ '^dsh_test_[a-z0-9_]{1,54}$'
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+            WHERE nspname='__SCHEMA__' AND nspowner=current_user::regrole)
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension
+            WHERE extname='postgis' AND extnamespace='public'::regnamespace)
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+            WHERE r.rolname='bthwani_dsh_runtime'
+                AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+                    OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d
+                    WHERE d.refclassid='pg_catalog.pg_authid'::regclass
+                        AND d.refobjid=r.oid AND d.deptype='o')
+                AND pg_catalog.has_database_privilege(r.oid,current_database(),'CONNECT')
+                AND NOT pg_catalog.has_database_privilege(r.oid,current_database(),'CREATE,TEMP,CONNECT WITH GRANT OPTION'))
+        OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
+            WHERE pg_catalog.has_schema_privilege('bthwani_dsh_runtime',n.oid,'CREATE'))
+        OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='__SCHEMA__' AND c.relkind IN ('r','S')
+                AND (c.relowner<>current_user::regrole OR
+                    CASE WHEN c.relkind='S'
+                        THEN pg_catalog.has_sequence_privilege('bthwani_dsh_runtime',c.oid,'USAGE,SELECT,UPDATE')
+                        ELSE pg_catalog.has_table_privilege('bthwani_dsh_runtime',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                        OR pg_catalog.has_any_column_privilege('bthwani_dsh_runtime',c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+                    END))
+        OR (SELECT count(*) FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 37
+    THEN
+        RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
+    END IF;
+END;
+$scope$;
+
+REVOKE ALL ON SCHEMA __SCHEMA__ FROM PUBLIC;
+GRANT USAGE ON SCHEMA __SCHEMA__, public TO bthwani_dsh_runtime;
+
+-- Explicit current owner read inventory. No default grants on future objects.
+GRANT SELECT ON
+    __SCHEMA__.public_revision, __SCHEMA__.service_cities,
+    __SCHEMA__.service_city_delivery_policies, __SCHEMA__.service_city_delivery_policy_commands,
+    __SCHEMA__.verticals, __SCHEMA__.stores, __SCHEMA__.customer_favorite_stores,
+    __SCHEMA__.store_profile_commands, __SCHEMA__.products, __SCHEMA__.variants,
+    __SCHEMA__.offers, __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
+    __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
+    __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
+    __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
+    __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,
+    __SCHEMA__.store_operational_policy_commands, __SCHEMA__.city_fulfillment_policy_versions,
+    __SCHEMA__.store_registration_terms, __SCHEMA__.store_registration_policies,
+    __SCHEMA__.store_registration_commands, __SCHEMA__.store_registration_policy_commands,
+    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
+    __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
+    __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
+    __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit
+TO bthwani_dsh_runtime;
+
+-- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
+GRANT INSERT ON
+    __SCHEMA__.service_cities, __SCHEMA__.service_city_delivery_policies,
+    __SCHEMA__.service_city_delivery_policy_commands, __SCHEMA__.verticals,
+    __SCHEMA__.stores, __SCHEMA__.customer_favorite_stores, __SCHEMA__.store_profile_commands,
+    __SCHEMA__.products, __SCHEMA__.variants, __SCHEMA__.offers,
+    __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
+    __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
+    __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
+    __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
+    __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,
+    __SCHEMA__.store_operational_policy_commands, __SCHEMA__.city_fulfillment_policy_versions,
+    __SCHEMA__.store_registration_terms, __SCHEMA__.store_registration_policies,
+    __SCHEMA__.store_registration_commands, __SCHEMA__.store_registration_policy_commands,
+    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
+    __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
+    __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
+    __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit
+TO bthwani_dsh_runtime;
+
+-- Mutable owner state. Command and audit rows remain append-only.
+GRANT UPDATE ON
+    __SCHEMA__.public_revision, __SCHEMA__.service_city_delivery_policies,
+    __SCHEMA__.stores, __SCHEMA__.products, __SCHEMA__.offers,
+    __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_limits,
+    __SCHEMA__.store_registration_policies, __SCHEMA__.customer_carts,
+    __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing, __SCHEMA__.captain_interest
+TO bthwani_dsh_runtime;
+
+-- Row locks require UPDATE on at least one column.
+GRANT UPDATE (active) ON __SCHEMA__.service_cities, __SCHEMA__.verticals TO bthwani_dsh_runtime;
+GRANT UPDATE (sellable) ON __SCHEMA__.variants TO bthwani_dsh_runtime;
+GRANT UPDATE (version) ON __SCHEMA__.store_registration_terms TO bthwani_dsh_runtime;
+
+-- Only replaceable relationship collections may be deleted.
+GRANT DELETE ON __SCHEMA__.customer_favorite_stores, __SCHEMA__.customer_cart_lines,
+    __SCHEMA__.store_operational_weekly_hours TO bthwani_dsh_runtime;

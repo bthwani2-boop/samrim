@@ -183,7 +183,10 @@ before its consumer starts:
    [serving admission](../services/identity/backend/internal/session/postgres.go)
    requires the complete owner runtime privilege set. Do not use that
    fixture grant set as a serving configuration or interpret its PASS as
-   owner startup. Apply the same distinction to DSH restore fixtures.
+   owner startup. DSH uses its [dedicated serving ACL](../services/dsh/database/access/00_runtime.sql),
+   explicitly installed by the owner after the baseline; its native fixture
+   proves restore parity before applying those grants to the dedicated target.
+   The role remains non-owning, with PostGIS schema USAGE but no CREATE.
    WLT grants belong to its schema and exact reader admission. For the
    PostGIS cutover, prove the required DSH extension before applying spatial
    baseline objects; prove Identity and WLT have no spatial extension and

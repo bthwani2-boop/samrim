@@ -135,7 +135,7 @@ try {
     $revision = git rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
     $inputs = @('services/identity/database/schema',
-        'services/dsh/database/schema','services/wlt/database/schema','services/wlt/database/sandbox',
+        'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
         'services/dsh/backend/internal/storeavailability','services/dsh/backend/go.mod','services/dsh/backend/go.sum',
         '.go-version','tools/dev/check-go.mjs')
     if ($DockerContext -ne 'default') { $inputs += @('infra/compose.yaml','infra/.env.example') }
@@ -230,8 +230,8 @@ try {
 SET ROLE bthwani_dsh_owner;
 INSERT INTO $dshSchema.service_cities(id,active,timezone_name) VALUES ('preserved-city',true,'Asia/Aden');
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
-GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_runtime,bthwani_dsh_reader;
-GRANT SELECT,INSERT,UPDATE,DELETE ON $dshSchema.service_cities,$dshSchema.public_revision TO bthwani_dsh_runtime;
+GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
+-- Runtime access is installed from the owner ACL only in the restored dedicated database.
 GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_dsh_reader;
 "@
     Assert-DshReadback $sourceDb
@@ -251,6 +251,17 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         throw 'Native DSH restore catalog/data mismatch'
     }
     Assert-DshReadback $dshDb
+    $acl = Read-Baseline 'dsh' 'access' $dshSchema
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
+    $withRuntimeAccess = Read-DshSnapshot $dshDb
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_registration_terms SET body='unauthorized' WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_operational_audit SET id=1 WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "TRUNCATE $dshSchema.stores;"
+    Assert-WrongPassword $dshDb 'bthwani_dsh_runtime'
     Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
     $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
@@ -267,8 +278,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         throw 'Native DSH development-role proof did not pass'
     }
     Assert-DshReadback $dshDb
-    if ($original -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
-    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes development_role_proof=complete'
+    if ($withRuntimeAccess -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
+    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes canonical_runtime_acl=yes development_role_proof=complete'
 
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
