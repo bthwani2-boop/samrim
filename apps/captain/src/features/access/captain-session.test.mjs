@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { hasActiveCaptainSession } from "./captain-session.ts";
+
+const now = Date.parse("2026-11-29T00:00:00Z");
+const valid = Object.freeze({
+  actorId: "captain-1", role: "captain", sessionExpiresAt: "2026-11-29T00:01:00Z",
+});
+
+test("presentation accepts a canonical current Captain view, not another role", t => {
+  t.mock.method(Date, "now", () => now);
+  assert.equal(hasActiveCaptainSession(valid), true);
+  for (const role of ["customer", "merchant", "operator", "CAPTAIN", "", null, 1]) {
+    assert.equal(hasActiveCaptainSession({ ...valid, role }), false);
+  }
+});
+
+test("session expiry denies exactly at the boundary and cannot be extended by presentation", t => {
+  const clock = t.mock.method(Date, "now", () => now + 59_999);
+  assert.equal(hasActiveCaptainSession(valid), true);
+  clock.mock.mockImplementation(() => now + 60_000);
+  assert.equal(hasActiveCaptainSession(valid), false);
+  clock.mock.mockImplementation(() => now + 60_001);
+  assert.equal(hasActiveCaptainSession(valid), false);
+});
+
+test("malformed, noncanonical and incomplete owner representations fail closed", t => {
+  t.mock.method(Date, "now", () => now);
+  const malformed = [
+    null, undefined, 1, "captain", [], {},
+    { actorId: valid.actorId, role: valid.role },
+    { ...valid, extra: true },
+    Object.create(valid),
+    { ...valid, sessionExpiresAt: "2026-11-29" },
+    { ...valid, sessionExpiresAt: "invalid" },
+    { ...valid, sessionExpiresAt: null },
+    { ...valid, sessionExpiresAt: now + 60_000 },
+    { ...valid, get role() { throw new Error("invalid response"); } },
+  ];
+  for (const value of malformed) {
+    assert.equal(hasActiveCaptainSession(value), false);
+  }
+});
+
+test("actor identity follows the original Identity owner UTF-8 contract", t => {
+  t.mock.method(Date, "now", () => now);
+  for (const actorId of ["x", "x".repeat(128), "ش".repeat(64)]) {
+    assert.equal(hasActiveCaptainSession({ ...valid, actorId }), true);
+  }
+  for (const actorId of ["", " ", " captain", "captain ", "captain\u0000forged",
+    "\ud800", "x".repeat(129), "ش".repeat(65), null, 1]) {
+    assert.equal(hasActiveCaptainSession({ ...valid, actorId }), false);
+  }
+});
