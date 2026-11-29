@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
+import { identityOperations as ids } from "@bthwani/identity";
+import { DELETE, GET, POST } from "../../../app/api/admission+api.ts";
+import { verifyMerchantAdmission } from "./admission.ts";
+import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
+
+const browser = "http://localhost:18102";
+const token = n => Buffer.alloc(32, n).toString("base64url");
+const [customer, access, refresh, nextAccess, nextRefresh] = [1, 2, 3, 4, 5].map(token);
+const actor = "fixture-merchant-a";
+const other = "fixture-merchant-b";
+const ticket = "a".repeat(48);
+const signal = () => new AbortController().signal;
+const expiry = n => new Date(Date.now() + n * 1000).toISOString();
+const session = (role = "merchant", actorId = actor, seconds = 600) => ({ role, actorId, sessionExpiresAt: expiry(seconds) });
+const cookie = (origin, key, actorId = actor) => key + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(actorId);
+const name = "bthwani_merchant_admission";
+const pair = (origin, a = access, r = refresh) => name + "=" + cookie(origin, a) + "; " + name + ".refresh=" + cookie(origin, r);
+const key = "bthwani.merchant.synthetic-admission.v1";
+const request = (method = "GET", query = "", data, saved, context, overrides = {}) => new Request(
+  browser + "/api/admission" + (query ? "?" + query : ""), {
+    method, headers: { Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
+      ...(method === "GET" ? {} : { Origin: browser }),
+      ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(saved === undefined ? {} : { Cookie: saved }),
+      ...(context === undefined ? {} : { "X-Merchant-Context": context }), ...overrides },
+    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  });
+const storage = (entries = []) => {
+  const values = new Map(entries);
+  return { values, get: async k => values.get(k) ?? null, put: async (k, v) => { values.set(k, v); }, remove: async k => { values.delete(k); } };
+};
+
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function fixture(t) {
+  const calls = [], commerce = [];
+  let live = access, family = refresh, customerLive = false, verified = session();
+  let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
+  function json(res, status, value) {
+    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(value));
+  }
+  function empty(res) { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); }
+  const origin = await listen(t, async (req, res) => {
+    for await (const _ of req) { /* drain the actual request */ }
+    const bearer = req.headers.authorization?.slice(7);
+    calls.push({ path: req.url, method: req.method, bearer });
+    const denied = () => json(res, 401, { error: "UNAUTHORIZED" });
+    switch (req.url) {
+      case ids.issueCustomerPhoneChallenge.path: return json(res, 201, { ticket });
+      case ids.verifyCustomerPhoneChallenge.path:
+        customerLive = true;
+        return json(res, 200, { accessToken: customer, sessionExpiresAt: expiry(600) });
+      case ids.getVerifiedIdentitySession.path:
+        if (bearer === customer && customerLive) {
+          if (req.method === "GET") return json(res, 200, session("customer"));
+          customerLive = false; return empty(res);
+        }
+        if (bearer !== live || !live) return denied();
+        if (req.method === "GET") return json(res, 200, verified);
+        live = null; return empty(res);
+      case ids.admitVerifiedCurrentCustomerAsMerchant.path:
+        if (bearer !== customer || !customerLive) return denied();
+        if (admission === "unknown") return json(res, 503, { error: "OWNER_UNAVAILABLE" });
+        if (admission === "existing") return json(res, 409, { error: "ALREADY_PROVISIONED" });
+        live = access; verified = session(); return json(res, 201, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+      case ids.resumeVerifiedCurrentCustomerMerchantSession.path:
+        if (bearer !== customer || !customerLive) return denied();
+        live = access; verified = session(); return json(res, 200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+      case ids.establishPersistentIdentitySession.path:
+        if (bearer !== live) return denied();
+        family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
+      case ids.rotatePersistentIdentitySession.path:
+        if (bearer !== family || !family) return denied();
+        if (req.method === "DELETE") {
+          if (revokeFailure) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
+          family = null; live = null; return empty(res);
+        }
+        live = nextAccess; family = nextRefresh; verified = session("merchant", rotatedActor);
+        return json(res, 200, { accessToken: live, refreshToken: family, sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
+      default: return json(res, 404, { error: "NOT_FOUND" });
+    }
+  });
+  const dsh = await listen(t, async (req, res) => {
+    for await (const _ of req) { /* drain the actual request */ }
+    commerce.push({ path: req.url, method: req.method, bearer: req.headers.authorization?.slice(7) });
+    if (denyCommerce) return json(res, 403, { code: "STORE_ACCESS_DENIED" });
+    if (revokeAfter) live = null;
+    if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: actor, stores: [] });
+    if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
+      return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
+    }
+    return json(res, 404, { code: "NOT_FOUND" });
+  });
+  const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
+  const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  return { origin, dsh, calls, commerce, admission: v => { admission = v; },
+    short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
+    denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
+    revokeFailure: v => { revokeFailure = v; }, live: () => live, family: () => family };
+}
+
+test("role exchange never retries ambiguous first admission as reentry", async t => {
+  const f = await fixture(t);
+  f.admission("unknown");
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.calls.filter(c => c.path === ids.admitVerifiedCurrentCustomerAsMerchant.path).length, 1);
+  assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 0);
+  assert.equal(f.calls.filter(c => c.method === "DELETE" && c.bearer === customer).length, 1);
+  f.admission("existing");
+  assert.equal((await verifyMerchantAdmission(f.origin, ticket, "123456", signal())).session.actorId, actor);
+  assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 1);
+});
+
+test("browser boundary rejects foreign authority, unbound or ambiguous credentials without dispatch", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  process.env.BTHWANI_ISOLATED_TEST_MODE = "false";
+  assert.deepEqual(await (await GET(request())).json(), { enabled: false, session: null, renewalRequired: false });
+  process.env.BTHWANI_ISOLATED_TEST_MODE = "true";
+  for (const h of [{ Host: "foreign.invalid" }, { "Sec-Fetch-Site": "same-site" }, { Origin: "http://localhost:18103" },
+    { Authorization: "Bearer caller" }, { "X-Actor-Id": other }, { Forwarded: "host=foreign.invalid" }]) {
+    assert.equal((await GET(request("GET", "", undefined, saved, undefined, h))).status, 403);
+  }
+  for (const c of [name + "=" + access, saved + "; " + name + "=" + cookie(f.origin, access),
+    pair("http://127.0.0.1:18103"), name + "=" + cookie(f.origin, access) + "; " + name + ".refresh=" + cookie(f.origin, refresh, other)]) {
+    assert.equal((await GET(request("GET", "", undefined, c))).status, 400);
+  }
+  for (const q of ["catalog=store-a&catalog=store-b", "catalog=store-a&limit=51", "url=https://foreign.invalid"]) {
+    assert.equal((await GET(request("GET", q, undefined, saved, actor))).status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.commerce.length, 0);
+});
+
+test("browser login issues bound HttpOnly credentials and GET never rotates; logout revokes", async t => {
+  const f = await fixture(t);
+  const response = await POST(request("POST", "", { ticket, code: "123456" }));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).session.actorId, actor);
+  const cookies = response.headers.getSetCookie();
+  assert.equal(cookies.length, 2);
+  assert.ok(cookies.every(c => c.includes("HttpOnly") && c.includes("SameSite=Strict") && c.includes("Path=/api/admission")));
+  const saved = cookies.map(c => c.split(";")[0]).join("; ");
+  f.short();
+  assert.equal((await (await GET(request("GET", "", undefined, saved))).json()).renewalRequired, true);
+  assert.equal(f.calls.filter(c => c.path === ids.rotatePersistentIdentitySession.path && c.method === "POST").length, 0);
+  const renewed = await POST(request("POST", "", { refresh: true }, saved));
+  assert.equal(renewed.status, 200);
+  const fresh = renewed.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+  assert.equal(f.live(), nextAccess);
+  f.revokeFailure(true);
+  const failed = await DELETE(request("DELETE", "", undefined, fresh));
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.getSetCookie().length, 0);
+  f.revokeFailure(false);
+  const result = await DELETE(request("DELETE", "", undefined, fresh));
+  assert.equal(result.status, 204);
+  assert.ok(result.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
+  assert.equal(f.live(), null);
+  assert.equal(f.family(), null);
+});
+
+test("browser renewal cannot replace the actor bound to a refresh-only cookie", async t => {
+  const f = await fixture(t);
+  f.rotateActor(other);
+  const response = await POST(request("POST", "", { refresh: true }, name + ".refresh=" + cookie(f.origin, refresh)));
+  assert.equal(response.status, 403);
+  assert.equal(f.family(), null);
+  assert.ok(response.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
+});
+
+test("private browser reads require current actor before and after owner dispatch", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  assert.equal((await GET(request("GET", "stores=mine", undefined, saved, other))).status, 403);
+  assert.equal(f.commerce.length, 0);
+  const response = await GET(request("GET", "catalog=store-a&limit=20", undefined, saved, actor));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { catalog: { actorId: actor, storeId: "store-a", items: [] } });
+  assert.equal(f.commerce[0].bearer, access);
+  f.revokeAfter();
+  const stale = await GET(request("GET", "stores=mine", undefined, saved, actor));
+  assert.equal(stale.status, 401);
+  assert.equal((await stale.json()).code, "UNAUTHORIZED");
+});
+
+test("native device binding preserves legacy credentials without sending them", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+  assert.equal(saved.values.get(key), access);
+  assert.equal(f.calls.length, 0);
+  for (const origin of ["https://localhost:1234", "http://foreign.invalid:1234", "http://localhost", "http://localhost:1234/"]) {
+    assert.equal(isolatedMerchantNativeOrigin(origin), null);
+  }
+});
+
+test("native session rejects foreign actor and late private results after signout", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  assert.equal((await native.verify(ticket, "123456", signal())).actorId, actor);
+  assert.deepEqual(JSON.parse(saved.values.get(key + ".binding.v1")), { actorId: actor, origin: f.origin });
+  await assert.rejects(native.withSession(signal(), () => assert.fail("foreign dispatch"), other), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal((await native.withSession(signal(), (a, o) => readMerchantDSHStanding(o, a, signal()), actor)).actorId, actor);
+  let entered, resume;
+  const started = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { resume = resolve; });
+  const inFlight = native.withSession(signal(), async () => { entered(); await held; return "late"; }, actor);
+  await started;
+  await native.signOut(signal());
+  resume();
+  await assert.rejects(inFlight, { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(saved.values.size, 0);
+});
+
+test("native failed refresh revocation stays quarantined and never switches actor", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  f.short(); f.rotateActor(other);
+  await assert.rejects(native.read(signal()));
+  assert.equal(saved.values.get(key + ".pending.v1"), "refreshing");
+  assert.equal(saved.values.get(key), access);
+  assert.equal((await native.read(signal())).session, null);
+  assert.equal(saved.values.size, 0);
+});

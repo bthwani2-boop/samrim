@@ -155,7 +155,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
       setStandingLoading(false);
       setStandingError("تعذّر تأكيد صلاحيات المتاجر لدى DSH. حاول مرة أخرى.");
     }, 20000);
-    void readMerchantStanding(controller.signal).then(current => {
+    void readMerchantStanding(controller.signal, session.actorId).then(current => {
       if (controller.signal.aborted) return;
       if (Date.parse(session.sessionExpiresAt) <= Date.now()) {
         setSession(null);
