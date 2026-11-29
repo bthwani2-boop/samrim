@@ -116,7 +116,7 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 }
 
 func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
-	db, ctx, schema, dsn := catalogFixture(t, "import", 45*time.Second)
+	db, ctx, schema, dsn := orderabilityFixture(t, "import", 45*time.Second)
 	for _, q := range []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
