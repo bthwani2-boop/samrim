@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { identityOperations, identityOperatorPermissions } from "@bthwani/identity";
 import { resolveIsolatedOperatorConfig } from "./operator-passkey-config.ts";
 import {
-  boundedOperatorPermissionCommand, boundedRequestBody, boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest, operatorPermissionOperation,
+  boundedOperatorPermissionCommand, boundedRequestBody, boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest,
 } from "./operator-passkey-transport.ts";
 
 const goodEnv = {
@@ -172,11 +172,11 @@ test("Identity transport permits only owner operations and preserves the finite 
   });
   await assert.rejects(() => operatorIdentityRequest(config, { method: "GET", path: "/v1/unowned" }, {}));
   assert.equal(calls.length, 0);
-  await operatorIdentityRequest(config, { method: "GET", path: "/v1/sessions/current" }, {
+  await operatorIdentityRequest(config, identityOperations.beginOperatorPasskeyAuthentication, {
     cache: "force-cache", redirect: "follow", headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, `${config.identityOrigin}/v1/sessions/current`);
+  assert.equal(calls[0].url, `${config.identityOrigin}/v1/operators/passkey/authentication/options`);
   assert.equal(calls[0].init.cache, "no-store");
   assert.equal(calls[0].init.redirect, "error");
   assert.ok(calls[0].init.signal instanceof AbortSignal);
@@ -220,9 +220,7 @@ test("Operator owner transport releases all non-admitted response streams withou
     [identityOperations.finishInitialOperatorPasskeyRegistration, 201],
     [identityOperations.beginExistingOperatorPasskeyRecovery, 200],
     [identityOperations.finishExistingOperatorPasskeyRecovery, 200],
-    [identityOperations.getVerifiedIdentitySession, 200],
     [identityOperations.revokeCurrentIdentitySession, 204],
-    ...identityOperatorPermissions.map(permission => [operatorPermissionOperation(permission), 200]),
   ];
   let response;
   t.mock.method(globalThis, "fetch", async () => response);
@@ -266,7 +264,7 @@ test("Operator owner rejection closes a real HTTP stream and permits subsequent 
   let timer;
   try {
     const config = { ...resolveIsolatedOperatorConfig(goodEnv), identityOrigin: `http://127.0.0.1:${server.address().port}` };
-    const operation = { method: "GET", path: "/v1/sessions/current" };
+    const operation = identityOperations.beginOperatorPasskeyAuthentication;
     assert.equal((await operatorIdentityRequest(config, operation, {})).status, 401);
     const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); });
     assert.notEqual(await Promise.race([disconnected, deadline]), false, "rejected socket remained open");
@@ -283,7 +281,7 @@ test("Operator owner rejection closes a real HTTP stream and permits subsequent 
 
 test("Operator response cleanup errors preserve authoritative rejection", async t => {
   const config = resolveIsolatedOperatorConfig(goodEnv);
-  const operation = { method: "GET", path: "/v1/sessions/current" };
+  const operation = identityOperations.beginOperatorPasskeyAuthentication;
   let response;
   t.mock.method(globalThis, "fetch", async () => response);
   for (const body of [
@@ -456,4 +454,73 @@ test("bounded Operator byte lifetime preserves completed outcomes and rejects no
   const wrong = stream({0:97,length:1,byteLength:1});
   assert.equal(await boundedRequestBody({headers,body:wrong}),null);
   assert.equal(wrong.locked,false);
+});
+
+test("Operator access distinguishes owner refusals from malformed or incomplete evidence", async t => {
+  const { readOperatorAccessState } = await import("./operator-passkey-access.ts");
+  const { readEffectiveOperatorPermission } = await import("@bthwani/identity");
+  let scenario = "valid";
+  const calls = [];
+  const expiry = new Date(Date.now() + 600000).toISOString();
+  const server = createServer((req,res) => {
+    calls.push(req.url);
+    const principal = req.url === "/v1/sessions/current";
+    const permission = req.url.split("/").at(-1);
+    let status = 200;
+    let data = principal ? {actorId:"synthetic-operator",role:"operator",sessionExpiresAt:expiry}
+      : {actorId:"synthetic-operator",permission};
+    if (principal && scenario === "other-role") data.role = "customer";
+    if (principal && scenario === "invalid-other-role") data = {role:"customer"};
+    if (principal && ["principal-denial","malformed-principal-denial"].includes(scenario)) {
+      status = 401; data = scenario === "principal-denial" ? {error:"UNAUTHORIZED"} : {unexpected:true};
+    }
+    if (!principal && permission === "hr") {
+      if (["grant-denial","malformed-grant-denial"].includes(scenario)) {
+        status = 403; data = scenario === "grant-denial" ? {error:"FORBIDDEN"} : {unexpected:true};
+      }
+      if (scenario === "null-grant") data = null;
+      if (scenario === "array-grant") data = [];
+      if (scenario === "extra-grant") data.extra = true;
+      if (scenario === "actor-mismatch") data.actorId = "other-synthetic";
+      if (scenario === "permission-mismatch") data.permission = "finance";
+      if (scenario === "unavailable") {status=503;data={error:"OWNER_UNAVAILABLE"};}
+    }
+    if (!principal && scenario === "revoked-and-unavailable") {
+      if (permission === "hr") {status=401;data={error:"UNAUTHORIZED"};}
+      if (permission === "finance") {status=503;data={error:"OWNER_UNAVAILABLE"};}
+    }
+    let raw = JSON.stringify(data);
+    if (principal && scenario === "duplicate-principal") raw = raw.replace('"role":"operator"','"role":"customer","role":"operator"');
+    if (!principal && permission === "hr" && scenario === "duplicate-grant") raw = raw.replace('"permission":"hr"','"permission":"finance","permission":"hr"');
+    res.writeHead(status, {"content-type":"application/json","cache-control":scenario==="bad-cache"?"public":"no-store",
+      ...(status===401?{"www-authenticate":'Bearer realm="identity"'}:{})});
+    res.end(raw);
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  const config = {...resolveIsolatedOperatorConfig(goodEnv),identityOrigin: new URL("http://127.0.0.1:" + server.address().port).origin};
+  for (const [name,expected] of [
+    ["valid","verified"],["grant-denial","verified"],["other-role","signed-out"],["invalid-other-role","unavailable"],
+    ["principal-denial","signed-out"],["malformed-principal-denial","unavailable"],["malformed-grant-denial","unavailable"],
+    ["duplicate-principal","unavailable"],["duplicate-grant","unavailable"],["actor-mismatch","unavailable"],
+    ["permission-mismatch","unavailable"],["null-grant","unavailable"],["array-grant","unavailable"],["extra-grant","unavailable"],["unavailable","unavailable"],["bad-cache","unavailable"],
+    ["revoked-and-unavailable","signed-out"],
+  ]) {
+    scenario=name;
+    const result=await readOperatorAccessState(config,token);
+    assert.equal(result.status,expected,name);
+    if(result.status==="verified") assert.deepEqual(result.access.grants,
+      identityOperatorPermissions.filter(permission=>name!=="grant-denial"||permission!=="hr"));
+  }
+  const count=calls.length;
+  for (const [actor,permission] of [["","hr"],["synthetic-operator","unknown"]]) {
+    await assert.rejects(()=>readEffectiveOperatorPermission(config.identityOrigin,token,actor,permission), {code:"INVALID_REQUEST"});
+  }
+  assert.deepEqual(await readOperatorAccessState(config,token.slice(0,-1).concat("B")),{status:"signed-out"});
+  assert.equal(calls.length,count);
+  for (const operation of [identityOperations.getVerifiedIdentitySession, {method:"GET",path:"/v1/operators/me/permissions/hr"}]) {
+    await assert.rejects(()=>operatorIdentityRequest(config,operation,{}), /Unexpected Identity owner operation/);
+  }
+  assert.equal(calls.length,count);
 });

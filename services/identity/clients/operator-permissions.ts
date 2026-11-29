@@ -1,5 +1,5 @@
 import { identityOperations } from "./generated/identity-operations.ts";
-import { exactKeys, IdentityClientError, ownerRequest } from "./transport.ts";
+import { exactKeys, IdentityClientError, isIdentityActorId, ownerRequest } from "./transport.ts";
 import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
 import { identityOperatorPermissions } from "./types.ts";
 
@@ -93,4 +93,33 @@ export async function reviewOriginalOperatorPermissions(
     seen.add(permission);
     return { permission, state: record.state, version: record.version };
   });
+}
+
+/** Read one effective grant bound to the previously verified principal.
+ * Only Identity's definitive FORBIDDEN receipt means an absent grant. */
+export async function readEffectiveOperatorPermission(
+  baseUrl: string, bearer: string, actorId: string, permission: IdentityOperatorPermission,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!isIdentityActorId(actorId) || !identityOperatorPermissions.includes(permission)) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+  const operation = identityOperations.getEffectiveOperatorPermission;
+  let body: unknown;
+  try {
+    body = await ownerRequest(baseUrl, operation.path.replace("{permission}", permission),
+      bearer, operation.method, 200, signal);
+  } catch (error) {
+    if (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN") return false;
+    throw error;
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  }
+  const receipt = body as Record<string, unknown>;
+  if (!exactKeys(receipt, ["actorId", "permission"]) ||
+      receipt.actorId !== actorId || receipt.permission !== permission) {
+    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  }
+  return true;
 }

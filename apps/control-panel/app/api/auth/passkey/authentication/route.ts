@@ -1,4 +1,4 @@
-import { establishPersistentIdentitySession, identityOperations, revokeVerifiedIdentitySession } from "@bthwani/identity";
+import { establishPersistentIdentitySession, identityOperations, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
@@ -35,12 +35,9 @@ export async function POST(request: Request) {
     if (!issued) return passkeyFailureResponse(503);
     undelivered = issued.accessToken;
 
-    const owner = await operatorIdentityRequest(config, identityOperations.getVerifiedIdentitySession, {
-      headers: { Authorization: `Bearer ${issued.accessToken}` },
-    });
+    const principal = await readVerifiedIdentitySession(config.identityOrigin, issued.accessToken, AbortSignal.timeout(5000));
     // A failure after issuance is not a caller rejection.
-    if (owner.status !== 200 ||
-        !parseVerifiedOperatorPrincipal(await boundedResponseJSON(owner), issued)) {
+    if (!parseVerifiedOperatorPrincipal(principal, issued)) {
       return passkeyFailureResponse(503);
     }
 

@@ -1,16 +1,10 @@
 import { identityOperations, type OperatorPermissionChange } from "@bthwani/identity";
-import { type OperatorPermission, operatorPermissions } from "../features/session/operator-permissions.ts";
 import type { OperatorPasskeyConfig } from "./operator-passkey-config.ts";
 
 const limits = { owner: 5000, assertion: 2000, empty: 1000, json: 65536 } as const;
 type OwnerOperation = Readonly<{ method: string; path: string }>;
 type BodyPolicy = Readonly<{ maxBytes: number; timeoutMs: number; mode: "owner-json" | "request" | "empty" }>;
 type BodyFrame = Readonly<{ limit: number; declared: number | null }>;
-
-export function operatorPermissionOperation(permission: OperatorPermission): OwnerOperation {
-  const operation = identityOperations.getEffectiveOperatorPermission;
-  return { method: operation.method, path: operation.path.replace("{permission}", permission) };
-}
 
 function operationKey(operation: OwnerOperation): string {
   return operation.method + " " + operation.path;
@@ -23,9 +17,7 @@ const ownerOperations = new Map<string, number>([
   [operationKey(identityOperations.finishInitialOperatorPasskeyRegistration), 201],
   [operationKey(identityOperations.beginExistingOperatorPasskeyRecovery), 200],
   [operationKey(identityOperations.finishExistingOperatorPasskeyRecovery), 200],
-  [operationKey(identityOperations.getVerifiedIdentitySession), 200],
   [operationKey(identityOperations.revokeCurrentIdentitySession), 204],
-  ...operatorPermissions.map(permission => [operationKey(operatorPermissionOperation(permission)), 200] as const),
 ]);
 
 // A rejected stream must never delay the caller. Finalization is best

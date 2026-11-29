@@ -47,7 +47,7 @@ test('a session that expires during semantic admission cannot be returned',t=>{
  assert.equal(parseIssuedOperatorToken(issued),null);
 });
 test('Passkey request and option boundaries preserve the current ceremony restrictions',async()=>{
- const {object,exactKeys,parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./operator-passkey-validation.ts');
+ const {object,parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./operator-passkey-validation.ts');
  const cred={type:'public-key',id:'id',rawId:'id',response:{}};
  const auth={ceremonyId:token,credential:cred};
  const reg={proof:token,...auth};
@@ -57,7 +57,6 @@ test('Passkey request and option boundaries preserve the current ceremony restri
  for(const item of [null,[],{}, {...auth,extra:1},{...auth,ceremonyId:'short'},{...auth,credential:null},{...auth,credential:[]},{...auth,credential:{...cred,type:'bad'}},{...auth,credential:{...cred,id:''}},{...auth,credential:{...cred,rawId:''}},{...auth,credential:{...cred,response:[]}}]) assert.equal(validAssertion(item),false);
  for(const item of [null,[],{}, {...reg,extra:true},{...reg,proof:'short'},{...reg,ceremonyId:'short'},{...reg,credential:null},{...reg,credential:{...cred,type:'bad'}},{...reg,credential:{...cred,id:''}},{...reg,credential:{...cred,rawId:''}},{...reg,credential:{...cred,response:null}}]) assert.equal(validInitialOperatorPayload(item,true),false);
  assert.equal(object(null),null);assert.equal(object([]),null);assert.equal(object('str'),null);assert.deepEqual(object({a:1}),{a:1});
- assert.equal(exactKeys({a:1},['a']),true);assert.equal(exactKeys({a:1},['b']),false);assert.equal(exactKeys({a:1,b:2},['a']),false);
  const authOptions={ceremonyId:token,options:{publicKey:{challenge:token,rpId:'localhost',userVerification:'required'}}};
  assert.deepEqual(parsePasskeyOptions(authOptions),authOptions);
  for(const item of [null,{}, {...authOptions,ceremonyId:'A'.repeat(44)},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'short'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'A'.repeat(1025)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'!'.repeat(43)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,rpId:'other'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,userVerification:'preferred'}}}]) assert.equal(parsePasskeyOptions(item),null);

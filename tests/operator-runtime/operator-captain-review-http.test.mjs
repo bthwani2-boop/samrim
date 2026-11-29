@@ -268,7 +268,8 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     identityAvailable = false;
     const count = dshCalls.length;
     response = await call(api);
-    assert.equal(response.status, 401);
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { code: "OWNER_UNAVAILABLE" });
     assert.equal(dshCalls.length, count);
     assert.ok(ownerCalls.includes("/v1/operators/me/permissions/operations"));
   });

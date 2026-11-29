@@ -13,11 +13,6 @@ export function object(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
-export function exactKeys(value: Record<string, unknown>, fields: readonly string[]): boolean {
-  return Object.keys(value).length === fields.length &&
-    fields.every(field => Object.hasOwn(value, field));
-}
-
 function validBinary(value: unknown, minimum = 1): value is string {
   return typeof value === "string" && value.length >= minimum &&
     value.length <= 1024 && validBase64Url.test(value);

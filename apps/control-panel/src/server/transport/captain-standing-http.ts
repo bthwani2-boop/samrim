@@ -6,7 +6,7 @@ import {type CaptainStandingStatus,
 } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { readVerifiedOperatorAccess } from "../operator-passkey-access";
+import { readOperatorAccessState } from "../operator-passkey-access";
 import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../operator-passkey-config";
 import { boundedRequestBody } from "../operator-passkey-transport";
 
@@ -46,8 +46,10 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
     (cursor !== null && !/^[A-Za-z0-9_-]{1,512}$/.test(cursor))) return error("INVALID_REQUEST", 400);
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
   if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
-  const access = await readVerifiedOperatorAccess(config, bearer);
-  if (!access) return error("UNAUTHORIZED", 401);
+  const state = await readOperatorAccessState(config, bearer);
+  if (state.status !== "verified") return state.status === "signed-out"
+    ? error("UNAUTHORIZED", 401) : error("OWNER_UNAVAILABLE", 503);
+  const { access } = state;
   const operatorBinding = encodeURIComponent(access.actorId);
   const expectedBinding = request.headers.get("X-BThwani-Operator");
   if (!access.grants.includes("operations") ||
