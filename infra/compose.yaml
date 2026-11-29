@@ -1,6 +1,6 @@
 # Isolated development environment. Provision fresh owner databases and
 # trust material explicitly before starting any business owner.
-name: bthwani-dev
+name: bthwani-final
 
 x-logging: &logging
   driver: local
