@@ -254,6 +254,31 @@ test("Operator permission write rejects invalid command fields before dispatch a
   }
 });
 
+test("Operator permission reason schema and SDK admit the same Unicode scalar domain", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { parse } = await import("yaml");
+  const contract = parse(await readFile(new URL("../contracts/openapi/paths/internal-actor-administration.yaml", import.meta.url), "utf8"));
+  const reason = contract.paths["/v1/operators/{actorId}/permissions/{permission}"].patch.requestBody.content["application/json"].schema.properties.reason;
+  assert.equal(reason.type, "string");
+  assert.equal(reason.minLength, 10);
+  assert.equal(reason.maxLength, 500);
+  assert.equal(typeof reason.not?.pattern, "string", "contract must reject noncanonical whitespace and controls");
+  const denied = new RegExp(reason.not.pattern, "u");
+  const valid = "synthetic audit reason";
+  const whitespace = ["\t", "\v", "\f", " ", "\u0085", "\u00A0", "\u1680", ...Array.from({length: 11}, (_, i) => String.fromCodePoint(0x2000 + i)), "\u2028", "\u2029", "\u202F", "\u205F", "\u3000"];
+  for (const [value, expected] of [
+    [valid, true], ["a".repeat(9), false], ["a".repeat(10), true], ["a".repeat(500), true], ["a".repeat(501), false],
+    ["🟢".repeat(10), true], ["🟢".repeat(500), true], ["🟢".repeat(501), false],
+    ["\uFEFF" + valid + "\uFEFF", true], ["\u200B" + valid + "\u200B", true], ["\uFFFD" + valid, true],
+    ["synthetic\u0000audit", false], ["synthetic\raudit", false], ["synthetic\naudit", false],
+    ...whitespace.flatMap(space => [[space + valid, false], [valid + space, false], ["synthetic" + space + "audit", true]]),
+  ]) {
+    const length = Array.from(value).length;
+    assert.equal(length >= reason.minLength && length <= reason.maxLength && !denied.test(value), expected, JSON.stringify(value));
+    assert.equal(normalizeOperatorPermissionReason(value) === value, expected, JSON.stringify(value));
+  }
+});
+
 test("permission reason input normalizes only the Identity owner's Unicode whitespace and preserves valid scalars", () => {
   const reason = "سبب موثّق للاختبار";
   for (const space of [" ", "\t", "\u0085", "\u00A0", "\u1680", "\u2000", "\u200A", "\u2028", "\u2029", "\u202F", "\u205F", "\u3000"]) {

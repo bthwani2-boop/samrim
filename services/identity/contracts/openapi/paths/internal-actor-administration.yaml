@@ -102,7 +102,7 @@ paths:
                 additionalProperties: false
                 required: [targetActorId, permissions]
                 properties:
-                  targetActorId: {type: string, minLength: 1, maxLength: 128}
+                  targetActorId: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'}
                   permissions:
                     type: array
                     maxItems: 7
@@ -159,7 +159,7 @@ paths:
       operationId: manageOriginalOperatorPermission
       summary: Grant or revoke a finite Operator scope as the original bootstrapped Operator
       description: >
-        Isolated synthetic Identity owner command only until reviewed Operator Passkey login, original-actor continuity and activation gates are satisfied. The authenticated bearer must identify the current original one-time bootstrap Operator, not merely an Operator with finance or platform_policies. The target must be a different active Operator. Identity updates the scope version, invalidates target Operator role sessions and appends one immutable idempotent audit entry within the same SQL transaction. Permission revisions are exact JSON-safe integers; the terminal revision is reserved for revocation and remains readable and replayable. A grant must leave an exact successor available for revocation. No header or body may assert the acting actor. This endpoint cannot create the original Operator or recover an authenticator.
+        Isolated synthetic Identity owner command only until reviewed Operator Passkey login, original-actor continuity and activation gates are satisfied. The authenticated bearer must identify the current original one-time bootstrap Operator, not merely an Operator with finance or platform_policies. The target must be a different active Operator. Identity updates the scope version, invalidates target Operator role sessions and appends one immutable idempotent audit entry within the same SQL transaction. Permission revisions are exact JSON-safe integers; the terminal revision is reserved for revocation and remains readable and replayable. A grant must leave an exact successor available for revocation. No header or body may assert the acting actor. The body is one JSON object of at most 8192 encoded bytes, with exactly the four required fields; duplicate JSON member names and malformed Unicode are rejected. This endpoint cannot create the original Operator or recover an authenticator.
       security:
         - OpaqueSession: []
       parameters:
@@ -193,7 +193,20 @@ paths:
                   minLength: 8
                   maxLength: 64
                   pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
-                reason: {type: string, minLength: 10, maxLength: 500}
+                reason:
+                  type: string
+                  minLength: 10
+                  maxLength: 500
+                  description: >-
+                    Exact attributable audit reason of 10–500 Unicode scalar values.
+                    No leading or trailing Unicode White_Space and no NUL, CR or LF anywhere.
+                    Send well-formed UTF-8 JSON without unpaired surrogate escapes.
+                    Identity preserves the admitted reason verbatim; it does not trim,
+                    normalize, or replace characters on the wire.
+                  not:
+                    pattern: '[\u0000\r\n]|^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]|[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$'
+                  examples:
+                    - Explicit synthetic permission administration reason
               if: {properties: {state: {const: ACTIVE}}}
               then: {properties: {expectedVersion: {maximum: 9007199254740989}}}
       responses:
@@ -208,7 +221,7 @@ paths:
                 additionalProperties: false
                 required: [targetActorId, permission, state, version]
                 properties:
-                  targetActorId: {type: string, minLength: 1, maxLength: 128}
+                  targetActorId: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'}
                   permission:
                     type: string
                     enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
