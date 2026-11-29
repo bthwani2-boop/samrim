@@ -1,2 +1,5 @@
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
-export { default } from "../../src/features/orders/order-detail-screen";
+import MerchantCapabilityScreen from "../../src/components/merchant-capability-screen";
+
+export default function OrderDetailScreen() {
+  return <MerchantCapabilityScreen title="تفاصيل الطلب" message="يُتحقق من حق عرض هذا الطلب لدى DSH قبل إظهار معلوماته." />;
+}

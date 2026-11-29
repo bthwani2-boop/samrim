@@ -1,2 +1,5 @@
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
-export { default } from "../../src/features/stores/captain-memberships";
+import MerchantCapabilityScreen from "../../src/components/merchant-capability-screen";
+
+export default function CaptainMemberships() {
+  return <MerchantCapabilityScreen title="الكباتن المرتبطون" message="يحدد DSH أهلية الارتباط والتفويض ولا يمكن استنتاجها من بيانات التطبيق." />;
+}

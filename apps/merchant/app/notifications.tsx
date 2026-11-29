@@ -1,2 +1,5 @@
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
-export { default } from "../src/features/notifications/notifications-inbox";
+import MerchantCapabilityScreen from "../src/components/merchant-capability-screen";
+
+export default function NotificationsInbox() {
+  return <MerchantCapabilityScreen title="الإشعارات" message="تُعرض الإشعارات الخاصة بالتاجر بعد التحقق من هوية المستلم ونطاق المتجر." />;
+}

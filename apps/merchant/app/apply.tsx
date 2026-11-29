@@ -1,2 +1,5 @@
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
-export { default } from "../src/features/onboarding/merchant-application";
+import MerchantIdentityGate from "../src/features/access/identity-gate";
+
+export default function MerchantApplication() {
+  return <MerchantIdentityGate mode="join" />;
+}

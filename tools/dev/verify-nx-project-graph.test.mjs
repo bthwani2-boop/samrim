@@ -101,7 +101,7 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
 });
 
 test("merchant-local feature change does not select unrelated owner or app tests", () => {
-  assert.deepEqual(affected("apps/merchant/src/features/catalog/product-editor.tsx"), ["@bthwani/merchant"]);
+  assert.deepEqual(affected("apps/merchant/app/products/quick-prices.tsx"), ["@bthwani/merchant"]);
 });
 
 test("all Go owners expose native build and one verification target", () => {
@@ -132,6 +132,6 @@ test("design verification follows all direct renderer and manifest consumers", (
     assert.ok(affected(file).includes(design), file);
     assert.deepEqual(affected(file, "theme:verify"), [design], file);
   }
-  assert.deepEqual(affected("apps/merchant/src/features/catalog/product-editor.tsx", "theme:verify"), []);
+  assert.deepEqual(affected("apps/merchant/app/products/quick-prices.tsx", "theme:verify"), []);
   assert.deepEqual(affected("apps/control-panel/app/providers.tsx", "theme:check"), []);
 });
