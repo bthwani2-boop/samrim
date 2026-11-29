@@ -63,6 +63,13 @@ func TestOperatorPermissionManagementHTTPRejectsUnsafeRequestsBeforeOwnerRead(t 
 		{"unknown extra field", nil, path, `{"state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"Sample explicit grant reason","actorId":"forged"}`, 400},
 		{"duplicate field", nil, path, `{"state":"REVOKED","state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"Sample explicit grant reason"}`, 400},
 		{"two JSON objects", nil, path, validOperatorAdminBody() + " {}", 400},
+		{"escaped duplicate field", nil, path, "{\"state\":\"ACTIVE\",\"st\\u0061te\":\"ACTIVE\",\"expectedVersion\":0,\"operationId\":\"synthetic-op-001\",\"reason\":\"Sample explicit grant reason\"}", 400},
+		{"case alias", nil, path, strings.Replace(validOperatorAdminBody(), "\"state\"", "\"State\"", 1), 400},
+		{"null reason", nil, path, strings.Replace(validOperatorAdminBody(), "\"Explicit isolated Operator permission grant\"", "null", 1), 400},
+		{"null version", nil, path, strings.Replace(validOperatorAdminBody(), "\"expectedVersion\":0", "\"expectedVersion\":null", 1), 400},
+		{"null document", nil, path, "null", 400},
+		{"array document", nil, path, "[" + validOperatorAdminBody() + "]", 400},
+		{"unknown-length body exceeds 8192", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"chunked"} }, path, validOperatorAdminBody() + strings.Repeat(" ", 8192), 400},
 		{"insufficient reason", nil, path, `{"state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"ok"}`, 400},
 		{"missing JSON content-type", func(r *http.Request) { r.Header.Del("Content-Type") }, path, validOperatorAdminBody(), 400},
 		{"body exceeds 8192", nil, path, validOperatorAdminBody() + strings.Repeat(" ", 9000), 400},
@@ -183,22 +190,27 @@ func TestOperatorPermissionManagementHTTPAcceptsEscapedUnicodeReasonAtMaximum(t 
 func TestOperatorPermissionStrictUnicodeWire(t *testing.T) {
 	path := "/v1/operators/synthetic-operator-b/permissions/operations"
 	for _, tc := range []struct {
-		reason string
-		status int
+		name, reason string
+		status       int
 	}{
-		{"Valid synthetic reason " + string([]byte{0xff}), 400},
-		{`Valid synthetic reason \ud800`, 400},
-		{`Valid synthetic reason \udc00`, 400},
-		{"Valid synthetic reason \uFFFD", 200},
-		{`Valid synthetic reason \ud83d\ude00`, 200},
+		{"invalid UTF-8", "Valid synthetic reason " + string([]byte{0xff}), 400},
+		{"unpaired high surrogate", `Valid synthetic reason \ud800`, 400},
+		{"unpaired low surrogate", `Valid synthetic reason \udc00`, 400},
+		{"literal replacement character", "Valid synthetic reason " + string(rune(0xFFFD)), 200},
+		{"escaped replacement character", `Valid synthetic reason \ufffd`, 200},
+		{"valid surrogate pair", `Valid synthetic reason \ud83d\ude00`, 200},
+		{"literal supplementary scalar", "Valid synthetic reason " + string(rune(0x1F600)), 200},
+		{"Arabic reason", "سبب اصطناعي صالح للتدقيق", 200},
 	} {
-		spy := &operatorPermissionManagerSpy{}
-		body := strings.Replace(validOperatorAdminBody(), "Explicit isolated Operator permission grant", tc.reason, 1)
-		rr := httptest.NewRecorder()
-		NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, path, body))
-		if rr.Code != tc.status || (tc.status == 400 && spy.called != 0) || (tc.status == 200 && spy.called != 1) {
-			t.Errorf("strict wire status=%d expected=%d calls=%d", rr.Code, tc.status, spy.called)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			body := strings.Replace(validOperatorAdminBody(), "Explicit isolated Operator permission grant", tc.reason, 1)
+			rr := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, path, body))
+			if rr.Code != tc.status || (tc.status == 400 && spy.called != 0) || (tc.status == 200 && spy.called != 1) {
+				t.Errorf("strict wire status=%d expected=%d calls=%d", rr.Code, tc.status, spy.called)
+			}
+		})
 	}
 }
 
