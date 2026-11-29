@@ -166,3 +166,84 @@ test("browser cancellation cannot publish or dispatch after noncooperative admis
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(fetch.mock.callCount(), 0);
 });
+test("browser denial requires the exact private same-origin rejection document on both financial reads", async t => {
+  const cases = [
+    ["401 HTML", 401, "text/html", "no-store", "<html>unavailable</html>", "unavailable"],
+    ["contradictory code", 403, "application/json", "no-store", '{"error":"UNAUTHORIZED"}', "unavailable"],
+    ["cacheable", 401, "application/json", "public", '{"error":"UNAUTHORIZED"}', "unavailable"],
+    ["duplicate member", 401, "application/json", "no-store", '{"error":"FORBIDDEN","error":"UNAUTHORIZED"}', "unavailable"],
+    ["extra member", 403, "application/json", "no-store", '{"error":"FORBIDDEN","extra":true}', "unavailable"],
+    ["wrong charset", 401, "application/json; charset=latin1", "no-store", '{"error":"UNAUTHORIZED"}', "unavailable"],
+    ["BOM", 401, "application/json", "no-store", '\ufeff{"error":"UNAUTHORIZED"}', "unavailable"],
+    ["empty", 403, "application/json", "no-store", "", "unavailable"],
+    ["canonical 401", 401, "application/json", "no-store", '{"error":"UNAUTHORIZED"}', "signed-out"],
+    ["canonical 403", 403, "application/json; charset=UTF-8", "no-store", '{"error":"FORBIDDEN"}', "signed-out"],
+  ];
+  let current = cases[0];
+  const seen = [];
+  const origin = await listen(t, (req, res) => {
+    seen.push(req.url);
+    const [, status, media, cache, body] = current;
+    res.writeHead(status, { "Content-Type": media, "Cache-Control": cache });
+    res.end(body);
+  });
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) => realFetch(origin + url, init));
+  const mismatches = [];
+  for (const entry of cases) {
+    current = entry;
+    for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+      const result = await read(admit, signal());
+      if (result.kind !== entry[5]) mismatches.push([entry[0], read.name, result.kind, entry[5]]);
+    }
+  }
+  assert.equal(seen.length, cases.length * 2);
+  assert.deepEqual(mismatches, []);
+});
+test("browser financial reads require current local admission before any dispatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("inadmissible dispatch"));
+  for (const [state, expected, actor] of [
+    [{ enabled: false, session: null }, "unavailable", undefined],
+    [{ enabled: true, session: null }, "signed-out", undefined],
+    [{ enabled: true, session: { ...session(), role: "merchant" } }, "signed-out", undefined],
+    [{ enabled: true, session: { ...session(), sessionExpiresAt: "2000-01-01T00:00:00Z" } }, "signed-out", undefined],
+    [{ enabled: true, session: session() }, "signed-out", "different-customer"],
+  ]) {
+    assert.equal((await readVerifiedWallet(async () => state, signal(), actor)).kind, expected);
+    assert.equal((await readVerifiedWalletTransactions(async () => state, signal(), cursor, actor)).kind, expected);
+  }
+  for (const invalid of [null, [cursor], "bad", cursor + " "]) {
+    assert.equal((await readVerifiedWalletTransactions(admit, signal(), invalid)).kind, "unavailable");
+  }
+  const abort = AbortSignal.abort();
+  await assert.rejects(readVerifiedWallet(admit, abort), { name: "AbortError" });
+  await assert.rejects(readVerifiedWalletTransactions(admit, abort), { name: "AbortError" });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("browser financial reads reject unavailable owners and changed admission without publishing values", async t => {
+  const headers = { "Cache-Control": "no-store", "Content-Type": "application/json" };
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response());
+  for (const factory of [
+    () => new Response(null, { status: 503, headers }),
+    () => new Response(JSON.stringify(balance), { headers: { "Content-Type": "application/json" } }),
+    () => new Response("{", { headers }),
+    () => { throw new Error("network unavailable"); },
+  ]) {
+    response = factory;
+    assert.deepEqual(await readVerifiedWallet(admit, signal()), { kind: "unavailable" });
+  }
+  response = () => new Response(JSON.stringify({ ...balance, actorId: "different-customer" }), { headers });
+  assert.deepEqual(await readVerifiedWallet(admit, signal()), { kind: "signed-out" });
+  response = () => new Response(JSON.stringify(balance), { headers });
+  for (const after of [
+    { enabled: false, session: session() },
+    { enabled: true, session: null },
+    { enabled: true, session: { ...session(), sessionExpiresAt: "2000-01-01T00:00:00Z" } },
+  ]) {
+    let count = 0;
+    assert.deepEqual(await readVerifiedWallet(async () => count++ ? after : admit(), signal()), { kind: "signed-out" });
+  }
+  assert.equal((await readVerifiedWallet(admit, signal())).kind, "ready");
+});

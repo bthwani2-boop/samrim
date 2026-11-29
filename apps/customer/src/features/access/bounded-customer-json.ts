@@ -20,7 +20,8 @@ export function discardCustomerResponse(response: Pick<Response, "body" | "bodyU
 
 function admit(headers: Headers, limit: number, request: boolean): Frame | null {
   if (!Number.isSafeInteger(limit) || limit <= 0) return null;
-  if (headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return null;
+  const media = headers.get("Content-Type");
+  if (media === null || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(media)) return null;
 
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
@@ -33,8 +34,8 @@ function admit(headers: Headers, limit: number, request: boolean): Frame | null 
     if (declared !== null && declared > limit) return null;
     return { ceiling: declared ?? limit, expected: declared };
   }
-  // Fetch has decoded the response stream; Content-Length still describes
-  // the encoded representation. Incoming requests have no such guarantee.
+  // Fetch decodes response bytes; Content-Length still describes the wire.
+  // Incoming requests do not have that guarantee.
   if (request || !["gzip", "deflate", "br", "zstd"].includes(encoding)) return null;
   return { ceiling: limit, expected: null };
 }
@@ -44,7 +45,7 @@ async function consume(
   frame: Frame,
   signal: AbortSignal,
   onEnd: () => void,
-): Promise<unknown> {
+): Promise<Uint8Array | null> {
   const buffer = new Uint8Array(frame.ceiling);
   let used = 0;
   for (;;) {
@@ -53,7 +54,7 @@ async function consume(
     if (done) {
       onEnd();
       if (frame.expected !== null && frame.expected !== used) return null;
-      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, used))) as unknown;
+      return buffer.subarray(0, used);
     }
     if (!(value instanceof Uint8Array) || value.byteLength > buffer.byteLength - used) return null;
     buffer.set(value, used);
@@ -61,7 +62,13 @@ async function consume(
   }
 }
 
-export async function readBoundedCustomerJSON(message: Message, limit = 8192): Promise<unknown> {
+/** For fixed same-origin receipts, admit the exact emitted document before
+ * JSON.parse can erase duplicate members, a BOM or alternate spellings. */
+export async function readBoundedCustomerJSON(
+  message: Message,
+  limit = 8192,
+  expectedDocument?: string,
+): Promise<unknown> {
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let lifetime: AbortSignal | undefined;
@@ -80,11 +87,14 @@ export async function readBoundedCustomerJSON(message: Message, limit = 8192): P
     const stopped = new Promise<null>(resolve => { interrupt = () => resolve(null); });
     if (interrupt) lifetime.addEventListener("abort", interrupt, { once: true });
     if (lifetime.aborted) return null;
-    const result = await Promise.race([
+    const bytes = await Promise.race([
       consume(reader, frame, lifetime, () => { ended = true; }),
       stopped,
     ]);
-    return lifetime.aborted ? null : result;
+    if (bytes === null || lifetime.aborted) return null;
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: expectedDocument !== undefined }).decode(bytes);
+    if (expectedDocument !== undefined && text !== expectedDocument) return null;
+    return JSON.parse(text) as unknown;
   } catch {
     return null;
   } finally {

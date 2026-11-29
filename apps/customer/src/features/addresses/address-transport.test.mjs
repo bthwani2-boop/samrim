@@ -48,7 +48,7 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
-    return revoked ? json(res, 401, { code: "UNAUTHORIZED" }) : json(res, 200, identity);
+    return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, identity);
   });
   const dshOrigin = await listen(t, async (req, res) => {
     assert.equal(req.headers.authorization, "Bearer " + token);

@@ -10,8 +10,8 @@ function expiry(session: VerifiedIdentitySession | null, actor?: string) {
     ? Date.parse(session.sessionExpiresAt) : 0;
 }
 
-// The browser cannot see the HttpOnly bearer. Verify the same Customer
-// before and after the server-only owner read; discard every detached result.
+// The browser cannot see the HttpOnly bearer. Admit a private, exact BFF
+// outcome; verify the same Customer before and after successful owner reads.
 async function verifiedRead<T extends { actorId: string }>(
   admission: Admission, signal: AbortSignal, actor: string | undefined,
   path: string, limit: number, parse: (value: unknown) => T,
@@ -31,16 +31,24 @@ async function verifiedRead<T extends { actorId: string }>(
     const session = before.session;
     const initial = expiry(session, actor);
     if (!session || !(initial > Date.now())) return { kind: "signed-out" };
+
     const reply = await fetch(path, {
       method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
     });
     try {
       lifetime.throwIfAborted();
-      if (reply.status === 401 || reply.status === 403) return { kind: "signed-out" };
-      if (reply.status !== 200 || reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") {
-        return { kind: "unavailable" };
+      if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") return { kind: "unavailable" };
+      const message = { headers: reply.headers, body: reply.body, signal: lifetime };
+      if (reply.status === 401 || reply.status === 403) {
+        // Only the canonical BFF envelope can establish a denial. A gateway,
+        // malformed response or unrelated error cannot establish sign-out.
+        const error = reply.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
+        const receipt = await readBoundedCustomerJSON(message, 256, JSON.stringify({ error }));
+        lifetime.throwIfAborted();
+        return { kind: receipt === null ? "unavailable" : "signed-out" };
       }
-      const body = await readBoundedCustomerJSON({ headers: reply.headers, body: reply.body, signal: lifetime }, limit);
+      if (reply.status !== 200) return { kind: "unavailable" };
+      const body = await readBoundedCustomerJSON(message, limit);
       lifetime.throwIfAborted();
       const value = parse(body);
       const after = await admission(lifetime);
