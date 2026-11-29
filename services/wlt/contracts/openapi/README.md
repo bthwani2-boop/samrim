@@ -8,7 +8,7 @@ The serving binary excludes the isolated agreement commands.
 
 | Path fragment | Operation and scope |
 | --- | --- |
-| [runtime.yaml](paths/runtime.yaml) | `GET /health`: development PostgreSQL and container-mode Identity reachability; no finance readiness claim |
+| [runtime.yaml](paths/runtime.yaml) | `GET /health`: development read-only database admission and container-mode Identity health; no finance readiness claim |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me`: current Customer posted and available balance |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me/transactions`: current Customer bounded funding history |
 | [payment-intents.yaml](paths/payment-intents.yaml) | `GET /v1/wallets/me/order-payment-allocations/{checkoutID}`: current Customer exact allocation/release or explicit absence |

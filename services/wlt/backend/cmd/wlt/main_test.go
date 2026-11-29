@@ -75,7 +75,7 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 				if config.containerMode != (c.container == "true") {
 					t.Fatal("wrong admitted runtime mode")
 				}
-				db := sql.OpenDB(healthConnector{errors.New("unexpected database connection")})
+				db := sql.OpenDB(healthConnector{failure: errors.New("unexpected database connection")})
 				defer db.Close()
 				_, err = config.handler(db)
 			}
@@ -165,18 +165,26 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 
 // This database/sql seam tests readiness branching only, not database grants or durability.
 // The owner HTTP document is exercised over an actual loopback connection.
-type healthConnector struct{ failure error }
+type healthConnector struct {
+	failure  error
+	admitted *bool
+}
 
 func (c healthConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return healthConn{c.failure}, nil
+	return healthConn{c.failure, c.admitted}, nil
 }
-func (c healthConnector) Driver() driver.Driver            { return c }
-func (c healthConnector) Open(string) (driver.Conn, error) { return healthConn{c.failure}, nil }
+func (c healthConnector) Driver() driver.Driver { return c }
+func (c healthConnector) Open(string) (driver.Conn, error) {
+	return healthConn{c.failure, c.admitted}, nil
+}
 
-type healthConn struct{ failure error }
+type healthConn struct {
+	failure  error
+	admitted *bool
+}
 
 func (healthConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected SQL") }
 func (healthConn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
@@ -186,6 +194,63 @@ func (c healthConn) Ping(ctx context.Context) error {
 		return err
 	}
 	return c.failure
+}
+
+func (c healthConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if query != readerAdmissionSQL || len(args) != 0 {
+		return nil, errors.New("unexpected admission query")
+	}
+	if c.failure != nil {
+		return nil, c.failure
+	}
+	return &healthAdmissionRows{admitted: c.admitted == nil || *c.admitted}, nil
+}
+
+type healthAdmissionRows struct {
+	admitted bool
+	returned bool
+}
+
+func (*healthAdmissionRows) Columns() []string { return []string{"safe"} }
+func (*healthAdmissionRows) Close() error      { return nil }
+func (r *healthAdmissionRows) Next(dest []driver.Value) error {
+	if r.returned {
+		return io.EOF
+	}
+	r.returned = true
+	dest[0] = r.admitted
+	return nil
+}
+
+func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
+	admitted := true
+	db := sql.OpenDB(healthConnector{admitted: &admitted})
+	defer db.Close()
+	if err := checkDatabase(t.Context(), db); err != nil {
+		t.Fatalf("initial database admission: %v", err)
+	}
+	handler := developmentHealth(db, "", false)
+	for _, step := range []struct {
+		admit bool
+		want  int
+	}{
+		{true, http.StatusOK},
+		{false, http.StatusServiceUnavailable},
+		{true, http.StatusOK},
+	} {
+		admitted = step.admit
+		if err := db.PingContext(t.Context()); err != nil {
+			t.Fatalf("database remains reachable: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if rec.Code != step.want {
+			t.Errorf("admitted=%t: got %d want %d", step.admit, rec.Code, step.want)
+		}
+	}
 }
 
 func TestHealthDependencyAdmission(t *testing.T) {
@@ -253,7 +318,7 @@ func TestHealthDependencyAdmission(t *testing.T) {
 }
 
 func TestHealthShortCircuitAndRecovery(t *testing.T) {
-	failed := sql.OpenDB(healthConnector{errors.New("fixture failure")})
+	failed := sql.OpenDB(healthConnector{failure: errors.New("fixture failure")})
 	defer failed.Close()
 	healthy := sql.OpenDB(healthConnector{})
 	defer healthy.Close()

@@ -183,9 +183,13 @@ WHERE reader.rolname=current_user AND reader.rolname='bthwani_wlt_reader'
 `
 
 func checkDatabase(ctx context.Context, db *sql.DB) error {
+	denied := errors.New("WLT requires the isolated read-only principal and complete owner baseline")
+	if db == nil || ctx.Err() != nil {
+		return denied
+	}
 	var safe bool
-	if err := db.QueryRowContext(ctx, readerAdmissionSQL).Scan(&safe); err != nil || !safe {
-		return errors.New("WLT requires the isolated read-only principal and complete owner baseline")
+	if err := db.QueryRowContext(ctx, readerAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
+		return denied
 	}
 	return nil
 }
@@ -201,7 +205,7 @@ func developmentHealth(db *sql.DB, identityOrigin string, containerMode bool) ht
 		// One shared deadline bounds both dependency observations.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if db == nil || db.PingContext(ctx) != nil ||
+		if checkDatabase(ctx, db) != nil ||
 			(containerMode && wallet.CheckDevelopmentIdentityHealth(ctx, identityOrigin) != nil) || ctx.Err() != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return

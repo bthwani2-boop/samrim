@@ -39,7 +39,7 @@ It is not a complete fresh-provisioning, schema-content or retained-data
 acceptance check. It can admit existing isolated journal rows. Sandbox
 functions are optional for serving; required core journal integrity is not.
 
-Development health checks PostgreSQL reachability and, in container mode,
+Development health rechecks the current read-only database admission and, in container mode,
 Identity's bounded uncached readiness response. It is not session, grant,
 ledger or journey readiness. Serving drains active requests on shutdown
 within its configured bound. Never restart, replace or migrate a retained
