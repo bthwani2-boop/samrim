@@ -94,19 +94,24 @@ create a custom lifecycle coordinator to compensate for missing admission.
 | DSH to Identity verifier | `https://identity:3343`, trusted certificate and hostname |
 | WLT to peers | Current isolated HTTP origin contract: `http://identity:3302` and `http://dsh:8080` |
 
-From Surface, administer Docker on Lenovo through the existing
-`bthwani-lenovo` context over OpenSSH. Build and container execution use the
-Lenovo engine.
+From Surface, use the existing `bthwani-docker` OpenSSH host to forward the
+three loopback API ports in one session. Docker administration continues
+through the `bthwani-lenovo` context.
 
 ```powershell
-docker --context bthwani-lenovo ps --all --filter label=com.docker.compose.project=bthwani
+ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes `
+    -o ServerAliveInterval=20 -o ServerAliveCountMax=3 `
+    -L 127.0.0.1:3201:127.0.0.1:3201 `
+    -L 127.0.0.1:3202:127.0.0.1:3202 `
+    -L 127.0.0.1:3203:127.0.0.1:3203 bthwani-docker
 ```
 
-Applications use their configured owner HTTP or HTTPS endpoints. The
-Compose bindings above are local to Lenovo. An application on Surface or
-Android requires an admitted reachable API endpoint. Verify reachability,
-the browser origin and authenticated requests from each affected runtime.
-Keep PostgreSQL and the private verifier on their existing networks.
+Keep the terminal session open while using the APIs. Check `/health` from
+Surface on each forwarded port and verify the affected browser origin and
+authenticated owner requests. A listening SSH socket only establishes the
+local binding. The owner service must also be running on Lenovo. Keep
+PostgreSQL and the private verifier on their existing networks. Test
+Android access and reconnection from the actual Android runtime.
 
 ## Configuration and image admission
 
