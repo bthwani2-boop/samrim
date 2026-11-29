@@ -27,8 +27,23 @@ project-owned volumes, not historical external volume prerequisites.
 are intentional; the previous local `.env` is protected and is not a valid
 new-model configuration until a separately verified credential/retention
 transition. Never overwrite or print it merely to make Compose start.
-Inject `BTHWANI_BUILD_SHA` from the exact reviewed committed build inputs
-and provide private runtime credentials through the owning configuration.
+For full-candidate CI builds, `BTHWANI_BUILD_SHA` supplies the common
+commit. For selective local reconciliation, leave that default empty and
+supply the four service-specific `BTHWANI_*_BUILD_SHA` values from verified
+committed source. Compose uses each effective SHA both for the image tag
+and the original Dockerfile provenance argument. An unchanged owner's
+verified image may retain its earlier commit label only when its entire
+build context tree is identical to the current candidate's tree; an
+ancestor SHA alone is not proof. This conservative comparison can include
+non-build files within an owner context, but never ignores a possible input.
+A change elsewhere in the repository does not require a new owner image.
+Use native Git tree comparison (for example
+`git rev-parse "<image-source-commit>:services/identity"` and
+`git rev-parse "<candidate>:services/identity"`) and the actual image
+labels/ID. For Payment Mock the context is `tests/infra/payment-mock`.
+No mutable tags, retagging an old image as HEAD or automatic dirty-source
+builds are admitted. Provide private runtime credentials separately through
+the owning configuration.
 The PostgreSQL administrator password uses the native Compose secret sourced
 from `POSTGRES_ADMIN_PASSWORD`; it is not passed as a container environment
 variable. Identity/DSH/WLT currently consume limited database credentials
@@ -44,11 +59,26 @@ docker --context bthwani-lenovo compose --env-file infra/.env.example -f infra/c
 docker --context bthwani-lenovo compose --env-file infra/.env.example -f infra/compose.yaml --profile '*' build --check identity dsh wlt payment-mock
 ```
 
-Supply the verified SHA in the process environment before either command.
-Native checks do not build or accept runtime images. Build the reviewed
-candidate using the same context and Compose definition; inspect actual
-image IDs, source labels, binary Go versions and security scan results.
-Do not tag dirty or unrelated source as the candidate.
+Supply the verified common SHA for a full-candidate check, or all four
+verified service SHAs for a selective check. Native checks do not build
+or accept runtime images. Build only the affected reviewed source with the
+same Compose definition; inspect actual image IDs, source labels, binary Go
+versions and security scan results. Do not tag dirty or unrelated source
+as the candidate.
+
+For an already admitted isolated running environment, compare native
+`docker compose config --hash '*'` and the actual running image IDs
+against the desired model. Separate build from replacement so that a failed
+build cannot replace a healthy container. After verified tests, unchanged
+database/configuration/trust and applicable specific restart authority,
+use native `docker compose up -d --no-build --no-deps --wait <affected-service>`
+with the same verified configuration; validate dependencies first and
+read back the new container image/health and affected owner behavior.
+Preserve the previous admitted image ID and configuration for authorized
+rollback; reconcile an unknown outcome before any retry. Do not use this
+command to activate unprovisioned services or restart PostgreSQL for a Go
+source change. This is the native selective-update contract, not an enabled
+automatic scheduler or proof of runtime readiness.
 
 ## Explicit fresh provisioning
 

@@ -469,7 +469,8 @@ validate_compose_model() {
     (.services["payment-mock"] |
       .profiles == ["payment-test"] and .image == ("bthwani/payment-mock:"+$sha) and
       .pull_policy == "never" and
-      .build == {"context":"../tests/infra/payment-mock","dockerfile":"Dockerfile"} and
+      .build == {"context":"../tests/infra/payment-mock","dockerfile":"Dockerfile",
+        "args":{"BTHWANI_BUILD_SHA":$sha}} and
       (.networks | exact_keys(["payment-test"])) and
       (.ports // [] | length) == 0 and (.volumes // [] | length) == 0)
   ' >/dev/null

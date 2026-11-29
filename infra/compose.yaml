@@ -20,8 +20,6 @@ x-owner: &owner
 
 x-owner-build: &owner-build
   dockerfile: backend/Dockerfile
-  args:
-    BTHWANI_BUILD_SHA: ${BTHWANI_BUILD_SHA:?verified committed source SHA required}
 
 services:
   postgres:
@@ -47,10 +45,12 @@ services:
 
   identity:
     <<: *owner
-    image: bthwani/identity:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    image: bthwani/identity:${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
     build:
       <<: *owner-build
       context: ../services/identity
+      args:
+        BTHWANI_BUILD_SHA: ${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -94,10 +94,12 @@ services:
 
   dsh:
     <<: *owner
-    image: bthwani/dsh:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    image: bthwani/dsh:${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
     build:
       <<: *owner-build
       context: ../services/dsh
+      args:
+        BTHWANI_BUILD_SHA: ${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -140,10 +142,12 @@ services:
 
   wlt:
     <<: *owner
-    image: bthwani/wlt:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    image: bthwani/wlt:${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
     build:
       <<: *owner-build
       context: ../services/wlt
+      args:
+        BTHWANI_BUILD_SHA: ${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -188,11 +192,11 @@ services:
 
   payment-mock:
     profiles: [payment-test]
-    image: bthwani/payment-mock:${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+    image: bthwani/payment-mock:${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
     build:
       context: ../tests/infra/payment-mock
       args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_BUILD_SHA:?verified committed source SHA required}
+        BTHWANI_BUILD_SHA: ${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
     restart: "no"
     pull_policy: never
     logging: *logging

@@ -13,6 +13,40 @@ declare -f run_test >/dev/null
 # fail the same production CI admission that selects the PostgreSQL image.
 revision="$(git rev-parse --verify HEAD)"
 model="$(resolve_compose_model "$revision")"
+# A scoped image revision must never change another service's resolved model.
+# The full-candidate CI input remains a deliberate common default.
+alternate="$(printf '%040d' 1)"
+[[ "$alternate" != "$revision" ]]
+for service in identity dsh wlt payment-mock; do
+  variable="BTHWANI_$(tr '[:lower:]-' '[:upper:]_' <<< "$service")_BUILD_SHA"
+  scoped="$(env "$variable=$alternate" BTHWANI_BUILD_SHA="$revision" docker compose \
+    --project-name bthwani-ci-model --env-file infra/.env.example \
+    -f infra/compose.yaml --profile '*' config --no-path-resolution --format json)"
+  printf '%s\n' "$model" "$scoped" | jq -es --arg service "$service" --arg sha "$alternate" '
+      .[1].services[$service].image == ("bthwani/"+$service+":"+$sha) and
+      .[1].services[$service].build.args.BTHWANI_BUILD_SHA == $sha and
+      (map(del(.services[$service].image,.services[$service].build.args.BTHWANI_BUILD_SHA)) |
+       .[0] == .[1])
+    ' >/dev/null || {
+      echo "COMPOSE_SCOPED_REVISION failed: $service" >&2; exit 1;
+    }
+done
+# Local selective builds require no common candidate default, but every
+# service must have an explicitly supplied revision.
+local_model="$(env BTHWANI_BUILD_SHA= BTHWANI_IDENTITY_BUILD_SHA="$revision" \
+  BTHWANI_DSH_BUILD_SHA="$revision" BTHWANI_WLT_BUILD_SHA="$alternate" \
+  BTHWANI_PAYMENT_MOCK_BUILD_SHA="$revision" docker compose \
+  --project-name bthwani-ci-model --env-file infra/.env.example \
+  -f infra/compose.yaml --profile '*' config --no-path-resolution --format json)"
+jq -e --arg sha "$alternate" '.services.wlt.image == ("bthwani/wlt:"+$sha)' <<< "$local_model" >/dev/null
+if env BTHWANI_BUILD_SHA= BTHWANI_IDENTITY_BUILD_SHA="$revision" \
+    BTHWANI_DSH_BUILD_SHA="$revision" BTHWANI_WLT_BUILD_SHA= \
+    BTHWANI_PAYMENT_MOCK_BUILD_SHA="$revision" docker compose \
+    --project-name bthwani-ci-model --env-file infra/.env.example \
+    -f infra/compose.yaml --profile '*' config --quiet >/dev/null 2>&1; then
+  echo 'COMPOSE_SCOPED_REVISION accepted missing WLT revision' >&2; exit 1
+fi
+echo 'COMPOSE_SCOPED_REVISION_PASS services=4 explicit_local=1 missing_revision_denied=1'
 validate_compose_model "$revision" <<< "$model" || {
   echo 'COMPOSE_POLICY rejected the canonical native model' >&2; exit 1;
 }
@@ -29,6 +63,9 @@ mutations=(
   '.services.dsh.cap_add = ["SYS_ADMIN"]'
   '.services.dsh.build.context = "../../other"'
   '.services.wlt.image = "bthwani/wlt:latest"'
+  '.services.wlt.build.args.BTHWANI_BUILD_SHA = "latest"'
+  'del(.services["payment-mock"].build.args)'
+  '.services["payment-mock"].build.args.BTHWANI_BUILD_SHA = "latest"'
   '.services.dsh.volumes[0].read_only = false'
   '.services.identity.volumes += [{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]'
   '.volumes["postgres-data"].external = true'
