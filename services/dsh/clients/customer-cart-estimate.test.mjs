@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate,
+  parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart,
+  readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
+} from "./customer-cart.ts";
+
+const origin = "http://127.0.0.1:3202";
+const bearer = Buffer.alloc(32, 8).toString("base64url");
+const actor = "customer-a";
+const store = "store-a";
+const signal = () => new AbortController().signal;
+const line = {offerId:"offer-a",variantId:"variant-a",name:"Rice",quantity:2,previewUnitYer:"550",previewAvailable:true};
+const cart = {actorId:actor,storeId:store,version:4,lines:[line]};
+const change = {operationId:"test-cart-operation",expectedVersion:3,lines:[{offerId:"offer-a",quantity:2}]};
+const estimateLine = {offerId:"offer-a",variantId:"variant-a",quantity:2,unitYer:"550",lineTotalYer:"1100"};
+const estimate = {actorId:actor,storeId:store,cartVersion:4,lines:[estimateLine],merchandiseSubtotalYer:"1100",checkoutReady:false};
+const max = "9223372036854775807";
+const owner = (body,status=200) => Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+const invalid = {name:"DshCartError",code:"OWNER_RESPONSE_INVALID"};
+
+test("cart preview admits exact scoped draft and signed int64 YER boundary only",()=>{
+  assert.deepEqual(parseCustomerCart(cart,store,actor),cart);
+  assert.deepEqual(parseCustomerCart({...cart,version:0,lines:[]},store,actor),{...cart,version:0,lines:[]});
+  const bound = {...cart,lines:[{...line,previewUnitYer:max}]};
+  assert.deepEqual(parseCustomerCart(bound,store,actor),bound);
+  const overflow = {...cart,lines:[{...line,previewUnitYer:"9223372036854775808"}]};
+  assert.throws(()=>parseCustomerCartResult({cart:overflow,replay:false},store,actor,change),invalid);
+  for(const value of [null,[],{...cart,extra:true},{...cart,actorId:"other"},{...cart,storeId:"other"},
+    {...cart,version:-1},{...cart,version:1.5},{...cart,lines:"bad"},{...cart,lines:Array(21).fill(line)},
+    {...cart,lines:[null]},{...cart,lines:[line,line]},overflow,
+    ...[ {extra:true},{offerId:"../x"},{variantId:"../x"},{name:" "},{name:"x".repeat(161)},
+      {quantity:0},{quantity:1.5},{quantity:2147483648},{previewUnitYer:1},{previewUnitYer:"01"},
+      {previewAvailable:"true"} ].map(v=>({...cart,lines:[{...line,...v}]}))]) {
+    assert.throws(()=>parseCustomerCart(value,store,actor),invalid);
+  }
+});
+
+test("cart commands are exact, bounded, detached and immutable before dispatch",()=>{
+  const draft=structuredClone(change);
+  const prepared=prepareCustomerCartChange(draft);
+  assert.deepEqual(prepared,change);
+  assert.ok(Object.isFrozen(prepared)&&Object.isFrozen(prepared.lines)&&Object.isFrozen(prepared.lines[0]));
+  draft.lines[0].quantity=3;
+  assert.deepEqual(prepared,change);
+  assert.deepEqual(prepareCustomerCartChange({...change,expectedVersion:0,lines:[]}).lines,[]);
+  for(const value of [null,[],{...change,extra:1},{...change,operationId:"short"},{...change,operationId:3},
+    {...change,expectedVersion:"3"},{...change,expectedVersion:-1},{...change,expectedVersion:1.5},
+    {...change,expectedVersion:Number.MAX_SAFE_INTEGER},{...change,lines:[] , actorId:actor},
+    {...change,lines:null},{...change,lines:Array(21).fill(change.lines[0])},
+    {...change,lines:[change.lines[0],change.lines[0]]},...[
+      null,[],{offerId:"offer-a",quantity:1,price:1},{offerId:3,quantity:1},{offerId:"../x",quantity:1},
+      {offerId:"offer-a",quantity:"1"},{offerId:"offer-a",quantity:0},{offerId:"offer-a",quantity:1.5},
+      {offerId:"offer-a",quantity:2147483648},
+    ].map(x=>({...change,lines:[x]}))]) {
+    assert.throws(()=>prepareCustomerCartChange(value),{code:"INVALID_REQUEST"});
+  }
+});
+
+test("only the exact requested version, lines and scope confirm a mutation receipt",()=>{
+  for(const replay of [true,false]) assert.deepEqual(parseCustomerCartResult({cart,replay},store,actor,change),{cart,replay});
+  for(const value of [null,[],{cart,replay:"yes"},{cart,replay:false,extra:1},
+    ...[{actorId:"other"},{storeId:"other"},{version:5},{lines:[]},{lines:[{...line,quantity:3}]}]
+      .map(v=>({cart:{...cart,...v},replay:false}))]) {
+    assert.throws(()=>parseCustomerCartResult(value,store,actor,change),invalid);
+  }
+});
+
+test("estimate validates exact nonpayable totals, scope, quantity and overflow",()=>{
+  assert.deepEqual(parseCustomerCartMerchandiseEstimate(estimate,store,actor,4),estimate);
+  const boundary={...estimate,lines:[{...estimateLine,quantity:1,unitYer:max,lineTotalYer:max}],merchandiseSubtotalYer:max};
+  assert.deepEqual(parseCustomerCartMerchandiseEstimate(boundary,store,actor,4),boundary);
+  for(const value of [null,[],{...estimate,extra:true},{...estimate,actorId:"other"},{...estimate,storeId:"other"},
+    {...estimate,cartVersion:3},{...estimate,cartVersion:4.5},{...estimate,checkoutReady:true},{...estimate,lines:null},
+    {...estimate,lines:[]},{...estimate,lines:Array(21).fill(estimateLine)},{...estimate,lines:[null]},
+    {...estimate,lines:[estimateLine,estimateLine]},{...estimate,merchandiseSubtotalYer:1},
+    {...estimate,merchandiseSubtotalYer:"0"},{...estimate,merchandiseSubtotalYer:"1099"},
+    {...estimate,merchandiseSubtotalYer:"9223372036854775808"},
+    ...[{extra:true},{offerId:"../x"},{variantId:"../x"},{quantity:0},{quantity:1.5},{quantity:2147483648},
+      {unitYer:1},{unitYer:"0"},{unitYer:"9223372036854775808"},{lineTotalYer:1},{lineTotalYer:"0"},
+      {lineTotalYer:"9223372036854775808"},{lineTotalYer:"1101"}].map(v=>({...estimate,lines:[{...estimateLine,...v}]})),
+    {...estimate,lines:[boundary.lines[0],{...estimateLine,offerId:"offer-b"}]}]) {
+    assert.throws(()=>parseCustomerCartMerchandiseEstimate(value,store,actor,4),invalid);
+  }
+});
+
+test("GET, PUT and estimate use exact generated routes with explicit owner credentials",async t=>{
+  const calls=t.mock.method(globalThis,"fetch",async(url,init)=>{
+    assert.equal(url.origin,origin);
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.redirect,"error");
+    assert.equal(init.cache,"no-store");
+    assert.equal(init.headers.Authorization,"Bearer "+bearer);
+    if(init.method==="PUT"){
+      assert.equal(url.pathname,"/v1/carts/store-a");
+      assert.equal(url.search,"");
+      assert.equal(init.headers["Content-Type"],"application/json");
+      assert.deepEqual(JSON.parse(init.body),change);
+      return owner({cart,replay:true});
+    }
+    assert.equal(init.method,"GET");
+    assert.equal(init.body,undefined);
+    if(url.pathname.endsWith("/merchandise-estimate")){
+      assert.equal(url.pathname,"/v1/carts/store-a/merchandise-estimate");
+      assert.equal(url.search,"?expectedVersion=4");
+      return owner(estimate);
+    }
+    assert.equal(url.pathname,"/v1/carts/store-a");
+    return owner(cart);
+  });
+  assert.deepEqual(await readCurrentCustomerCart(origin,bearer,store,actor,signal()),cart);
+  assert.deepEqual(await replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal()),{cart,replay:true});
+  assert.deepEqual(await readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal()),estimate);
+  assert.equal(calls.mock.callCount(),3);
+});
+
+test("invalid origins, path selectors, credentials and local commands cannot dispatch",async t=>{
+  const calls=t.mock.method(globalThis,"fetch",()=>assert.fail("unsafe dispatch"));
+  for(const bad of ["http://evil.test:3202","https://127.0.0.1:3202",origin+"/","http://127.0.0.1:65536",null]){
+    await assert.rejects(readCurrentCustomerCart(bad,bearer,store,actor,signal()),{code:"OWNER_UNAVAILABLE"});
+  }
+  for(const bad of ["../x",null]){
+    await assert.rejects(readCurrentCustomerCart(origin,bearer,bad,actor,signal()),{code:"OWNER_UNAVAILABLE"});
+  }
+  for(const bad of ["",null," actor","x".repeat(129)]){
+    await assert.rejects(readCurrentCustomerCart(origin,bearer,store,bad,signal()),{code:"UNAUTHORIZED"});
+  }
+  await assert.rejects(readCurrentCustomerCart(origin,"bad",store,actor,signal()),{code:"UNAUTHORIZED"});
+  for(const bad of [undefined,-1,1.5]){
+    await assert.rejects(readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,bad,signal()),{code:"INVALID_REQUEST"});
+  }
+  await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,actor,{...change,operationId:"bad"},signal()),{code:"INVALID_REQUEST"});
+  assert.equal(calls.mock.callCount(),0);
+});
+
+test("owner denials, stale estimates and mutation conflicts are explicit without retries",async t=>{
+  let status=400;
+  const calls=t.mock.method(globalThis,"fetch",async()=>owner({error:"OWNER_REJECTED"},status));
+  for(const [s,code] of [[400,"INVALID_REQUEST"],[401,"UNAUTHORIZED"],[403,"UNAUTHORIZED"],
+    [404,"STORE_OR_OFFER_NOT_AVAILABLE"],[409,"CART_VERSION_OR_OPERATION_CONFLICT"],[503,"OPERATION_RESULT_UNKNOWN"]]){
+    status=s;
+    await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal()),{code});
+  }
+  status=409;
+  await assert.rejects(readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal()),{code:"ESTIMATE_NOT_AVAILABLE"});
+  status=503;
+  await assert.rejects(readCurrentCustomerCart(origin,bearer,store,actor,signal()),{code:"OWNER_UNAVAILABLE"});
+  assert.equal(calls.mock.callCount(),8);
+});
+
+test("lost, invalid or stale owner responses never confirm a write or automatically retry",async t=>{
+  let reply=()=>{throw Error("network lost");};
+  const calls=t.mock.method(globalThis,"fetch",async()=>reply());
+  const read=()=>readCurrentCustomerCart(origin,bearer,store,actor,signal());
+  const write=()=>replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal());
+  await assert.rejects(read(),{code:"OWNER_NETWORK_UNAVAILABLE"});
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+  reply=()=>Response.json(cart);
+  await assert.rejects(read(),invalid);
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+  reply=()=>owner({cart:{...cart,version:5},replay:true});
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+  reply=()=>owner({...estimate,checkoutReady:true});
+  await assert.rejects(readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal()),invalid);
+  const cancelled=new AbortController();
+  cancelled.abort();
+  await assert.rejects(readCurrentCustomerCart(origin,bearer,store,actor,cancelled.signal),{code:"OWNER_RESPONSE_STALE"});
+  await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,actor,change,cancelled.signal),{code:"OPERATION_RESULT_UNKNOWN"});
+  assert.equal(calls.mock.callCount(),6);
+});
