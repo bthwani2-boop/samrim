@@ -163,8 +163,8 @@ test("browser does not admit unavailable, denied, malformed or stale owner data"
     [{ ...enabled, session: { ...session(), actorId: "other" } }, undefined, undefined, "signed-out"],
     [{ ...enabled, session: { ...session(), sessionExpiresAt: new Date(0).toISOString() } }, undefined, undefined, "unavailable"],
     [enabled, Response.json(review), undefined, "unavailable"],
-    [enabled, json({}, 401), undefined, "signed-out"],
-    [enabled, json({}, 403), undefined, "signed-out"],
+    [enabled, json({}, 401), undefined, "unavailable"],
+    [enabled, json({}, 403), undefined, "unavailable"],
     [enabled, json({}, 409), undefined, "unavailable"],
     [enabled, json({ ...review, checkoutReady: true }), undefined, "unavailable"],
     [enabled, json(review), disabled, "unavailable"],
@@ -221,11 +221,47 @@ test("route refuses cross-owner configuration and verifies denial after the actu
 test("shared read maps typed session refusal without accepting arbitrary errors", async () => {
   const { DshPublicError } = await import("@bthwani/dsh");
   const { IdentityClientError } = await import("@bthwani/identity");
-  for (const error of [new IdentityClientError(401, "UNAUTHORIZED"), new DshPublicError(403, "FORBIDDEN")]) {
-    assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw error; }), { kind: "signed-out" });
-  }
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => {
+    throw new IdentityClientError(401, "UNAUTHORIZED");
+  }), { kind: "signed-out" });
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => {
+    throw new DshPublicError(403, "FORBIDDEN");
+  }), { kind: "unavailable" });
   assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw new Error("unavailable"); }), { kind: "unavailable" });
   for (const [actor, store] of [[null, storeId], [actorId, null]]) {
     assert.deepEqual(await runCheckoutReview(actor, store, input, signal(), async () => assert.fail("invalid dispatch")), { kind: "unavailable" });
+  }
+});
+
+test("verified customer survives a commerce refusal; only Identity establishes sign-out", async t => {
+  const state = await owners(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const realFetch = globalThis.fetch;
+  let reads = 0, lost = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/customer-auth") {
+      reads++;
+      return json({ enabled: true, renewalRequired: false, session: lost && reads > 1 ? null : session() });
+    }
+    if (typeof url === "string" && url.startsWith(route)) return POST(request(JSON.parse(options.body), options.headers));
+    return realFetch(url, options);
+  });
+  for (const status of [401, 403]) {
+    state.setStatus(status); state.setValue({ error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE" }); reads = 0;
+    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "unavailable" });
+    assert.equal(reads, 2);
+  }
+  reads = 0; lost = true;
+  state.revoke();
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
+  assert.equal(reads, 2);
+});
+test("unclassified commerce and Identity errors cannot discard the review draft", async () => {
+  const { DshPublicError } = await import("@bthwani/dsh");
+  const { IdentityClientError } = await import("@bthwani/identity");
+  for (const error of [new DshPublicError(403, "FORBIDDEN"), new DshPublicError(401, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"), new IdentityClientError(403, "OWNER_RESPONSE_INVALID")]) {
+    assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw error; }), { kind: "unavailable" });
   }
 });

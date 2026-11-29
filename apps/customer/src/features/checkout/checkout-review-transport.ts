@@ -9,11 +9,18 @@ export function readCheckoutReview(actor: string, store: string, input: Customer
     const origin = checkoutOwnerOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
       process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
     if (!origin) return { kind: "unavailable" };
-    const result = await withVerifiedNativeCustomerRead(lifetime,
-      bearer => reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime), actor);
+    const result = await withVerifiedNativeCustomerRead(lifetime, async bearer => {
+      // Preserve the Identity readback even if the commerce exchange fails.
+      try {
+        const review = await reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime);
+        return { actorId: review.actorId, review };
+      } catch {
+        return { actorId: actor, review: null };
+      }
+    }, actor);
     lifetime.throwIfAborted();
     if (result.kind !== "ready") return result;
-    return result.value.actorId === actor && result.expiresAt > Date.now()
-      ? { kind: "ready", review: result.value } : { kind: "signed-out" };
+    if (result.expiresAt <= Date.now()) return { kind: "signed-out" };
+    return result.value.review ? { kind: "ready", review: result.value.review } : { kind: "unavailable" };
   });
 }

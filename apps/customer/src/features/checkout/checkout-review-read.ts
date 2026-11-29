@@ -1,4 +1,4 @@
-import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 
 type ReviewState = { kind: "ready"; review: CustomerCheckoutReview } | { kind: "signed-out" | "unavailable" };
@@ -13,8 +13,7 @@ export function checkoutOwnerOrigin(platform: string, physical: boolean, identit
   } catch { return null; }
 }
 
-// Snapshot the scalar command before any asynchronous admission. One lifetime
-// covers Identity, DSH and readback; late data never reaches the consumer.
+// Snapshot the command before admission. One lifetime covers Identity, DSH and readback.
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,
   operation: (submitted: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<ReviewState>): Promise<ReviewState> {
   if (caller.aborted || typeof actor !== "string" || !actor || typeof store !== "string" ||
@@ -34,8 +33,9 @@ export async function runCheckoutReview(actor: string, store: string, input: Cus
     const result = await Promise.race([operation(submitted, signal), stopped]);
     return signal.aborted ? { kind: "unavailable" } : result;
   } catch (error) {
-    if (!signal.aborted && (error instanceof IdentityClientError || error instanceof DshPublicError) &&
-        [401, 403].includes(error.status)) return { kind: "signed-out" };
+    // Commerce errors are never proof of Identity session loss.
+    if (!signal.aborted && error instanceof IdentityClientError &&
+        error.status === 401 && error.code === "UNAUTHORIZED") return { kind: "signed-out" };
     return { kind: "unavailable" };
   } finally {
     clearTimeout(timer);
