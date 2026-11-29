@@ -30,6 +30,14 @@ type historyCursor struct {
 
 var fundingIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
+// A funding position must be exactly representable by the PostgreSQL
+// timestamptz owner and by the UTC RFC 3339 response. Do not round a cursor:
+// rounding changes the exclusive tuple boundary, including its ID tie-break.
+func validFundingInstant(at time.Time) bool {
+	at = at.UTC()
+	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
+}
+
 // A page cursor is a canonical, bounded ASCII keyset position, not an actor
 // selector. Its base64url alphabet needs no query escaping or normalization.
 func parseHistoryCursor(raw string) (*historyCursor, error) {
@@ -49,7 +57,7 @@ func parseHistoryCursor(raw string) (*historyCursor, error) {
 		return nil, errors.New("invalid cursor data")
 	}
 	posted, err := time.Parse(time.RFC3339Nano, stamp)
-	if err != nil || posted.UTC().Format(time.RFC3339Nano) != stamp {
+	if err != nil || !validFundingInstant(posted) || posted.UTC().Format(time.RFC3339Nano) != stamp {
 		return nil, errors.New("invalid cursor timestamp")
 	}
 	return &historyCursor{postedAt: posted, fundingID: id}, nil

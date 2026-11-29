@@ -278,6 +278,10 @@ func TestFundingHistoryCursorIsCanonicalAndCannotSelectAnActor(t *testing.T) {
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03+03:00|funding-0001")),
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03Z|short")),
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("not-a-time|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03.123456001Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03.123456789Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0000-12-31T23:59:59Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0001-01-01T00:00:00Z|funding-0001")),
 	}
 	for _, raw := range malformed {
 		if parsed, err := parseHistoryCursor(raw); err == nil || parsed != nil {

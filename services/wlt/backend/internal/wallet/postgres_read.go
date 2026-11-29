@@ -53,7 +53,7 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 			if err := rows.Scan(&entry.FundingID, &entry.AmountYER, &entry.PostedAt, &entry.ReversesFundingID); err != nil {
 				return result, err
 			}
-			if !decimalYER.MatchString(entry.AmountYER) || entry.AmountYER == "0" || entry.PostedAt.IsZero() {
+			if !decimalYER.MatchString(entry.AmountYER) || entry.AmountYER == "0" || !validFundingInstant(entry.PostedAt) {
 				return result, errors.New("invalid posted funding transaction")
 			}
 			if len(result.Items) == 10 {

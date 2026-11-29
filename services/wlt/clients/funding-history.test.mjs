@@ -4,9 +4,9 @@ import { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } fr
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
-const stamp = "2026-11-20T00:00:00.123456789Z";
+const stamp = "2026-11-20T00:00:00.123456Z";
 const cursor = Buffer.from(stamp + "|" + id).toString("base64url");
-const older = { fundingId: "funding-older", amountYer: "9007199254740993", postedAt: "2026-11-20T00:00:00.123456788Z" };
+const older = { fundingId: "funding-older", amountYer: "9007199254740993", postedAt: "2026-11-20T00:00:00.123455Z" };
 const page = items => ({ actorId: "customer-one", currency: "YER", items, hasMore: false, nextCursor: null });
 
 test("an immutable funding identity cannot reappear beyond its own keyset boundary", () => {
@@ -17,7 +17,7 @@ test("an immutable funding identity cannot reappear beyond its own keyset bounda
 });
 
 test("canonical Go cursor precision and ASCII key order survive all fractional widths", () => {
-  for (const fraction of ["", ".1", ".12", ".123", ".1234", ".12345", ".123456", ".1234567", ".12345678", ".123456789"]) {
+  for (const fraction of ["", ".1", ".12", ".123", ".1234", ".12345", ".123456"]) {
     const postedAt = "2026-11-20T00:00:00" + fraction + "Z";
     const items = Array.from({ length: 10 }, (_, index) => ({ fundingId: "funding-" + (19-index), amountYer: "1", postedAt }));
     const nextCursor = Buffer.from(postedAt + "|" + items.at(-1).fundingId).toString("base64url");
@@ -54,6 +54,10 @@ test("malformed history cursors are rejected as invalid input before owner HTTP 
     enc("2026-02-30T00:00:00Z|funding-001"),
     enc("2026-11-20T00:00:00.100Z|funding-001"),
     enc("2026-11-20T00:00:00.1234567891Z|funding-001"),
+    enc("2026-11-20T00:00:00.123456001Z|funding-001"),
+    enc("2026-11-20T00:00:00.123456789Z|funding-001"),
+    enc("0000-12-31T23:59:59Z|funding-001"),
+    enc("0001-01-01T00:00:00Z|funding-001"),
     enc("2026-11-20T00:00:00+00:00|funding-001"),
     enc("2026-11-20T24:00:00Z|funding-001"),
     enc("2026-11-20T00:00:00Z|short"),
@@ -103,5 +107,37 @@ test("canonical cursor reaches a real isolated HTTP owner and constrains the rec
     assert.equal(sent.length, 3);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+
+test("funding timestamps and cursors cannot exceed the PostgreSQL owner domain", () => {
+  for (const postedAt of [
+    "2026-11-20T00:00:00.123456001Z", "2026-11-20T00:00:00.123456789Z",
+    "0000-12-31T23:59:59Z", "0001-01-01T00:00:00Z",
+  ]) {
+    const entry = { ...older, postedAt };
+    assert.throws(() => parseCustomerFundingHistory(page([entry])), { status: 502 });
+    const key = Buffer.from(postedAt + "|" + id).toString("base64url");
+    assert.throws(() => parseCustomerFundingHistory(page([]), key), { status: 502 });
+  }
+  for (const postedAt of ["0001-01-01T00:00:00.000001Z", "9999-12-31T23:59:59.999999Z"]) {
+    const entry = { ...older, postedAt };
+    assert.deepEqual(parseCustomerFundingHistory(page([entry])), page([entry]));
+  }
+});
+
+test("reversal links and page continuation must be internally consistent", () => {
+  const reversal = { ...older, reversesFundingId: "funding-original" };
+  assert.deepEqual(parseCustomerFundingHistory(page([reversal])), page([reversal]));
+  for (const original of [older.fundingId, "", null, 123]) {
+    assert.throws(() => parseCustomerFundingHistory(page([{ ...older, reversesFundingId: original }])), { status: 502 });
+  }
+  for (const malformed of [
+    { ...page([older]), hasMore: true, nextCursor: cursor },
+    { ...page([]), nextCursor: cursor },
+    { ...page([]), hasMore: true, nextCursor: null },
+  ]) {
+    assert.throws(() => parseCustomerFundingHistory(malformed), { status: 502 });
   }
 });

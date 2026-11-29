@@ -39,7 +39,7 @@ The shared document admission rejects duplicate object names and numeric wire
 values that are not exact safe integers, before a rounded value can become
 financial evidence. Equivalent integral decimal and exponent representations
 remain admissible; field-specific bounds and schema validation still apply.
-Parsers validate scope, response shape and exact whole-YER decimal amounts.
+Parsers validate scope, response shape and exact whole-YER decimal amounts. Funding history uses exact UTC PostgreSQL microsecond instants (years 0001–9999, excluding the zero instant) for timestamps and cursors; no rounding or change to valid owner-issued cursors.
 An absent allocation is not permission to replay an uncertain write.
 
 Native financial reads require an explicitly configured Android emulator
