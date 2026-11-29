@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseCustomerFundingHistory } from "./funding-history.ts";
+import { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
@@ -43,4 +43,65 @@ test("individual funding is positive int64 decimal text while aggregate balances
     assert.throws(() => parseCustomerWalletBalance({ actorId: "customer-one", currency: "YER", balanceYer, availableYer: "0" }), { status: 502 });
   }
   assert.throws(() => parseCustomerWalletBalance({ actorId: "customer-one", currency: "YER", balanceYer: "1", availableYer: "2" }), { status: 502 });
+});
+
+
+test("malformed history cursors are rejected as invalid input before owner HTTP dispatch", async t => {
+  const valid = Buffer.from("2026-11-20T00:00:00Z|funding-001").toString("base64url");
+  const enc = text => Buffer.from(text).toString("base64url");
+  const malformed = [
+    null, [], [valid], {}, 1, "", "short", "a".repeat(24), valid + "=", valid + "\n",
+    enc("2026-02-30T00:00:00Z|funding-001"),
+    enc("2026-11-20T00:00:00.100Z|funding-001"),
+    enc("2026-11-20T00:00:00.1234567891Z|funding-001"),
+    enc("2026-11-20T00:00:00+00:00|funding-001"),
+    enc("2026-11-20T24:00:00Z|funding-001"),
+    enc("2026-11-20T00:00:00Z|short"),
+    enc("2026-11-20T00:00:00Z|funding-001|extra"),
+    enc("2026-11-20T00:00:00Z|funding-ä"),
+  ];
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const padded = valid;
+  assert.notEqual(padded.length % 4, 0);
+  malformed.push(padded.slice(0, -1) + alphabet[alphabet.indexOf(padded.at(-1)) + 1]);
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    return Response.json(page([]), { headers: { "Cache-Control": "no-store" } });
+  });
+  const origin = "http://127.0.0.1:3203";
+  const token = Buffer.alloc(32, 9).toString("base64url");
+  for (const cursor of malformed) {
+    await assert.rejects(
+      () => readCurrentCustomerWalletTransactions(origin, token, AbortSignal.timeout(1000), cursor),
+      { status: 400 },
+    );
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("canonical cursor reaches a real isolated HTTP owner and constrains the received page", async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const bearer = Buffer.alloc(32, 9).toString("base64url");
+  const sent = [];
+  let result = page([older]);
+  const server = createServer((req, res) => {
+    sent.push([req.method, req.url, req.headers.authorization]);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(result));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    const read = key => readCurrentCustomerWalletTransactions(origin, bearer, AbortSignal.timeout(2000), key);
+    assert.deepEqual(await read(cursor), result);
+    assert.deepEqual(sent, [["GET", "/v1/wallets/me/transactions?cursor=" + cursor, "Bearer " + bearer]]);
+    result = page([{ ...older, postedAt: stamp, fundingId: id }]);
+    await assert.rejects(() => read(cursor), { status: 502 });
+    result = page([]);
+    assert.deepEqual(await read(cursor), result);
+    assert.equal(sent.length, 3);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
 });
