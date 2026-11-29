@@ -239,3 +239,67 @@ test("Store availability rejects malformed Store selectors and commands before d
   });
   assert.equal(calls, 0);
 });
+
+test("Store command receipt binds replacement schedule, preparation, pause, reason and actor", async () => {
+  for (const actual of [
+    {...updatedAvailability, reason:"substituted"},
+    {...updatedAvailability, weekly:[]},
+    {...updatedAvailability, preparationMinutes:11},
+    {...updatedAvailability, pausedUntil:"2099-01-01T00:00:00Z"},
+    {...updatedAvailability, actingActorId:"another-actor"},
+  ]) {
+    await withFetch(async () => ownerJson({availability:actual,replay:true}), () =>
+      rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,change,undefined,"merchant-a"),"OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
+test("Store command confirmation remains bound to original wire payload across mutation", async () => {
+  const input = {...change,weekly:change.weekly.map(window=>({...window}))};
+  await withFetch(async (_,options) => {
+    assert.deepEqual(JSON.parse(options.body),change);
+    input.reason="substituted";
+    input.weekly[0].opens=481;
+    return ownerJson({availability:{...updatedAvailability,reason:input.reason,weekly:input.weekly},replay:false});
+  }, () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,input,undefined,"merchant-a"),"OPERATION_RESULT_UNKNOWN"));
+});
+
+test("Store command rejects inherited, sparse and custom serialized payloads before dispatch", async () => {
+  let calls=0;
+  const invalid=[
+    Object.create(change),
+    {...change,weekly:Array(1)},
+    {...change,weekly:[Object.create(change.weekly[0])]},
+    {...change,toJSON:()=>({...change,reason:"substituted"})},
+    Object.defineProperty({...change},"reason",{enumerable:true,get(){return "updated";}}),
+  ];
+  await withFetch(async()=>{calls++;return ownerJson({availability:updatedAvailability,replay:false});}, async()=>{
+    for(const input of invalid) await rejectsAs(()=>updateStoreOperationalAvailability(base,storeId,bearer,input),"INVALID_OPERATIONAL_CHANGE");
+  });
+  assert.equal(calls,0);
+});
+
+test("Store confirmation preserves the original command and accepts Go-normalized reason and nanoseconds", async () => {
+  const input = {...change, reason:"\u0085updated\u0085", pausedUntil:"2026-12-31T03:00:00.123456789012+03:00", weekly:change.weekly.map(w=>({...w}))};
+  await withFetch(async (_, options) => {
+    assert.equal(JSON.parse(options.body).reason,"\u0085updated\u0085");
+    input.weekly[0].opens=481;
+    input.reason="substituted";
+    return ownerJson({availability:{...updatedAvailability,pausedUntil:"2026-12-31T00:00:00.123456789Z"},replay:true});
+  }, async () => {
+    const result=await updateStoreOperationalAvailability(base,storeId,bearer,input,undefined,"merchant-a");
+    assert.equal(result.replay,true);
+    assert.equal(result.availability.reason,"updated");
+  });
+});
+
+test("Store pause receipt must agree at nanosecond precision and a null pause must be cleared", async () => {
+  const command={...change,pausedUntil:"2026-12-31T00:00:00.123456789Z"};
+  for(const [input,actual] of [
+    [command,{...updatedAvailability,pausedUntil:"2026-12-31T00:00:00.123456788Z"}],
+    [command,updatedAvailability],
+    [{...change,pausedUntil:null},{...updatedAvailability,pausedUntil:command.pausedUntil}],
+  ]) {
+    await withFetch(async()=>ownerJson({availability:actual,replay:false}),()=>rejectsAs(
+      ()=>updateStoreOperationalAvailability(base,storeId,bearer,input),"OPERATION_RESULT_UNKNOWN"));
+  }
+});

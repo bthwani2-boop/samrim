@@ -46,7 +46,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ st
   if (!command) return failure(400, "INVALID_REQUEST");
   try {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
-    await updateStoreOperationalAvailability(owner, storeId, bearer, command, signal);
+    await updateStoreOperationalAvailability(owner, storeId, bearer, command, signal, access.actorId);
     return new Response(null, { status: 204, headers: privateHeaders });
   } catch (error) {
     if (error instanceof DshPublicError && [400, 401, 403, 404, 409].includes(error.status)) {

@@ -46,7 +46,7 @@ test("valid owner Gregorian timestamps retain wire precision across the shared c
     assert.deepEqual(consumers(stamp), Array(6).fill(true), stamp);
     assert.equal(validStoreOperationalChange({ ...change, pausedUntil: stamp }), true);
     assert.equal(parseStoreOperationalAvailability(availability(stamp), store).pausedUntil, stamp);
-    assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, change).availability.pausedUntil, stamp);
+    assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, { ...change, pausedUntil: stamp }).availability.pausedUntil, stamp);
   }
   assert.equal(validStoreOperationalChange({ ...change, pausedUntil: null }), true);
 });

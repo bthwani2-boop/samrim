@@ -291,7 +291,7 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
       const store = q.get("availability")!;
       if (method === "GET") return ok({ availability: await dsh.getStoreOperationalAvailability(origin, store, bearer, signal) });
       if (!dsh.validStoreOperationalChange(body)) throw invalid();
-      return ok(await dsh.updateStoreOperationalAvailability(origin, store, bearer, body, signal));
+      return ok(await dsh.updateStoreOperationalAvailability(origin, store, bearer, body, signal, actor));
     }
     case "profile": {
       const store = q.get("profile")!;

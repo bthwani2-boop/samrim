@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
 import { identityOperations as ids, revokePersistentIdentitySession } from "@bthwani/identity";
-import { DELETE, GET, POST } from "../../../app/api/admission+api.ts";
+import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
 import { readBrowserStanding } from "./merchant-owner-web.ts";
@@ -43,6 +43,7 @@ async function listen(t, handler) {
 }
 async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
+  let availabilityReceipt;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
@@ -99,6 +100,7 @@ async function fixture(t, activeActor = actor) {
     commerce.push({ path: req.url, method: req.method, bearer: req.headers.authorization?.slice(7) });
     if (denyCommerce) return json(res, 403, { code: "STORE_ACCESS_DENIED" });
     if (revokeAfter) live = null;
+    if (req.url === ops.updateStoreOperationalAvailability.path.replace("{storeID}", "store-a") && req.method === "PATCH" && availabilityReceipt) return json(res, 200, availabilityReceipt);
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
@@ -110,7 +112,7 @@ async function fixture(t, activeActor = actor) {
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
-  return { origin, dsh, calls, commerce, admission: v => { admission = v; },
+  return { origin, dsh, calls, commerce, availabilityReceipt: value => { availabilityReceipt = value; }, admission: v => { admission = v; },
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
@@ -534,4 +536,23 @@ test("Merchant Web context preserves the verified Unicode actor across cookies, 
   assert.deepEqual(await readBrowserStanding(unicode, signal()), { actorId: unicode, stores: [] });
   assert.equal(f.commerce.length, 1);
   assert.equal(f.commerce[0].bearer, access);
+});
+
+test("Merchant availability BFF confirms only the exact authorized Store command receipt", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const change = { operationId: "fixture-availability-01", expectedVersion: 1, weekly: [{ weekday: 0, opens: 480, closes: 1020 }], pausedUntil: null, preparationMinutes: 10, reason: "schedule" };
+  const availability = { storeId: "store-a", timezone: "Asia/Aden", weekly: change.weekly,
+    preparationMinutes: change.preparationMinutes, version: 2, actingActorId: actor, reason: change.reason };
+  for (const altered of [{...availability, actingActorId: other}, {...availability, reason: "other"}, {...availability, weekly: []}]) {
+    f.availabilityReceipt({availability: altered, replay: false});
+    const result = await PATCH(request("PATCH", "availability=store-a", change, saved, actor));
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).code, "OPERATION_RESULT_UNKNOWN");
+  }
+  f.availabilityReceipt({availability, replay: true});
+  const accepted = await PATCH(request("PATCH", "availability=store-a", change, saved, actor));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), {availability,replay:true});
+  assert.equal(f.commerce.filter(c => c.method === "PATCH").length, 4);
 });
