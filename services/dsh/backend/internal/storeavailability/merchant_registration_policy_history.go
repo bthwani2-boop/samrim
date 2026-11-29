@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lib/pq"
@@ -31,7 +32,17 @@ type StoreRegistrationPolicyHistoryPage struct {
 
 var policyPositiveDecimal = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
+// The three version-history consumers accept at most two actual selectors.
+// net/url intentionally ignores empty query segments; reject them before
+// decoding, while preserving normal percent-encoded values and key ordering.
 func policyHistoryParams(raw string) (limit int, before int64, ok bool) {
+	if raw == "" {
+		return 20, 0, true
+	}
+	first, rest, separated := strings.Cut(raw, "&")
+	if first == "" || (separated && (rest == "" || strings.Contains(rest, "&"))) {
+		return 0, 0, false
+	}
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return 0, 0, false
@@ -41,20 +52,20 @@ func policyHistoryParams(raw string) (limit int, before int64, ok bool) {
 		if len(entries) != 1 || (key != "limit" && key != "beforeVersion") {
 			return 0, 0, false
 		}
-		entry := entries[0]
-		if !policyPositiveDecimal.MatchString(entry) {
+		if !policyPositiveDecimal.MatchString(entries[0]) {
 			return 0, 0, false
 		}
-		number, parseErr := strconv.ParseInt(entry, 10, 64)
-		if parseErr != nil {
+		number, err := strconv.ParseInt(entries[0], 10, 64)
+		if err != nil {
 			return 0, 0, false
 		}
-		if key == "limit" {
+		switch key {
+		case "limit":
 			if number > 50 {
 				return 0, 0, false
 			}
 			limit = int(number)
-		} else {
+		case "beforeVersion":
 			before = number
 		}
 	}
@@ -111,7 +122,8 @@ func storeRegistrationPolicyHistoryHandler(s *MerchantStoreRegistrar) http.Handl
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok || !registrationPublicID.MatchString(r.PathValue("cityID")) ||
+		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+			!registrationPublicID.MatchString(r.PathValue("cityID")) ||
 			!validRegistrationRelation(r.PathValue("relation")) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return

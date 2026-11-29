@@ -157,3 +157,35 @@ func TestCityPolicyHistoryRealPostgres(t *testing.T) {
 		t.Fatal("audit changed or duplicate replay")
 	}
 }
+
+func TestCityPolicyHistoryRejectsReadContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, body string
+		chunked            bool
+	}{
+		{"bare query", cityAuditURL + "?", "", false},
+		{"empty selector", cityAuditURL + "?limit=2&", "", false},
+		{"content", cityAuditURL, "{}", false},
+		{"transfer encoding", cityAuditURL, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &cityPolicyAuditFixture{}
+			identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}}
+			h, err := NewCityPolicyHandler(identity, fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, tc.target, strings.NewReader(tc.body))
+			if tc.chunked {
+				req.TransferEncoding = []string{"chunked"}
+				req.ContentLength = -1
+			}
+			req.Header.Set("Authorization", "Bearer token")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || fixture.calls != 0 || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("invalid history request status=%d reads=%d: %s", rec.Code, fixture.calls, rec.Body.String())
+			}
+		})
+	}
+}

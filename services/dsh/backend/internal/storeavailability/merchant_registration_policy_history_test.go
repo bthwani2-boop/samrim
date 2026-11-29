@@ -30,6 +30,13 @@ func TestStoreRegistrationPolicyHistoryParamsRejectUnsafeSelectors(t *testing.T)
 		{"limit=1&role=owner", 0, 0, false},
 		{"beforeVersion=%ZZ", 0, 0, false},
 		{"limit=+2", 0, 0, false},
+		{"&", 0, 0, false},
+		{"limit=2&", 0, 0, false},
+		{"&limit=2", 0, 0, false},
+		{"limit=2&&beforeVersion=3", 0, 0, false},
+		{"beforeVersion=3&", 0, 0, false},
+		{"beforeVersion=3&limit=2", 2, 3, true},
+		{"limit=%32&beforeVersion=3", 2, 3, true},
 	} {
 		t.Run(strings.ReplaceAll(tc.query, "=", "_"), func(t *testing.T) {
 			limit, before, ok := policyHistoryParams(tc.query)
@@ -77,6 +84,38 @@ func TestStoreRegistrationPolicyHistoryReadEnforcesOperatorScope(t *testing.T) {
 			}
 			if rec.Header().Get("Cache-Control") != "no-store" && rec.Code != http.StatusMethodNotAllowed {
 				t.Fatal("audit response must never be cacheable")
+			}
+		})
+	}
+}
+
+func TestStoreRegistrationPolicyHistoryRejectsReadContent(t *testing.T) {
+	const path = "/v1/operators/cities/sanaa/store-registration-policy/DIRECT/history"
+	for _, tc := range []struct {
+		name, target, body string
+		chunked            bool
+	}{
+		{"bare query", path + "?", "", false},
+		{"empty selector", path + "?limit=2&", "", false},
+		{"content", path, "{}", false},
+		{"transfer encoding", path, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{}}
+			handler, err := NewStoreRegistrationPolicyHandler(service)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, tc.target, strings.NewReader(tc.body))
+			if tc.chunked {
+				req.TransferEncoding = []string{"chunked"}
+				req.ContentLength = -1
+			}
+			req.Header.Set("Authorization", "Bearer synthetic")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("invalid history request status=%d: %s", rec.Code, rec.Body.String())
 			}
 		})
 	}

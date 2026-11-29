@@ -64,7 +64,7 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok {
+		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
