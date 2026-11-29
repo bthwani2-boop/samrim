@@ -1,4 +1,4 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { type EmployeeRegistration, validEmployeeRegistration } from "./employees.ts";
 import { parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 
@@ -13,6 +13,12 @@ export interface EmployeeRegistrationRecoveryPort {
   randomUUID(): string;
 }
 
+async function recoveryDigest(port: EmployeeRegistrationRecoveryPort, value: string): Promise<string> {
+  const digest = await port.digest(value);
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("Invalid employee recovery digest");
+  return digest;
+}
+
 export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDraft): EmployeeRegistrationDraft {
   return { displayName: draft.displayName.trim(), department: draft.department.trim(),
     jobTitle: draft.jobTitle.trim(), startDate: draft.startDate.trim() };
@@ -20,19 +26,27 @@ export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDr
 
 export function employeeRegistrationErrorOutcome(error: unknown): Exclude<EmployeeRegistrationOutcome, "confirmed"> {
   if (error instanceof DshPublicError) {
-    if (error.status === 400 && error.code === "EMPLOYEE_REGISTRATION_INVALID") return "invalid";
-    if (error.status === 409) return "conflict";
+    const { status, code } = error;
+    if (status === 400 && code === "EMPLOYEE_REGISTRATION_INVALID") return "invalid";
+    if (status === 409 && code === "EMPLOYEE_OPERATION_REUSED") return "conflict";
+    if (status === 401 && (code === "UNAUTHENTICATED" || code === "UNAUTHORIZED")) return "denied";
+    if (status === 403 && (code === "EMPLOYEE_SCOPE_FORBIDDEN" || code === "MERCHANT_CONTEXT_CHANGED" || code === "FORBIDDEN")) return "denied";
   }
-  if (error && typeof error === "object" && "status" in error && (error.status === 401 || error.status === 403)) return "denied";
+  // Native session verification can reject before the DSH operation is sent.
+  if (error instanceof Error && "status" in error && "code" in error &&
+      error.status === 401 && error.code === "UNAUTHORIZED") return "denied";
   return "unknown";
 }
 
 export async function openEmployeeRegistrationRecovery(port: EmployeeRegistrationRecoveryPort,
   employer: "company" | "merchant", actorId: string): Promise<EmployeeRegistrationRecovery> {
-  if (!actorId.trim()) throw new Error("Missing employee recovery scope");
+  if ((employer !== "company" && employer !== "merchant") || !validOwnerActorId(actorId)) {
+    throw new Error("Invalid employee recovery scope");
+  }
   // Preserve the existing Merchant actor-wide key: Store membership is not an employer.
   const scope = employer === "company" ? "operator" : "merchant";
-  const key = `bthwani.${scope}.employee-attempt.${await port.digest(JSON.stringify([actorId, "employee-registration"]))}`;
+  const digest = await recoveryDigest(port, JSON.stringify([actorId, "employee-registration"]));
+  const key = "bthwani." + scope + ".employee-attempt." + digest;
   return { key, attempt: parseRegistrationAttempt(await port.read(key)) };
 }
 
@@ -41,13 +55,13 @@ type Claim = { status: "claimed"; recovery: EmployeeRegistrationRecovery; input:
 
 export async function claimEmployeeRegistration(port: EmployeeRegistrationRecoveryPort, recovery: EmployeeRegistrationRecovery,
   draft: EmployeeRegistrationDraft, signal?: AbortSignal): Promise<Claim> {
+  signal?.throwIfAborted();
   const fields = normalizeEmployeeRegistrationDraft(draft);
-  const fingerprint = await port.digest(JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
+  const fingerprint = await recoveryDigest(port, JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
   return port.lock(recovery.key, async () => {
     signal?.throwIfAborted();
-    const raw = await port.read(recovery.key);
+    const current = parseRegistrationAttempt(await port.read(recovery.key));
     signal?.throwIfAborted();
-    const current = parseRegistrationAttempt(raw);
     if (!sameRegistrationGeneration(current, recovery.attempt)) return { status: "changed" };
     const pending = current && !current.settled ? current : null;
     if (pending && pending.fingerprint !== fingerprint) return { status: "mismatch" };
@@ -55,8 +69,9 @@ export async function claimEmployeeRegistration(port: EmployeeRegistrationRecove
     const input = { ...fields, operationId: attempt.operationId };
     if (!validEmployeeRegistration(input)) return { status: "invalid" };
     if (!pending) {
-      parseRegistrationAttempt(JSON.stringify(attempt));
-      await port.write(recovery.key, JSON.stringify(attempt));
+      const raw = JSON.stringify(attempt);
+      parseRegistrationAttempt(raw);
+      await port.write(recovery.key, raw);
     }
     signal?.throwIfAborted();
     return { status: "claimed", recovery: { key: recovery.key, attempt }, input, replay: pending !== null };

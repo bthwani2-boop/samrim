@@ -318,7 +318,7 @@ test("registration outcomes retire only a verified validation rejection, not an 
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(400, "OWNER_RESPONSE_INVALID")), "unknown");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(400, "EMPLOYEE_QUERY_INVALID")), "unknown");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(401, "UNAUTHENTICATED")), "denied");
-  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_CONFLICT")), "conflict");
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_OPERATION_REUSED")), "conflict");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(503, "OPERATION_RESULT_UNKNOWN")), "unknown");
 });
 
@@ -355,4 +355,106 @@ test("employee request and receipt boundaries reject non-scalar text and malform
   assert.throws(() => parseEmployeePage({ items: [employee(1)], nextCursor: null }, ""), { code: "OWNER_RESPONSE_INVALID" });
   await rejects(() => listMerchantEmployees(owner, token, ["store-a"]), 400, "EMPLOYEE_QUERY_INVALID");
   assert.equal(calls, 0);
+});
+
+test("employee recovery rejects noncanonical actors and unknown employers before storage access", async () => {
+  const { openEmployeeRegistrationRecovery } = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let reads = 0, digests = 0;
+  const port = {
+    read: async () => { reads++; return null; },
+    digest: async value => { digests++; return createHash("sha256").update(value).digest("hex"); },
+  };
+  for (const actor of ["", " actor", "a\u0000b", "a\u0085b", "\uD800", "م".repeat(65), 42]) {
+    await assert.rejects(openEmployeeRegistrationRecovery(port, "merchant", actor));
+  }
+  for (const employer of ["other", "", null, 42]) {
+    await assert.rejects(openEmployeeRegistrationRecovery(port, employer, "actor-a"));
+  }
+  assert.equal(reads, 0);
+  assert.equal(digests, 0);
+  for (const actor of ["actor-a", "\uFEFFactor", "م".repeat(64), "😀".repeat(32)]) {
+    for (const employer of ["company", "merchant"]) {
+      const recovered = await openEmployeeRegistrationRecovery(port, employer, actor);
+      const expected = createHash("sha256").update(JSON.stringify([actor, "employee-registration"])).digest("hex");
+      assert.equal(recovered.key, "bthwani." + (employer === "company" ? "operator" : "merchant") + ".employee-attempt." + expected);
+    }
+  }
+  await assert.rejects(openEmployeeRegistrationRecovery({ ...port, digest: async () => "../invalid" }, "merchant", "actor-a"));
+  assert.equal(reads, 8);
+});
+
+test("employee recovery distinguishes confirmed owner outcomes from ambiguous failures", async () => {
+  const { employeeRegistrationErrorOutcome } = await import("./index.ts");
+  const { IdentityClientError } = await import("../../identity/clients/index.ts");
+  for (const error of [null, { status: 401 }, { status: 403, code: "FORBIDDEN" },
+    new DshPublicError(401, "OPERATION_RESULT_UNKNOWN"), new DshPublicError(403, "STORE_OPERATION_FAILED"),
+    new DshPublicError(409, "EMPLOYEE_CONFLICT"), new DshPublicError(409, "OPERATION_RESULT_UNKNOWN"),
+    new DshPublicError(400, "INVALID_REQUEST")]) {
+    assert.equal(employeeRegistrationErrorOutcome(error), "unknown");
+  }
+  for (const error of [new IdentityClientError(401, "UNAUTHORIZED"), new DshPublicError(401, "UNAUTHENTICATED"),
+    new DshPublicError(403, "EMPLOYEE_SCOPE_FORBIDDEN"), new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED"),
+    new DshPublicError(403, "FORBIDDEN")]) {
+    assert.equal(employeeRegistrationErrorOutcome(error), "denied");
+  }
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_OPERATION_REUSED")), "conflict");
+});
+
+test("employee recovery refuses invalid digest and cancelled claim before persisting an operation", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, employeeRegistrationErrorOutcome } = await import("./index.ts");
+  const { createHash, randomUUID } = await import("node:crypto");
+  let reads = 0, writes = 0, locks = 0;
+  const port = {
+    read: async () => { reads++; return null; },
+    write: async () => { writes++; },
+    lock: async (_key, action) => { locks++; return action(); },
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID,
+  };
+  const recovery = await openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(claimEmployeeRegistration(port, recovery, draft, controller.signal), { name: "AbortError" });
+  await assert.rejects(claimEmployeeRegistration({ ...port, digest: async () => 42 }, recovery, draft), /digest/);
+  await assert.rejects(claimEmployeeRegistration({ ...port, digest: async () => "x" }, recovery, draft), /digest/);
+  assert.deepEqual([reads, writes, locks], [1, 0, 0]);
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(401, "UNAUTHORIZED")), "denied");
+  assert.equal(employeeRegistrationErrorOutcome(new Error("network")), "unknown");
+  assert.equal(employeeRegistrationErrorOutcome(Object.assign(new Error("network"), { status: 401 })), "unknown");
+  assert.equal(employeeRegistrationErrorOutcome(Object.assign(new Error("network"), { status: 403, code: "UNAUTHORIZED" })), "unknown");
+});
+
+test("employee recovery preserves newer generations and confirms settlement only once", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, settleEmployeeRegistration } = await import("./index.ts");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const records = new Map();
+  let writes = 0;
+  const port = {
+    read: async key => records.get(key) ?? null,
+    write: async (key, value) => { writes++; records.set(key, value); },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID,
+  };
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  const initial = await openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  await assert.rejects(settleEmployeeRegistration(port, initial, "confirmed", false), /pending/);
+  assert.equal((await claimEmployeeRegistration(port, initial, { ...draft, displayName: "" })).status, "invalid");
+  assert.equal(writes, 0);
+  const first = await claimEmployeeRegistration(port, initial, draft);
+  for (const outcome of ["denied", "conflict", "unknown"]) {
+    assert.equal(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
+  }
+  assert.equal(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
+  const settled = await settleEmployeeRegistration(port, first.recovery, "confirmed", false);
+  assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "confirmed", true), settled);
+  assert.equal(writes, 2);
+  await assert.rejects(settleEmployeeRegistration(port, settled, "confirmed", false), /pending/);
+  const next = await claimEmployeeRegistration(port, settled, draft);
+  assert.equal(next.status, "claimed");
+  await assert.rejects(settleEmployeeRegistration(port, first.recovery, "confirmed", false), /changed/);
+  assert.deepEqual((await openEmployeeRegistrationRecovery(port, "merchant", "actor-a")).attempt, next.recovery.attempt);
+  assert.equal(writes, 3);
 });
