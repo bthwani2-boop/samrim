@@ -1,11 +1,25 @@
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { fundingIdValid } from "./validation.ts";
+import { exactRecord, fundingIdValid } from "./validation.ts";
 
 const readBudgetMs = 12_000;
 type Frame = { limit: number; declared: number | null };
 
 type OwnerMode = "read" | "command";
+
+// These are the common WLT owner rejection codes, as emitted by the Go
+// failure boundary and declared in the owner Error schemas. A status alone
+// is never authenticated rejection evidence.
+export function commonOwnerRejectionCode(status: number): string | undefined {
+  switch (status) {
+    case 400: return "INVALID_REQUEST";
+    case 401: return "UNAUTHORIZED";
+    case 403: return "FORBIDDEN";
+    default: return undefined;
+  }
+}
+const readStatuses = [200, 400, 401, 403] as const;
+const commandStatuses = [...readStatuses, 409] as const;
 
 // The shared connection admission is evaluated on primitive values only.
 // Construct the URL once from the admitted origin; no caller-supplied object
@@ -83,7 +97,7 @@ function admitFrame(response: Response, limit: number, statuses: readonly number
   if (!statuses.includes(status) ||
     response.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
     response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    throw new WltReadError([400, 401, 403].includes(status) ? status : 503);
+    throw new WltReadError(503);
   }
   const headers = response.headers;
   const length = headers.get("Content-Length");
@@ -238,7 +252,17 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
   signal: AbortSignal, cursor?: string): Promise<unknown> {
   if (method !== "GET") throw new WltReadError(503);
   const { url, token, maxBytes } = admitRequest(origin, bearer, "GET", path, cursor);
-  return (await exchangeOwner(url, token, method, signal, maxBytes, [200])).value;
+  const { status, value } = await exchangeOwner(url, token, method, signal, maxBytes, readStatuses);
+  if (status === 200) return value;
+
+  // All responses, including denials, pass the same bounded private JSON
+  // admission. Only an exact owner envelope matching its HTTP status can
+  // establish invalid input or revoked access; other replies stay unavailable.
+  const code = commonOwnerRejectionCode(status);
+  if (code !== undefined && exactRecord(value, ["error"]).error === code) {
+    throw new WltReadError(status);
+  }
+  throw new WltReadError(502);
 }
 
 // Only generated disposable integration commands are admitted here. The
@@ -246,7 +270,7 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
   body: string, signal: AbortSignal): Promise<{ status: number; value: unknown }> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body);
-  return exchangeOwner(url, token, "POST", signal, maxBytes, [200, 400, 401, 403, 409], body);
+  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body);
 }
 
 async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,

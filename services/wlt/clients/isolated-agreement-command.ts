@@ -8,7 +8,7 @@ import {
 } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitOwnerConnection, requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitOwnerConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -69,11 +69,6 @@ type DecisionOperation = typeof wltOperations.recordIsolatedMerchantAgreementDec
   typeof wltOperations.recordIsolatedFinanceAgreementDecision;
 type CommandOperation = DecisionOperation | typeof wltOperations.recordIsolatedFinanceAgreementProposal;
 
-const rejectionCodes: Readonly<Partial<Record<number, string>>> = {
-  400: "INVALID_REQUEST",
-  401: "UNAUTHORIZED",
-  403: "FORBIDDEN",
-};
 
 const proposalInstant = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.([0-9]{1,6}0*))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/;
 
@@ -191,7 +186,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
         return Object.freeze({ ...expected, state: receipt.state });
       }
     } else {
-      const code = status === 409 ? conflict : rejectionCodes[status];
+      const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
       if (code && ownCommandFields(value, ["error"]).error === code) {
         throw new ErrorType("REJECTED", status);
       }

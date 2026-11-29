@@ -207,12 +207,12 @@ test("WLT never dispatches an invalid credential or a synchronously abandoned re
   assert.equal(getEventListeners(caller.signal,"abort").length,0);
 });
 
-test("WLT retains denial even when a native body accessor throws during discard", async t => {
+test("WLT cannot confirm denial when the native response body is inaccessible", async t => {
   t.mock.method(globalThis,"fetch",async()=>({
     status:403, headers:new Headers(opts.headers),
     get body(){throw new Error("bridge cleanup error");},
   }));
-  await assert.rejects(()=>readAgreement(new AbortController().signal),{status:403});
+  await assert.rejects(()=>readAgreement(new AbortController().signal),{status:502});
 });
 
 test("private WLT transport dispatches only contracted read paths and cursor operation", async t => {
@@ -442,4 +442,58 @@ test("all WLT reads require primitive connection fields without coercion or disp
   await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal), { status: 400 });
   assert.equal(coercions, 0);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("all five WLT read operations require exact admitted rejection evidence", async () => {
+  const sdk = await import("./index.ts");
+  let current;
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    res.writeHead(current.status, current.headers ?? opts.headers);
+    res.end(current.body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const url = "http://127.0.0.1:" + server.address().port;
+  const signal = () => AbortSignal.timeout(2000);
+  const reads = [
+    () => sdk.readCurrentCustomerWallet(url, token, signal()),
+    () => sdk.readCurrentCustomerWalletTransactions(url, token, signal()),
+    () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
+    () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
+    () => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()),
+  ];
+  const variants = [
+    { status: 400, body: '{"error":"INVALID_REQUEST"}', expected: 400 },
+    { status: 401, body: '{"error":"UNAUTHORIZED"}', expected: 401 },
+    { status: 403, body: '{"error":"FORBIDDEN"}', expected: 403 },
+    { status: 503, body: '{"error":"OWNER_UNAVAILABLE"}', expected: 503 },
+    { status: 401, body: '{"error":"FORBIDDEN"}', expected: 502 },
+    { status: 403, body: '{"error":"UNRELATED_FIXTURE"}', expected: 502 },
+    { status: 400, body: '{"error":"INVALID_REQUEST","extra":true}', expected: 502 },
+    { status: 401, body: '{"error":"UNAUTHORIZED","error":"UNAUTHORIZED"}', expected: 502 },
+    { status: 403, body: '{"code":"FORBIDDEN"}', expected: 502 },
+    { status: 401, body: 'null', expected: 502 },
+    { status: 401, body: '<html>gateway</html>', headers: {"Content-Type":"text/html","Cache-Control":"public"}, expected: 503 },
+    { status: 403, body: '{"error":"FORBIDDEN"}', headers: {"Content-Type":"application/json","Cache-Control":"public"}, expected: 503 },
+    { status: 409, body: '{"error":"FORBIDDEN"}', expected: 503 },
+  ];
+  try {
+    for (const read of reads) {
+      for (const variant of variants) {
+        current = variant;
+        const before = requests;
+        await assert.rejects(read, { status: variant.expected });
+        assert.equal(requests, before + 1);
+      }
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

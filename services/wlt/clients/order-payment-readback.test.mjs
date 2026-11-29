@@ -136,11 +136,18 @@ test("allocation SDK sends only the known checkout and verifies real HTTP respon
     headers = { ...headers, "cache-control": "public" };
     await assert.rejects(() => read(), { status: 503 });
     headers = { ...headers, "cache-control": "no-store" };
-    for (const denial of [400, 401, 403, 503]) {
+    for (const [denial, error] of [[400,"INVALID_REQUEST"], [401,"UNAUTHORIZED"], [403,"FORBIDDEN"]]) {
       status = denial;
+      reply = result;
+      await assert.rejects(() => read(), { status: 502 });
+      reply = { error };
       await assert.rejects(() => read(), { status: denial });
     }
+    status = 503;
+    reply = { error: "OWNER_UNAVAILABLE" };
+    await assert.rejects(() => read(), { status: 503 });
     status = 200;
+    reply = result;
     assert.deepEqual(await read(), result);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

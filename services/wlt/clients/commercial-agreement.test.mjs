@@ -48,6 +48,8 @@ test("SDK performs a bound read, rejects denied or mismatched owner responses", 
     body={...body,storeId:"other"};
     await assert.rejects(read);
     status=403;
+    await assert.rejects(read, {status:502});
+    body={error:"FORBIDDEN"};
     await assert.rejects(read,error=>error.status===403);
   } finally { await new Promise(resolve=>owner.close(resolve)); }
 });
@@ -88,6 +90,8 @@ test("Merchant SDK reads only the merchant-owned agreement route and rejects sto
     body={storeId:"other",proposal};
     await assert.rejects(read);
     status=403;
+    await assert.rejects(read, {status:502});
+    body={error:"FORBIDDEN"};
     await assert.rejects(read,error=>error.status===403);
     await assert.rejects(()=>readOwnedMerchantCommercialAgreementReview(origin,token,"../wallets/me",AbortSignal.timeout(1000)),error=>error.status===400);
   } finally { await new Promise(resolve=>owner.close(resolve)); }
