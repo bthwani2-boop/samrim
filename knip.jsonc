@@ -17,8 +17,6 @@
     }
   },
   "ignore": [
-    // Expo reads these fingerprint files by convention, not a static import.
-    "apps/{captain,customer,merchant}/fingerprint.config.js",
     // Type declaration for the CJS Expo config helper.
     "tools/mobile/define-bthwani-expo-app.d.cts",
     // Metro resolves the native override from "./animations".
