@@ -177,6 +177,11 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 	if err != nil {
 		return result, err
 	}
+	// The owner must not publish an out-of-domain revision, including
+	// historical rows from a baseline that did not enforce the upper bound.
+	if result.Version < 0 || result.Version > maxJSONSafeInteger {
+		return Snapshot{}, errors.New("invalid stored Customer Cart revision")
+	}
 	rows, err := tx.QueryContext(ctx, h.cartLinesSQL(), actor, store)
 	if err != nil {
 		return result, err
@@ -293,6 +298,11 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
         WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current); err != nil {
 		return ChangeResult{}, 503
 	}
+	// The locked stored revision is authoritative. Corruption is an owner
+	// failure, never an optimistic conflict or permission to retry a write.
+	if current < 0 || current > maxJSONSafeInteger {
+		return ChangeResult{}, http.StatusServiceUnavailable
+	}
 	var previousDigest []byte
 	var previousVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands
@@ -302,6 +312,9 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, 503
 	}
 	if err == nil {
+		if previousVersion < 1 || previousVersion > maxJSONSafeInteger || previousVersion > current {
+			return ChangeResult{}, http.StatusServiceUnavailable
+		}
 		if !bytes.Equal(previousDigest, digest) || current != previousVersion {
 			return ChangeResult{}, 409
 		}
@@ -317,9 +330,10 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		}
 		return ChangeResult{Cart: result, Replay: true}, 200
 	}
-	if current != *change.ExpectedVersion {
-		return ChangeResult{}, 409
+	if current != *change.ExpectedVersion || current == maxJSONSafeInteger {
+		return ChangeResult{}, http.StatusConflict
 	}
+	nextVersion := current + 1
 	// Replays of an already committed draft must be possible after a Store
 	// closes, loses publication, or runs out of stock. Only a *new* mutation
 	// checks current eligibility; the original operation remains readbackable.
@@ -363,12 +377,12 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 			return ChangeResult{}, 503
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.schema)+`.customer_carts SET version=version+1,updated_at=transaction_timestamp()
-        WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.schema)+`.customer_carts SET version=$3,updated_at=transaction_timestamp()
+        WHERE actor_id=$1 AND store_id=$2`, actor, store, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
-        VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, current+1); err != nil {
+        VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
 	value, err := h.snapshot(ctx, tx, actor, store)

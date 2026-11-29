@@ -5,19 +5,21 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Simulate a response that disappears only after the transaction committed.
@@ -438,6 +440,108 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 			t.Fatalf("eligible line changed %s/%d %v", offer, qty, e)
 		}
 		t.Log("BULK_CLEANUP_OWNER_PASS retained=offer-b quantity=3 version=2 commands=2 single_rejected=true stale_rejected=true replay=true")
+	})
+	t.Run("ExactRevisionDomain", func(t *testing.T) {
+		const maximum int64 = 9007199254740991
+		const key = " WHERE actor_id='customer-a' AND store_id='store-b'"
+		carts := schema + ".customer_carts"
+		commands := schema + ".customer_cart_commands"
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum-1); err != nil {
+			t.Fatal(err)
+		}
+		input := map[string]any{"operationId": "cart-terminal-01", "expectedVersion": maximum - 1,
+			"lines": []map[string]any{{"offerId": "offer-b", "quantity": 3}}}
+		for _, wantReplay := range []bool{false, true} {
+			status, body := runCart(t, handler, "PUT", "store-b", "customer-a", input)
+			assertCartStatus(t, status, 200, body)
+			var result ChangeResult
+			if err := json.Unmarshal(body, &result); err != nil || result.Cart.Version != maximum || result.Replay != wantReplay {
+				t.Fatalf("terminal receipt mismatch: %s %v", body, err)
+			}
+		}
+		status, body := runCart(t, handler, "GET", "store-b", "customer-a", nil)
+		assertCartStatus(t, status, 200, body)
+		var snapshot Snapshot
+		if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Version != maximum {
+			t.Fatalf("terminal read mismatch: %s %v", body, err)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", map[string]any{
+			"operationId": "cart-terminal-02", "expectedVersion": maximum, "lines": []any{},
+		})
+		assertCartStatus(t, status, 400, body)
+		for _, table := range []string{carts, commands} {
+			where := key
+			if table == commands {
+				where += " AND operation_id='cart-terminal-01'"
+			}
+			for _, invalid := range []int64{-1, maximum + 1} {
+				_, err := db.ExecContext(ctx, "UPDATE "+table+" SET version=$1"+where, invalid)
+				var rejected *pq.Error
+				if !errors.As(err, &rejected) || rejected.Code != "23514" {
+					t.Errorf("revision %d in %s not rejected by CHECK: %v", invalid, table, err)
+					if err == nil {
+						if _, resetErr := db.ExecContext(ctx, "UPDATE "+table+" SET version=$1"+where, maximum); resetErr != nil {
+							t.Fatal(resetErr)
+						}
+					}
+				}
+			}
+		}
+		var current, receipts int64
+		if err := db.QueryRowContext(ctx, "SELECT version,(SELECT count(*) FROM "+commands+key+" AND operation_id IN ('cart-terminal-01','cart-terminal-02')) FROM "+carts+key).Scan(&current, &receipts); err != nil || current != maximum || receipts != 1 {
+			t.Fatalf("terminal durable state mismatch: %d/%d %v", current, receipts, err)
+		}
+		// Deliberately recreate only the historical permissive checks in this
+		// disposable fixture. Test legacy invalid data without changing retained
+		// databases or the source baseline; restore the admitted state afterward.
+		for _, table := range []string{carts, commands} {
+			name := strings.Split(table, ".")[1] + "_version_check"
+			minimum := 0
+			if table == commands {
+				minimum = 1
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT "+name+
+				", ADD CONSTRAINT "+name+" CHECK (version >= "+strconv.Itoa(minimum)+")"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum+1); err != nil {
+			t.Fatal(err)
+		}
+		status, body = runCart(t, handler, "GET", "store-b", "customer-a", nil)
+		if status != 503 {
+			t.Errorf("invalid stored revision escaped owner read: %d %s", status, body)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		if status != 503 {
+			t.Errorf("invalid stored revision escaped command admission: %d %s", status, body)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+commands+" SET version=$1"+key+" AND operation_id='cart-terminal-01'", maximum+1); err != nil {
+			t.Fatal(err)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		if status != 503 {
+			t.Errorf("invalid stored receipt escaped command admission: %d %s", status, body)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+commands+" SET version=$1"+key+" AND operation_id='cart-terminal-01'", maximum); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{carts, commands} {
+			name := strings.Split(table, ".")[1] + "_version_check"
+			minimum := 0
+			if table == commands {
+				minimum = 1
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT "+name+
+				", ADD CONSTRAINT "+name+" CHECK (version BETWEEN "+strconv.Itoa(minimum)+" AND 9007199254740991)"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		assertCartStatus(t, status, 200, body)
 	})
 	sessions.mu.Lock()
 	sessions.revoked = true

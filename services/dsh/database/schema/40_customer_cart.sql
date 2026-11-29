@@ -3,7 +3,7 @@
 CREATE TABLE __SCHEMA__.customer_carts (
     actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND actor_id = trim(actor_id)),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id),
-    version bigint NOT NULL DEFAULT 0 CHECK (version >= 0),
+    version bigint NOT NULL DEFAULT 0 CHECK (version BETWEEN 0 AND 9007199254740991),
     updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (actor_id, store_id)
 );
@@ -25,7 +25,7 @@ CREATE TABLE __SCHEMA__.customer_cart_commands (
     store_id text NOT NULL,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     payload_hash bytea NOT NULL CHECK (octet_length(payload_hash) = 32),
-    version bigint NOT NULL CHECK (version >= 1),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     applied_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (actor_id, store_id, operation_id),
     FOREIGN KEY (actor_id, store_id)
