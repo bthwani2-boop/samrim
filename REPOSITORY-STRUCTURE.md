@@ -47,7 +47,7 @@ The three service boundaries, including bounded DSH employee administration, bel
 | Go entry | services/<owner>/backend/cmd/<owner>/*.go; owner-local go.mod, Dockerfile and Nx target as needed | Go at backend root, foreign service command, empty backend or duplicate service |
 | Go domains | backend/internal/<domain>/**/*.go; meaningful lowercase package names | generic framework-layer quotas, misc, legacy, partners, private owner-crossing source |
 | Fresh SQL | services/<owner>/database/schema/NN_domain.sql | backend SQL, unnamed/duplicate baselines, experimental migration histories |
-| Dedicated DSH serving ACL | services/dsh/database/access/00_runtime.sql; explicitly applied by its database owner after the baseline | serving-time grants, duplicate schema definitions, credentials or broad fixture access |
+| Dedicated Identity and DSH serving ACLs | services/{identity,dsh}/database/access/00_runtime.sql; explicitly applied by each database owner after its baseline | serving-time grants, duplicate schema definitions, credentials or broad fixture access |
 | Synthetic WLT SQL | services/wlt/database/sandbox/NN_domain.sql | production financial commands hidden in fixtures, another owner's sandbox |
 | OpenAPI | contracts/openapi/<owner>.openapi.yaml; flat paths/<domain>.yaml for cohesive operations | second entrypoint/catalog, path/ directory, unreferenced or unjustified empty fragments |
 | Public client | clients/index.ts with owner-local contract-derived source and tests | app-authored duplicate DTO/SDK or cross-owner private imports |

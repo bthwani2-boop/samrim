@@ -69,8 +69,10 @@ export function verifyServicePlacement(base) {
            (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
           report("Go source outside owner command/domain");
         if (ext === ".sql" && !(area === "database" && parts.length === 3 &&
-          (section === "schema" || (owner === "dsh" && section === "access" && domain === "00_runtime.sql") || (owner === "wlt" && section === "sandbox")) &&
-          /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain))) report("SQL outside numbered owner baseline, dedicated DSH access or WLT sandbox");
+          (section === "schema" ||
+            ((owner === "identity" || owner === "dsh") && section === "access" && domain === "00_runtime.sql") ||
+            (owner === "wlt" && section === "sandbox")) &&
+          /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain))) report("SQL outside numbered owner baseline, dedicated serving access or WLT sandbox");
         if ([".yaml", ".yml"].includes(ext) && !(area === "contracts" && section === "openapi" &&
           ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
            (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))

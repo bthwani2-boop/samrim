@@ -23,6 +23,7 @@ $container = $null
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 $cartBinary = "$binary-cart"
+$identityBinary = "$binary-identity"
 
 function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
@@ -135,7 +136,7 @@ try {
     }
     $revision = git rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
-    $inputs = @('services/identity/database/schema',
+    $inputs = @('services/identity/database/schema','services/identity/database/access','services/identity/backend',
         'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
         'services/dsh/backend','tests/infra/verify-owner-postgres-ci.sh',
         '.go-version','tools/dev/check-go.mjs')
@@ -161,6 +162,11 @@ try {
     foreach ($key in @('GOOS','GOARCH','CGO_ENABLED','GOTOOLCHAIN','GOWORK','GOFLAGS')) { $previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process') }
     try {
         $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; $env:GOTOOLCHAIN='local'; $env:GOWORK='off'; $env:GOFLAGS=''
+        Push-Location services/identity/backend
+        try {
+            & $goExecutable build -mod=readonly -o $identityBinary ./cmd/identity
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $identityBinary -PathType Leaf)) { throw 'Identity proof compilation failed' }
+        } finally { Pop-Location }
         Push-Location services/dsh/backend
         try {
             & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
@@ -206,18 +212,28 @@ try {
     Assert-Pg 'postgres' $admin "SELECT current_setting('password_encryption');" 'scram-sha-256'
     Assert-WrongPassword 'postgres' $admin
 
-    # Fresh Identity baseline, restricted synthetic reader. Existing owner
-    # integration tests own session behavior, permissions and actual restore.
+    # Fresh Identity baseline and its dedicated serving role.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword';"
     New-Database $identityDb 'bthwani_identity_owner' @('bthwani_identity_runtime')
     Assert-Pg $identityDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $identityDb 'identity' 'bthwani_identity_owner' $identitySchema
-    $null = Invoke-Pg $identityDb $admin "SET ROLE bthwani_identity_owner; GRANT USAGE ON SCHEMA $identitySchema TO bthwani_identity_runtime; GRANT SELECT ON $identitySchema.actors,$identitySchema.actor_roles TO bthwani_identity_runtime;"
-    Assert-Pg $identityDb $admin "SELECT (to_regclass('$identitySchema.auth_refresh_tokens') IS NOT NULL AND to_regclass('$identitySchema.operator_permissions') IS NOT NULL)::text;" 'true'
-    Assert-OwnerAccess $identityDb 'bthwani_identity_runtime' $identitySchema "SELECT count(*) FROM $identitySchema.actors;" '0'
     Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.auth_refresh_tokens;"
+    $identityAcl = Read-Baseline 'identity' 'access' $identitySchema
+    $null = Invoke-Pg $identityDb $admin ("SET ROLE bthwani_identity_owner;" + [Environment]::NewLine + $identityAcl)
+    $null = Invoke-Docker @('cp',$identityBinary,($container + ':/tmp/identity-db-proof'))
+    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/identity-db-proof')
+    $verification = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"IDENTITY_DB_SCHEMA=$identitySchema",$container,
+        'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
+    if ($verification -cne 'IDENTITY_DEVELOPMENT_DATABASE_PASS') { throw 'Identity native database verification did not pass' }
+    Assert-OwnerAccess $identityDb 'bthwani_identity_runtime' $identitySchema "SELECT count(*) FROM $identitySchema.actors;" '0'
+    Assert-Pg $identityDb 'bthwani_identity_runtime' "INSERT INTO $identitySchema.actors(id,status) VALUES ('acl-proof-actor','ACTIVE'); SELECT status FROM $identitySchema.actors WHERE id='acl-proof-actor' FOR NO KEY UPDATE;" 'ACTIVE'
+    Assert-Denied $identityDb 'bthwani_identity_runtime' 'SET ROLE bthwani_identity_owner;'
+    Assert-Denied $identityDb 'bthwani_identity_runtime' "UPDATE $identitySchema.actors SET status='DISABLED' WHERE false;"
+    Assert-Denied $identityDb 'bthwani_identity_runtime' "DELETE FROM $identitySchema.auth_sessions WHERE false;"
+    Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.operator_passkey_audit;"
+    Assert-Pg $identityDb 'bthwani_identity_runtime' "SELECT has_function_privilege('$identitySchema.deny_operator_admin_audit_mutation()', 'EXECUTE')::text;" 'false'
     Assert-WrongPassword $identityDb 'bthwani_identity_runtime'
-    Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes restricted_fixture_role=yes scram=yes'
+    Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes canonical_runtime_acl=yes development_role_proof=complete scram=yes'
 
     # Fresh DSH, nonempty native dump, restore to dedicated runtime database.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT PASSWORD '$fixturePassword';"
@@ -339,6 +355,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     } finally {
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
+        if ([IO.File]::Exists($identityBinary)) { [IO.File]::Delete($identityBinary) }
         Pop-Location
     }
 }

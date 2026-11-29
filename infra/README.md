@@ -190,13 +190,10 @@ before its consumer starts:
    order under the appropriate non-serving owner, and admit the exact
    grants. Verify schema, constraints, roles, actual allowed operations and
    denials. The test fixture is not the persistent provisioning procedure.
-   The Identity fixture in
-   [verify-isolated-postgres.ps1](../tests/infra/verify-isolated-postgres.ps1)
-   grants only two tables for its particular isolation proof, while the
-   [serving admission](../services/identity/backend/internal/session/postgres.go)
-   requires the complete owner runtime privilege set. Do not use that
-   fixture grant set as a serving configuration or interpret its PASS as
-   owner startup. DSH uses its [dedicated serving ACL](../services/dsh/database/access/00_runtime.sql),
+   Identity uses its [dedicated serving ACL](../services/identity/database/access/00_runtime.sql).
+   Apply it in one transaction as the database owner after the fresh
+   baseline. The isolated proof runs Identity's `verify-development-db`
+   command against that ACL. DSH uses its [dedicated serving ACL](../services/dsh/database/access/00_runtime.sql),
    explicitly installed by the owner after the baseline; its native fixture
    proves restore parity before applying those grants to the dedicated target.
    The role remains non-owning, with PostGIS schema USAGE but no CREATE.

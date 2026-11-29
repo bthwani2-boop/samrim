@@ -30,6 +30,7 @@ function serviceFixture(t) {
   }
   put(base, "services/wlt/database/sandbox/10_demo.sql", "SELECT 1;\n");
   put(base, "services/dsh/database/access/00_runtime.sql", "SELECT 1;\n");
+  put(base, "services/identity/database/access/00_runtime.sql", "SELECT 1;\n");
   return base;
 }
 function git(base, ...args) {
@@ -64,6 +65,8 @@ for (const [name, error] of [
   ["services/identity/database/migrations/01_old.sql", /baseline-first/],
   ["services/dsh/database/sandbox/10_demo.sql", /SQL outside/],
   ["services/dsh/database/access/10_extra.sql", /SQL outside/],
+  ["services/identity/database/access/10_extra.sql", /SQL outside/],
+  ["services/wlt/database/access/00_runtime.sql", /SQL outside/],
   ["services/wlt/contracts/openapi/path/runtime.yaml", /OpenAPI paths/],
 ]) {
   test("reject misplaced source: " + name, t => {
