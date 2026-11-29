@@ -7,33 +7,45 @@ export type RegistrationAttempt = PendingRegistration & { readonly settled?: tru
 
 const fingerprintPattern = /^[a-f0-9]{64}$/;
 const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const maximumStoredLength = JSON.stringify({
+  fingerprint: "a".repeat(64), operationId: "00000000-0000-4000-8000-000000000000", settled: true,
+}).length;
 
-/** Only absent storage admits a fresh generation; malformed storage fails closed. */
+function invalidMetadata(): never {
+  throw new Error("Invalid registration recovery metadata");
+}
+
+/** Only absent storage admits a fresh generation. All current and historical
+ * writers serialize this bounded ASCII record with JSON.stringify. Require
+ * that exact representation, including any original member order, so native
+ * JSON last-member-wins cannot disguise ambiguous durable operation identity.
+ */
 export function parseRegistrationAttempt(raw: string | null): RegistrationAttempt | null {
   if (raw === null) return null;
+  if (typeof raw !== "string" || raw.length > maximumStoredLength) invalidMetadata();
   let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    throw new Error("Invalid registration recovery metadata");
+  try { value = JSON.parse(raw); }
+  catch { invalidMetadata(); }
+  if (!value || typeof value !== "object" || Array.isArray(value) || JSON.stringify(value) !== raw) {
+    invalidMetadata();
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Invalid registration recovery metadata");
-  }
+
   const record = value as Record<string, unknown>;
-  const settled = Object.hasOwn(record, "settled");
-  if (Object.keys(record).length !== (settled ? 3 : 2) ||
-      !Object.hasOwn(record, "fingerprint") || !Object.hasOwn(record, "operationId") ||
-      typeof record.fingerprint !== "string" || !fingerprintPattern.test(record.fingerprint) ||
-      typeof record.operationId !== "string" || !operationIdPattern.test(record.operationId) ||
-      (settled && record.settled !== true)) {
-    throw new Error("Invalid registration recovery metadata");
+  const { fingerprint, operationId } = record;
+  if (!Object.hasOwn(record, "fingerprint") || !Object.hasOwn(record, "operationId") ||
+      typeof fingerprint !== "string" || !fingerprintPattern.test(fingerprint) ||
+      typeof operationId !== "string" || !operationIdPattern.test(operationId)) invalidMetadata();
+
+  const pending = { fingerprint, operationId };
+  if (Object.hasOwn(record, "settled")) {
+    if (Object.keys(record).length !== 3 || record.settled !== true) invalidMetadata();
+    return { ...pending, settled: true };
   }
-  const pending = { fingerprint: record.fingerprint, operationId: record.operationId };
-  return settled ? { ...pending, settled: true } : pending;
+  if (Object.keys(record).length !== 2) invalidMetadata();
+  return pending;
 }
 
 export function sameRegistrationGeneration(a: RegistrationAttempt | null, b: RegistrationAttempt | null): boolean {
-  return a === null || b === null ? a === b :
-    a.operationId === b.operationId && a.fingerprint === b.fingerprint && a.settled === b.settled;
+  if (a === null || b === null) return a === b;
+  return a.operationId === b.operationId && a.fingerprint === b.fingerprint && a.settled === b.settled;
 }

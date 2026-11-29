@@ -44,3 +44,20 @@ test("only the original opaque fields and valid generation identity survive rest
   assert.deepEqual(parseRegistrationAttempt(JSON.stringify(uppercase)), uppercase);
   assert.deepEqual(Object.keys(parseRegistrationAttempt(JSON.stringify(settled))).sort(), ["fingerprint", "operationId", "settled"]);
 });
+
+test("opaque registration restoration rejects ambiguous or non-writer metadata without replacing the generation", () => {
+  const fp = pending.fingerprint;
+  const operation = pending.operationId;
+  for (const raw of [
+    '{"fingerprint":"' + fp + '","fingerprint":"' + fp + '","operationId":"' + operation + '"}',
+    '{"fingerprint":"' + fp + '","operationId":"123e4567-e89b-42d3-a456-426614174001","operationId":"' + operation + '"}',
+    '{"fingerprint":"' + fp + '","operationId":"' + operation + '","settled":false,"settled":true}',
+    '{"fingerprint":"' + fp + '","operationId":"' + operation + '","operatio\\u006eId":"' + operation + '"}',
+    encode(pending).replace("operationId", "operatio\\u006eId"),
+    " " + encode(pending), encode(pending) + "\n", 42, undefined,
+  ]) assert.throws(() => parseRegistrationAttempt(raw), /recovery metadata/);
+  // Every historical writer uses JSON.stringify; preserve field order variants,
+  // the original UUID spelling, and the opaque identity without migration.
+  assert.deepEqual(parseRegistrationAttempt(encode({ operationId: operation, fingerprint: fp })), pending);
+  assert.deepEqual(parseRegistrationAttempt(encode({ settled: true, operationId: operation, fingerprint: fp })), settled);
+});
