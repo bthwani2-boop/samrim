@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -200,6 +201,43 @@ func serveDSH(ctx context.Context, endpoints []servingEndpoint, grace time.Durat
 	return errors.Join(failures...)
 }
 
+// admitDSHServingAddress owns the serving socket admission for every route,
+// including public discovery. Only the native local loopback or the exact
+// isolated Docker configuration is admitted before the owner database is read.
+// Private route opt-ins and the dedicated runtime database proof remain
+// independent requirements; this admission never grants access to an actor.
+func admitDSHServingAddress(schema string, getenv func(string) string) (string, error) {
+	address := getenv("DSH_LISTEN_ADDR")
+	denied := errors.New("DSH development listener requires explicit loopback or the verified isolated container transport")
+	switch getenv("BTHWANI_ISOLATED_CONTAINER_MODE") {
+	case "true":
+		if address != "0.0.0.0:8080" ||
+			getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+			!isolatedDSHSchema.MatchString(schema) ||
+			getenv("REF_POSTGRES_DB") != storeavailability.DevelopmentDatabase ||
+			!isolatedAvailabilityTransport(address, getenv) {
+			return "", denied
+		}
+		return address, nil
+	case "", "false":
+		if address == "" {
+			address = "127.0.0.1:8080"
+		}
+		host, port, err := net.SplitHostPort(address)
+		if err != nil || (host != "127.0.0.1" && host != "::1") {
+			return "", denied
+		}
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 || strconv.FormatUint(number, 10) != port ||
+			net.JoinHostPort(host, port) != address {
+			return "", denied
+		}
+		return address, nil
+	default:
+		return "", denied
+	}
+}
+
 func runDSH(ctx context.Context, mode, seedProfile string) error {
 	if seedProfile != "regression" && (mode != "isolated-seed" || (seedProfile != "discovery-demo" && seedProfile != "development-registration")) {
 		return errors.New("invalid seed profile for mode")
@@ -207,6 +245,14 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 	schema := os.Getenv("DSH_DB_SCHEMA")
 	if schema == "" {
 		schema = "dsh"
+	}
+	var addr string
+	if mode == "serve" {
+		var err error
+		addr, err = admitDSHServingAddress(schema, os.Getenv)
+		if err != nil {
+			return err
+		}
 	}
 	db, err := discovery.OpenFromEnvironment()
 	if err != nil {
@@ -266,10 +312,6 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			if v := strings.TrimSpace(origin); v != "" {
 				origins[v] = true
 			}
-		}
-		addr := os.Getenv("DSH_LISTEN_ADDR")
-		if addr == "" {
-			addr = ":8080"
 		}
 		public := &discovery.Server{
 			Owner: owner, AllowedOrigins: origins,

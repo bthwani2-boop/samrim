@@ -490,3 +490,57 @@ func TestDSHServingLifecycleRefusesEmptyAndClosesCancelledStartup(t *testing.T) 
 		t.Fatal("cancelled startup retained listener")
 	}
 }
+
+// The public serving path must reject an inadmissible listener before it
+// attempts database access, even when every private feature is disabled.
+func TestDSHServingRejectsUnadmittedListenerBeforeDatabase(t *testing.T) {
+	t.Setenv("REF_POSTGRES_USER", "")
+	t.Setenv("REF_POSTGRES_PASSWORD", "")
+	t.Setenv("DSH_DB_SCHEMA", "dsh_test_dev")
+	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
+	t.Setenv("BTHWANI_ISOLATED_CONTAINER_MODE", "")
+	for _, addr := range []string{":8080", "0.0.0.0:8080", "[::]:8080", "192.0.2.10:8080", "localhost:8080", "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:http", "127.0.0.1:08080"} {
+		t.Run(addr, func(t *testing.T) {
+			t.Setenv("DSH_LISTEN_ADDR", addr)
+			err := runDSH(context.Background(), "serve", "regression")
+			if err == nil || !strings.Contains(err.Error(), "DSH development listener") {
+				t.Fatalf("listener %q not rejected before database access: %v", addr, err)
+			}
+		})
+	}
+}
+
+func TestDSHServingAddressAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, container, isolated, schema, database, dbHost, verifier, want string
+	}{
+		{"default local", "", "", "", "dsh", "", "", "", "127.0.0.1:8080"},
+		{"explicit local", "127.0.0.1:18080", "false", "", "dsh", "", "", "", "127.0.0.1:18080"},
+		{"IPv6 local", "[::1]:65535", "", "", "dsh", "", "", "", "[::1]:65535"},
+		{"exact Docker", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, "0.0.0.0:8080"},
+		{"implicit Docker bind", "", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"wrong Docker port", "0.0.0.0:8081", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"local in Docker", "127.0.0.1:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"missing isolation", "0.0.0.0:8080", "true", "", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"protected schema", "0.0.0.0:8080", "true", "true", "dsh", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"foreign database", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_refoundation", "postgres", isolatedDSHVerifierURL, ""},
+		{"foreign DB host", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "outside.invalid", isolatedDSHVerifierURL, ""},
+		{"plaintext verifier", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", "http://identity:3302", ""},
+		{"invalid mode", "127.0.0.1:8080", "TRUE", "", "dsh", "", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"DSH_LISTEN_ADDR":                 tc.address,
+				"BTHWANI_ISOLATED_CONTAINER_MODE": tc.container,
+				"BTHWANI_ISOLATED_TEST_MODE":      tc.isolated,
+				"REF_POSTGRES_DB":                 tc.database,
+				"DSH_DB_HOST":                     tc.dbHost,
+				"DSH_IDENTITY_VERIFIER_URL":       tc.verifier,
+			}
+			addr, err := admitDSHServingAddress(tc.schema, func(key string) string { return env[key] })
+			if addr != tc.want || (err != nil) != (tc.want == "") {
+				t.Fatalf("address=%q error=%v want=%q", addr, err, tc.want)
+			}
+		})
+	}
+}
