@@ -3,10 +3,9 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Pressable, Text, TextInput, View } from "react-native";
 
 type Draft = Readonly<{ purpose: CheckoutRecipientPurpose; name: string; phone: string; instructions: string }>;
-type Props = Readonly<{ label?: string; value?: Draft; onChange?: (value: Draft) => void; pickup?: boolean }>;
-export default function RecipientForm({ label, value, onChange, pickup }: Props) {
+type Props = Readonly<{ value: Draft; onChange: (value: Draft) => void; pickup?: boolean }>;
+export default function RecipientForm({ value, onChange, pickup }: Props) {
   const { theme } = useMobileAppearance();
-  if (!value || !onChange) return label ? <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>{label}</Text> : null;
   const input = { color: theme.color, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 8, minHeight: 44, padding: 10 };
   return <View style={{ gap: 8 }}>
     <Text style={{ color: theme.color, fontWeight: "700" }}>من سيستلم الطلب؟</Text>

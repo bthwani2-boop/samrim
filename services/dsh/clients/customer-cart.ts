@@ -53,6 +53,16 @@ export class DshCartError extends Error {
 }
 
 const storeRule = /^[a-z0-9-]{1,64}$/;
+export function isCustomerCartStoreId(value: unknown): value is string {
+  return typeof value === "string" && storeRule.test(value);
+}
+
+export function isDefinitiveCustomerCartRejection(error: unknown): error is DshCartError & { status: 400 | 404 | 409 } {
+  return error instanceof DshCartError && (
+    (error.status === 400 && error.code === "INVALID_REQUEST") ||
+    (error.status === 404 && error.code === "STORE_OR_OFFER_NOT_AVAILABLE") ||
+    (error.status === 409 && error.code === "CART_VERSION_OR_OPERATION_CONFLICT"));
+}
 const operationRule = /^[A-Za-z0-9._-]{8,128}$/;
 const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const yerRule = /^(0|[1-9][0-9]{0,18})$/;
@@ -174,7 +184,7 @@ function urlForCart(origin: string, storeId: string, method: "GET" | "PUT" | "ES
   // Cart remains explicitly isolated: no HTTPS/remote host, default port,
   // implicit local alias or trailing slash is an admitted development origin.
   const safe = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!safe || Number(safe[1]) > 65535 || typeof storeId !== "string" || !storeRule.test(storeId)) {
+  if (!safe || Number(safe[1]) > 65535 || !isCustomerCartStoreId(storeId)) {
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
   }
   const path = method === "GET" ? dshOperations.getCurrentCustomerCart.path
@@ -223,13 +233,35 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
     if (signal.aborted) throw new DshCartError(0,
       dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     if (response.status !== 200) {
-      if (response.status === 401 || response.status === 403 || response.status === 404 ||
-        response.status === 409 || response.status === 400) {
-        throw new DshCartError(response.status, response.status === 409 ?
-          (method === "ESTIMATE" ? "ESTIMATE_NOT_AVAILABLE" : "CART_VERSION_OR_OPERATION_CONFLICT") : response.status === 404 ?
-            "STORE_OR_OFFER_NOT_AVAILABLE" : response.status === 400 ? "INVALID_REQUEST" : "UNAUTHORIZED");
+      const unknownFailure = () => new DshCartError(502,
+        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
+      if (response.status === 503) throw new DshCartError(503,
+        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE");
+      let failure: unknown;
+      try {
+        failure = await readBoundedOwnerJSON(response, 4096, 4096, signal, "private-json");
+      } catch {
+        if (signal.aborted) throw new DshCartError(0,
+          dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
+        throw unknownFailure();
       }
-      throw new DshCartError(503, dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE");
+      if (signal.aborted) throw new DshCartError(0,
+        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
+      if (!failure || typeof failure !== "object" || Array.isArray(failure) ||
+        Object.keys(failure).length !== 1 || !("error" in failure) || typeof failure.error !== "string") {
+        throw unknownFailure();
+      }
+      const error = new DshCartError(response.status, failure.error);
+      if (isDefinitiveCustomerCartRejection(error)) throw error;
+      if ([401, 403].includes(error.status) &&
+        ["UNAUTHORIZED", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"].includes(error.code)) {
+        throw new DshCartError(error.status, "UNAUTHORIZED");
+      }
+      if (method === "ESTIMATE" && error.status === 409 &&
+        ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE"].includes(error.code)) {
+        throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE");
+      }
+      throw unknownFailure();
     }
     let body: unknown;
     try {

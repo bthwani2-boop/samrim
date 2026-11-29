@@ -1,4 +1,4 @@
-import { type CustomerCartChange, DshCartError, prepareCustomerCartChange } from "@bthwani/dsh";
+import { type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, prepareCustomerCartChange } from "@bthwani/dsh";
 
 type PendingAttempt = { readonly change: CustomerCartChange; sending: boolean };
 
@@ -28,7 +28,7 @@ export async function withPendingCartChange<T>(
   actorId: string,
   storeId: string,
   change: CustomerCartChange,
-  send: (change: CustomerCartChange) => Promise<T>,
+  send: (change: CustomerCartChange, dispatch: () => void) => Promise<T>,
 ): Promise<T> {
   const key = scopeKey(actorId, storeId);
   const retained = pendingAttempts.get(key);
@@ -47,18 +47,25 @@ export async function withPendingCartChange<T>(
   pendingAttempts.set(key, attempt);
   attempt.sending = true;
 
+  let dispatched = false;
+  let active = true;
   try {
-    const result = await send(attempt.change);
+    const result = await send(attempt.change, () => {
+      if (!active || dispatched) throw new DshCartError(503, "OPERATION_RESULT_UNKNOWN");
+      dispatched = true;
+    });
+    if (!dispatched) throw new DshCartError(503, "OWNER_UNAVAILABLE");
     pendingAttempts.delete(key);
     return result;
   } catch (error) {
-    // A definitive rejection releases the command for owner readback.
-    // Lost receipts or authorization cannot prove an earlier dispatch failed.
-    if (error instanceof DshCartError && [400, 404, 409].includes(error.status)) {
+    // Preparation failure cannot create uncertainty, or clear an earlier
+    // uncertain dispatch. Only an admitted owner rejection resolves a send.
+    if ((!retained && !dispatched) || (dispatched && isDefinitiveCustomerCartRejection(error))) {
       pendingAttempts.delete(key);
     }
     throw error;
   } finally {
+    active = false;
     attempt.sending = false;
   }
 }

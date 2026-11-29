@@ -17,7 +17,8 @@ test("unknown result preserves immutable operation for exactly one Customer and 
   const input = command();
   const original = structuredClone(input);
   const failure = unknown();
-  await assert.rejects(withPendingCartChange(actor, store, input, async payload => {
+  await assert.rejects(withPendingCartChange(actor, store, input, async (payload, dispatch) => {
+    dispatch();
     assert.ok(Object.isFrozen(payload));
     assert.ok(Object.isFrozen(payload.lines));
     assert.ok(Object.isFrozen(payload.lines[0]));
@@ -46,7 +47,8 @@ test("unknown result preserves immutable operation for exactly one Customer and 
     });
     assert.equal(pendingCartChange(actor, store), retained);
   }
-  assert.deepEqual(await withPendingCartChange(actor, store, original, async payload => {
+  assert.deepEqual(await withPendingCartChange(actor, store, original, async (payload, dispatch) => {
+    dispatch();
     assert.equal(payload, retained);
     return { replay: true };
   }), { replay: true });
@@ -59,14 +61,14 @@ test("concurrent commands for the same scope cannot dispatch while independent s
   const change = command();
   let finish;
   const first = withPendingCartChange(actor, store, change,
-    () => new Promise(resolve => { finish = resolve; }));
+    (_payload, dispatch) => { dispatch(); return new Promise(resolve => { finish = resolve; }); });
   try {
     await assert.rejects(withPendingCartChange(actor, store, change, unexpectedSend), {
       code: "CART_PENDING_RECONCILIATION",
     });
     assert.deepEqual(pendingCartChange(actor, store), change);
     for (const [otherActor, otherStore] of [[actor, "store-b"], ["customer-other", store]]) {
-      assert.equal(await withPendingCartChange(otherActor, otherStore, change, async () => "accepted"), "accepted");
+      assert.equal(await withPendingCartChange(otherActor, otherStore, change, async (_payload, dispatch) => { dispatch(); return "accepted"; }), "accepted");
       assert.equal(pendingCartChange(otherActor, otherStore), undefined);
     }
   } finally {
@@ -83,18 +85,20 @@ test("uncertain or unauthorized failures retain the command; definitive owner re
     const store = "store-" + status;
     const change = { ...command(), lines: [] };
     for (const failure of [unknown(), new DshCartError(401, "UNAUTHORIZED"), new Error("lost response")]) {
-      await assert.rejects(withPendingCartChange(actor, store, change, async () => {
+      await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+        dispatch();
         throw failure;
       }), error => error === failure);
       assert.deepEqual(pendingCartChange(actor, store), change);
     }
-    await assert.rejects(withPendingCartChange(actor, store, change, async () => {
+    await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+      dispatch();
       throw new DshCartError(status, code);
     }), { code });
     assert.equal(pendingCartChange(actor, store), undefined);
     assert.equal(await withPendingCartChange(actor, store, {
       ...change, operationId: "cart-next-001",
-    }, async () => "accepted"), "accepted");
+    }, async (_payload, dispatch) => { dispatch(); return "accepted"; }), "accepted");
     assert.equal(pendingCartChange(actor, store), undefined);
   }
 });
@@ -105,5 +109,28 @@ test("invalid first command is rejected without opening a pending lease", async 
   await assert.rejects(withPendingCartChange(actor, store, {
     ...command(), lines: new Array(1),
   }, unexpectedSend), { code: "INVALID_REQUEST" });
+  assert.equal(pendingCartChange(actor, store), undefined);
+});
+
+test("pre-dispatch failure cannot reserve a fresh command or release an uncertain command", async () => {
+  const actor = "customer-predispatch";
+  const store = "store-a";
+  const change = command();
+  const refusal = new DshCartError(400, "INVALID_REQUEST");
+  const preflight = async () => { throw refusal; };
+  await assert.rejects(withPendingCartChange(actor, store, change, preflight), { code: "INVALID_REQUEST" });
+  assert.equal(pendingCartChange(actor, store), undefined);
+  await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+    dispatch();
+    throw unknown();
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(withPendingCartChange(actor, store, change, preflight), { code: "INVALID_REQUEST" });
+  assert.deepEqual(pendingCartChange(actor, store), change);
+  await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+    dispatch();
+    throw new DshCartError(409, "UNRECOGNIZED");
+  }), { code: "UNRECOGNIZED" });
+  assert.deepEqual(pendingCartChange(actor, store), change);
+  await withPendingCartChange(actor, store, change, async (_payload, dispatch) => { dispatch(); });
   assert.equal(pendingCartChange(actor, store), undefined);
 });

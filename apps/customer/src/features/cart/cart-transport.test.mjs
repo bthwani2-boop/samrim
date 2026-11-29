@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { DshCartError } from "@bthwani/dsh";
+import { identityOperations } from "@bthwani/identity";
+import { GET as getEstimate } from "../../../app/api/customer-auth/cart-estimate+api.ts";
+import { GET as getCart, PUT as putCart } from "../../../app/api/customer-auth/cart+api.ts";
+import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { pendingCartChange } from "./cart-session.ts";
+import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
+import { createCartTransport } from "./cart-transport-core.ts";
+
+const actorId = "customer-cart-test", storeId = "store-a", token = Buffer.alloc(32, 14).toString("base64url");
+const browser = "http://localhost:18101";
+const route = "/api/customer-auth/cart";
+const change = { operationId: "cart-test-0001", expectedVersion: 1, lines: [{ offerId: "offer-a", quantity: 2 }] };
+const line = { offerId: "offer-a", variantId: "variant-a", name: "Test", quantity: 2, previewUnitYer: "550", previewAvailable: true };
+const cart = { actorId, storeId, version: 1, lines: [line] };
+const receipt = { cart: { ...cart, version: 2 }, replay: false };
+const estimate = { actorId, storeId, cartVersion: 1, lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }], merchandiseSubtotalYer: "1100", checkoutReady: false };
+const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
+const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const signal = () => AbortSignal.timeout(5000);
+function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
+  return new Request(browser + path, { method, headers: {
+    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName + "=" + token,
+    "X-Customer-Context": actorId, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extra,
+  }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+}
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function owners(t) {
+  let revoked = false, revokeAfter = false, failure = 0;
+  const calls = [];
+  const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
+  const identity = await listen(t, (req, res) => {
+    assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, session());
+  });
+  const owner = await listen(t, async (req, res) => {
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    let body = ""; for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, body ? JSON.parse(body) : null]);
+    if (revokeAfter) revoked = true;
+    if (failure) return send(res, failure, { error: "OWNER_UNAVAILABLE" });
+    send(res, 200, req.method === "PUT" ? receipt : req.url.includes("merchandise-estimate") ? estimate : cart);
+  });
+  const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identity, BTHWANI_ISOLATED_DSH_ORIGIN: owner };
+  const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [key, val] of Object.entries(previous)) { if (val === undefined) delete process.env[key]; else process.env[key] = val; } });
+  return { calls, fail: status => { failure = status; }, revoke: () => { revokeAfter = true; } };
+}
+test("cart routes preserve owner read, command receipt and exact merchandise estimate", async t => {
+  const state = await owners(t);
+  assert.deepEqual(await (await getCart(request())).json(), cart);
+  assert.deepEqual(await (await putCart(request("PUT", undefined, change))).json(), receipt);
+  assert.deepEqual(await (await getEstimate(request("GET", route + "-estimate?storeId=store-a&expectedVersion=1"))).json(), estimate);
+  assert.equal(state.calls.length, 3);
+  assert.deepEqual(state.calls[1][2], change);
+});
+test("cart routes reject foreign context and malformed input, never admit revoked writes", async t => {
+  const state = await owners(t);
+  assert.equal((await getCart(request("GET", undefined, undefined, { "X-Customer-Context": "other" }))).status, 403);
+  assert.equal((await putCart(request("PUT", undefined, { ...change, price: 1 }))).status, 400);
+  assert.equal((await getEstimate(request("GET", route + "-estimate?storeId=store-a&expectedVersion=01"))).status, 400);
+  assert.equal((await putCart(request("PUT", undefined, change, { Origin: "http://foreign.test" }))).status, 403);
+  assert.equal(state.calls.length, 0);
+  state.revoke();
+  const denied = await putCart(request("PUT", undefined, change));
+  assert.equal(denied.status, 503);
+  assert.deepEqual(await denied.json(), { error: "OPERATION_RESULT_UNKNOWN" });
+});
+test("browser recovers the exact uncertain command, refuses a different command while retained", async t => {
+  const state = await owners(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: session() });
+    if (typeof url === "string" && url.startsWith(route)) {
+      assert.equal(options.credentials, "same-origin"); assert.equal(options.headers.Authorization, undefined);
+      const req = request(options.method, url, options.body ? JSON.parse(options.body) : undefined, options.headers);
+      return options.method === "PUT" ? putCart(req) : url.startsWith(route + "-estimate") ? getEstimate(req) : getCart(req);
+    }
+    return realFetch(url, options);
+  });
+  assert.deepEqual(await readVerifiedCart(storeId, signal()), { kind: "ready", cart });
+  assert.deepEqual(await readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate });
+  state.fail(503);
+  await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal()), e => e instanceof DshCartError && e.code === "OPERATION_RESULT_UNKNOWN");
+  assert.deepEqual(pendingCartChange(actorId, storeId), change);
+  await assert.rejects(replaceVerifiedCart(storeId, { ...change, operationId: "cart-test-0002" }, actorId, signal()), e => e instanceof DshCartError && e.code === "CART_PENDING_RECONCILIATION");
+  state.fail(0);
+  assert.deepEqual(await replaceVerifiedCart(storeId, change, actorId, signal()), receipt);
+  assert.equal(pendingCartChange(actorId, storeId), undefined);
+  assert.deepEqual(state.calls.filter(c => c[0] === "PUT").map(c => c[2]), [change, change]);
+});
+
+test("transport admission and cancellation before dispatch do not retain a new command", async () => {
+  const actor = "customer-transport-preflight";
+  const store = "store-b";
+  const admit = async () => ({ enabled: true, session: { ...session(), actorId: actor } });
+  const unexpected = async () => assert.fail("unexpected owner read");
+  const transport = createCartTransport({
+    admit, cart: unexpected, estimate: unexpected,
+    replace: async () => { throw new DshCartError(503, "OWNER_UNAVAILABLE"); },
+  });
+  await assert.rejects(transport.replaceVerifiedCart(store, change, actor, signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(pendingCartChange(actor, store), undefined);
+  const controller = new AbortController();
+  let resume;
+  const waiting = new Promise(resolve => { resume = resolve; });
+  let late;
+  const cancelled = createCartTransport({
+    admit, cart: unexpected, estimate: unexpected,
+    replace: async (_store, _actor, _command, _signal, dispatch) => {
+      controller.abort();
+      await waiting;
+      try { dispatch(); } catch (error) { late = error; }
+      throw new Error("no owner call");
+    },
+  });
+  await assert.rejects(cancelled.replaceVerifiedCart(store, change, actor, controller.signal));
+  assert.equal(pendingCartChange(actor, store), undefined);
+  resume();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(late);
+});

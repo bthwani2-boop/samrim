@@ -7,11 +7,10 @@ const modes = [
   ["PARTNER_CAPTAIN", "توصيل المتجر"],
   ["CUSTOMER_PICKUP", "استلام من المتجر"],
 ] as const;
-export default function FulfillmentChoice({ label, value, onChange }: Readonly<{
-  label?: string; value?: CheckoutFulfillmentMode | null; onChange?: (mode: CheckoutFulfillmentMode) => void;
+export default function FulfillmentChoice({ value, onChange }: Readonly<{
+  value: CheckoutFulfillmentMode | null; onChange: (mode: CheckoutFulfillmentMode) => void;
 }>) {
   const { theme } = useMobileAppearance();
-  if (!onChange) return label ? <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>{label}</Text> : null;
   return <View style={{ gap: 8 }}>
     <Text style={{ color: theme.color, fontWeight: "700" }}>طريقة التنفيذ المطلوبة للمراجعة</Text>
     <Text style={{ color: theme.colorSecondary }}>هذه اختيارات للمراجعة فقط. لم تعتمد DSH إتاحة أي منها بعد.</Text>

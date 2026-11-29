@@ -10,9 +10,6 @@ import { readCheckoutFunding } from "./checkout-funding";
 import type { CheckoutFundingState } from "./checkout-funding-state";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
-import FulfillmentChoice from "./fulfillment-choice";
-import PaymentSelection from "./payment-selection";
-import RecipientForm from "./recipient-form";
 
 const storeRule = /^[a-z0-9-]{1,64}$/;
 
@@ -320,11 +317,11 @@ export default function CheckoutScreen() {
             ) : (
               <>
                 {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
-                <RecipientForm label="المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم." />
-                <FulfillmentChoice label="طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب." />
+                <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
+                <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>
               </>
             )}
-            <PaymentSelection label="الدفع: لم يصدر تخصيص مالي معتمد من WLT لهذا الطلب." />
+            <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>الدفع: لم يصدر تخصيص مالي معتمد من WLT لهذا الطلب.</Text>
           </View>
           <Text style={{ color: theme.color, lineHeight: 26 }}>
             يلزم تسعير ومدة صلاحية عرض موثقان من DSH، والتحقق من العنوان وطريقة

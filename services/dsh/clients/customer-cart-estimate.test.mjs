@@ -135,14 +135,14 @@ test("invalid origins, path selectors, credentials and local commands cannot dis
 });
 
 test("owner denials, stale estimates and mutation conflicts are explicit without retries",async t=>{
-  let status=400;
-  const calls=t.mock.method(globalThis,"fetch",async()=>owner({error:"OWNER_REJECTED"},status));
+  let status=400, failureCode="INVALID_REQUEST";
+  const calls=t.mock.method(globalThis,"fetch",async()=>owner({error:failureCode},status));
   for(const [s,code] of [[400,"INVALID_REQUEST"],[401,"UNAUTHORIZED"],[403,"UNAUTHORIZED"],
     [404,"STORE_OR_OFFER_NOT_AVAILABLE"],[409,"CART_VERSION_OR_OPERATION_CONFLICT"],[503,"OPERATION_RESULT_UNKNOWN"]]){
-    status=s;
+    status=s; failureCode=[401,403].includes(s)?"UNAUTHORIZED_OR_OWNER_UNAVAILABLE":code;
     await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal()),{code});
   }
-  status=409;
+  status=409; failureCode="CART_VERSION_CONFLICT";
   await assert.rejects(readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal()),{code:"ESTIMATE_NOT_AVAILABLE"});
   status=503;
   await assert.rejects(readCurrentCustomerCart(origin,bearer,store,actor,signal()),{code:"OWNER_UNAVAILABLE"});
@@ -168,4 +168,15 @@ test("lost, invalid or stale owner responses never confirm a write or automatica
   await assert.rejects(readCurrentCustomerCart(origin,bearer,store,actor,cancelled.signal),{code:"OWNER_RESPONSE_STALE"});
   await assert.rejects(replaceCurrentCustomerCart(origin,bearer,store,actor,change,cancelled.signal),{code:"OPERATION_RESULT_UNKNOWN"});
   assert.equal(calls.mock.callCount(),6);
+});
+
+test("malformed or mismatched owner errors cannot prove cart command rejection",async t=>{
+  let response=()=>owner({error:"OWNER_REJECTED"},409);
+  t.mock.method(globalThis,"fetch",async()=>response());
+  const write=()=>replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal());
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+  response=()=>owner({error:"CART_VERSION_OR_OPERATION_CONFLICT",extra:true},409);
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+  response=()=>Response.json({error:"CART_VERSION_OR_OPERATION_CONFLICT"},{status:409});
+  await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
 });
