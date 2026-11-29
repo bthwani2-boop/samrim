@@ -1,0 +1,362 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { identityOperations, identityOperatorPermissions } from "@bthwani/identity";
+import { resolveIsolatedOperatorConfig } from "./operator-passkey-config.ts";
+import {
+  boundedRequestBody, boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest, operatorPermissionOperation,
+} from "./operator-passkey-transport.ts";
+
+const goodEnv = {
+  BTHWANI_ISOLATED_TEST_MODE: "true",
+  OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
+  OPERATOR_PASSKEY_BROWSER_ORIGIN: "http://localhost:13000",
+  OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:18110",
+};
+const token = "A".repeat(43);
+
+function ownerResponse(body, init = {}) {
+  const headers = new Headers(init.headers);
+  if (!headers.has("content-type")) headers.set("content-type", "application/json");
+  if (!headers.has("cache-control")) headers.set("cache-control", "no-store");
+  return new Response(body, { ...init, headers });
+}
+function ownerJSON(value, init = {}) {
+  return ownerResponse(JSON.stringify(value), init);
+}
+
+test("empty POST streams are valid logout requests, but bytes and transfer streams are rejected", async () => {
+  const url = "http://localhost:13000/api/auth/session";
+  const emptyStream = new Request(url, {
+    method: "POST",
+    body: new ReadableStream({ start(controller) { controller.close(); } }),
+    duplex: "half",
+  });
+  assert.equal(await isEmptyRequestBody(emptyStream), true, "Next may expose zero-byte POST streams");
+  assert.equal(await isEmptyRequestBody(new Request(url, { method: "POST" })), true);
+  assert.equal(await isEmptyRequestBody(new Request(url, { method: "POST", body: "forged" })), false);
+  const streamed = new Request(url, {
+    method: "POST",
+    body: new ReadableStream({ start(controller) {
+      controller.enqueue(new Uint8Array(0));
+      controller.enqueue(new TextEncoder().encode("unexpected"));
+      controller.close();
+    } }),
+    duplex: "half",
+  });
+  assert.equal(await isEmptyRequestBody(streamed), false, "an empty first chunk is not an empty request");
+  const declared = new Request(url, { method: "POST", headers: { "content-length": "3" } });
+  assert.equal(await isEmptyRequestBody(declared), false);
+});
+
+test("stalled empty-body stream cannot hold the Operator logout endpoint indefinitely", { timeout: 3000 }, async () => {
+  const stalled = new Request("http://localhost:13000/api/auth/session", {
+    method: "POST",
+    body: new ReadableStream({ start() { /* Deliberately never completes. */ } }),
+    duplex: "half",
+  });
+  let deadline;
+  try {
+    const verdict = await Promise.race([
+      isEmptyRequestBody(stalled),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Unbounded empty-body stream")), 1700);
+      }),
+    ]);
+    assert.equal(verdict, false, "timeout must fail closed without contacting Identity");
+  } finally {
+    clearTimeout(deadline);
+  }
+});
+
+test("stalled JSON assertion streams are rejected within a bounded deadline", { timeout: 4000 }, async () => {
+  const request = new Request("http://localhost:13000/api/auth/passkey/authentication", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ceremonyId":'));
+        // A malicious stream can stop transmitting without closing.
+      },
+    }),
+    duplex: "half",
+  });
+  let deadline;
+  try {
+    const response = await Promise.race([
+      boundedRequestBody(request),
+      new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error("Unbounded JSON assertion stream")), 2900);
+      }),
+    ]);
+    assert.equal(response, null, "incomplete assertion must never be sent to Identity");
+  } finally {
+    clearTimeout(deadline);
+  }
+  const valid = '{"ceremonyId":"test"}';
+  assert.equal(await boundedRequestBody(new Request("http://localhost:13000/api/auth/passkey/authentication", {
+    method: "POST", body: valid,
+  })), valid);
+});
+
+test("stalled Identity response fails closed and cancels its stream before returning", { timeout: 7500 }, async () => {
+  let cancelled = false;
+  let controller;
+  const response = ownerResponse(new ReadableStream({
+    start(value) { controller = value; value.enqueue(new TextEncoder().encode('{"actorId":')); },
+    cancel() { cancelled = true; },
+  }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  let timer;
+  try {
+    const result = await Promise.race([
+      boundedResponseJSON(response).then(() => "accepted", error => error.message),
+      new Promise(resolve => { timer = setTimeout(() => resolve("unbounded"), 5800); }),
+    ]);
+    assert.equal(result, "Body read deadline exceeded");
+    assert.equal(cancelled, true);
+    assert.equal(response.body.locked, false);
+  } finally {
+    clearTimeout(timer);
+    if (!cancelled) controller.close();
+  }
+});
+
+test("oversized owner response cancels the remaining stream and releases its reader", async () => {
+  let cancelled = false;
+  const response = ownerResponse(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(65537)); },
+    cancel() { cancelled = true; },
+  }));
+  await assert.rejects(() => boundedResponseJSON(response));
+  assert.equal(cancelled, true);
+  assert.equal(response.body.locked, false);
+});
+
+test("body admission rejects invalid length, empty data, malformed UTF-8 and broken streams", async () => {
+  const url = "http://localhost:13000/api/auth/passkey/authentication";
+  const request = (body, headers = {}) => new Request(url, { method: "POST", body, headers, duplex: "half" });
+  for (const length of ["bogus", "65537"]) {
+    assert.equal(await boundedRequestBody(request("{}", { "content-length": length })), null);
+    await assert.rejects(() => boundedResponseJSON(ownerResponse("{}", { headers: { "content-length": length } })));
+  }
+  assert.equal(await boundedRequestBody(request(null)), null);
+  assert.equal(await boundedRequestBody(request("")), null);
+  assert.equal(await boundedRequestBody(request("12345"), 4), null);
+  assert.equal(await boundedRequestBody(request(new Uint8Array([0xff]))), null);
+  assert.equal(await isEmptyRequestBody(request(null, { "transfer-encoding": "chunked" })), false);
+  assert.equal(await isEmptyRequestBody(request(null, { "content-length": "0" })), true);
+  await assert.rejects(() => boundedResponseJSON(ownerResponse(null)));
+  await assert.rejects(() => boundedResponseJSON(ownerResponse("not JSON")));
+  await assert.rejects(() => boundedResponseJSON(ownerResponse(new Uint8Array([0xff]))));
+  const locked = request("{}");
+  const reader = locked.body.getReader();
+  try { assert.equal(await boundedRequestBody(locked), null); }
+  finally { reader.releaseLock(); }
+  const broken = ownerResponse(new ReadableStream({ start(controller) { controller.error(new Error("source failed")); } }));
+  await assert.rejects(() => boundedResponseJSON(broken));
+  assert.equal(broken.body.locked, false);
+  const valid = ownerResponse(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode('{"value":'));
+    controller.enqueue(new TextEncoder().encode('42}'));
+    controller.close();
+  }}), { headers: { "content-length": "12" } });
+  assert.deepEqual(await boundedResponseJSON(valid), { value: 42 });
+});
+
+test("Identity transport permits only owner operations and preserves the finite request policy", async t => {
+  const config = resolveIsolatedOperatorConfig(goodEnv);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, init });
+    return ownerJSON({});
+  });
+  await assert.rejects(() => operatorIdentityRequest(config, { method: "GET", path: "/v1/unowned" }, {}));
+  assert.equal(calls.length, 0);
+  await operatorIdentityRequest(config, { method: "GET", path: "/v1/sessions/current" }, {
+    cache: "force-cache", redirect: "follow", headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${config.identityOrigin}/v1/sessions/current`);
+  assert.equal(calls[0].init.cache, "no-store");
+  assert.equal(calls[0].init.redirect, "error");
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+});
+
+test("a rejected body does not wait for a source whose cancellation rejects", async () => {
+  const response = ownerResponse(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(65537)); },
+    cancel() { return Promise.reject(new Error("uncooperative source")); },
+  }));
+  await assert.rejects(() => boundedResponseJSON(response));
+  assert.equal(response.body.locked, false);
+});
+
+test("all rejected body declarations cancel the source without consuming or retaining it", async () => {
+  const url = "http://localhost:13000/api/auth/passkey/authentication";
+  const cases = [
+    { headers: { "content-length": "65537" }, call: body => boundedResponseJSON(ownerResponse(body, { headers: { "content-length": "65537" } })).then(() => "accepted", () => "rejected"), expected: "rejected" },
+    { headers: { "content-length": "broken" }, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-length": "broken" } })), expected: null },
+    { headers: {}, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half" }), 65537), expected: null },
+    { headers: { "content-length": "1" }, call: body => isEmptyRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-length": "1" } })), expected: false },
+    { headers: { "transfer-encoding": "chunked" }, call: body => isEmptyRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "transfer-encoding": "chunked" } })), expected: false },
+  ];
+  for (const { call, expected, headers } of cases) {
+    let cancels = 0;
+    const body = new ReadableStream({
+      cancel() { cancels++; return Promise.reject(new Error("source cancel rejected")); },
+    });
+    assert.equal(await call(body), expected, JSON.stringify(headers));
+    assert.equal(cancels, 1, JSON.stringify(headers));
+    assert.equal(body.locked, false);
+  }
+});
+
+test("Operator owner transport releases all non-admitted response streams without changing their status", async t => {
+  const config = resolveIsolatedOperatorConfig(goodEnv);
+  const operations = [
+    [identityOperations.beginOperatorPasskeyAuthentication, 200],
+    [identityOperations.finishOperatorPasskeyAuthentication, 200],
+    [identityOperations.beginInitialOperatorPasskeyRegistration, 200],
+    [identityOperations.finishInitialOperatorPasskeyRegistration, 201],
+    [identityOperations.beginExistingOperatorPasskeyRecovery, 200],
+    [identityOperations.finishExistingOperatorPasskeyRecovery, 200],
+    [identityOperations.getVerifiedIdentitySession, 200],
+    [identityOperations.revokeCurrentIdentitySession, 204],
+    ...identityOperatorPermissions.map(permission => [operatorPermissionOperation(permission), 200]),
+  ];
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const [operation, accepted] of operations) {
+    for (const status of [401, 403, 503, accepted === 201 ? 200 : 201]) {
+      let cancelled = 0;
+      const body = new ReadableStream({ cancel() { cancelled++; return new Promise(() => {}); } });
+      response = ownerResponse(body, { status });
+      const reply = await operatorIdentityRequest(config, operation, {});
+      assert.equal(reply.status, status);
+      assert.equal(cancelled, 1, `${operation.path} ${status}`);
+      assert.equal(body.locked, false);
+    }
+    if (accepted === 204) {
+      response = ownerResponse(null, { status: accepted });
+      assert.equal((await operatorIdentityRequest(config, operation, {})).status, 204);
+    } else {
+      response = ownerJSON({ admitted: true }, { status: accepted });
+      const reply = await operatorIdentityRequest(config, operation, {});
+      assert.deepEqual(await boundedResponseJSON(reply), { admitted: true });
+    }
+  }
+});
+
+test("Operator owner rejection closes a real HTTP stream and permits subsequent recovery", { timeout: 6000 }, async () => {
+  let requests = 0;
+  let closed;
+  const disconnected = new Promise(resolve => { closed = resolve; });
+  const server = createServer((_request, response) => {
+    if (++requests === 1) {
+      response.on("close", closed);
+      response.writeHead(401, { "content-type": "application/json", "cache-control": "no-store" });
+      response.write('{"code":"UNAUTHORIZED"');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+    response.end('{"recovered":true}');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  let timer;
+  try {
+    const config = { ...resolveIsolatedOperatorConfig(goodEnv), identityOrigin: `http://127.0.0.1:${server.address().port}` };
+    const operation = { method: "GET", path: "/v1/sessions/current" };
+    assert.equal((await operatorIdentityRequest(config, operation, {})).status, 401);
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(false), 1500); });
+    assert.notEqual(await Promise.race([disconnected, deadline]), false, "rejected socket remained open");
+    const recovered = await operatorIdentityRequest(config, operation, {});
+    assert.equal(recovered.status, 200);
+    assert.deepEqual(await boundedResponseJSON(recovered), { recovered: true });
+    assert.equal(requests, 2);
+  } finally {
+    clearTimeout(timer);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("Operator response cleanup errors preserve authoritative rejection", async t => {
+  const config = resolveIsolatedOperatorConfig(goodEnv);
+  const operation = { method: "GET", path: "/v1/sessions/current" };
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const body of [
+    null,
+    { locked: true, cancel() { assert.fail("locked body is not owned"); } },
+    { locked: false, cancel() { throw new Error("native cancellation failed"); } },
+    { locked: false, cancel() { return Promise.reject(new Error("cancellation rejected")); } },
+  ]) {
+    response = { status: 401, body };
+    assert.equal((await operatorIdentityRequest(config, operation, {})).status, 401);
+  }
+  response = { status: 503, get body() { throw new Error("native getter failed"); } };
+  assert.equal((await operatorIdentityRequest(config, operation, {})).status, 503);
+});
+
+test("Operator empty owner receipt requires private metadata and no body", async t => {
+  const config = resolveIsolatedOperatorConfig(goodEnv);
+  const operation = { method: "DELETE", path: "/v1/sessions/current" };
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply);
+  for (const headers of [
+    {},
+    { "cache-control": "public" },
+    { "cache-control": "no-store", "content-length": "1" },
+    { "cache-control": "no-store", "transfer-encoding": "chunked" },
+  ]) {
+    reply = new Response(null, { status: 204, headers });
+    await assert.rejects(() => operatorIdentityRequest(config, operation, {}), /Unexpected Identity empty receipt/);
+  }
+  let cancelled = 0;
+  reply = { status: 204, headers: new Headers({ "cache-control": "no-store" }),
+    body: new ReadableStream({ cancel() { cancelled++; } }) };
+  await assert.rejects(() => operatorIdentityRequest(config, operation, {}), /Unexpected Identity empty receipt/);
+  assert.equal(cancelled, 1);
+  reply = new Response(null, { status: 204, headers: { "cache-control": "private, NO-STORE", "content-length": "0" } });
+  assert.equal((await operatorIdentityRequest(config, operation, {})).status, 204);
+});
+
+test("Operator rejects inadmissible owner metadata without reading the stream", async () => {
+  for (const headers of [
+    { "content-type": "application/json" },
+    { "content-type": "application/json", "cache-control": "no-store=false" },
+    { "content-type": "text/plain", "cache-control": "no-store" },
+    { "cache-control": "no-store" },
+  ]) {
+    let cancelled = 0;
+    let pulled = 0;
+    const stream = new ReadableStream({
+      pull() { pulled++; },
+      cancel() { cancelled++; },
+    }, { highWaterMark: 0 });
+    await assert.rejects(() => boundedResponseJSON(new Response(stream, { headers })));
+    assert.equal(pulled, 0);
+    assert.equal(cancelled, 1);
+    assert.equal(stream.locked, false);
+  }
+  assert.deepEqual(await boundedResponseJSON(new Response('{"ok":true}', {
+    headers: { "content-type": "Application/JSON; charset=utf-8", "cache-control": "private, NO-STORE" },
+  })), { ok: true });
+});
+
+test("exact byte limits admit the boundary and reject the next byte", async () => {
+  const value = "x".repeat(65534);
+  assert.equal(await boundedResponseJSON(ownerJSON(value)), value);
+  await assert.rejects(boundedResponseJSON(ownerJSON(`${value}x`)));
+  const url = "http://localhost:13000/api/auth/session";
+  const request = body => new Request(url, { method: "POST", body });
+  assert.equal(await boundedRequestBody(request("abcd"), 4), "abcd");
+  assert.equal(await boundedRequestBody(request("abcde"), 4), null);
+  const arabic = String.fromCodePoint(0x0639);
+  assert.equal(await boundedRequestBody(request(arabic), 2), arabic);
+  assert.equal(await boundedRequestBody(request(arabic), 1), null);
+  for (const cap of [-1, 1.5, 65537, Number.NaN]) {
+    assert.equal(await boundedRequestBody(request("a"), cap), null);
+  }
+});
