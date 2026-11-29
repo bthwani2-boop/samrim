@@ -15,7 +15,7 @@ Actual acceptance and remaining work belong to private issue #9.
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
 | Runtime composition | One Compose project, `bthwani` |
-| Database server | Target: one upstream PostGIS 3.7 / PostgreSQL 18 image, pinned by digest after admission; current executable pin remains in Compose until cutover |
+| Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
 | Optional payment-provider verification | Payment Mock, explicit `payment-test` profile, isolated network |
@@ -34,9 +34,9 @@ business readiness.
 Human decision 2026-11-29: adopt a single PostgreSQL 18 server with PostGIS
 for DSH geographic operations, not separate PostgreSQL and PostGIS servers.
 The upstream PostGIS project image `postgis/postgis:18-3.7` is the selected
-candidate; its exact digest, security disposition and isolated compatibility
-proof must be admitted before replacing the executable Compose and affected
-CI/test pins. This is a design decision, not a claim of deployed PostGIS.
+candidate; its security disposition and isolated compatibility
+proof must be admitted before replacing the persistent container. Compose and affected
+CI/test pins select the same candidate. This is not a claim of deployed PostGIS.
 
 All three owner databases use that same server and persistent database
 volume. Install the required `postgis` extension in DSH under an authorized
@@ -128,7 +128,7 @@ switch database engines, add a customized base image without demonstrated
 necessity, or repeatedly replace images on raw counts alone. A scan that
 fails to produce a report is NOT_RUN or FAIL, not acceptance.
 
-The currently pinned PostgreSQL image and selected PostGIS candidate remain
+The pinned PostGIS candidate and any retained previous PostgreSQL image remain
 subject to this admission. The live findings, report identity and decisions
 are recorded at issue #9 rather than repeated as a stale CVE list here.
 Update all active consumers of a changed digest together: Compose, CI test

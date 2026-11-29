@@ -57,14 +57,16 @@ start_stage() {
   fi
   local ready=no
   for attempt in $(seq 1 45); do
-    if docker exec "$name" pg_isready -q -U postgres -d postgres; then ready=yes; break; fi
+    if [[ "$(docker exec "$name" psql -X -qAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT extversion FROM pg_extension WHERE extname='postgis'" 2>/dev/null || true)" =~ ^3[.]7[.] ]]; then
+      ready=yes; break
+    fi
     sleep 1
   done
   [[ "$ready" == yes ]] || { echo "Disposable PostgreSQL not ready" >&2; exit 1; }
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c "CREATE ROLE $role LOGIN PASSWORD '$ci_password';"
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE $db OWNER $role;"
+    -c "CREATE DATABASE $db OWNER $role TEMPLATE template0;"
   # The image's temporary init server accepts local Unix sockets before the
   # final TCP listener is ready. Prove the *target database and test role* over
   # the same loopback protocol that real owner binaries use; pg_isready alone
@@ -325,7 +327,7 @@ verify_wlt_restoration() {
   local original="$scratch/wlt-before.jsonl" restored="$scratch/wlt-after.jsonl" unchanged="$scratch/wlt-source-after.jsonl"
   capture_wlt_snapshot bthwani_wlt_test "$original"
   docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner;"
+    -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner TEMPLATE template0;"
   docker exec "$current" pg_dump --format=custom --schema=wlt --no-owner \
     -U bthwani_wlt_owner -d bthwani_wlt_test --file=/tmp/wlt-owner.dump
   docker exec "$current" pg_restore --no-owner --exit-on-error --single-transaction \
@@ -450,8 +452,8 @@ for program in go docker jq git; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
 done
 image="${BTHWANI_CI_POSTGRES_IMAGE:-}"
-if [[ ! "$image" =~ ^postgres:18@sha256:[a-f0-9]{64}$ ]]; then
-  echo "CI requires its pinned PostgreSQL 18 image" >&2
+if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7@sha256:[a-f0-9]{64}$ ]]; then
+  echo "CI requires its pinned PostgreSQL 18 / PostGIS 3.7 image" >&2
   exit 2
 fi
 scratch="$(mktemp -d)"
@@ -495,9 +497,9 @@ done
 
 start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci;" \
-  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci;" \
-  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci;" \
+  -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci TEMPLATE template0;" \
+  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci TEMPLATE template0;" \
+  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci TEMPLATE template0;" \
   -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "REVOKE ALL ON DATABASE bthwani_dsh_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime;"
@@ -595,7 +597,7 @@ finish_stage
 start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_test
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture;"
+  -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture TEMPLATE template0;"
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
   -c "REVOKE ALL ON DATABASE bthwani_refoundation FROM PUBLIC;"
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_test \
