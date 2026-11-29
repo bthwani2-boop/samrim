@@ -957,3 +957,38 @@ test("DSH decoder rejects non-byte streams and retains established outcome if re
   assert.deepEqual(await readBoundedOwnerJSON({headers,body},128,256), {ok:true});
   assert.equal(releases,1);
 });
+
+test("DSH owner document admits only valid Unicode scalar strings and names", async () => {
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  for (const representation of ["json", "private-json"]) {
+    const read = raw => readBoundedOwnerJSON(new Response(raw, { headers }), 4096, 4096, undefined, representation);
+    for (const raw of [
+      '"\\ud800"', '{"\\udfff":true}', '{"name":"x\\udfff"}',
+      '{"items":[{"name":"\\udc00\\ud800"}]}', '{"name":"\\ud800x"}',
+      '["\\ud800"]', '{"\\ud800":{"nested":"valid"}}',
+    ]) await assert.rejects(read(raw), undefined, raw);
+    for (const raw of [
+      '"\\ud83d\\ude00"', '{"\\ud83d\\ude00":"\\udbff\\udfff"}',
+      '{"name":"\\u0635\\u0646\\u0639\\u0627\\u0621"}',
+      '{"name":"\\\\ud800"}', '{"name":"\\ufffd","latitude":15.3694,"version":2}',
+      '["", "\\u0000", "\\u007f", "a"]',
+    ]) assert.deepEqual(await read(raw), JSON.parse(raw), raw);
+  }
+});
+
+test("DSH actual HTTP wire rejects malformed Unicode without misclassifying a command", async t => {
+  const { createServer } = await import("node:http");
+  const { privateOwnerRequest } = await import("./private-owner-request.ts");
+  let raw = '{"name":"\\ud800"}';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(raw);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  raw = '{"name":"\\ud83d\\ude00"}';
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { name: "\u{1f600}" });
+});

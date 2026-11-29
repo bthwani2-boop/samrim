@@ -169,10 +169,9 @@ export async function consumeOwnerResponse<T>(
   }
 }
 
-// Native parsing establishes grammar. Examine the original numeric tokens
-// before rounded binary64 values can pass integer validation; reject duplicate
-// members (including escaped aliases) before native last-member-wins semantics
-// can hide them. The bounded response has only three decimal field contracts.
+// Native JSON parsing owns syntax. One bounded token pass establishes the
+// original document's interoperable member names, scalar strings and numbers
+// before lossy native decoding can hide ambiguity.
 function exactWireInteger(lexeme: string): boolean {
   if (!Number.isSafeInteger(Number(lexeme))) return false;
   const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
@@ -191,30 +190,44 @@ function admitOwnerDocument(text: string): unknown {
   for (const token of text.matchAll(tokens)) {
     const lexeme = token[0];
     const frame = stack.at(-1);
-    if (lexeme === "{") {
-      stack.push({ names: new Set(), parentName: frame?.name });
-    } else if (lexeme === "[") {
-      stack.push(null);
-    } else if (lexeme === "}" || lexeme === "]") {
-      stack.pop();
-    } else if (lexeme.startsWith('"')) {
+    switch (lexeme) {
+      case "{":
+        stack.push({ names: new Set(), parentName: frame?.name });
+        continue;
+      case "[":
+        stack.push(null);
+        continue;
+      case "}":
+      case "]":
+        stack.pop();
+        continue;
+    }
+
+    if (lexeme.startsWith('"')) {
+      const value = JSON.parse(lexeme) as string;
+      // UTF-8 decoding cannot reject lone surrogates introduced by JSON escapes.
+      if (!utf8Within(value, 3 * value.length)) throw new Error("Invalid DSH owner Unicode string");
       let next = token.index + lexeme.length;
       while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-      if (text.charAt(next) !== ":") continue;
-      const name = JSON.parse(lexeme) as string;
-      if (!frame || frame.names.has(name)) throw new Error("Duplicate DSH owner member");
-      frame.names.add(name);
-      frame.name = name;
-    } else {
-      const decimal = frame?.name === "latitude" || frame?.name === "longitude" ||
-        (frame?.name === "distanceMetres" && frame.parentName === "evidence");
-      if (decimal ? !Number.isFinite(Number(lexeme)) : !exactWireInteger(lexeme)) {
-        throw new Error("Invalid DSH owner number");
+      if (text.charAt(next) === ":") {
+        if (!frame || frame.names.has(value)) throw new Error("Duplicate DSH owner member");
+        frame.names.add(value);
+        frame.name = value;
       }
+      continue;
+    }
+
+    // The owner contracts admit decimals only for coordinates and measured
+    // evidence distance. Money, counters and versions remain exact integers.
+    const decimal = frame?.name === "latitude" || frame?.name === "longitude" ||
+      (frame?.name === "distanceMetres" && frame.parentName === "evidence");
+    if (decimal ? !Number.isFinite(Number(lexeme)) : !exactWireInteger(lexeme)) {
+      throw new Error("Invalid DSH owner number");
     }
   }
   return document;
 }
+
 type OwnerFrame = { ceiling: number; expected: number | null };
 
 function admitOwnerFrame(
