@@ -55,7 +55,7 @@ disposable integration fixture applies the following baseline in order:
 
 | File | Responsibility |
 | --- | --- |
-| 00_ledger.sql | Immutable Customer funding journal and reversal integrity |
+| 00_ledger.sql | Immutable Customer funding journal, exact UTC instant domain and reversal integrity |
 | 10_projections.sql | Ledger, balance and history projections |
 | 20_permissions.sql | Restricted reader access |
 | 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |

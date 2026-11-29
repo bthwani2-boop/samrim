@@ -129,6 +129,11 @@ WITH
       ('customer_funding_immutable','wlt.reject_funding_rewrite()',58),
       ('customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7),
       ('customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7)
+  ),
+  required_journal_checks(name) AS (
+    VALUES
+      ('customer_funding_reversal_provider'),
+      ('customer_funding_posted_at_domain')
   )
 SELECT
   current_database() = 'bthwani_wlt_test'
@@ -159,10 +164,13 @@ SELECT
         AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=r.event_mask
     )
   )
-  AND EXISTS (
-    SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
-    WHERE o.relname='customer_funding_journal' AND o.kind='r'
-      AND c.conname='customer_funding_reversal_provider' AND c.contype='c' AND c.convalidated
+  AND NOT EXISTS (
+    SELECT 1 FROM required_journal_checks r
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
+      WHERE o.relname='customer_funding_journal' AND o.kind='r'
+        AND c.conname=r.name AND c.contype='c' AND c.conenforced AND c.convalidated
+    )
   )
   AND NOT EXISTS (
     SELECT 1 FROM owner_objects o LEFT JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind

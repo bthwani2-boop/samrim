@@ -730,13 +730,68 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			}
 		})
 	}
-	t.Run("provider constraint absent", func(t *testing.T) {
-		executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT customer_funding_reversal_provider TO fixture_missing_provider_constraint")
-		defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT fixture_missing_provider_constraint TO customer_funding_reversal_provider")
-		if err := checkDatabase(ctx, reader); err == nil {
-			t.Fatal("reader admitted without required reversal provider constraint")
+	t.Run("funding timestamp domain", func(t *testing.T) {
+		const insert = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at) VALUES('core-proof-time','core-proof-time-actor','synthetic','core-proof-time',19,$1::timestamptz)"
+		for _, tc := range []struct {
+			name, stamp string
+			valid       bool
+		}{
+			{"earliest valid", "0001-01-01T00:00:00.000001Z", true},
+			{"latest valid", "9999-12-31T23:59:59.999999Z", true},
+			{"normal microsecond", "2026-11-29T00:00:00.123456Z", true},
+			{"zero instant", "0001-01-01T00:00:00Z", false},
+			{"BC", "0001-12-31 23:59:59+00 BC", false},
+			{"year 10000", "10000-01-01 00:00:00+00", false},
+			{"infinity", "infinity", false},
+			{"negative infinity", "-infinity", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				_, err = tx.ExecContext(ctx, insert, tc.stamp)
+				if !tc.valid {
+					assertSQLState(t, err, "23514")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var equal bool
+				if err := tx.QueryRowContext(ctx, "SELECT posted_at=$1::timestamptz FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'", tc.stamp).Scan(&equal); err != nil || !equal {
+					t.Fatalf("funding instant changed: %t %v", equal, err)
+				}
+			})
+		}
+		var retained int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'").Scan(&retained); err != nil || retained != 0 {
+			t.Fatalf("timestamp fixture survived rollback: %d %v", retained, err)
 		}
 	})
+	for _, name := range []string{"customer_funding_reversal_provider", "customer_funding_posted_at_domain"} {
+		t.Run(name+" absent", func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT "+name+" TO fixture_missing_check")
+			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT fixture_missing_check TO "+name)
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted without required journal check")
+			}
+		})
+		for _, mode := range []string{"NOT ENFORCED", "NOT VALID"} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				// Keep the actual enforced constraint intact while testing a
+				// catalog entry with the expected name but inadequate status.
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT "+name+" TO fixture_original_check")
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT fixture_original_check TO "+name)
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ADD CONSTRAINT "+name+" CHECK (true) "+mode)
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DROP CONSTRAINT "+name)
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Fatal("reader admitted without enforced and validated journal check")
+				}
+			})
+		}
+	}
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal("restored complete core baseline refused", err)
 	}
@@ -791,5 +846,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id IN ('core-proof-original','core-proof-reversal')").Scan(&retained); err != nil || retained != 0 {
 		t.Fatalf("core proof fixture survived rollback: %d %v", retained, err)
 	}
-	t.Log("WLT_CORE_JOURNAL_ADMISSION_PASS no_sandbox_required=true trigger_denial=true provider_constraint_denial=true reversal_identity_amount_reference_time=true rollback=true")
+	if !t.Failed() {
+		t.Log("WLT_CORE_JOURNAL_ADMISSION_PASS no_sandbox_required=true trigger_denial=true required_checks_enforced=true funding_timestamp_domain=true reversal_identity_amount_reference_time=true rollback=true")
+	}
 }

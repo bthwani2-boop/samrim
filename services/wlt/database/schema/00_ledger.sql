@@ -20,8 +20,13 @@ CREATE TABLE wlt.customer_funding_journal (
     amount_yer bigint NOT NULL CHECK (amount_yer > 0),
     currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
     posted_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
-    UNIQUE (provider_id, provider_reference),
     reverses_funding_id text UNIQUE REFERENCES wlt.customer_funding_journal(funding_id),
+    UNIQUE (provider_id, provider_reference),
+    -- The immutable instant must be readable by the canonical UTC funding API.
+    -- PostgreSQL stores microseconds; the open bounds also exclude infinities.
+    CONSTRAINT customer_funding_posted_at_domain
+        CHECK (posted_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+           AND posted_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),
     CONSTRAINT customer_funding_reversal_provider
         CHECK ((reverses_funding_id IS NOT NULL) = (provider_id = 'sandbox-reversal'))
 );
