@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
+
+const bearer = Buffer.alloc(32, 17).toString("base64url");
+const actorId = "merchant-synthetic";
+const store = { id: "store-a", name: "متجر", relation: "MARKETPLACE", published: false };
+const direct = { id: "store-b", name: "مباشر", relation: "DIRECT", published: true };
+const standing = { actorId, stores: [store, direct] };
+
+test("Merchant standing preserves the exact bounded Store ownership projection", () => {
+  const maximum = { actorId, stores: Array.from({ length: 100 }, (_, i) => ({
+    ...store, id: `store-${i}`, name: "م".repeat(120),
+  })) };
+  for (const value of [{ actorId, stores: [] }, standing, maximum]) {
+    assert.deepEqual(standingFrom(value), value);
+  }
+});
+
+test("Merchant standing rejects malformed or ambiguous Store ownership projections", () => {
+  const invalid = [
+    null, [], 1, {}, { stores: [] }, { actorId },
+    { ...standing, grant: true }, { ...standing, actorId: null },
+    { ...standing, actorId: "" }, { ...standing, actorId: " merchant" },
+    { ...standing, actorId: "a".repeat(129) }, { ...standing, stores: null },
+    { ...standing, stores: Array.from({ length: 101 }, (_, i) => ({ ...store, id: `s-${i}` })) },
+    { ...standing, stores: [store, { ...direct, id: store.id }] },
+    ...[null, [], 1, {}, { ...store, owner: actorId }, { ...store, id: 1 },
+      { ...store, id: "../other" }, { ...store, name: null }, { ...store, name: " " },
+      { ...store, name: "م".repeat(121) }, { ...store, relation: "UNKNOWN" },
+      { ...store, published: "false" },
+      { id: store.id, name: store.name, relation: store.relation },
+    ].map(value => ({ actorId, stores: [value] })),
+  ];
+  for (const value of invalid) {
+    assert.throws(() => standingFrom(value), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+});
+
+test("Merchant SDK reads the exact owner route, rejects denial and invalid success, and recovers", async () => {
+  const calls = [];
+  let reply = { status: 200, body: standing };
+  const server = createServer((req, res) => {
+    calls.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+    res.writeHead(reply.status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(reply.body));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const read = () => readMerchantDSHStanding(origin, bearer, AbortSignal.timeout(2000));
+  try {
+    await assert.rejects(readMerchantDSHStanding(origin, "invalid", AbortSignal.timeout(2000)),
+      { status: 401, code: "UNAUTHENTICATED" });
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await read(), standing);
+    for (const [status, expected, code] of [
+      [401, 401, "STORE_ACCESS_DENIED"], [403, 403, "STORE_ACCESS_DENIED"],
+      [503, 503, "OWNER_UNAVAILABLE"], [201, 502, "OWNER_RESPONSE_INVALID"],
+    ]) {
+      reply = { status, body: standing };
+      await assert.rejects(read(), { status: expected, code });
+    }
+    reply = { status: 200, body: { actorId, stores: [store, store] } };
+    await assert.rejects(read(), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    reply = { status: 200, body: { actorId, stores: [] } };
+    assert.deepEqual(await read(), reply.body);
+    assert.equal(calls.length, 7);
+    for (const call of calls) {
+      assert.deepEqual(call, { method: "GET", url: "/v1/stores/mine", authorization: `Bearer ${bearer}` });
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
