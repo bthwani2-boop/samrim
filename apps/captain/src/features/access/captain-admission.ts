@@ -318,30 +318,32 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
+  // A protected view owns only its verified actor context. Recovery from the
+  // entry view is explicitly unbound and owns the installed credential state.
+  // A marker or a revoked access token alone cannot identify an actor.
   async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string): Promise<void> {
     requireOwners();
     if (admissionBusy) throw signOutRequired();
     await storage.run(async () => {
       if (admissionBusy) throw signOutRequired();
-      if (await get(pendingKey)) {
-        await recoverQuarantine(signal, true);
-        return;
-      }
+      checkActive(signal);
+      const marker = await get(pendingKey);
       const bearer = await get(accessKey);
       const refresh = await get(refreshKey);
-      if (!bearer && !refresh) return;
+      if (!marker && !bearer && !refresh) return;
+      const contextChanged = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
       if (expectedActorId !== undefined) {
-        if (!bearer) throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
-        try {
-          const current = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
-          if (current.role !== "captain" || current.actorId !== expectedActorId) {
-            throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
-          }
-        } catch (error) {
-          if (!revoked(error)) throw error;
-        }
+        if (!bearer) throw contextChanged();
+        const current = await readVerifiedIdentitySession(identityOrigin, bearer, signal)
+          .catch(error => { if (revoked(error)) throw contextChanged(); throw error; });
+        if (current.role !== "captain" || current.actorId !== expectedActorId) throw contextChanged();
       }
-      await mark("sign-out");
+      // The storage queue excludes other admission writes. Read back the
+      // verified snapshot before granting authority to destructive recovery.
+      if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
+          await get(refreshKey) !== refresh) throw contextChanged();
+      checkActive(signal);
+      if (!marker) await mark("sign-out");
       await recoverQuarantine(signal, true);
     });
   }

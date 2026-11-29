@@ -23,6 +23,8 @@ function fixture(options = {}) {
     identity: {
       async verifyCustomerPhoneChallenge() { calls.push("phone"); return { accessToken: customer }; },
       async readVerifiedIdentitySession(_origin, token) {
+        if (token !== customer) options.beforeOwnerRead?.(stored);
+        if (token !== customer && options.ownerError) throw options.ownerError;
         return token === customer ? { ...session, role: "customer" } : { ...session, actorId: options.actor ?? session.actorId };
       },
       async admitCurrentCustomerAsCaptain() {
@@ -75,6 +77,7 @@ function fixture(options = {}) {
     stored, count,
     verify: () => api.verifyCaptainCode("fixture-ticket", "123456", new AbortController().signal),
     read: () => api.readCaptainAdmission(new AbortController().signal),
+    leave: (expectedActor, signal = new AbortController().signal) => api.leaveCaptainAdmission(signal, expectedActor),
   };
 }
 
@@ -278,6 +281,10 @@ for (const admissionStatus of [201, 409, 503]) {
       });
       await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
       assert.equal(stored.get(accessKey), captainToken);
+      stored.set(pendingKey, "refreshing");
+      await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
+      assert.equal(stored.get(refreshKey), refreshToken);
+      assert.equal(stored.get(pendingKey), "refreshing");
       await api.leaveCaptainAdmission(signal, actorId);
       assert.equal(stored.size, 0);
     }
@@ -292,3 +299,67 @@ for (const admissionStatus of [201, 409, 503]) {
     assert.equal(count("DELETE /v1/sessions/refresh", refreshToken), admissionStatus === 503 ? 0 : 1);
   });
 }
+
+test("stale actor cannot recover or revoke a different actor pending credential handoff", async () => {
+  const h = fixture({ rotate: true, actor: "another-captain" });
+  h.stored.set(pendingKey, "refreshing");
+  const before = [...h.stored];
+  await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.deepEqual([...h.stored], before);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:previous-bearer"), 0);
+});
+
+test("context-bound signout refuses an unverified access credential or refresh-only state", async () => {
+  for (const [refreshOnly, pending] of [[false, true], [true, true], [false, false], [true, false]]) {
+    const h = fixture({ rotate: true, ownerError: new IdentityClientError(401, "UNAUTHORIZED") });
+    if (refreshOnly) h.stored.delete(accessKey);
+    if (pending) h.stored.set(pendingKey, "refreshing");
+    const before = [...h.stored];
+    await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    assert.equal(h.count("revoke:previous-bearer"), 0);
+  }
+});
+
+test("verified matching actor and explicit recovery retain pending handoff cleanup", async () => {
+  for (const expected of [session.actorId, undefined]) {
+    const h = fixture({ rotate: true });
+    h.stored.set(pendingKey, "refreshing");
+    await h.leave(expected);
+    assert.equal(h.stored.size, 0);
+    assert.equal(h.count("revoke-refresh"), 1);
+    assert.equal(h.count("revoke:previous-bearer"), 1);
+  }
+});
+
+test("logout rejects a changed credential snapshot even after matching owner read", async () => {
+  const h = fixture({ rotate: true, beforeOwnerRead: stored => stored.set(refreshKey, "changed-refresh") });
+  await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(h.stored.get(refreshKey), "changed-refresh");
+  assert.equal(h.stored.has(pendingKey), false);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:previous-bearer"), 0);
+});
+
+test("cancelled logout neither creates a marker nor revokes the credential snapshot", async () => {
+  for (const duringRead of [false, true]) {
+    const controller = new AbortController();
+    const h = fixture({ rotate: true, beforeOwnerRead: () => controller.abort() });
+    if (!duringRead) controller.abort();
+    const before = [...h.stored];
+    await assert.rejects(h.leave(session.actorId, controller.signal), { code: "OPERATION_RESULT_UNKNOWN" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    assert.equal(h.count("revoke:previous-bearer"), 0);
+  }
+});
+
+test("explicit recovery of a refresh-only credential does not require an actor proof", async () => {
+  const h = fixture({ rotate: true });
+  h.stored.delete(accessKey);
+  await h.leave();
+  assert.equal(h.stored.size, 0);
+  assert.equal(h.count("revoke-refresh"), 1);
+});
