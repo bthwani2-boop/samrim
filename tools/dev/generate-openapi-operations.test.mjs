@@ -187,23 +187,48 @@ test("fingerprints ignore YAML comments and mapping order", t => {
   assert.equal(generatedOperationSource("wlt", base), baseline);
 });
 
-test("WLT agreement proposal and projection share the exact positive int64 text limit", () => {
+test("WLT exact YER domains distinguish individual bigint amounts from aggregates", () => {
   const filename = path.join(root, "services", "wlt", "contracts", "openapi", "wlt.openapi.yaml");
   const { schemas } = YAML.parse(readFileSync(filename, "utf8")).components;
-  for (const name of ["AgreementProposalInput", "CommercialAgreementProposalReview"]) {
-    assert.equal(schemas[name].properties.subscriptionAmountYer.$ref, "#/components/schemas/AgreementSubscriptionAmountYer");
+  const positiveRef = "#/components/schemas/PositiveInt64Yer";
+  const nonnegativeRef = "#/components/schemas/NonnegativeInt64Yer";
+  const aggregateRef = "#/components/schemas/NonnegativeAggregateYer";
+  const subscriptionRef = "#/components/schemas/AgreementSubscriptionAmountYer";
+  assert.equal(schemas.CustomerFundingTransaction.properties.amountYer.$ref, positiveRef);
+  assert.equal(schemas.OrderPaymentAllocation.properties.totalYer.$ref, positiveRef);
+  for (const name of ["walletYer", "cashYer"]) {
+    assert.equal(schemas.OrderPaymentAllocation.properties[name].$ref, nonnegativeRef);
   }
-  const pattern = new RegExp(schemas.AgreementSubscriptionAmountYer.pattern);
+  for (const name of ["balanceYer", "availableYer"]) {
+    assert.equal(schemas.CustomerWalletBalance.properties[name].$ref, aggregateRef);
+  }
+  for (const name of ["AgreementProposalInput", "CommercialAgreementProposalReview"]) {
+    assert.equal(schemas[name].properties.subscriptionAmountYer.$ref, subscriptionRef);
+  }
+  assert.deepEqual(schemas.NonnegativeInt64Yer.oneOf, [{ type: "string", const: "0" }, { $ref: positiveRef }]);
+  assert.deepEqual(schemas.AgreementSubscriptionAmountYer.oneOf, [{ type: "null" }, { $ref: positiveRef }]);
+  assert.equal(schemas.PositiveInt64Yer.type, "string");
+  assert.equal(schemas.NonnegativeAggregateYer.type, "string");
+  const pattern = new RegExp(schemas.PositiveInt64Yer.pattern);
+  const aggregate = new RegExp(schemas.NonnegativeAggregateYer.pattern);
   const limit = 9223372036854775807n;
   const candidates = [1n, 9007199254740993n, 10n ** 18n, limit - 1n, limit, limit + 1n, 10n ** 19n - 1n];
-  // Cross the ceiling's decimal place boundaries, including prefixes that end in zero.
   for (let place = 10n; place <= 10n ** 18n; place *= 10n) {
     const prefix = limit / place * place;
     candidates.push(prefix - 1n, prefix, prefix + place - 1n, prefix + place);
   }
-  for (const amount of candidates) assert.equal(pattern.test(String(amount)), amount <= limit, String(amount));
-  for (const malformed of ["", "0", "01", "-1", "+1", "1.0", "1e3", "1\n"]) {
+  for (const amount of candidates) {
+    assert.equal(pattern.test(String(amount)), amount > 0n && amount <= limit, String(amount));
+    assert.equal(aggregate.test(String(amount)), true, String(amount));
+  }
+  assert.equal(aggregate.test("0"), true);
+  assert.equal(pattern.test("0"), false);
+  assert.equal(aggregate.test("9".repeat(38)), true);
+  assert.equal(aggregate.test("9".repeat(39)), false);
+  assert.equal(pattern.test("9".repeat(38)), false);
+  for (const malformed of ["", "01", "-1", "+1", "1.0", "1e3", "1\n"]) {
     assert.equal(pattern.test(malformed), false, JSON.stringify(malformed));
+    assert.equal(aggregate.test(malformed), false, JSON.stringify(malformed));
   }
 });
 

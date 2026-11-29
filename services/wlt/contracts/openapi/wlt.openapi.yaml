@@ -36,12 +36,10 @@ components:
         actorId: { type: string, minLength: 1, maxLength: 128 }
         currency: { type: string, const: YER }
         balanceYer:
-          type: string
-          pattern: '^(0|[1-9][0-9]{0,37})$'
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Exact whole YER posted in the journal, including reserved funds.
         availableYer:
-          type: string
-          pattern: '^(0|[1-9][0-9]{0,37})$'
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Posted funding minus outstanding wallet reservations in the same owner snapshot. Never exceeds balanceYer. Not payment authorization.
     CustomerFundingTransaction:
       type: object
@@ -52,8 +50,7 @@ components:
           type: string
           pattern: '^[A-Za-z0-9._-]{8,128}$'
         amountYer:
-          type: string
-          pattern: '^[1-9][0-9]{0,37}$'
+          $ref: '#/components/schemas/PositiveInt64Yer'
           description: Positive magnitude in whole YER. Entries with reversesFundingId debit the wallet.
         postedAt: { type: string, format: date-time }
         reversesFundingId:
@@ -96,9 +93,9 @@ components:
       properties:
         storeId: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
         method: { type: string, enum: [COD, WALLET, MIXED] }
-        totalYer: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
-        walletYer: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
-        cashYer: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        totalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        walletYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
+        cashYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
         currency: { type: string, const: YER }
         state: { type: string, enum: [ALLOCATED, RELEASED] }
     CommercialAgreementReview:
@@ -149,11 +146,23 @@ components:
               commissionBasisPoints: { type: 'null' }
               subscriptionAmountYer: { type: string }
               subscriptionPeriodDays: { type: integer }
-    AgreementSubscriptionAmountYer:
-      type: [string, 'null']
-      description: Positive whole YER as decimal text with a maximum of 9223372036854775807.
+    NonnegativeAggregateYer:
+      type: string
+      description: Nonnegative whole-YER aggregate decimal text, bounded by the 38-digit read projection.
+      pattern: '^(0|[1-9][0-9]{0,37})$'
+    PositiveInt64Yer:
+      type: string
+      description: Positive whole-YER individual amount as decimal text with a maximum of 9223372036854775807.
       # Admit up to 18 digits, then compare each 19-digit prefix to the int64 ceiling.
       pattern: '^([1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$'
+    NonnegativeInt64Yer:
+      oneOf:
+        - { type: string, const: '0' }
+        - { $ref: '#/components/schemas/PositiveInt64Yer' }
+    AgreementSubscriptionAmountYer:
+      oneOf:
+        - { type: 'null' }
+        - { $ref: '#/components/schemas/PositiveInt64Yer' }
     AgreementProposalInput:
       type: object
       additionalProperties: false

@@ -19,10 +19,17 @@ export function actorValid(id: unknown): id is string {
     Array.from(id).length <= 128;
 }
 
-// Whole YER stays decimal text: never coerce through a JS Number.
-export function amountValid(value: unknown, positive: boolean): value is string {
-  return typeof value === "string" &&
-    /^(0|[1-9][0-9]{0,37})$/.test(value) && (!positive || value !== "0");
+// A wallet aggregate is a nonnegative decimal projection, not one bigint entry.
+// Keep whole YER as exact text throughout the SDK.
+export function aggregateYerValid(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,37})$/.test(value);
+}
+
+// Every individual posting, allocation component and subscription uses the
+// PostgreSQL bigint domain. Only individual zero-valued allocation legs admit zero.
+export function int64YerValid(value: unknown, positive: boolean): value is string {
+  return aggregateYerValid(value) && value.length <= 19 &&
+    (!positive || value !== "0") && BigInt(value) <= 9223372036854775807n;
 }
 
 export function fundingIdValid(value: unknown): value is string {

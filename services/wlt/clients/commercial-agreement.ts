@@ -1,7 +1,7 @@
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactRecord, fundingIdValid } from "./validation.ts";
+import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 export const agreementCollectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
@@ -62,11 +62,6 @@ export function agreementFulfillmentFrom(value: unknown): FulfillmentMode[] {
   return result;
 }
 
-export function agreementSubscriptionAmountValid(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) &&
-    BigInt(value) <= 9223372036854775807n;
-}
-
 function proposalFrom(value: unknown): Proposal {
   const {
     version, operationId, storeRelation, feeModel, collector, currency,
@@ -86,7 +81,7 @@ function proposalFrom(value: unknown): Proposal {
     return { ...common, feeModel, commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays };
   }
   if (feeModel !== "SUBSCRIPTION" || commissionBasisPoints !== null ||
-    !agreementSubscriptionAmountValid(subscriptionAmountYer) ||
+    !int64YerValid(subscriptionAmountYer, true) ||
     !integer(subscriptionPeriodDays, 1, 2147483647)) throw new WltReadError(502);
   return { ...common, feeModel, commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays };
 }

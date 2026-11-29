@@ -2,7 +2,7 @@ import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CustomerFundingHistory, CustomerFundingTransaction } from "./types.ts";
-import { actorValid, amountValid, exactRecord, fundingIdValid } from "./validation.ts";
+import { actorValid, exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type FundingKey = { timestamp: string; fundingId: string };
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -70,7 +70,7 @@ function decodeCursor(cursor: string): FundingKey {
 function admitTransaction(value: unknown): CustomerFundingTransaction {
   const entry = exactRecord(value, ["fundingId", "amountYer", "postedAt"], ["reversesFundingId"]);
   const { fundingId, amountYer, postedAt } = entry;
-  if (!fundingIdValid(fundingId) || !amountValid(amountYer, true) || typeof postedAt !== "string") {
+  if (!fundingIdValid(fundingId) || !int64YerValid(amountYer, true) || typeof postedAt !== "string") {
     throw new WltReadError(502);
   }
   const transaction = { fundingId, amountYer, postedAt };

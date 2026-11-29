@@ -4,12 +4,11 @@ import {
   agreementFulfillmentFrom,
   agreementMember,
   agreementStoreValid,
-  agreementSubscriptionAmountValid,
   type FulfillmentMode,
 } from "./commercial-agreement.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { requestIsolatedAgreementCommand } from "./transport.ts";
-import { exactRecord, fundingIdValid } from "./validation.ts";
+import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
 type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";
@@ -151,7 +150,7 @@ function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
         return { ...common, feeModel, commissionBasisPoints };
       }
       if (feeModel === "SUBSCRIPTION" && commissionBasisPoints == null &&
-        agreementSubscriptionAmountValid(subscriptionAmountYer) && typeof subscriptionPeriodDays === "number" &&
+        int64YerValid(subscriptionAmountYer, true) && typeof subscriptionPeriodDays === "number" &&
         Number.isInteger(subscriptionPeriodDays) && subscriptionPeriodDays > 0 && subscriptionPeriodDays <= 2147483647) {
         return { ...common, feeModel, subscriptionAmountYer, subscriptionPeriodDays };
       }

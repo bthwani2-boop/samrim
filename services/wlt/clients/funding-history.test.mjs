@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseCustomerFundingHistory } from "./funding-history.ts";
+import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
 const stamp = "2026-11-20T00:00:00.123456789Z";
@@ -24,4 +25,22 @@ test("canonical Go cursor precision and ASCII key order survive all fractional w
     assert.deepEqual(parseCustomerFundingHistory(current), current);
     assert.deepEqual(parseCustomerFundingHistory(page([{ ...items.at(-1), fundingId: "funding-09" }]), nextCursor), page([{ ...items.at(-1), fundingId: "funding-09" }]));
   }
+});
+
+test("individual funding is positive int64 decimal text while aggregate balances may exceed int64", () => {
+  for (const amountYer of ["1", "9007199254740993", "9223372036854775807"]) {
+    const record = { ...older, amountYer };
+    assert.deepEqual(parseCustomerFundingHistory(page([record])), page([record]));
+  }
+  for (const amountYer of ["0", "9223372036854775808", "9".repeat(38), "01", "-1", "+1", "1e3", "1.0", "1\n", 1]) {
+    assert.throws(() => parseCustomerFundingHistory(page([{ ...older, amountYer }])), { status: 502 });
+  }
+  for (const balanceYer of ["0", "9223372036854775808", "9".repeat(38)]) {
+    const snapshot = { actorId: "customer-one", currency: "YER", balanceYer, availableYer: balanceYer };
+    assert.deepEqual(parseCustomerWalletBalance(snapshot), snapshot);
+  }
+  for (const balanceYer of ["9".repeat(39), "-1", "01", "1\n", 1]) {
+    assert.throws(() => parseCustomerWalletBalance({ actorId: "customer-one", currency: "YER", balanceYer, availableYer: "0" }), { status: 502 });
+  }
+  assert.throws(() => parseCustomerWalletBalance({ actorId: "customer-one", currency: "YER", balanceYer: "1", availableYer: "2" }), { status: 502 });
 });
