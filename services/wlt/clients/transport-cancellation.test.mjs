@@ -320,7 +320,7 @@ test("WLT verifies declared UTF-8 length rather than JavaScript string length", 
   }
 });
 
-test("every WLT owner read rejects ambiguous JSON member identities on both response paths", async t => {
+test("every WLT owner read rejects ambiguous JSON documents on both response paths", async t => {
   const { readOwner } = await import("./transport.ts");
   const paths = [
     "/v1/wallets/me",
@@ -334,9 +334,15 @@ test("every WLT owner read rejects ambiguous JSON member identities on both resp
     '{"actorId":"wallet-one","\\u0061ctorId":"wallet-one"}',
     '{"allocation":{"totalYer":"999","totalYer":"12"}}',
     '{"items":[{"fundingId":"one","fundingId":"two"}]}',
-    '{"nested":{"a\\\"b":1,"a\\u0022b":2}}',
+    '{"nested":{"a\\"b":1,"a\\u0022b":2}}',
     '{"nested":{"😀":1,"\\ud83d\\ude00":2}}',
     '{"__proto__":1,"__proto__":2}',
+    '{"version":2.00000000000000001}',
+    '{"nested":{"period":30.00000000000000001}}',
+    '{"items":[{"fee":1e-9999}]}',
+    '{"version":9007199254740992}',
+    '{"version":1e9999}',
+    '{"version":-9007199254740992}',
     '\uFEFF{"actorId":"wallet-one"}',
     '{"invalid":}',
     '[{"actorId":"wallet-one"}]',
@@ -367,6 +373,11 @@ test("every WLT owner read rejects ambiguous JSON member identities on both resp
       }
       raw = JSON.stringify(good);
       assert.deepEqual(await readOwner(origin, token, "GET", path, signal), good);
+      raw = '{"version":20e-1,"fee":0e-9999,"period":30.00,"max":9007199254740991,"literal":"2.00000000000000001","amount":"9007199254740993"}';
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), {
+        version: 2, fee: 0, period: 30, max: Number.MAX_SAFE_INTEGER,
+        literal: "2.00000000000000001", amount: "9007199254740993",
+      });
     }
   }
 });

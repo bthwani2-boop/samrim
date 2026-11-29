@@ -140,3 +140,51 @@ test("both agreement read routes reject non-string Store identifiers before disp
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("exact wire integers are admitted before numeric rounding on both agreement reads", async () => {
+  const token = Buffer.alloc(32, 9).toString("base64url");
+  const commission = { ...proposal, feeModel: "COMMISSION", commissionBasisPoints: 425,
+    subscriptionAmountYer: null, subscriptionPeriodDays: null };
+  const zeroFee = { ...commission, commissionBasisPoints: 0 };
+  const wire = (terms, field, raw) => JSON.stringify({ storeId: "store-a", proposal: terms })
+    .replace('"' + field + '":' + JSON.stringify(terms[field]), '"' + field + '":' + raw);
+  const cases = [
+    [proposal, "version", "2", true],
+    [proposal, "version", "2.000", true],
+    [proposal, "version", "20e-1", true],
+    [proposal, "version", "2.00000000000000001", false],
+    [proposal, "version", "1.99999999999999999", false],
+    [proposal, "version", "9007199254740991.1", false],
+    [proposal, "version", "9007199254740992", false],
+    [commission, "commissionBasisPoints", "425.00000000000000001", false],
+    [zeroFee, "commissionBasisPoints", "1e-9999", false],
+    [zeroFee, "commissionBasisPoints", "0e-9999", true],
+    [proposal, "subscriptionPeriodDays", "30.00000000000000001", false],
+    [proposal, "subscriptionPeriodDays", "300e-1", true],
+    [{ ...proposal, version: Number.MAX_SAFE_INTEGER }, "version", "9007199254740991", true],
+  ];
+  let body;
+  let requests = 0;
+  const owner = createServer((req, res) => {
+    requests++;
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => { owner.once("error", reject); owner.listen(0, "127.0.0.1", resolve); });
+  try {
+    const origin = "http://127.0.0.1:" + owner.address().port;
+    for (const read of [readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview]) {
+      for (const [terms, field, raw, accepted] of cases) {
+        body = wire(terms, field, raw);
+        const call = () => read(origin, token, "store-a", AbortSignal.timeout(2000));
+        if (accepted) assert.deepEqual(await call(), { storeId: "store-a", proposal: terms }, raw);
+        else await assert.rejects(call, { status: 502 }, raw);
+      }
+    }
+    assert.equal(requests, cases.length * 2);
+  } finally {
+    owner.closeAllConnections();
+    await new Promise(resolve => owner.close(resolve));
+  }
+});

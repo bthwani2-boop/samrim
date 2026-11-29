@@ -35,6 +35,10 @@ terminates the read, and the acquired reader owns cancellation and release.
 The existing text-only Native bridge is checked for exact decoded UTF-8
 length and the same limits, but cannot bound allocation before the bridge
 returns or establish raw-wire validity. It does not prove device safety.
+The shared document admission rejects duplicate object names and numeric wire
+values that are not exact safe integers, before a rounded value can become
+financial evidence. Equivalent integral decimal and exponent representations
+remain admissible; field-specific bounds and schema validation still apply.
 Parsers validate scope, response shape and exact whole-YER decimal amounts.
 An absent allocation is not permission to replay an uncertain write.
 

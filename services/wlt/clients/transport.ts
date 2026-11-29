@@ -107,34 +107,56 @@ function checkSize(size: number, frame: Frame): void {
   }
 }
 
-// Validate complete JSON syntax with the native parser. Before returning any
-// parsed value, inspect the same bounded document's structural tokens: native
-// JSON.parse alone collapses duplicate keys, including escaped key spellings.
-// A stack scopes names to each object; it never recurses on untrusted depth.
+// WLT's numeric JSON fields are bounded integers; monetary values are decimal
+// strings. A safe rounded Number alone cannot prove the wire value was integral.
+function exactWireInteger(lexeme: string): boolean {
+  if (!Number.isSafeInteger(Number(lexeme))) return false;
+  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
+  const [whole = "", fraction = ""] = coefficient.split(".");
+  const digits = whole.replace(/^-/, "") + fraction;
+  if (!/[1-9]/.test(digits)) return true;
+  const scale = Number(exponent) - fraction.length;
+  // A negative decimal shift is integral only when all discarded digits are
+  // zero. Bound the slice by the existing digits, even for enormous exponents.
+  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
+}
+
+// Use the native parser for syntax and values; inspect the same bounded wire
+// document for information it loses: duplicate names and exact integer values.
+// Strings are indivisible tokens; the stack scopes member names to each object.
 function admitDocument(text: string): unknown {
   const parsed: unknown = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new WltReadError(502);
   const stack: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/g;
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
   for (const token of text.matchAll(tokens)) {
     const lexeme = token[0];
-    if (lexeme === "{") {
-      stack.push(new Set<string>());
-    } else if (lexeme === "[") {
-      stack.push(null);
-    } else if (lexeme === "}" || lexeme === "]") {
-      stack.pop();
-    } else {
-      // Native syntax validation proves that a string followed by a colon is
-      // a member name. Decode it with the same parser, not a second unescaper.
-      let after = token.index + lexeme.length;
-      while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
-      if (text.charAt(after) !== ":") continue;
-      const names = stack.at(-1);
-      if (!names) throw new WltReadError(502);
-      const name: string = JSON.parse(lexeme);
-      if (names.has(name)) throw new WltReadError(502);
-      names.add(name);
+    switch (lexeme) {
+      case "{":
+        stack.push(new Set<string>());
+        break;
+      case "[":
+        stack.push(null);
+        break;
+      case "}":
+      case "]":
+        stack.pop();
+        break;
+      default: {
+        if (lexeme[0] !== '"') {
+          if (!exactWireInteger(lexeme)) throw new WltReadError(502);
+          break;
+        }
+        // Native syntax validation establishes that a string followed by a
+        // colon is a member name. Decode it with the same native parser.
+        let after = token.index + lexeme.length;
+        while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
+        if (text.charAt(after) !== ":") break;
+        const names = stack.at(-1);
+        const name: string = JSON.parse(lexeme);
+        if (!names || names.has(name)) throw new WltReadError(502);
+        names.add(name);
+      }
     }
   }
   return parsed;

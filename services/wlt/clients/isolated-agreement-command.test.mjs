@@ -215,3 +215,38 @@ test("isolated commands share primitive connection admission and preserve NOT_SE
   assert.equal(coercions, 0);
   assert.equal(request.mock.callCount(), 0);
 });
+
+test("exact wire integer command receipts cannot confirm a rounded version", async () => {
+  for (const [send, terms, saved] of [
+    [sdk.recordIsolatedMerchantAgreementDecision, input, receipt],
+    [sdk.recordIsolatedFinanceAgreementDecision, { ...input, decision: "FINANCE_APPROVED" }, receipt],
+    [sdk.recordIsolatedFinanceAgreementProposal, proposal, proposed],
+  ]) {
+    let body = JSON.stringify(saved).replace('"version":' + saved.version, '"version":' + saved.version + '.00000000000000001');
+    const requests = [];
+    const owner = createServer((req, res) => {
+      let data = "";
+      req.setEncoding("utf8");
+      req.on("data", chunk => { data += chunk; });
+      req.on("end", () => {
+        requests.push({ path: req.url, body: JSON.parse(data) });
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(body);
+      });
+    });
+    await new Promise((resolve, reject) => { owner.once("error", reject); owner.listen(0, "127.0.0.1", resolve); });
+    try {
+      const address = "http://127.0.0.1:" + owner.address().port;
+      const call = () => send(address, token, store, terms, AbortSignal.timeout(2000));
+      await assert.rejects(call, { outcome: "UNCONFIRMED", status: 503 });
+      assert.equal(requests.length, 1);
+      body = JSON.stringify({ ...saved, state: "REPLAYED" });
+      assert.deepEqual(await call(), { ...saved, state: "REPLAYED" });
+      assert.equal(requests.length, 2);
+      assert.deepEqual(requests[0], requests[1]);
+    } finally {
+      owner.closeAllConnections();
+      await new Promise(resolve => owner.close(resolve));
+    }
+  }
+});
