@@ -93,6 +93,12 @@ func (r *PostgresReader) ManageOperatorPermission(
 	// A forged role/actor header, non-root Operator, stale permission grant,
 	// suspended actor or expired bearer cannot become the original admin.
 	// PostgreSQL's clock is evaluated after any row-lock wait.
+	if err = lockAccessActorTx(ctx, tx, digest); err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			return OperatorPermissionResult{}, ErrOperatorAdminForbidden
+		}
+		return OperatorPermissionResult{}, err
+	}
 	var adminActor string
 	err = tx.QueryRowContext(ctx, `SELECT a.id FROM auth_sessions s
         JOIN actors a ON a.id=s.actor_id
@@ -103,7 +109,7 @@ func (r *PostgresReader) ManageOperatorPermission(
           AND s.issued_at <= clock_timestamp() AND s.expires_at > clock_timestamp()
           AND a.status='ACTIVE' AND ar.status='ACTIVE'
           AND a.auth_version=s.actor_version AND ar.version=s.role_version
-        FOR UPDATE OF s,a,ar,b`, digest[:]).Scan(&adminActor)
+        FOR UPDATE OF s,b FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&adminActor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OperatorPermissionResult{}, ErrOperatorAdminForbidden
 	}

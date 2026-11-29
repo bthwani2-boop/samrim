@@ -115,17 +115,14 @@ func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]by
 	var merchantRoleVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
         WHERE actor_id=$1 AND role='merchant' AND status='ACTIVE'
-        FOR UPDATE`, actorID).Scan(&merchantRoleVersion)
+        FOR NO KEY UPDATE`, actorID).Scan(&merchantRoleVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantAdmission{}, ErrMerchantNotActive
 	}
 	if err != nil {
 		return MerchantAdmission{}, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE auth_sessions
-        SET revoked_at=clock_timestamp()
-        WHERE actor_id=$1 AND role='merchant' AND revoked_at IS NULL`, actorID)
-	if err != nil {
+	if err = retireRoleSessionsTx(ctx, tx, actorID, "merchant"); err != nil {
 		return MerchantAdmission{}, err
 	}
 	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
@@ -136,6 +133,9 @@ func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]by
 // is not sufficient: a token can expire while a writer waits on a lock.
 // Use the canonical PostgreSQL clock AFTER the wait, not the application clock.
 func lockVerifiedCustomer(ctx context.Context, tx *sql.Tx, sourceDigest [32]byte) (string, int64, error) {
+	if err := lockAccessActorTx(ctx, tx, sourceDigest); err != nil {
+		return "", 0, err
+	}
 	var actorID string
 	var actorVersion int64
 	var verification sql.NullTime
@@ -148,7 +148,7 @@ func lockVerifiedCustomer(ctx context.Context, tx *sql.Tx, sourceDigest [32]byte
           AND s.revoked_at IS NULL
           AND a.status='ACTIVE' AND ar.status='ACTIVE'
           AND s.actor_version=a.auth_version AND s.role_version=ar.version
-        FOR UPDATE OF a, ar, s`, sourceDigest[:]).
+        FOR UPDATE OF s FOR NO KEY UPDATE OF a, ar`, sourceDigest[:]).
 		Scan(&actorID, &actorVersion, &verification, &issuedAt, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, ErrUnauthorized

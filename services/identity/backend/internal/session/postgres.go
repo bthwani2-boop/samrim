@@ -81,13 +81,48 @@ func invalidateOperatorSessionsTx(ctx context.Context, tx *sql.Tx, actorID strin
 	if count != 1 {
 		return ErrUnauthorized
 	}
-	// The non-null marker rejects even a future-issued session; GREATEST
-	// preserves the durable issued_at/revoked_at constraint.
-	_, err = tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=GREATEST(issued_at,clock_timestamp()) WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", actorID)
+	return retireRoleSessionsTx(ctx, tx, actorID, "operator")
+}
+
+// Every transaction that can issue a session or rotate a family locks its
+// actor before observing or locking credentials. Role re-entry, permission
+// changes and credential ceremonies already serialize on that same actor.
+// NO KEY UPDATE protects standing without conflicting with FK key-share.
+func lockAccessActorTx(ctx context.Context, tx *sql.Tx, digest [32]byte) error {
+	var actor string
+	err := tx.QueryRowContext(ctx, "SELECT a.id FROM auth_sessions s JOIN actors a ON a.id=s.actor_id WHERE s.token_digest=$1 FOR NO KEY UPDATE OF a", digest[:]).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+func lockRefreshActorTx(ctx context.Context, tx *sql.Tx, digest [32]byte) error {
+	var actor string
+	err := tx.QueryRowContext(ctx, "SELECT a.id FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id JOIN actors a ON a.id=f.actor_id WHERE t.token_digest=$1 FOR NO KEY UPDATE OF a", digest[:]).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+// Retirement is permanent even if the database clock moved backwards.
+// The non-null marker rejects a not-yet-issued access, and GREATEST retains
+// the baseline's chronological constraint. The trigger retires its family.
+func retireAccessTx(ctx context.Context, tx *sql.Tx, digest []byte) error {
+	_, err := tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=GREATEST(issued_at,clock_timestamp()) WHERE token_digest=$1 AND revoked_at IS NULL", digest)
+	return err
+}
+
+// The caller holds the actor lock. Retire every prior access and family for
+// precisely the affected role before issuing a replacement or changing rights.
+// Explicit family retirement covers any existing orphaned/stale family.
+func retireRoleSessionsTx(ctx context.Context, tx *sql.Tx, actor, role string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=GREATEST(issued_at,clock_timestamp()) WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE auth_session_families SET revoked_at=clock_timestamp() WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", actorID)
+	_, err = tx.ExecContext(ctx, "UPDATE auth_session_families SET revoked_at=clock_timestamp() WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role)
 	return err
 }
 
@@ -114,7 +149,7 @@ func (r *PostgresReader) Revoke(ctx context.Context, digest [32]byte) error {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE auth_sessions AS s
-        SET revoked_at=clock_timestamp()
+        SET revoked_at=GREATEST(s.issued_at,clock_timestamp())
         FROM actors AS a, actor_roles AS ar
         WHERE s.token_digest=$1 AND s.revoked_at IS NULL
           AND s.issued_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
