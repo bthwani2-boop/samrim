@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
 import { GET, PUT } from "../../../app/api/customer-auth/favorite-stores+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createNativeFavoriteStores } from "./favorite-stores-session.ts";
 import { readFavoriteStore, readFavoriteStores, writeFavoriteStore } from "./favorite-stores-transport.web.ts";
 
 const browser = "http://localhost:18101";
@@ -185,56 +185,41 @@ test("native adapter uses the canonical SDK, denies physical devices and require
   const originalFetch = globalThis.fetch;
   const target = new URL(f.dshOrigin);
   const identity = new URL(f.identityOrigin);
-  const keys = ["EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN", "EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN"];
-  const previous = keys.map(key => process.env[key]);
-  process.env[keys[0]] = `http://10.0.2.2:${identity.port}`;
-  process.env[keys[1]] = `http://10.0.2.2:${target.port}`;
-  t.after(() => keys.forEach((key, i) => { if (previous[i] === undefined) delete process.env[key]; else process.env[key] = previous[i]; }));
   let current = session();
   let denyAfter = false;
-  const device = { physical: false };
-  const fixtureKey = Symbol.for("bthwani.customer.favorite.native.test");
-  globalThis[fixtureKey] = {
-    readCustomerAdmission: async () => ({ enabled: true, session: current }),
-    async withVerifiedNativeCustomerRead(lifetime, run, expected) {
+  let shorterExpiry;
+  const config = {
+    platform: "android", isDevice: false,
+    identityOrigin: `http://10.0.2.2:${identity.port}`,
+    dshOrigin: `http://10.0.2.2:${target.port}`,
+  };
+  const dependencies = {
+    configuration: () => config,
+    readAdmission: async () => ({ enabled: true, session: current }),
+    async withRead(lifetime, run, expected) {
       if (current.actorId !== expected) return { kind: "signed-out" };
       const value = await run(token);
       lifetime.throwIfAborted();
       if (denyAfter) return { kind: "signed-out" };
-      return { kind: "ready", value, expiresAt: Date.parse(current.sessionExpiresAt) };
+      return { kind: "ready", value, expiresAt: shorterExpiry ?? Date.parse(current.sessionExpiresAt) };
     },
   };
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes("favorite-stores-transport.ts?native-fixture=")) {
-        const sessionSource = "const fixture=globalThis[Symbol.for('bthwani.customer.favorite.native.test')]; export const readCustomerAdmission=fixture.readCustomerAdmission; export const withVerifiedNativeCustomerRead=fixture.withVerifiedNativeCustomerRead;";
-        const source = specifier === "expo-device" ? `export const isDevice=${device.physical};`
-          : specifier === "react-native" ? "export const Platform={OS:'android'};"
-            : specifier === "../access/customer-session-transport" ? sessionSource : null;
-        if (source !== null) return { url: `data:text/javascript,${encodeURIComponent(source)}#${device.physical}`, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  let api, physical;
-  try {
-    api = await import("./favorite-stores-transport.ts?native-fixture=emulator");
-    device.physical = true;
-    physical = await import("./favorite-stores-transport.ts?native-fixture=device");
-  } finally {
-    hooks.deregister();
-    delete globalThis[fixtureKey];
-  }
+  const api = createNativeFavoriteStores(dependencies);
+  const physical = createNativeFavoriteStores({ ...dependencies, configuration: () => ({ ...config, isDevice: true }) });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const parsed = new URL(url);
-    assert.equal(parsed.origin, process.env[keys[1]]);
+    assert.equal(parsed.origin, config.dshOrigin);
     return originalFetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
   });
   await assert.rejects(physical.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
   assert.equal(f.calls.length, 0);
   assert.deepEqual((await api.readFavoriteStores(signal())).value, { actorId, storeIds: [] });
   assert.equal((await api.writeFavoriteStore(signal(), actorId, "store-a", true)).value.favorite, true);
-  assert.equal((await api.readFavoriteStore(signal(), "store-a", actorId)).value.favorite, true);
+  shorterExpiry = Date.now() + 1000;
+  const read = await api.readFavoriteStore(signal(), "store-a", actorId);
+  assert.equal(read.value.favorite, true);
+  assert.equal(read.expiresAt, shorterExpiry);
+  shorterExpiry = undefined;
   denyAfter = true;
   await assert.rejects(api.writeFavoriteStore(signal(), actorId, "store-a", false), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(f.values.has("store-a"), false);
@@ -243,7 +228,45 @@ test("native adapter uses the canonical SDK, denies physical devices and require
   current = { ...session(), actorId: "different" };
   await assert.rejects(api.writeFavoriteStore(signal(), actorId, "store-a", true), { code: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 5);
-  process.env[keys[1]] = process.env[keys[0]];
+  config.dshOrigin = config.identityOrigin;
   await assert.rejects(api.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
   assert.equal(f.calls.length, 5);
+});
+
+test("native session verification has an interruptible lifetime even when its collaborator stalls", async () => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const api = createNativeFavoriteStores({
+    configuration: () => ({ platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" }),
+    readAdmission: () => pending,
+    withRead: async () => assert.fail("no owner dispatch"),
+  });
+  const abort = new AbortController();
+  const verification = api.verifyFavoriteSession(abort.signal, actorId);
+  abort.abort();
+  await assert.rejects(verification, { code: "OWNER_UNAVAILABLE" });
+  resolve({ enabled: true, session: session() });
+  await new Promise(done => setImmediate(done));
+});
+
+test("native adapter does not extend a shorter initial verified session lease", async t => {
+  const f = await owners(t);
+  const current = session();
+  const initial = Date.parse(current.sessionExpiresAt);
+  const api = createNativeFavoriteStores({
+    configuration: () => ({ platform: "android", isDevice: false,
+      identityOrigin: `http://10.0.2.2:${new URL(f.identityOrigin).port}`,
+      dshOrigin: `http://10.0.2.2:${new URL(f.dshOrigin).port}` }),
+    readAdmission: async () => ({ enabled: true, session: current }),
+    withRead: async (_lifetime, read) => ({ kind: "ready", value: await read(token), expiresAt: initial + 10000 }),
+  });
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    const parsed = new URL(url);
+    return fetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
+  });
+  const result = await api.readFavoriteStores(signal(), actorId);
+  assert.equal(result.expiresAt, initial);
+  assert.deepEqual(result.value, { actorId, storeIds: [] });
+  assert.equal(f.calls.length, 1);
 });
