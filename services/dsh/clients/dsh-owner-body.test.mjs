@@ -45,6 +45,38 @@ test("stream byte bounds are enforced before consuming the remaining data", asyn
   assert.equal(stream.locked, false);
 });
 
+test("shared owner decoder preserves UTF-8 and enforces independent byte and text limits without TextEncoder", async () => {
+  const value = { name: "\u064a".repeat(2200) + "\u{1f600}" };
+  const payload = JSON.stringify(value);
+  const bytes = Buffer.from(payload, "utf8");
+  assert.ok(payload.length < 4096 && bytes.byteLength > 4096);
+
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  for (const representation of ["json", "private-json"]) {
+    const response = (data) => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of data) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    }), { headers });
+    const oversized = response(bytes);
+    const exact = response(bytes);
+    const textOversized = response(bytes);
+    const malformed = response(Buffer.from([0x22, 0xf0, 0x9f, 0x22]));
+    const saved = globalThis.TextEncoder;
+    try {
+      globalThis.TextEncoder = undefined;
+      await assert.rejects(readBoundedOwnerJSON(oversized, 4096, 4096, undefined, representation), /Oversized/);
+      assert.deepEqual(await readBoundedOwnerJSON(exact, payload.length, bytes.byteLength, undefined, representation), value);
+      await assert.rejects(readBoundedOwnerJSON(textOversized, payload.length - 1, bytes.byteLength, undefined, representation), /Oversized/);
+      await assert.rejects(readBoundedOwnerJSON(malformed, 128, 256, undefined, representation));
+    } finally {
+      globalThis.TextEncoder = saved;
+    }
+    for (const reply of [oversized, exact, textOversized, malformed]) assert.equal(reply.body.locked, false);
+  }
+});
+
 test("a stalled body has an absolute deadline and releases its reader", { timeout: 7000 }, async () => {
   let cancelled = false;
   const stream = new ReadableStream({
