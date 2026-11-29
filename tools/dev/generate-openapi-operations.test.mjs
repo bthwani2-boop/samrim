@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -304,4 +304,135 @@ test("native Redocly specification rules reject structurally invalid operation p
     assert.match(error.stderr + error.stdout, /invalid-location|parameters.*in|struct/i);
     return true;
   });
+});
+function publicationFixture(t, owner = "wlt") {
+  const { base } = fixture(t, owner);
+  for (const relative of ["tools/dev/generate-openapi-operations.mjs", "tools/security/verify-secrets.mjs"]) {
+    const destination = path.join(base, relative);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    cpSync(path.join(root, relative), destination);
+  }
+  symlinkSync(path.join(root, "node_modules"), path.join(base, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir");
+  const target = generatedOperationsPath(owner, base);
+  mkdirSync(path.dirname(target), { recursive: true });
+  const run = (...options) => {
+    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), owner], {
+      cwd: base, encoding: "utf8", windowsHide: true, timeout: 15000,
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  return { base, target, run, expected: generatedOperationSource(owner, base) };
+}
+
+test("actual generator publishes missing and stale output without rewriting an identical projection", t => {
+  const { target, run, expected } = publicationFixture(t);
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(target, "utf8"), expected);
+  writeFileSync(target, "STALE");
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(target, "utf8"), expected);
+  const old = new Date("2020-01-01T00:00:00Z");
+  utimesSync(target, old, old);
+  const before = statSync(target, { bigint: true });
+  assert.equal(run().status, 0);
+  const after = statSync(target, { bigint: true });
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("actual generator rejects an existing hard-linked output without changing external bytes", t => {
+  const { base, target, run } = publicationFixture(t);
+  const external = path.join(base, "unrelated.txt");
+  writeFileSync(external, "PRESERVE_EXTERNAL");
+  linkSync(external, target);
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(external, "utf8"), "PRESERVE_EXTERNAL");
+  assert.equal(readFileSync(target, "utf8"), "PRESERVE_EXTERNAL");
+});
+
+test("publication cannot overwrite unrelated bytes when the output name changes at the final write boundary", t => {
+  const { base, target, run, expected } = publicationFixture(t);
+  const external = path.join(base, "unrelated.txt");
+  const preload = path.join(base, "race.cjs");
+  writeFileSync(external, "PRESERVE_EXTERNAL");
+  writeFileSync(target, "STALE");
+  // A deterministic race at the actual native file operation, confined to the
+  // disposable fixture. The old path-write follows the replacement hard link.
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'const target = ' + JSON.stringify(target) + ';',
+    'const external = ' + JSON.stringify(external) + ';',
+    'const write = fs.writeFileSync, rename = fs.renameSync;',
+    'let swapped = false;',
+    'function swap() {',
+    '  if (swapped) return;',
+    '  swapped = true;',
+    '  fs.unlinkSync(target);',
+    '  fs.linkSync(external, target);',
+    '  process.stdout.write("FIXTURE_NAME_CHANGED\\n");',
+    '}',
+    'fs.writeFileSync = function(file, ...args) { if (file === target) swap(); return write.call(this, file, ...args); };',
+    'fs.renameSync = function(source, destination) { if (destination === target) swap(); return rename.call(this, source, destination); };',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.match(result.stdout, /FIXTURE_NAME_CHANGED/);
+  assert.equal(readFileSync(external, "utf8"), "PRESERVE_EXTERNAL");
+  if (result.status === 0) assert.equal(readFileSync(target, "utf8"), expected);
+});
+
+test("a concurrent initial publication cannot be overwritten", t => {
+  const { base, target, run } = publicationFixture(t);
+  const preload = path.join(base, "appearing.cjs");
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'const target = ' + JSON.stringify(target) + ';',
+    'const link = fs.linkSync;',
+    'fs.linkSync = function(source, destination) {',
+    '  if (destination === target) fs.writeFileSync(target, "PEER_OUTPUT", { flag: "wx" });',
+    '  return link.call(this, source, destination);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(target, "utf8"), "PEER_OUTPUT");
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("a native synchronization failure preserves the previous projection and removes only the prepared file", t => {
+  const { base, target, run } = publicationFixture(t);
+  writeFileSync(target, "PREVIOUS");
+  const preload = path.join(base, "failed-sync.cjs");
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'fs.fsyncSync = function() { throw Object.assign(new Error("FIXTURE_SYNC_FAILED"), { code: "EIO" }); };',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FIXTURE_SYNC_FAILED/);
+  assert.equal(readFileSync(target, "utf8"), "PREVIOUS");
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("a redirected generated output directory is rejected without creating or changing files there", t => {
+  const { base, target, run } = publicationFixture(t);
+  const external = path.join(base, "unrelated-output");
+  mkdirSync(external);
+  const sentinel = path.join(external, path.basename(target));
+  writeFileSync(sentinel, "PRESERVE");
+  rmdirSync(path.dirname(target));
+  symlinkSync(external, path.dirname(target), process.platform === "win32" ? "junction" : "dir");
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(sentinel, "utf8"), "PRESERVE");
+  assert.deepEqual(readdirSync(external), [path.basename(target)]);
 });

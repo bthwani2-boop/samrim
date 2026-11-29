@@ -2,8 +2,8 @@
 // Owner-local contract admission and deterministic operation projection.
 // OpenAPI grammar and semantic lint belong to the pinned native Redocly CLI.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import YAML from "yaml";
@@ -44,9 +44,10 @@ const publicOperations = new Map(Object.entries({
 }).map(([owner, rows]) => [owner, new Set(rows.map(row => JSON.stringify(row)))]));
 
 function realDirectory(directory) {
-  const stat = lstatSync(directory);
+  const stat = lstatSync(directory, { bigint: true });
   assert.ok(stat.isDirectory() && !stat.isSymbolicLink() &&
     samePath(realpathSync(directory), path.resolve(directory)), "Unsafe contract directory: " + directory);
+  return stat;
 }
 
 function readOwnerContract(owner, base) {
@@ -212,31 +213,104 @@ export function generatedOperationsPath(owner, base = root) {
   return path.join(base, "services", owner, "clients", "generated", owner + "-operations.ts");
 }
 
+// The generated directory is owner-scoped. Do not create arbitrary ancestors
+// or follow redirected paths to establish a publication destination.
+function admitOutput(filename) {
+  const directory = path.dirname(filename);
+  realDirectory(path.dirname(directory));
+  try { mkdirSync(directory); }
+  catch (error) { if (error.code !== "EEXIST") throw error; }
+  return {
+    directory, identity: realDirectory(directory),
+    prior: readVerifiedFile(filename, 4 * 1024 * 1024, { allowMissing: true }),
+  };
+}
+
+function assertOutputDirectory({ directory, identity }) {
+  const current = realDirectory(directory);
+  assert.ok(current.dev === identity.dev && current.ino === identity.ino,
+    "Generated output directory changed");
+}
+
+function assertOutputUnchanged(filename, prior) {
+  const current = readVerifiedFile(filename, 4 * 1024 * 1024, { allowMissing: true });
+  if (prior === null) {
+    assert.equal(current, null, "Generated output appeared during publication");
+    return;
+  }
+  assert.ok(current && ["dev", "ino", "size", "mtimeNs", "ctimeNs"].every(key => current.stat[key] === prior.stat[key]) &&
+    current.bytes.equals(prior.bytes), "Generated output changed during publication");
+}
+
+// Never reopen the destination for writing. Publish complete bytes from an
+// exclusive new inode; rename replaces the name rather than following a
+// substituted link. Creation uses an exclusive link, so it cannot overwrite a
+// concurrently appearing destination. The checkout still requires one writer.
+function publishOutput(filename, expected, output) {
+  const bytes = Buffer.from(expected, "utf8");
+  assert.ok(bytes.length <= 4 * 1024 * 1024, "Generated output exceeds admitted bound");
+  assertOutputDirectory(output);
+  assertOutputUnchanged(filename, output.prior);
+  if (output.prior?.bytes.equals(bytes)) return;
+
+  const pending = path.join(output.directory, "." + path.basename(filename) + "." + randomUUID() + ".pending");
+  const fd = openSync(pending, "wx", 0o644);
+  let owned;
+  try {
+    try {
+      owned = fstatSync(fd, { bigint: true });
+      assert.ok(owned.isFile() && owned.nlink === 1n, "Unsafe temporary output");
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    const prepared = readVerifiedFile(pending, 4 * 1024 * 1024);
+    assert.ok(prepared.stat.dev === owned.dev && prepared.stat.ino === owned.ino &&
+      prepared.bytes.equals(bytes), "Prepared output changed");
+    assertOutputDirectory(output);
+    assertOutputUnchanged(filename, output.prior);
+    if (output.prior) {
+      renameSync(pending, filename);
+    } else {
+      linkSync(pending, filename);
+    }
+  } finally {
+    // Only remove our temporary name. A replacement is not ours to remove.
+    const remaining = lstatSync(pending, { bigint: true, throwIfNoEntry: false });
+    if (remaining) {
+      assertOutputDirectory(output);
+      assert.ok(owned && remaining.isFile() && !remaining.isSymbolicLink() &&
+        remaining.dev === owned.dev && remaining.ino === owned.ino, "Temporary output ownership changed");
+      unlinkSync(pending);
+    }
+  }
+  assertOutputDirectory(output);
+  assert.ok(readVerifiedFile(filename, 4 * 1024 * 1024).bytes.equals(bytes),
+    "Published generated output differs");
+}
+
 function run() {
   const args = process.argv.slice(2);
   const check = args[0] === "--check";
   const selected = check ? args.slice(1) : args;
   assert.ok(selected.every(owner => owners.includes(owner)) && new Set(selected).size === selected.length,
     "Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
-  // Admit all selected owners before writing any generated projection.
+  // Admit every selected contract and destination before publishing anything.
   const candidates = (selected.length ? selected : owners).map(owner => {
     const contract = readOwnerContract(owner, root);
     return { owner, expected: render(owner, contract), count: contract.rows.length, filename: generatedOperationsPath(owner) };
   });
-  for (const { owner, expected, count, filename } of candidates) {
+  const outputs = check ? [] : candidates.map(({ filename }) => admitOutput(filename));
+  for (const [index, { owner, expected, count, filename }] of candidates.entries()) {
     if (check) {
       assert.equal(decoder.decode(readVerifiedFile(filename, 4 * 1024 * 1024).bytes), expected, "GENERATED_OWNER_OPERATIONS_DRIFT: " + owner);
     } else {
-      mkdirSync(path.dirname(filename), { recursive: true });
-      realDirectory(path.dirname(filename));
-      const prior = lstatSync(filename, { throwIfNoEntry: false });
-      if (prior) readVerifiedFile(filename, 4 * 1024 * 1024);
-      writeFileSync(filename, expected, "utf8");
+      publishOutput(filename, expected, outputs[index]);
     }
     console.log("GENERATED_OWNER_OPERATIONS_" + (check ? "PASS" : "WRITE") + " owner=" + owner + " operations=" + count);
   }
 }
-
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   try { run(); }
   catch (error) { console.error(error.message); process.exitCode = 2; }
