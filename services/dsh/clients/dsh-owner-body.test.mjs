@@ -720,3 +720,88 @@ test("Captain POST treats invalid streamed UTF-8 as unknown while GET refuses th
   await expectCode(() => readCaptainApplication(origin, bearer, actor),
     "OWNER_RESPONSE_INVALID", 502);
 });
+
+test("Captain refuses unrecognized runtime roles before dispatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => ownerResponse({ ...standing, status: "APPROVED" }));
+  for (const role of ["operator", undefined, null, { toString: () => "captain" }]) {
+    await expectCode(() => readApprovedCaptainStanding(origin, bearer, role, actor), "INVALID_REQUEST", 400);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Captain never coerces credentials or dispatches without primitive actor context", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => ownerResponse());
+  let coercions = 0;
+  const credential = { toString() { coercions++; return bearer; } };
+  const operations = [
+    (token, expected) => readApprovedCaptainStanding(origin, token, "captain", expected),
+    (token, expected) => readApprovedCaptainStanding(origin, token, "customer", expected),
+    (token, expected) => readCaptainApplication(origin, token, expected),
+    (token, expected) => requestCaptainApplication(origin, token, expected),
+  ];
+  for (const call of operations) {
+    for (const token of [credential, [bearer], null, undefined, "invalid"]) {
+      await expectCode(() => call(token, actor), "UNAUTHORIZED", 401);
+    }
+    for (const expected of [undefined, null, "", 123, { toString: () => actor }]) {
+      await expectCode(() => call(bearer, expected), "INVALID_REQUEST", 400);
+    }
+  }
+  assert.equal(coercions, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Captain selects exact generated owner operations for valid primitive context", async t => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push([new URL(url).pathname, options.method, options.headers.Authorization, options.body]);
+    return ownerResponse({ ...standing, status: "APPROVED" });
+  });
+  for (const role of ["customer", "captain"]) {
+    assert.deepEqual(await readApprovedCaptainStanding(origin, bearer, role, actor), { ...standing, status: "APPROVED" });
+  }
+  assert.equal(await readCaptainApplication(origin, bearer, actor), "APPROVED");
+  assert.equal(await requestCaptainApplication(origin, bearer, actor), "APPROVED");
+  assert.deepEqual(calls, [
+    ["/v1/actors/me/captain-eligibility", "GET", "Bearer " + bearer, undefined],
+    ["/v1/captains/me/standing", "GET", "Bearer " + bearer, undefined],
+    ["/v1/actors/me/captain-application", "GET", "Bearer " + bearer, undefined],
+    ["/v1/actors/me/captain-application", "POST", "Bearer " + bearer, undefined],
+  ]);
+});
+
+test("Captain exact projection never accepts an empty actor or inherited owner fields", () => {
+  assert.throws(() => captainStandingFrom({ actorId: "", status: "APPROVED", version: 1 }, ""), CaptainStandingError);
+  const inherited = Object.assign(Object.create({ actorId: actor }), { status: "APPROVED", version: 1, extra: true });
+  assert.throws(() => captainStandingFrom(inherited, actor), CaptainStandingError);
+});
+
+test("Captain distinguishes nonstandard owner statuses and network failure for reads and mutations", async t => {
+  let response;
+  let offline = false;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (offline) throw new Error("disconnected");
+    return response;
+  });
+  for (const [status, code] of [[400, "OWNER_REQUEST_FAILED"], [404, "OWNER_REQUEST_FAILED"], [401, "UNAUTHORIZED"], [403, "CAPTAIN_NOT_ELIGIBLE"]]) {
+    response = ownerResponse({}, status);
+    await expectCode(() => readCaptainApplication(origin, bearer, actor), code, status);
+    response = ownerResponse({}, status);
+    await expectCode(() => requestCaptainApplication(origin, bearer, actor), code, status);
+  }
+  response = ownerResponse(standing, 201);
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
+  response = ownerResponse(standing, 201);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+  offline = true;
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_NETWORK_UNAVAILABLE", 0);
+});
+
+test("Captain projection rejects nonrecords and every malformed version representation", () => {
+  for (const value of [null, 1, [], { ...standing, status: "APPROVED", version: "1" },
+    { ...standing, status: "APPROVED", version: 1.5 },
+    { ...standing, status: "APPROVED", version: Number.MAX_SAFE_INTEGER + 1 },
+    { ...standing, status: "APPROVED", version: 0 }]) {
+    assert.throws(() => captainStandingFrom(value, actor), CaptainStandingError);
+  }
+});
