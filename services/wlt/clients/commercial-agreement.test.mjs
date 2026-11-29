@@ -192,3 +192,49 @@ test("exact wire integers are admitted before numeric rounding on both agreement
     await new Promise(resolve => owner.close(resolve));
   }
 });
+
+test("both agreement reads preserve the exact PostgreSQL UTC instant domain", async () => {
+  const cases = [
+    ["0000-01-01T00:00:00Z", false],
+    ["0001-01-01T00:00:00Z", false],
+    ["0001-01-01T00:00:00.000000Z", false],
+    ["0001-01-01T00:00:00.000001Z", true],
+    ["2027-01-01T00:00:00.123456789Z", false],
+    ["2027-01-01T00:00:00.0000001Z", false],
+    ["2027-01-01T00:00:00.123456Z", true],
+    ["2027-01-01T00:00:00Z", true],
+    ["2028-02-29T23:59:59.000001Z", true],
+    ["2027-02-29T00:00:00Z", false],
+    ["2027-01-01T00:00:00+03:00", false],
+    ["9999-12-31T23:59:59.999999Z", true],
+    ["10000-01-01T00:00:00Z", false],
+  ];
+  let body;
+  const token = Buffer.alloc(32, 9).toString("base64url");
+  const owner = createServer((req, res) => {
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve, reject) => { owner.once("error", reject); owner.listen(0, "127.0.0.1", resolve); });
+  try {
+    const origin = "http://127.0.0.1:" + owner.address().port;
+    for (const read of [readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview]) {
+      for (const [stamp, valid] of cases) {
+        body = { storeId: "store-a", proposal: { ...proposal, proposedEffectiveAt: stamp } };
+        const parse = () => parseCommercialAgreementReview(body, "store-a");
+        const call = () => read(origin, token, "store-a", AbortSignal.timeout(2000));
+        if (valid) {
+          assert.deepEqual(parse(), body);
+          assert.deepEqual(await call(), body);
+        } else {
+          assert.throws(parse, { status: 502 }, stamp);
+          await assert.rejects(call, { status: 502 }, stamp);
+        }
+      }
+    }
+  } finally {
+    owner.closeAllConnections();
+    await new Promise(resolve => owner.close(resolve));
+  }
+});

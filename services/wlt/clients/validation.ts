@@ -62,3 +62,20 @@ export function isolatedNativeWltOrigin(
   const wallet = emulatorPort(wltOrigin);
   return identity !== null && wallet !== null && identity !== wallet ? wltOrigin : null;
 }
+
+// Every persisted WLT read uses the same exact PostgreSQL UTC instant
+// domain as its Go owner. Normalize the comparison key without rounding
+// microseconds or changing the original public timestamp.
+const utcStamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/;
+
+export function postgresUtcInstant(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const stamp = utcStamp.exec(value);
+  if (!stamp || stamp[0] !== value) return null;
+  const [, seconds = "", fraction = ""] = stamp;
+  const time = Date.parse(seconds + "Z");
+  if (seconds.startsWith("0000-") || !Number.isFinite(time) ||
+      new Date(time).toISOString().slice(0, 19) !== seconds ||
+      (seconds === "0001-01-01T00:00:00" && !/[1-9]/.test(fraction))) return null;
+  return seconds + "." + fraction.padEnd(6, "0");
+}

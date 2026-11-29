@@ -1,7 +1,7 @@
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
+import { exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 export const agreementCollectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
@@ -43,15 +43,6 @@ function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
-// The Go projection serializes UTC with up to nine fractional digits.
-// Keep the original timestamp after validating the calendar components.
-function validDate(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  const stamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/.exec(value);
-  const ms = Date.parse(value);
-  return !!stamp && Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === stamp[1];
-}
-
 export function agreementFulfillmentFrom(value: unknown): FulfillmentMode[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > modes.length) throw new WltReadError(502);
   const result: FulfillmentMode[] = [];
@@ -70,7 +61,7 @@ function proposalFrom(value: unknown): Proposal {
   } = exactRecord(value, proposalFields);
   if (!integer(version, 1, Number.MAX_SAFE_INTEGER) || !fundingIdValid(operationId) ||
     !agreementMember(storeRelation, relations) || !agreementMember(collector, agreementCollectors) || currency !== "YER" ||
-    !validDate(proposedEffectiveAt) || !agreementMember(reviewState, states)) throw new WltReadError(502);
+    typeof proposedEffectiveAt !== "string" || postgresUtcInstant(proposedEffectiveAt) === null || !agreementMember(reviewState, states)) throw new WltReadError(502);
   const common = {
     version, operationId, storeRelation, collector, currency: "YER" as const,
     fulfillmentModes: agreementFulfillmentFrom(fulfillmentModes), proposedEffectiveAt, reviewState,

@@ -2,25 +2,15 @@ import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CustomerFundingHistory, CustomerFundingTransaction } from "./types.ts";
-import { actorValid, exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
+import { actorValid, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 type FundingKey = Readonly<{ timestamp: string; fundingId: string }>;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const utcStamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/;
-
 function fundingKey(postedAt: unknown, fundingId: unknown): FundingKey | null {
-  if (typeof postedAt !== "string" || !fundingIdValid(fundingId)) return null;
-  const stamp = utcStamp.exec(postedAt);
-  if (!stamp || stamp[0] !== postedAt) return null;
-  const [, seconds = "", fraction = ""] = stamp;
-  // Validate the calendar at whole seconds; Date cannot preserve microseconds.
-  const time = Date.parse(seconds + "Z");
-  if (seconds.startsWith("0000-") || !Number.isFinite(time) ||
-      new Date(time).toISOString().slice(0, 19) !== seconds ||
-      (seconds === "0001-01-01T00:00:00" && !/[1-9]/.test(fraction))) return null;
-  return { timestamp: seconds + "." + fraction.padEnd(6, "0"), fundingId };
+  if (!fundingIdValid(fundingId)) return null;
+  const timestamp = postgresUtcInstant(postedAt);
+  return timestamp === null ? null : { timestamp, fundingId };
 }
-
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
   return key.timestamp < previous.timestamp ||
     (key.timestamp === previous.timestamp && key.fundingId < previous.fundingId);
