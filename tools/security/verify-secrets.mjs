@@ -13,6 +13,47 @@ const maxBytes = 64 * 1024 * 1024;
 const comparable = name => process.platform === "win32" ? name.toLowerCase() : name;
 export const samePath = (left, right) => comparable(left) === comparable(right);
 
+/* Canonical marker policy. All byte representations use the same predicates.
+   This is a bounded marker check, not a general credential-discovery engine. */
+const secretPatterns = [
+  /-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/,
+  /["']private_key["']\s*:/,
+  /gh[pousr]_[A-Za-z0-9_]{20,}/,
+  /github_pat_[A-Za-z0-9_]{20,}/,
+  /sk_live_[A-Za-z0-9]{12,}/,
+  /AKIA[0-9A-Z]{16}/,
+];
+
+export function forbiddenName(name) {
+  const path = name.replaceAll("\\", "/");
+  return /(^|\/)(credentials\.json|google-services\.json|GoogleService-Info\.plist)$|\.(jks|keystore|p12|p8|pem|key)$|(^|\/)\.env($|\.)/i.test(path) &&
+    !/(^|\/)\.env\.example$/i.test(path);
+}
+
+export function containsLikelySecret(text) {
+  return secretPatterns.some(pattern => pattern.test(text));
+}
+
+export function containsLikelySecretBytes(bytes) {
+  if (containsLikelySecret(bytes.toString("latin1"))) return true;
+  // Every supported wide representation of an ASCII marker includes NUL.
+  if (!bytes.includes(0)) return false;
+
+  // Binary containers do not guarantee a UTF-16 code-unit boundary.
+  // Inspect each possible alignment and byte order, without altering the
+  // verified source bytes or dropping a complete final code unit.
+  for (const offset of [0, 1]) {
+    const length = bytes.length - offset;
+    if (length < 2) continue;
+    const view = bytes.subarray(offset, offset + length - length % 2);
+    if (containsLikelySecret(view.toString("utf16le")) ||
+        containsLikelySecret(Buffer.from(view).swap16().toString("utf16le"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function regularSingleLink(stat) {
   return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1n;
 }
@@ -65,29 +106,6 @@ export function readVerifiedFile(file, limit, { allowMissing = false } = {}) {
   } finally {
     closeSync(fd);
   }
-}
-
-export function forbiddenName(name) {
-  const path = name.replaceAll("\\", "/");
-  return /(^|\/)(credentials\.json|google-services\.json|GoogleService-Info\.plist)$|\.(jks|keystore|p12|p8|pem|key)$|(^|\/)\.env($|\.)/i.test(path) &&
-    !/(^|\/)\.env\.example$/i.test(path);
-}
-
-export function containsLikelySecret(text) {
-  return /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(text) ||
-    /["']private_key["']\s*:/.test(text) ||
-    /gh[pousr]_[A-Za-z0-9_]{20,}/.test(text) ||
-    /github_pat_[A-Za-z0-9_]{20,}/.test(text) ||
-    /sk_live_[A-Za-z0-9]{12,}/.test(text) ||
-    /AKIA[0-9A-Z]{16}/.test(text);
-}
-
-export function containsLikelySecretBytes(bytes) {
-  if (containsLikelySecret(bytes.toString("latin1"))) return true;
-  if (!bytes.includes(0)) return false;
-  const aligned = bytes.subarray(0, bytes.length - bytes.length % 2);
-  return containsLikelySecret(aligned.toString("utf16le")) ||
-    containsLikelySecret(Buffer.from(aligned).swap16().toString("utf16le"));
 }
 
 export function canonicalGitEnvironment() {

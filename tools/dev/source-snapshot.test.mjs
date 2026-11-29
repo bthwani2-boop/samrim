@@ -25,7 +25,7 @@ test("tracked and untracked source bytes are admitted through one real-file boun
     writeFileSync(file,"const key = 'sk_"+"live_"+"A".repeat(16)+"';");
     assert.deepEqual(inspectSourceFiles(dir,tracked,[]).unsafeTracked,["apps/new.ts"]);
     const marker = "ghp_"+"a".repeat(30);
-    for (const bytes of [Buffer.concat([Buffer.from([0]),Buffer.from(marker)]),Buffer.from(marker,"utf16le"),Buffer.from(marker,"utf16le").swap16()]) {
+    for (const bytes of [Buffer.concat([Buffer.from([0]),Buffer.from(marker)]),Buffer.from(marker,"utf16le"),Buffer.from(marker,"utf16le").swap16(),Buffer.concat([Buffer.from([0x41]),Buffer.from(marker,"utf16le")]),Buffer.concat([Buffer.from([0x41]),Buffer.from(marker,"utf16le").swap16()])]) {
       writeFileSync(file,bytes);
       assert.deepEqual(inspectSourceFiles(dir,tracked,[]).unsafeTracked,["apps/new.ts"]);
     }
@@ -61,7 +61,7 @@ test("source snapshot rejects sensitive staged bytes even after working bytes ar
     writeFileSync(file,"export const n=1;\n");
     git("add","sample.ts");
     git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","-c","core.hooksPath="+dir,"commit","-qm","initial");
-    writeFileSync(file,Buffer.from("ghp_"+"a".repeat(30),"utf16le"));
+    writeFileSync(file,Buffer.concat([Buffer.from([0x41]),Buffer.from("ghp_"+"a".repeat(30),"utf16le")]));
     git("add","sample.ts");
     writeFileSync(file,"export const n=1;\n");
     assert.equal(captureSourceSnapshot(dir).unsafeTracked,1);

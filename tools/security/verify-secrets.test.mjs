@@ -27,13 +27,13 @@ function fixture(fn) {
     const file = join(dir, "sample.txt");
     writeFileSync(file, safe);
     git(dir, "add", "--", "sample.txt");
-    const run = (withoutPath = false, overrides = {}) => {
+    const run = (withoutPath = false, overrides = {}, args = []) => {
       const env = { ...process.env };
       for (const key of Object.keys(env)) {
         if (key.toUpperCase().startsWith("GIT_") || (withoutPath && key.toLowerCase() === "path")) delete env[key];
       }
       if (withoutPath) env.PATH = "/untrusted-no-git";
-      const result = spawnSync(process.execPath, [target], { cwd: dir, env: { ...env, ...overrides }, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      const result = spawnSync(process.execPath, [target, ...args], { cwd: dir, env: { ...env, ...overrides }, encoding: "utf8", windowsHide: true, timeout: 10000 });
       assert.equal(result.error, undefined);
       assert.ok(!(result.stdout + result.stderr).includes(marker), "secret value must not enter logs");
       return result;
@@ -50,7 +50,7 @@ test("reject actual credential filenames but permit examples and ordinary source
   assert.equal(forbiddenName("services/dsh/clients/index.ts"), false);
 });
 test("private keys and provider markers remain detected; ordinary labels remain admissible", () => {
-  for (const value of ["-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----", '{"private_' + 'key":"synthetic"}',
+  for (const value of ["-----BEGIN " + "PRIVATE " + "KEY-----", "-----BEGIN " + "RSA PRIVATE " + "KEY-----", "-----BEGIN " + "EC PRIVATE " + "KEY-----", "-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----", "-----BEGIN " + "ENCRYPTED PRIVATE " + "KEY-----", "-----BEGIN " + "DSA PRIVATE " + "KEY-----", "-----BEGIN " + "PGP PRIVATE " + "KEY BLOCK-----", '{"private_' + 'key":"synthetic"}',
     marker, "github_pat_" + "a".repeat(30), "sk_live_" + "a".repeat(20), "AKIA" + "A".repeat(16)]) {
     assert.equal(containsLikelySecret(value), true);
   }
@@ -86,13 +86,47 @@ test("deleted working file still requires safe staged content", () => fixture(({
   rmSync(file);
   assert.notEqual(run().status, 0);
 }));
-test("NUL-bearing and UTF-16 encoded marker cannot bypass the guard", () => fixture(({ file, stage, run }) => {
-  for (const bytes of [Buffer.concat([Buffer.from([0]), Buffer.from(marker)]),
-    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(marker, "utf16le")]), Buffer.from(marker, "utf16le"), Buffer.from(marker, "utf16le").swap16()]) {
-    writeFileSync(file, bytes);
-    stage();
-    writeFileSync(file, safe);
-    assert.notEqual(run().status, 0);
+test("all recognized marker families are detected in binary and UTF-16 byte views", async () => {
+  const { containsLikelySecretBytes } = await import("./verify-secrets.mjs");
+  const markers = ["-----BEGIN " + "PRIVATE " + "KEY-----", "-----BEGIN " + "RSA PRIVATE " + "KEY-----", "-----BEGIN " + "EC PRIVATE " + "KEY-----", "-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----", "-----BEGIN " + "ENCRYPTED PRIVATE " + "KEY-----", "-----BEGIN " + "DSA PRIVATE " + "KEY-----", "-----BEGIN " + "PGP PRIVATE " + "KEY BLOCK-----", '{"private_' + 'key":"synthetic"}',
+    marker, "github_pat_" + "a".repeat(30), "sk_live_" + "a".repeat(20), "AKIA" + "A".repeat(16)];
+  for (const value of markers) {
+    for (const encoded of [Buffer.from(value), Buffer.from(value, "utf16le"), Buffer.from(value, "utf16le").swap16()]) {
+      for (const prefix of [Buffer.alloc(0), Buffer.from([0x41]), Buffer.from([0xff, 0xfe])]) {
+        for (const suffix of [Buffer.alloc(0), Buffer.from([0x42])]) {
+          const bytes = Buffer.concat([prefix, encoded, suffix]);
+          const original = Buffer.from(bytes);
+          assert.equal(containsLikelySecretBytes(bytes), true, "recognized marker must reject regardless of byte alignment");
+          assert.ok(bytes.equals(original), "scanner must preserve input bytes");
+        }
+      }
+    }
+  }
+  for (const bytes of [Buffer.alloc(0), Buffer.from([0, 1, 2, 3]), Buffer.from(safe), Buffer.from(safe, "utf16le")]) {
+    assert.equal(containsLikelySecretBytes(bytes), false);
+  }
+});
+
+test("encoded marker rejects working bytes, staged bytes and immutable tree", () => fixture(({ dir, file, stage, run }) => {
+  for (const encoded of [Buffer.from(marker), Buffer.from(marker, "utf16le"), Buffer.from(marker, "utf16le").swap16()]) {
+    for (const prefix of [Buffer.alloc(0), Buffer.from([0x41])]) {
+      const bytes = Buffer.concat([prefix, encoded]);
+      writeFileSync(file, bytes);
+      const working = run();
+      assert.notEqual(working.status, 0);
+      assert.match(working.stderr, /likely secret marker in working bytes/);
+      stage();
+      const tree = git(dir, "write-tree");
+      writeFileSync(file, safe);
+      const staged = run();
+      assert.notEqual(staged.status, 0);
+      assert.match(staged.stderr, /likely secret marker in staged bytes/);
+      const immutable = run(false, {}, ["--object", tree]);
+      assert.notEqual(immutable.status, 0);
+      assert.match(immutable.stderr, /likely secret marker in immutable bytes/);
+      stage();
+      assert.equal(run().status, 0);
+    }
   }
 }));
 test("credential filename and non-regular staged entries fail closed", () => fixture(({ dir, run }) => {
