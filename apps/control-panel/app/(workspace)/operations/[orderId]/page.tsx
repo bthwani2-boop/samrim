@@ -1,3 +1,5 @@
-import OrderDetail from "../../../../src/features/operations/order-detail";
+import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <OrderDetail title="تفاصيل الطلب" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="تفاصيل الطلب" description="عرض تفاصيل الطلب واستثناءاته بعد تحقق صلاحيات المشغّل ونطاق البيانات." owner="DSH" />;
+}

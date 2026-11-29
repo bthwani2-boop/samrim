@@ -1,3 +1,5 @@
-import StudioWorkspace from "../../../src/features/studio/studio-workspace";
+import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <StudioWorkspace title="استوديو التصميم" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="استوديو التصميم" description="المسودات والمراجعة والنشر والإرجاع من عقد واحد؛ دون ناشر موازٍ." owner="DSH" />;
+}

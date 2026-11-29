@@ -1,3 +1,5 @@
-import FinanceWorkspace from "../../../../src/features/finance/finance-workspace";
+import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <FinanceWorkspace title="طلبات سحب العملاء" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="طلبات سحب العملاء" description="عرض الحالة المالية دون حساب أرصدة أو إعادة بناء دفتر الحسابات داخل اللوحة." owner="WLT" />;
+}
