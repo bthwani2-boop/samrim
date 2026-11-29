@@ -10,7 +10,7 @@ export function revoked(error: unknown): boolean {
 export async function confirmRevocation(action: () => Promise<void>): Promise<void> {
   try { await action(); } catch (error) { if (!revoked(error)) throw error; }
 }
-export async function revokeUndeliveredAdmissionSession(origin: string, bearer: string): Promise<void> {
+async function revokeUndeliveredAdmissionSession(origin: string, bearer: string): Promise<void> {
   await confirmRevocation(() => revokeVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(2000)));
 }
 

@@ -44,6 +44,7 @@ async function fixture(t) {
   const calls = [], commerce = [];
   let live = access, family = refresh, customerLive = false, verified = session();
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
+  let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
   function json(res, status, value) {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify(value));
@@ -61,20 +62,23 @@ async function fixture(t) {
         return json(res, 200, { accessToken: customer, sessionExpiresAt: expiry(600) });
       case ids.getVerifiedIdentitySession.path:
         if (bearer === customer && customerLive) {
-          if (req.method === "GET") return json(res, 200, session("customer"));
+          if (req.method === "GET") return json(res, 200, session(sourceRole));
+          if (customerRevoke === 503) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
+          if (customerRevoke === 401) { customerLive = false; return denied(); }
           customerLive = false; return empty(res);
         }
         if (bearer !== live || !live) return denied();
         if (req.method === "GET") return json(res, 200, verified);
+        if (accessRevoke === 503) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         live = null; return empty(res);
       case ids.admitVerifiedCurrentCustomerAsMerchant.path:
         if (bearer !== customer || !customerLive) return denied();
         if (admission === "unknown") return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         if (admission === "existing") return json(res, 409, { error: "ALREADY_PROVISIONED" });
-        live = access; verified = session(); return json(res, 201, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+        live = access; verified = session("merchant", admittedActor); return json(res, 201, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
       case ids.resumeVerifiedCurrentCustomerMerchantSession.path:
         if (bearer !== customer || !customerLive) return denied();
-        live = access; verified = session(); return json(res, 200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+        live = access; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
       case ids.establishPersistentIdentitySession.path:
         if (bearer !== live) return denied();
         family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
@@ -106,6 +110,7 @@ async function fixture(t) {
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   return { origin, dsh, calls, commerce, admission: v => { admission = v; },
+    sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
     revokeFailure: v => { revokeFailure = v; }, live: () => live, family: () => family };
@@ -238,4 +243,55 @@ test("native failed refresh revocation stays quarantined and never switches acto
   assert.equal(saved.values.get(key), access);
   assert.equal((await native.read(signal())).session, null);
   assert.equal(saved.values.size, 0);
+});
+
+test("admission fails before role exchange for an aborted request or a wrong source role", async t => {
+  const f = await fixture(t);
+  const stopped = AbortSignal.abort();
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", stopped), { name: "AbortError" });
+  assert.equal(f.calls.length, 0);
+  f.sourceRole("merchant");
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(f.calls.filter(c => c.path === ids.admitVerifiedCurrentCustomerAsMerchant.path).length, 0);
+  assert.equal(f.calls.filter(c => c.method === "DELETE" && c.bearer === customer).length, 1);
+});
+
+test("admission rejects another actor and revokes both undelivered credentials", async t => {
+  const f = await fixture(t);
+  f.admittedActor(other);
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [access, customer]);
+  assert.equal(f.live(), null);
+});
+
+test("unknown temporary credential revocation rejects handoff without retry; definite denial is sufficient", async t => {
+  const f = await fixture(t);
+  f.customerRevoke(503);
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()));
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer, access]);
+  assert.equal(f.live(), null);
+  f.customerRevoke(401);
+  const result = await verifyMerchantAdmission(f.origin, ticket, "123456", signal());
+  assert.equal(result.session.actorId, actor);
+  assert.equal(result.bearer, access);
+});
+
+test("browser phone challenge uses the original Identity contract and sets no session cookie", async t => {
+  const f = await fixture(t);
+  const response = await POST(request("POST", "", { phone: "+967770000001" }));
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { ticket });
+  assert.equal(response.headers.getSetCookie().length, 0);
+  assert.deepEqual(f.calls.map(c => [c.method, c.path]), [["POST", ids.issueCustomerPhoneChallenge.path]]);
+});
+
+test("failed compensation cannot turn a rejected admission into a delivered session or trigger a second admission", async t => {
+  const f = await fixture(t);
+  f.admittedActor(other);
+  f.customerRevoke(503);
+  f.accessRevoke(503);
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [access, customer]);
+  assert.equal(f.calls.filter(c => c.path === ids.admitVerifiedCurrentCustomerAsMerchant.path).length, 1);
+  assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 0);
 });
