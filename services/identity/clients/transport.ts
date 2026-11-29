@@ -29,21 +29,33 @@ const ownerErrors = new Set([
 ]);
 
 function endpoint(origin: string, path: string): URL {
+  if (typeof origin !== "string") {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
+  }
   let base: URL;
   try {
     base = new URL(origin);
   } catch {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
   }
+
+  // Admit the configured origin as written, not a normalized alias.
   const localHttp = base.protocol === "http:" &&
     ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (!(base.protocol === "https:" || localHttp) || base.username || base.password ||
-      base.pathname !== "/" || base.search || base.hash ||
-      !path.startsWith("/") || path.startsWith("//")) {
+  if (!(base.protocol === "https:" || localHttp) ||
+      (origin !== base.origin && origin !== base.origin + "/")) {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  }
+
+  // Generated Identity operations and validated permission identifiers use
+  // literal ASCII segments only. No query, fragment or encoded route alias.
+  if (typeof path !== "string" || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   }
   const target = new URL(path, base);
-  if (target.origin !== base.origin) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  if (target.href !== base.origin + path) {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  }
   return target;
 }
 

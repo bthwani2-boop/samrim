@@ -25,6 +25,10 @@ All public SDK HTTP operations use the same transport. It rejects unsafe
 origins and malformed credentials, omits cookies, rejects redirects and
 requires `Cache-Control: no-store` for accepted responses. HTTPS is required
 except for explicit local HTTP hosts localhost, 127.0.0.1 and 10.0.2.2.
+The configured URL must match its serialized origin, optionally followed by
+one root slash. Normalized aliases are rejected before dispatch. Operation
+paths use literal ASCII segments; query strings, fragments, dot segments,
+encoded aliases and empty segments are not admitted.
 
 The entire request (including headers and body) has a 10-second maximum;
 current-session read, persistent enrollment and family revocation use five

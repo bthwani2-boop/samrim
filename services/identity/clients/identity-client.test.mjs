@@ -85,6 +85,58 @@ test("only opaque 256-bit base64url tokens are admitted; invalid origins never r
   assert.equal(calls, 0);
 });
 
+test("Identity canonical endpoint admission rejects normalization before any credential or mutation dispatch", async () => {
+  const { ownerRequest } = await import("./transport.ts");
+  let calls = 0;
+  await withFetch(async () => {
+    calls++;
+    return response(principal());
+  }, async () => {
+    for (const bad of [null, undefined, 42, new URL(origin)]) {
+      await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_INVALID");
+    }
+    await rejectsAs(() => ownerRequest(origin, null, bearer, "GET", 200), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    const rejectedOrigins = [
+      " https://identity.example.test ", "https://identity.example.test/a/..",
+      "https://identity.example.test/%2e", "https://@identity.example.test",
+      "https://identity.example.test:443", "https://IDENTITY.example.test",
+      "https://identity.example.test?", "https://identity.example.test#",
+      "http://127.1", "http://2130706433", "http://0x7f000001",
+      "http://localhost:80", "https://identity.example.test\\",
+    ];
+    for (const bad of rejectedOrigins) {
+      await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      await rejectsAs(() => revokeVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    }
+    for (const path of [
+      "/v1/./sessions/current", "/v1/unused/../sessions/current",
+      "/v1/%2e/sessions/current", "/v1/sessions%2fcurrent",
+      "/v1//sessions/current", "/v1/sessions/current/",
+      "/v1/sessions/current?unused=1", "/v1/sessions/current#",
+      "/v1/sessions/current\n", "/v1\\sessions/current",
+      "//other.example.test/v1/sessions/current",
+    ]) {
+      await rejectsAs(() => ownerRequest(origin, path, bearer, "GET", 200), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    }
+    assert.equal(calls, 0);
+  });
+  const acceptedOrigins = [
+    "https://identity.example.test", "https://identity.example.test/",
+    "https://identity.example.test:8443", "https://[::1]:8443",
+    "http://localhost:8080", "http://127.0.0.1:8080/", "http://10.0.2.2:8080",
+  ];
+  for (const base of acceptedOrigins) {
+    await withFetch(async (url, options) => {
+      assert.equal(url, new URL(base).origin + "/v1/sessions/current");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      calls++;
+      return response(principal());
+    }, () => readVerifiedIdentitySession(base, bearer));
+  }
+  assert.equal(calls, acceptedOrigins.length);
+});
+
+
 test("verified-session GET uses no cookies, redirects, cached data or Caller-supplied actor", async () => {
   const expected = principal();
   await withFetch(async (url, options) => {
