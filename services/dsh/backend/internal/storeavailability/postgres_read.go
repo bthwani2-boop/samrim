@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
 	"github.com/lib/pq"
 )
 
@@ -41,7 +43,7 @@ func (r *PostgresRepository) ReadAuthorized(ctx context.Context, storeID, actorI
 	if strings.TrimSpace(storeID) == "" {
 		return Snapshot{}, ErrStoreMissing
 	}
-	if strings.TrimSpace(actorID) == "" ||
+	if !identityaccess.ValidActorID(actorID) ||
 		(authoritySource != "MERCHANT_STORE_GRANT" && authoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, ErrForbidden
 	}
@@ -58,7 +60,7 @@ func (r *PostgresRepository) ReadAuthorized(ctx context.Context, storeID, actorI
 	if err != nil {
 		return Snapshot{}, normalizePgError(err)
 	}
-	if authoritySource == "MERCHANT_STORE_GRANT" && currentOwner != actorID {
+	if !identityaccess.ValidActorID(currentOwner) || (authoritySource == "MERCHANT_STORE_GRANT" && currentOwner != actorID) {
 		return Snapshot{}, ErrForbidden
 	}
 	snapshot, err := r.readSnapshot(ctx, tx, storeID, snapshotSharedLock)
@@ -124,6 +126,9 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 	}
 	if err != nil {
 		return Snapshot{}, err
+	}
+	if !identityaccess.ValidActorID(snapshot.ActingActorID) {
+		return Snapshot{}, ErrUnknownResult
 	}
 	if until.Valid {
 		value := until.Time.UTC()

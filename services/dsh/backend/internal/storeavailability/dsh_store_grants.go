@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
 	"github.com/lib/pq"
 )
 
@@ -25,7 +27,7 @@ func NewPostgresStoreGrants(db *sql.DB, schema string) (*PostgresStoreGrants, er
 }
 
 func (g *PostgresStoreGrants) RequireStoreAction(ctx context.Context, actorID, storeID, action string) error {
-	if strings.TrimSpace(actorID) == "" || strings.TrimSpace(storeID) == "" || action != "store_operations" {
+	if !identityaccess.ValidActorID(actorID) || strings.TrimSpace(storeID) == "" || action != "store_operations" {
 		return ErrForbidden
 	}
 	var ownerID string
@@ -36,7 +38,7 @@ func (g *PostgresStoreGrants) RequireStoreAction(ctx context.Context, actorID, s
 	if err != nil {
 		return err
 	}
-	if ownerID != actorID {
+	if !identityaccess.ValidActorID(ownerID) || ownerID != actorID {
 		return ErrForbidden
 	}
 	return nil

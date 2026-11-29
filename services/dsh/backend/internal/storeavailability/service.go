@@ -122,7 +122,7 @@ func (s *Service) authorize(ctx context.Context, token, storeID string) (Verifie
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return VerifiedActor{}, "", ErrIdentityUnavailable
 	}
-	if err != nil || strings.TrimSpace(actor.Subject) == "" {
+	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return VerifiedActor{}, "", ErrUnauthorized
 	}
 	switch actor.Role {

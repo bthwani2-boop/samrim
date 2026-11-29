@@ -10,6 +10,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
 	"github.com/lib/pq"
 )
 
@@ -26,7 +28,7 @@ func commandHash(c AuthorizedChange) (string, error) {
 // policy/timezone bindings come from the immutable audit and result, never from
 // today's mutable settings or caller claims. A missing/corrupt audit fails closed.
 func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedChange) (Snapshot, bool, error) {
-	if c.StoreID == "" || c.ActorID == "" || !operationIDRule.MatchString(c.OperationID) ||
+	if c.StoreID == "" || !identityaccess.ValidActorID(c.ActorID) || !operationIDRule.MatchString(c.OperationID) ||
 		(c.AuthoritySource != "MERCHANT_STORE_GRANT" && c.AuthoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, false, ErrForbidden
 	}
@@ -43,7 +45,7 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
-	if c.AuthoritySource == "MERCHANT_STORE_GRANT" && owner != c.ActorID {
+	if !identityaccess.ValidActorID(owner) || (c.AuthoritySource == "MERCHANT_STORE_GRANT" && owner != c.ActorID) {
 		return Snapshot{}, false, ErrForbidden
 	}
 	historical, found, err := r.readHistoricalReceipt(ctx, tx, c)
@@ -79,7 +81,7 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 	if json.Unmarshal(encoded, &historical) != nil || !bytes.Equal(encoded, audited) ||
 		historical.StoreID != c.StoreID || historical.Version < 2 || historical.Timezone == "" ||
 		!policyVersion.Valid || policyVersion.Int64 < 1 || !auditActor.Valid || !auditAuthority.Valid ||
-		historical.ActingActorID != auditActor.String {
+		!identityaccess.ValidActorID(auditActor.String) || historical.ActingActorID != auditActor.String {
 		return Snapshot{}, false, ErrUnknownResult
 	}
 	if auditActor.String != c.ActorID || auditAuthority.String != c.AuthoritySource ||
@@ -145,7 +147,7 @@ func (r *PostgresRepository) requireCurrentStoreAuthority(ctx context.Context, t
 	if err != nil {
 		return normalizePgError(err)
 	}
-	if c.AuthoritySource == "MERCHANT_STORE_GRANT" && currentOwner != c.ActorID {
+	if !identityaccess.ValidActorID(currentOwner) || (c.AuthoritySource == "MERCHANT_STORE_GRANT" && currentOwner != c.ActorID) {
 		return ErrForbidden
 	}
 	if !authoritativeTimezone.Valid || authoritativeTimezone.String != c.Timezone {
@@ -195,7 +197,7 @@ func (r *PostgresRepository) requireCurrentStorePolicy(ctx context.Context, tx *
 }
 
 func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, hash string) (Snapshot, bool, error) {
-	if c.StoreID == "" || c.ActorID == "" || !operationIDRule.MatchString(c.OperationID) {
+	if c.StoreID == "" || !identityaccess.ValidActorID(c.ActorID) || !operationIDRule.MatchString(c.OperationID) {
 		return Snapshot{}, false, ErrInvalidChange
 	}
 	if err := ValidateSchedule(c.Weekly); err != nil {
