@@ -7,9 +7,10 @@ const current = {
   branch: "codex/close-as-you-go-20261120",
   head: "8661b0602f6fdc6988075594bfb48b3c556afe7c",
   worktree: "clean-fingerprint",
+  engineVersion: "0.9.123",
 };
 const indexed = {
-  version: 1,
+  version: 2,
   ...current,
   graphSha256: "indexed-graph",
 };
@@ -23,11 +24,21 @@ test("a verified graph is queryable when repository, branch, HEAD, edits and dig
 });
 
 test("missing or incompatible index provenance blocks a query", () => {
-  for (const value of [null, { ...indexed, version: 0 }]) {
+  for (const value of [null, { ...indexed, version: 0 }, { ...indexed, version: 1 }, { ...indexed, engineVersion: undefined }]) {
     const result = evaluateIndex(value, current, "indexed-graph");
     assert.equal(result.queryable, false);
     assert.equal(result.status, "BLOCKED");
   }
+});
+
+test("a different native extractor cannot certify or query a graph from the previous engine", async () => {
+  const changed = { ...current, engineVersion: "0.9.124" };
+  const result = evaluateIndex(indexed, changed, "indexed-graph");
+  assert.equal(result.status, "BLOCKED");
+  assert.equal(result.queryable, false);
+  assert.match(result.reason, /engine/);
+  const { planSync } = await import("./graphify-local.mjs");
+  assert.equal(planSync(indexed, changed, "indexed-graph"), "refresh");
 });
 
 for (const [field, different] of [
@@ -87,14 +98,14 @@ test("ambiguous native interruption retains ownership until reviewed recovery", 
     assert.equal(existsSync(lock), true);
     const bytes = readFileSync(lock);
     assert.equal(JSON.parse(bytes).pid, process.pid);
-    assert.throws(() => runner.withScheduledRefreshLock(lock, () => assert.fail("second writer"), () => assert.fail("live owner must block")), /BLOCKED.*owner/);
+    assert.throws(() => runner.withSyncRefreshLock(lock, () => assert.fail("second writer"), () => assert.fail("live owner must block")), /BLOCKED.*owner/);
     assert.deepEqual(readFileSync(lock), bytes);
     assert.deepEqual(readdirSync(dir), ["refresh.lock"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-test("automatic sync refreshes safe dirty and clean known checkouts and handles same-HEAD branch changes", async () => {
+test("explicit sync refreshes safe dirty and clean known checkouts and handles same-HEAD branch changes", async () => {
   const runner = await import("./graphify-local.mjs");
   assert.equal(typeof runner.planSync, "function");
   assert.equal(runner.planSync(indexed, { ...current, dirty: false }, "indexed-graph"), "current");
@@ -184,9 +195,9 @@ test("a terminated lock owner leaves durable recovery evidence, without authoriz
     child.kill("SIGKILL");
     await closed;
     assert.equal(existsSync(lock), true);
-    assert.throws(() => runner.withScheduledRefreshLock(lock, () => assert.fail("unverified native writer"), () => { throw new Error("BLOCKED: native writer"); }), /native writer/);
+    assert.throws(() => runner.withSyncRefreshLock(lock, () => assert.fail("unverified native writer"), () => { throw new Error("BLOCKED: native writer"); }), /native writer/);
     assert.deepEqual(readFileSync(lock), bytes);
-    assert.equal(runner.withScheduledRefreshLock(lock, () => "recovered", () => assert.ok(child.exitCode !== null || child.signalCode !== null)), "recovered");
+    assert.equal(runner.withSyncRefreshLock(lock, () => "recovered", () => assert.ok(child.exitCode !== null || child.signalCode !== null)), "recovered");
     assert.equal(existsSync(lock), false);
     const saved = readdirSync(dir).find(name => name.startsWith("refresh.lock.recovered-"));
     assert.deepEqual(readFileSync(join(dir, saved)), bytes);
@@ -201,7 +212,7 @@ test("a terminated lock owner leaves durable recovery evidence, without authoriz
 
 test("Git events never write the local index; the sole sync path reconciles changes", {
   skip: process.env.BTHWANI_GRAPHIFY_INTEGRATION !== "1",
-  timeout: 240000,
+  timeout: 600000,
 }, async () => {
   const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -225,11 +236,15 @@ test("Git events never write the local index; the sole sync path reconciles chan
     assert.equal(status.head, git("rev-parse", "HEAD"));
     assert.equal(status.indexedHead, status.head);
     assert.equal(status.branch, git("branch", "--show-current"));
+    assert.match(status.engineVersion, /^\d+\.\d+\.\d+/);
+    assert.equal(status.indexedEngineVersion, status.engineVersion);
+    assert.match(status.graphSha256, /^[a-f0-9]{64}$/);
+    assert.match(status.sourceFingerprint, /^[a-f0-9]{64}$/);
     return status;
   };
   try {
     mkdirSync(join(dir, "tools", "dev"), { recursive: true });
-    mkdirSync(join(dir, "graphify-out"));
+    // Explicit refresh must admit an initially absent output directory.
     writeFileSync(join(dir, script), readFileSync(new URL("./graphify-local.mjs", import.meta.url)));
     writeFileSync(join(dir,"tools/dev/source-snapshot.mjs"),readFileSync(new URL("./source-snapshot.mjs",import.meta.url)));
     mkdirSync(join(dir, "tools", "security"), { recursive: true });
@@ -245,6 +260,23 @@ test("Git events never write the local index; the sole sync path reconciles chan
     git("commit", "-m", "fixture initial");
     cli(["refresh"]);
     const first = proof();
+    const initialStamp = readFileSync(stamp, "utf8");
+    cli(["sync"]);
+    assert.equal(readFileSync(stamp, "utf8"), initialStamp, "an exact current graph is reused without a build");
+    writeFileSync(stamp, JSON.stringify({ ...JSON.parse(initialStamp), engineVersion: "0.0.0" }));
+    assert.equal(JSON.parse(cli(["status"], 2)).status, "BLOCKED");
+    cli(["query", "example_example"], 2);
+    const { existsSync } = await import("node:fs");
+    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), false);
+    mkdirSync(join(dir, "graphify-out", ".candidate"));
+    writeFileSync(join(dir, "graphify-out", ".candidate", "graph.json"), JSON.stringify({
+      nodes: [{ id: "previousEngineOnly", label: "previousEngineOnly", source_file: "example.ts" }],
+      links: [],
+    }));
+    cli(["sync"]);
+    proof();
+    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), false);
+    assert.ok(!JSON.parse(readFileSync(join(dir, "graphify-out", "graph.json"), "utf8")).nodes.some(n => n.id === "previousEngineOnly"));
     const previousIndex = process.env.GIT_INDEX_FILE;
     try {
       process.env.GIT_INDEX_FILE = join(dir, ".git", "alternate-index");
@@ -283,7 +315,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
     const seedPath = join(dir, "graphify-out", ".candidate", "graph.json");
     const outsideSeed = join(dir, "graphify-out", "unrelated-seed");
     writeFileSync(outsideSeed, "must not overwrite");
-    rmSync(seedPath);
+    mkdirSync(join(dir, "graphify-out", ".candidate"));
     linkSync(outsideSeed, seedPath);
     cli(["sync"], 2);
     assert.equal(readFileSync(outsideSeed, "utf8"), "must not overwrite");

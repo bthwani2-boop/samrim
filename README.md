@@ -93,7 +93,7 @@ When Graphify adds useful relationship or dependency analysis, follow the author
     node tools/dev/graphify-local.mjs query "task-relevant source and consumers"
     node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
 
-Do not run refresh and sync as a routine pair. Read-only operations never rebuild; no replacement watcher or automated scheduler is admitted. Follow the owner's lock recovery and provenance requirements; INVALIDATED graph evidence can aid diagnosis but cannot establish acceptance.
+Do not run refresh and sync as a routine pair. Read-only operations never rebuild; no replacement watcher or automated scheduler is admitted. A legacy stamp needs explicit refresh; sync reuses only matching source, graph and engine identity, otherwise rebuilding from clean scratch output. Follow the owner's lock recovery and provenance requirements; INVALIDATED graph evidence can aid diagnosis but cannot establish acceptance.
 
 For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
 

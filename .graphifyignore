@@ -31,4 +31,4 @@
 *.zip
 *.log
 # Retain contract-derived SDK operation metadata consumed at runtime.
-# Retain owner SQL, including sandbox SQL; unsupported YAML is checked natively.
+# Retain owner SQL, including sandbox SQL, and runtime YAML; verify YAML semantics with native owner checks.
