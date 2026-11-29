@@ -138,3 +138,26 @@ test("malformed operational, delivery and fulfillment submissions fail before di
   await assert.rejects(api.getCityFulfillmentPolicy(origin,"../aden","DIRECT",bearer),{status:400,code:"INVALID_OPERATIONAL_CHANGE"});
   assert.equal(fetch.mock.callCount(),0);
 });
+
+test("operational command admission rejects accessors and serializer substitution and captures a detached exact command", async t => {
+  const { replaceCityStoreOperationalPolicy } = await import("./city-policies.ts");
+  const change = { operationId: "operational-change-1", expectedVersion: 2, maxPauseSeconds: 900, maxPreparationMinutes: 40, reason: "Reviewed limits" };
+  let accessed = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not dispatch"); });
+  for (const invalid of [
+    { ...change, get reason() { accessed++; return change.reason; } },
+    { ...change, toJSON() { return { ...change, operationId: "another-operation" }; } },
+    Object.defineProperty({ ...change }, "reason", { enumerable: false }),
+    { ...change, [Symbol("unexpected")]: true },
+  ]) await assert.rejects(replaceCityStoreOperationalPolicy(origin, "sanaa", bearer, invalid),
+    { status: 400, code: "INVALID_OPERATIONAL_CHANGE" });
+  assert.equal(accessed, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+  const admitted = { ...change };
+  fetch.mock.mockImplementation(async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), change);
+    admitted.reason = "mutated after dispatch";
+    return Response.json({ policy, replay: true }, { headers: { "Cache-Control": "no-store" } });
+  });
+  assert.deepEqual(await replaceCityStoreOperationalPolicy(origin, "sanaa", bearer, admitted), { policy, replay: true });
+});

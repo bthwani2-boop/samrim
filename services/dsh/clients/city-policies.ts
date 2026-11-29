@@ -84,12 +84,37 @@ function isStorePolicy(value: unknown, city: string): value is CityStoreOperatio
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
     validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && ownerTrim(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
 }
-function storeSubmission(value: unknown): CityStoreOperationalPolicyChange | null {
-  if (!record(value) || !fields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"])) return null;
-  const { operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason } = value;
-  if (!operationValid(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
-    !integer(maxPauseSeconds, 0, 31536000) || !integer(maxPreparationMinutes, 0, 1440) || !reasonValid(reason)) return null;
-  return { operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason };
+function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyChange> | null {
+  try {
+    if (!record(value)) return null;
+    const keys = ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"] as const;
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    if (Reflect.ownKeys(descriptors).length !== keys.length ||
+        !keys.every(key => Object.hasOwn(descriptors, key) && descriptors[key]?.enumerable &&
+          Object.hasOwn(descriptors[key], "value"))) return null;
+    const operationId: unknown = descriptors.operationId?.value;
+    const expectedVersion: unknown = descriptors.expectedVersion?.value;
+    const maxPauseSeconds: unknown = descriptors.maxPauseSeconds?.value;
+    const maxPreparationMinutes: unknown = descriptors.maxPreparationMinutes?.value;
+    const reason: unknown = descriptors.reason?.value;
+    if (!operationValid(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
+      !integer(maxPauseSeconds, 0, 31536000) || !integer(maxPreparationMinutes, 0, 1440) || !reasonValid(reason)) return null;
+    return Object.freeze({ operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason });
+  } catch { return null; }
+}
+export function prepareCityStoreOperationalPolicyChange(value: unknown): Readonly<CityStoreOperationalPolicyChange> {
+  const submitted = storeSubmission(value);
+  if (!submitted) invalid();
+  return submitted;
+}
+export function matchesCityStoreOperationalPolicyChange(
+  policy: CityStoreOperationalPolicy, change: CityStoreOperationalPolicyChange, actorId?: string,
+): boolean {
+  return policy.version === change.expectedVersion + 1 &&
+    policy.maxPauseSeconds === change.maxPauseSeconds &&
+    policy.maxPreparationMinutes === change.maxPreparationMinutes &&
+    policy.changeReason === ownerTrim(change.reason) &&
+    (actorId === undefined || policy.changedByActor === actorId);
 }
 export async function getCityStoreOperationalPolicy(
   baseUrl: string, cityID: string, bearer: string, signal?: AbortSignal,
@@ -103,15 +128,11 @@ export async function replaceCityStoreOperationalPolicy(
   baseUrl: string, cityID: string, bearer: string, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicyResult> {
   if (!cityValid(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
-  const submitted = storeSubmission(change);
-  if (!submitted) invalid();
+  const submitted = prepareCityStoreOperationalPolicyChange(change);
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityStoreOperationalPolicy", cityID), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityStoreOperationalPolicyResult =>
     envelope(body) && isStorePolicy(body.policy, cityID) &&
-    body.policy.version === submitted.expectedVersion + 1 &&
-    body.policy.maxPauseSeconds === submitted.maxPauseSeconds &&
-    body.policy.maxPreparationMinutes === submitted.maxPreparationMinutes &&
-    body.policy.changeReason === ownerTrim(submitted.reason), signal);
+    matchesCityStoreOperationalPolicyChange(body.policy, submitted), signal);
 }
 function validHistoryVersion(value: string): boolean {
   return /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));

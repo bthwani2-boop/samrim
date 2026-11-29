@@ -171,3 +171,102 @@ test("operational history rejects coercible cursors and non-advancing or nonpriv
   response=Response.json(page);
   await assert.rejects(readCityPolicyHistory(endpoint,"sanaa","operator-a"),/response invalid/);
 });
+
+test("operational command rejects custom serialization, accessors, unsafe values and extra fields before dispatch", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    privateReply(init.method === "PATCH" ? { policy: committed, replay: false } : committed));
+  const accessor = { ...change, get reason() { reads++; return change.reason; } };
+  for (const input of [
+    { ...change, toJSON() { return { ...change, operationId: "substituted-op" }; } },
+    accessor, { ...change, extra: true },
+    { ...change, expectedVersion: Number.MAX_SAFE_INTEGER },
+    { ...change, maxPauseSeconds: -1 },
+  ]) assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, input), { status: "rejected" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("an unknown operation is restored for exactly the same actor and city, and cannot be replaced or cleared by another command", async t => {
+  const { readPendingCityPolicy, savePendingCityPolicy, clearPendingCityPolicy } = await import("./city-policy-command.ts");
+  const data = new Map();
+  const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
+  const pending = { cityId: "sanaa", change: { ...change } };
+  savePendingCityPolicy(storage, actorId, pending);
+  pending.change.reason = "caller changed";
+  const saved = { cityId: "sanaa", change };
+  assert.deepEqual(readPendingCityPolicy(storage, actorId), saved);
+  assert.equal(readPendingCityPolicy(storage, "operator-2"), null);
+  for (const other of [{ ...saved, cityId: "aden" }, { ...saved, change: { ...change, operationId: "different-op" } }, { ...saved, change: { ...change, reason: "different" } }]) {
+    assert.throws(() => savePendingCityPolicy(storage, actorId, other));
+    assert.throws(() => clearPendingCityPolicy(storage, actorId, other));
+  }
+  let calls = 0;
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (init.method === "PATCH") {
+      bodies.push(init.body);
+      if (++calls === 1) throw new TypeError("lost response");
+      return privateReply({ policy: committed, replay: true });
+    }
+    return privateReply(committed);
+  });
+  const first = readPendingCityPolicy(storage, actorId);
+  assert.deepEqual(await reconcileCityPolicy(endpoint, first.cityId, actorId, first.change), { status: "unknown" });
+  const restored = readPendingCityPolicy(storage, actorId);
+  assert.deepEqual(await reconcileCityPolicy(endpoint, restored.cityId, actorId, restored.change),
+    { status: "confirmed", current: committed, replay: true, superseded: false });
+  assert.deepEqual(bodies, [JSON.stringify(change), JSON.stringify(change)]);
+  clearPendingCityPolicy(storage, actorId, restored);
+  assert.equal(readPendingCityPolicy(storage, actorId), null);
+  savePendingCityPolicy(storage, actorId, saved);
+  data.set([...data.keys()][0], "{broken");
+  assert.throws(() => readPendingCityPolicy(storage, actorId));
+  assert.throws(() => savePendingCityPolicy(storage, actorId, saved));
+  assert.throws(() => clearPendingCityPolicy(storage, actorId, saved));
+});
+
+test("pending policy recovery fails closed for malformed storage and invalid scope", async () => {
+  const { readPendingCityPolicy, savePendingCityPolicy, clearPendingCityPolicy } = await import("./city-policy-command.ts");
+  let raw = null;
+  const storage = { getItem: () => raw, setItem: (_key, value) => { raw = value; }, removeItem: () => { raw = null; } };
+  const pending = { cityId: "sanaa", change };
+  assert.throws(() => readPendingCityPolicy(storage, ""));
+  assert.throws(() => clearPendingCityPolicy(storage, actorId, pending));
+  for (const value of [null, [], {}, { ...pending, extra: true }, { cityId: "../sanaa", change },
+    { cityId: "sanaa", change: { ...change, expectedVersion: -1 } }]) {
+    raw = JSON.stringify(value);
+    assert.throws(() => readPendingCityPolicy(storage, actorId));
+  }
+  raw = null;
+  let getterCalls = 0;
+  assert.throws(() => savePendingCityPolicy(storage, actorId, { get cityId() { getterCalls++; return "sanaa"; }, change }));
+  assert.equal(getterCalls, 0);
+  assert.throws(() => savePendingCityPolicy(storage, actorId, { cityId: "sanaa", [Symbol("extra")]: true }));
+  const failure = { ...storage, setItem: () => { throw new Error("quota"); } };
+  assert.throws(() => savePendingCityPolicy(failure, actorId, pending), /quota/);
+  assert.equal(raw, null);
+  const saved = savePendingCityPolicy(storage, actorId, pending);
+  assert.equal(Object.isFrozen(saved), true);
+  assert.equal(Object.isFrozen(saved.change), true);
+  assert.deepEqual(savePendingCityPolicy(storage, actorId, pending), saved);
+  assert.throws(() => clearPendingCityPolicy({ ...storage, removeItem: () => { throw new Error("unavailable"); } }, actorId, saved), /unavailable/);
+  assert.deepEqual(readPendingCityPolicy(storage, actorId), saved);
+});
+
+test("operational reconciliation never confirms an abandoned or denied readback", async t => {
+  const controller = new AbortController();
+  let mode = "denied";
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    if (init.method === "PATCH") return privateReply({ policy: committed, replay: false });
+    if (mode === "denied") return privateReply({ code: "FORBIDDEN" }, { status: 403 });
+    controller.abort();
+    return privateReply(committed);
+  });
+  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
+  mode = "abort";
+  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change, controller.signal), { status: "unknown" });
+  assert.equal(fetch.mock.callCount(), 4);
+  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change, controller.signal), { status: "unknown" });
+  assert.equal(fetch.mock.callCount(), 4);
+});
