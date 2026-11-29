@@ -142,3 +142,33 @@ test("favorite continuation and removal preserve exact desired state and reject 
     [origin + collection + "/store-a", "PUT", JSON.stringify({ favorite: false })],
   ]);
 });
+
+test("favorite admission rejects invalid actor representations before dispatch and on matching receipts", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return reply(state); });
+  const malformed = ["", " actor", "actor ", "x\u0000y", "x\u0085y", "\ud800", "ع".repeat(65)];
+  for (const id of malformed) {
+    assert.throws(() => parseFavoriteStoreState({ ...state, actorId: id }, id, "store-a"), { status: 502 });
+    assert.throws(() => parseFavoriteStorePage({ ...page, actorId: id }, id), { status: 502 });
+    for (const invoke of [
+      () => listCustomerFavoriteStores(origin, bearer, id),
+      () => getCustomerFavoriteStore(origin, bearer, id, "store-a"),
+      () => setCustomerFavoriteStore(origin, bearer, id, "store-a", true),
+    ]) await assert.rejects(invoke(), { status: 401, code: "UNAUTHENTICATED" });
+  }
+  assert.equal(calls, 0);
+  const valid = "ع".repeat(64);
+  assert.deepEqual(parseFavoriteStoreState({ ...state, actorId: valid }, valid, "store-a"), { ...state, actorId: valid });
+  assert.deepEqual(parseFavoriteStorePage({ ...page, actorId: valid }, valid), { ...page, actorId: valid });
+});
+
+test("favorite page admission requires valid cursor context and returns an independent exact projection", () => {
+  for (const after of ["?", " ", "a".repeat(65), null])
+    assert.throws(() => parseFavoriteStorePage(page, actor, after), { status: 502 });
+  const incoming = { ...page, storeIds: [...page.storeIds] };
+  const result = parseFavoriteStorePage(incoming, actor);
+  incoming.storeIds.push("store-c");
+  assert.deepEqual(result, page);
+  assert.throws(() => parseFavoriteStorePage({ ...page, nextCursor: undefined }, actor), { status: 502 });
+  assert.throws(() => parseFavoriteStorePage({ ...page, storeIds: Array(1) }, actor), { status: 502 });
+});
