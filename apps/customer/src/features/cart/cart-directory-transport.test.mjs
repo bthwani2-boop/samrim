@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { identityOperations } from "@bthwani/identity";
+import { IdentityClientError, identityOperations, readVerifiedIdentitySession } from "@bthwani/identity";
 import { GET } from "../../../app/api/customer-auth/carts+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
 const actorId = "synthetic-customer";
@@ -33,6 +34,8 @@ async function owners(t, activeActor = actorId) {
   let current = { ...session(), actorId: activeActor };
   let value = { ...page, actorId: activeActor };
   let revoked = false;
+  let nextActor;
+  let identityStatus = 200;
   let revokeAfter = false;
   let status = 200;
   const calls = [];
@@ -45,12 +48,13 @@ async function owners(t, activeActor = actorId) {
     identityCalls.push(req.url);
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
-    return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, current);
+    return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, identityStatus, identityStatus === 200 ? current : { error: "OWNER_UNAVAILABLE" });
   });
   const owner = await listen(t, (req, res) => {
     calls.push([req.method, req.url]);
     assert.equal(req.headers.authorization, "Bearer " + token);
     if (revokeAfter) revoked = true;
+    if (nextActor !== undefined) current = { ...current, actorId: nextActor };
     return send(res, status, value);
   });
   const config = {
@@ -61,6 +65,7 @@ async function owners(t, activeActor = actorId) {
   Object.assign(process.env, config);
   t.after(() => { for (const [key, val] of Object.entries(previous)) { if (val === undefined) delete process.env[key]; else process.env[key] = val; } });
   return { calls, identityCalls, identity, owner, setValue: v => { value = v; },
+    switchAfter: actor => { nextActor = actor; }, setIdentityStatus: code => { identityStatus = code; },
     setRole: role => { current = { ...session(), role }; },
     setStatus: code => { status = code; }, revokeAfter: () => { revokeAfter = true; } };
 }
@@ -275,5 +280,155 @@ test("directory Web context round-trips a verified Unicode actor without accepti
   });
   const result = await readVerifiedCartDirectory(signal(), undefined, unicode);
   assert.deepEqual(result.value, { ...page, actorId: unicode });
+  assert.equal(f.calls.length, 1);
+});
+
+test("directory never derives sign-out from a commerce denial while Identity remains current", async t => {
+  const f = await owners(t);
+  f.setStatus(401);
+  f.setValue({error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
+  const reply = await GET(request());
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), {error: "OWNER_UNAVAILABLE"});
+  f.setStatus(403);
+  assert.equal((await GET(request())).status, 503);
+  f.revokeAfter();
+  assert.equal((await GET(request())).status, 401);
+});
+
+test("browser refuses malformed or contradictory denial without manufacturing signed-out", async t => {
+  const state = browserSession(t);
+  let reply;
+  let revokeAfter = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return state.state();
+    if (revokeAfter) state.setSession(null);
+    return reply;
+  });
+  for (const bad of [
+    new Response("unauthorized", {status: 401}),
+    json({error: "FORBIDDEN"}, 401),
+    json({error: "UNAUTHORIZED", extra: true}, 401),
+    json({error: "UNAUTHORIZED"}, 401),
+    json({error: "FORBIDDEN"}, 403),
+    new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401,headers:{"Content-Type":"application/json","Cache-Control":"public"}}),
+  ]) {
+    reply = bad;
+    await assert.rejects(readVerifiedCartDirectory(signal()), {code:"OWNER_UNAVAILABLE"});
+  }
+  reply = json({error:"UNAUTHORIZED"}, 401);
+  revokeAfter = true;
+  await assert.rejects(readVerifiedCartDirectory(signal()), {code:"UNAUTHORIZED"});
+});
+
+test("directory shared admission distinguishes exact owner denial, stale proof and unavailable transport", async () => {
+  let state = {enabled:true, session:session()};
+  let failure;
+  let result = {value:page, expiresAt:Date.parse(state.session.sessionExpiresAt)};
+  const transport = createCartDirectoryTransport(async () => {
+    if(failure) throw failure;
+    return state;
+  }, async () => result);
+  for (const [status, code, expected] of [
+    [401,"UNAUTHORIZED","UNAUTHORIZED"], [403,"FORBIDDEN","UNAUTHORIZED"],
+    [401,"OTHER","OWNER_UNAVAILABLE"], [403,"OTHER","OWNER_UNAVAILABLE"],
+    [503,"OWNER_UNAVAILABLE","OWNER_UNAVAILABLE"],
+  ]) {
+    failure = new IdentityClientError(status,code);
+    await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:expected});
+  }
+  failure = null;
+  state = {enabled:true,session:{...session(),role:"merchant"}};
+  await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:"UNAUTHORIZED"});
+  state = {enabled:true,session:{...session(),sessionExpiresAt:"invalid"}};
+  await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:"UNAUTHORIZED"});
+  state = {enabled:true,session:session()};
+  for (const bad of [
+    {value:{...page,actorId:"another"},expiresAt:Date.now()+10000},
+    {value:page,expiresAt:NaN},
+    {value:page,expiresAt:Date.now()-1},
+  ]) {
+    result=bad;
+    await assert.rejects(transport.readVerifiedCartDirectory(signal()), {code:"UNAUTHORIZED"});
+  }
+  const stopped = new AbortController();
+  stopped.abort();
+  await assert.rejects(transport.readVerifiedCartDirectory(stopped.signal), {name:"AbortError"});
+});
+
+test("native directory binding reuses actual SDK HTTP and preserves Identity readback for DSH failures", async t => {
+  const f = await owners(t);
+  const original = globalThis.fetch;
+  const nativeOrigin = "http://10.0.2.2:3202";
+  t.mock.method(globalThis, "fetch", async (url, init) =>
+    original(typeof url === "string" && url.startsWith(nativeOrigin) ? f.owner + url.slice(nativeOrigin.length) : url, init));
+  let mode = "ready";
+  let readbacks = 0;
+  const binding = {
+    platform:"android",physicalDevice:false,identity:"http://10.0.2.2:3201",owner:nativeOrigin,
+    readAdmission:async current => ({enabled:true,session:await readVerifiedIdentitySession(f.identity,token,current)}),
+    withRead:async (current, read, expected) => {
+      if(mode === "unavailable") return {kind:"unavailable"};
+      const before = await readVerifiedIdentitySession(f.identity,token,current);
+      assert.equal(before.actorId,expected);
+      const value = await read(token);
+      const after = await readVerifiedIdentitySession(f.identity,token,current);
+      readbacks++;
+      assert.equal(after.actorId,value.actorId);
+      if(mode === "signed-out") return {kind:"signed-out"};
+      return {kind:"ready", value, expiresAt:Date.parse(after.sessionExpiresAt)};
+    },
+  };
+  const transport = createNativeCartDirectoryTransport(binding);
+  assert.deepEqual((await transport.readVerifiedCartDirectory(signal(),"store-a",actorId)).value,page);
+  f.setStatus(401);
+  f.setValue({error:"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  assert.equal(readbacks,2);
+  mode="signed-out";
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
+  mode="unavailable";
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  for(const override of [
+    {platform:"ios"}, {physicalDevice:true}, {identity:undefined}, {owner:undefined},
+    {identity:"http://localhost:3201"}, {owner:"https://10.0.2.2:3202"},
+    {owner:"http://10.0.2.2:3201"}, {owner:"http://10.0.2.2:99999"},
+  ]) {
+    await assert.rejects(createNativeCartDirectoryTransport({...binding,...override}).readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  }
+  assert.equal(f.calls.length,3);
+});
+
+test("directory route rejects malformed isolated configuration and body framing before traffic", async t => {
+  const f = await owners(t);
+  for(const config of [undefined,"http://127.0.0.1:80","https://127.0.0.1:3202","http://127.0.0.1:99999","http://127.0.0.1:18101",f.identity]){
+    if(config === undefined) delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+    else process.env.BTHWANI_ISOLATED_DSH_ORIGIN=config;
+    assert.equal((await GET(request())).status,503);
+  }
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN=f.owner;
+  for(const headers of [{"Content-Length":"1"},{"Transfer-Encoding":"chunked"}]){
+    assert.equal((await GET(request("",headers))).status,400);
+  }
+  assert.equal(f.identityCalls.length,0);
+  assert.equal(f.calls.length,0);
+  delete process.env.BTHWANI_ISOLATED_TEST_MODE;
+  assert.equal((await GET(request())).status,503);
+  process.env.BTHWANI_ISOLATED_TEST_MODE="true";
+  const cancelled=new AbortController();
+  cancelled.abort();
+  assert.equal((await GET(new Request(request(),{signal:cancelled.signal}))).status,503);
+});
+
+test("directory rejects an Identity outage and a changed principal on owner readback", async t => {
+  const f = await owners(t);
+  f.setIdentityStatus(503);
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(f.calls.length, 0);
+  f.setIdentityStatus(200);
+  f.switchAfter("different-customer");
+  const reply = await GET(request());
+  assert.equal(reply.status, 401);
+  assert.deepEqual(await reply.json(), { error: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 1);
 });

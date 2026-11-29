@@ -1,11 +1,19 @@
-import { DshPublicError, listCurrentCustomerCarts } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { DshPublicError, isCustomerCartStoreId, listCurrentCustomerCarts } from "@bthwani/dsh";
+import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
-const reject = (status: number) => Response.json({ error: status === 400 ? "INVALID_REQUEST"
+const reject = (status: 400 | 401 | 403 | 503) => Response.json({ error: status === 400 ? "INVALID_REQUEST"
   : status === 401 ? "UNAUTHORIZED" : status === 403 ? "FORBIDDEN" : "OWNER_UNAVAILABLE" }, { status, headers });
+
+function identityFailure(error: unknown): Response {
+  if (error instanceof IdentityClientError) {
+    if (error.status === 401 && error.code === "UNAUTHORIZED") return reject(401);
+    if (error.status === 403 && error.code === "FORBIDDEN") return reject(403);
+  }
+  return reject(503);
+}
 
 // The native route owns only the server-side cookie-to-owner read boundary.
 export async function GET(request: Request): Promise<Response> {
@@ -22,7 +30,7 @@ export async function GET(request: Request): Promise<Response> {
       request.headers.has("Transfer-Encoding")) return reject(400);
   const query = new URL(request.url).searchParams;
   const after = query.get("after");
-  if (query.size !== (after === null ? 0 : 1) || (after !== null && !/^[a-z0-9-]{1,64}$/.test(after))) return reject(400);
+  if (query.size !== (after === null ? 0 : 1) || (after !== null && !isCustomerCartStoreId(after))) return reject(400);
   const expected = readCustomerContext(request);
   if (!expected) return reject(400);
   const cookies = readCustomerCookies(request);
@@ -32,17 +40,24 @@ export async function GET(request: Request): Promise<Response> {
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
     if (before.actorId !== expected) return reject(403);
-    if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401);
+    const initialExpiry = identitySessionExpiryMilliseconds(before.sessionExpiresAt) ?? 0;
+    if (initialExpiry <= Date.now()) return reject(401);
     signal.throwIfAborted();
-    const value = await listCurrentCustomerCarts(origin, cookies.access, before.actorId, after ?? undefined, signal);
+    let value: Awaited<ReturnType<typeof listCurrentCustomerCarts>> | undefined;
+    try {
+      value = await listCurrentCustomerCarts(origin, cookies.access, before.actorId, after ?? undefined, signal);
+    } catch (error) {
+      // A DSH denial is not an authoritative Identity denial. Only the
+      // current Identity readback may establish session loss.
+      if (!(error instanceof DshPublicError) || ![401, 403].includes(error.status)) return reject(503);
+    }
     const current = await readCurrentCustomer(config, cookies.access, signal);
     signal.throwIfAborted();
-    if (value.actorId !== before.actorId || current.actorId !== before.actorId ||
-        !(Math.min(Date.parse(before.sessionExpiresAt), Date.parse(current.sessionExpiresAt)) > Date.now())) return reject(401);
+    if (current.actorId !== before.actorId ||
+        Math.min(initialExpiry, identitySessionExpiryMilliseconds(current.sessionExpiresAt) ?? 0) <= Date.now()) return reject(401);
+    if (!value) return reject(503);
     return Response.json(value, { headers });
   } catch (error) {
-    if ((error instanceof IdentityClientError || error instanceof DshPublicError) &&
-        [400, 401, 403].includes(error.status)) return reject(error.status);
-    return reject(503);
+    return signal.aborted ? reject(503) : identityFailure(error);
   }
 }
