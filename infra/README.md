@@ -27,34 +27,6 @@ project-owned volumes, not historical external volume prerequisites.
 are intentional; the previous local `.env` is protected and is not a valid
 new-model configuration until a separately verified credential/retention
 transition. Never overwrite or print it merely to make Compose start.
-For a full-candidate build, use the verified commit as the common
-`BTHWANI_BUILD_SHA`. For selective reconciliation, leave that default empty
-and supply the four verified service-specific `BTHWANI_*_BUILD_SHA` values.
-Each image retains its actual source commit and image ID.
-
-Rebuild only when an effective build input changes. Compare the recorded
-image-source commit with the desired committed candidate using native
-`git diff --name-status <image-source> <candidate> -- <service-context>`.
-Review the original Dockerfile, effective ignore rules, actual Compose build
-configuration, platform, build arguments and pinned external inputs at both
-revisions. The Dockerfile and effective ignore rules own which context files
-can affect the image; do not maintain a second file inventory or fingerprint
-engine. At present the Go images consume the Dockerfile, ignore rules,
-Go manifests and non-test Go sources, plus DSH's packaged schema SQL.
-Payment Mock consumes its Dockerfile, ignore rules and admitted mappings.
-Changes to these rules, context, external inputs or build configuration must
-be reconciled before reusing an image. When equivalence or original
-provenance cannot be established, build the affected service from the exact
-reviewed candidate using native BuildKit; do not assume an ancestor SHA or
-an image label proves the input bytes.
-
-SDK, test-only and documentation changes do not by themselves require a
-backend image build. Verify affected contracts, SDKs, owner tests and SQL
-that is not embedded in an image independently; a matching image never
-proves schema, grants, runtime configuration or consumer compatibility.
-Keep the original source label on an unchanged verified image. Never retag
-an older image as the new candidate or build dirty source under a committed
-SHA. Private runtime credentials remain separate in the owning configuration.
 
 The PostgreSQL administrator password uses the native Compose secret sourced
 from `POSTGRES_ADMIN_PASSWORD`; it is not passed as a container environment
@@ -62,35 +34,80 @@ variable. Identity/DSH/WLT currently consume limited database credentials
 through their existing Go environment contracts. Their secret-file migration
 requires a complete owner contract and test transition.
 
-Use the actual committed checkout or an isolated native Git archive of the
-exact candidate, not a dirty source directory labelled with its HEAD.
-From that source root, using the native client:
+## Selective updates
+
+| Change | Native Compose action |
+| --- | --- |
+| Identity, DSH or WLT build inputs | Build the affected owner image, then reconcile that service. |
+| Effective container configuration only | Reuse the verified image and reconcile the affected service with `--no-build`. |
+| App UI, SDK, tests or documentation outside effective image and container inputs | Skip Docker updates. Run affected source and contract checks independently. |
+| Shared dependency or base image | Check the effective inputs of each consumer and build only the affected images. Verify compatibility with services that reuse their images. |
+
+Compare each image's verified source commit with the desired committed
+candidate using `git diff --name-status <image-source> <candidate> -- <service-context>`.
+Check the Dockerfile, effective ignore rules, resolved Compose build settings,
+platform, build arguments and pinned external inputs at both revisions.
+The Go images consume their Dockerfile, ignore rules, Go manifests and
+non-test Go sources. DSH also packages its schema SQL. Payment Mock consumes
+its Dockerfile, ignore rules and admitted mappings. Verify affected owner
+contracts and SQL outside the image separately. Image equivalence does not
+establish schema, grant or API compatibility.
+
+For routine changes, leave `BTHWANI_BUILD_SHA` empty. Supply the four
+service-specific `BTHWANI_*_BUILD_SHA` values in the effective Compose
+environment. Compose interpolates the project before selecting services,
+including the disabled Payment Mock profile. Set the changed image's SHA
+to the verified committed source used to build it and keep each reusable
+image's original SHA. Use the common default only for an explicitly scoped
+full-candidate check or build whose full scope is required. A label or
+ancestor SHA alone does not establish image inputs. If equivalence or
+provenance cannot be proved, build the affected service from the reviewed
+candidate. Use its committed checkout or an isolated native Git archive.
+
+For example, for a DSH-only change, use the approved private environment
+file for the admitted Lenovo project as `$runtimeEnvFile`. Set the DSH SHA
+for the intended image while preserving the other service SHAs. Inspect
+the resolved hashes and the existing service state:
 
 ```powershell
-docker --context bthwani-lenovo compose --env-file infra/.env.example -f infra/compose.yaml config --quiet
-docker --context bthwani-lenovo compose --env-file infra/.env.example -f infra/compose.yaml --profile '*' build --check identity dsh wlt payment-mock
+$compose = @('--context', 'bthwani-lenovo', 'compose', '--project-name', 'bthwani',
+             '--env-file', $runtimeEnvFile, '-f', 'infra/compose.yaml')
+docker @compose config --hash '*'
+docker @compose ps --all postgres identity dsh
 ```
 
-Supply the verified common SHA for a full-candidate check, or all four
-verified service SHAs for a selective check. Native checks do not build
-or accept runtime images. Build only the affected reviewed source with the
-same Compose definition; inspect actual image IDs, source labels, binary Go
-versions and security scan results. Do not tag dirty or unrelated source
-as the candidate.
+For changed build inputs, check and build only DSH. `build --print dsh`
+can preview the selected Bake targets under `group.default.targets`.
+Build only after the native check succeeds.
 
-For an already admitted isolated running environment, compare native
-`docker compose config --hash '*'` and the actual running image IDs
-against the desired model. Separate build from replacement so that a failed
-build cannot replace a healthy container. After verified tests, unchanged
-database/configuration/trust and applicable specific restart authority,
-use native `docker compose up -d --no-build --no-deps --wait <affected-service>`
-with the same verified configuration; validate dependencies first and
-read back the new container image/health and affected owner behavior.
-Preserve the previous admitted image ID and configuration for authorized
-rollback; reconcile an unknown outcome before any retry. Do not use this
-command to activate unprovisioned services or restart PostgreSQL for a Go
-source change. This is the native selective-update contract, not an enabled
-automatic scheduler or proof of runtime readiness.
+```powershell
+docker @compose build --check dsh
+docker @compose build dsh
+```
+
+For a container-only change, skip both build commands and keep the current
+verified DSH image. Before applying either kind of change, record the
+previous admitted image ID and configuration, confirm that PostgreSQL and
+Identity are running and healthy, verify the required owner tests and trust,
+and confirm specific restart authority. Verify any new image ID, source
+labels, binary Go version and image scan before replacing the service.
+Preview the container action, then apply it separately:
+
+```powershell
+docker @compose --dry-run up -d --no-build --no-deps --pull never dsh
+```
+
+```powershell
+docker @compose up -d --no-build --no-deps --pull never --wait dsh
+```
+
+If more than one service needs replacement, apply each affected service in
+dependency order and verify readiness before its dependents. Read back the
+changed container's image ID, health and owner behavior. Compare other
+containers' IDs and start times with the pre-update inventory, including
+PostgreSQL. Keep the prior image and configuration for authorized rollback
+and reconcile an unknown outcome before retrying. Use the separate fresh
+provisioning path for services that have never been admitted.
 
 ## Explicit fresh provisioning
 
