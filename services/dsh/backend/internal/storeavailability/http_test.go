@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
@@ -334,5 +335,34 @@ func TestRequiredCommandFieldsBeforeOwner(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("invalid schedule reached owner %d times", count)
+	}
+}
+
+func TestHTTPNewPauseRejectsPrecisionLostBeforeGoParsing(t *testing.T) {
+	count := 0
+	service, _ := NewService(fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
+	service.now = func() time.Time { return moment(t, "2026-11-16T10:00:00Z") }
+	handler, _ := NewHandler(service)
+	for _, tc := range []struct {
+		stamp  string
+		status int
+	}{
+		{"2026-11-16T10:30:00.1234560001Z", 400},
+		{"2026-11-16T10:30:00.123456789Z", 400},
+		{"2026-11-16T10:30:00.1234560000Z", 200},
+		{"2026-11-16T10:30:00.123456+00:00", 200},
+	} {
+		body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[],"preparationMinutes":25,"reason":"Schedule update","pausedUntil":"` + tc.stamp + `"}`
+		req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer current")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Errorf("%s: status=%d want=%d", tc.stamp, w.Code, tc.status)
+		}
+	}
+	if count != 2 {
+		t.Fatalf("writes=%d want=2", count)
 	}
 }

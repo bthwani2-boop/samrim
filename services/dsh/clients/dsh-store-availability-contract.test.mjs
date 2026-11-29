@@ -335,3 +335,15 @@ test("Store commands reject coerced selectors and invalid expected actors before
   });
   assert.equal(calls,0);
 });
+
+test("Store receipt confirms the exact schedule regardless of canonical storage ordering", async () => {
+  const weekly=[{weekday:5,opens:600,closes:900},{weekday:0,opens:480,closes:1020}];
+  const command={...change,weekly};
+  const actual={...updatedAvailability,weekly:[...weekly].reverse()};
+  await withFetch(async(_, options)=>{
+    assert.deepEqual(JSON.parse(options.body),command);
+    return ownerJson({availability:actual,replay:false});
+  },async()=>assert.deepEqual(await updateStoreOperationalAvailability(base,storeId,bearer,command),{availability:actual,replay:false}));
+  await withFetch(async()=>ownerJson({availability:{...actual,weekly:[weekly[0],weekly[0]]},replay:false}),()=>rejectsAs(
+    ()=>updateStoreOperationalAvailability(base,storeId,bearer,command),"OPERATION_RESULT_UNKNOWN"));
+});

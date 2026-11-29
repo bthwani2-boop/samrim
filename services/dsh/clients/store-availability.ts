@@ -117,11 +117,26 @@ export function prepareStoreOperationalChange(value: unknown): StoreOperationalC
 }
 export function parseStoreOperationalAvailability(value: unknown, storeId: string): StoreOperationalAvailability {
   const availability = availabilitySnapshot(value, storeId);
-  if (!availability) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (!availability || !fitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return availability;
 }
 
-/** Go time.Time preserves nanoseconds, including when the owner normalizes the offset. */
+/** PostgreSQL preserves microseconds; historical receipts may contain the
+ * original Go nanosecond timestamp, so do not narrow historical replay. */
+function fitsStorage(stamp: string | null | undefined): boolean {
+  return !stamp || ((stamp.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, "").length <= 6);
+}
+function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
+  if (actual.length !== expected.length) return false;
+  const order = (a: StoreWeeklyWindow, b: StoreWeeklyWindow) =>
+    a.weekday - b.weekday || a.opens - b.opens || a.closes - b.closes;
+  const sorted = [...expected].sort(order);
+  return [...actual].sort(order).every((window, index) => {
+    const wanted = sorted[index];
+    return wanted !== undefined && order(window, wanted) === 0;
+  });
+}
+/** Compare Go's original historical instant even when the offset differs. */
 function samePause(actual: string | undefined, expected: string | null | undefined): boolean {
   if (!actual || !expected) return actual === undefined && expected == null;
   const fraction = (stamp: string) => (stamp.match(/\.(\d+)/)?.[1] ?? "").slice(0, 9).padEnd(9, "0");
@@ -140,12 +155,9 @@ export function confirmStoreOperationalResult(
     availability.preparationMinutes !== command.preparationMinutes ||
     availability.reason !== ownerTrim(command.reason) ||
     (actorId !== undefined && (!validOwnerActorId(actorId) || availability.actingActorId !== actorId)) ||
+    (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||
-    weekly.length !== command.weekly.length ||
-    !weekly.every((window, index) => {
-      const expected = command.weekly[index];
-      return expected !== undefined && window.weekday === expected.weekday && window.opens === expected.opens && window.closes === expected.closes;
-    })) {
+    !sameWeekly(weekly, command.weekly)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { availability, replay: result.replay };

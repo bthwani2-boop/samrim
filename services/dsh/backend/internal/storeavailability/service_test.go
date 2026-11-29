@@ -205,3 +205,28 @@ func TestReadForActorPassesVerifiedIdentityIntoOwnerLockedRead(t *testing.T) {
 		t.Fatalf("revoked Identity read reached Store database: %v calls=%d", err, repo.calls)
 	}
 }
+
+func TestNewPauseMustBeExactlyRepresentableWithoutBreakingHistoricalReplay(t *testing.T) {
+	writes := 0
+	repo := &historicalReplayRepo{fakeRepo: fakeRepo{&writes}}
+	svc, err := NewService(fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, fakeGrant{}, fakePolicy{}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return moment(t, "2026-11-16T10:00:00+03:00") }
+	change := validChange()
+	pause := svc.now().Add(30*time.Minute + 123456789*time.Nanosecond)
+	change.PausedUntil = &pause
+	if _, _, err := svc.Change(t.Context(), "current", change); !errors.Is(err, ErrInvalidChange) || writes != 0 {
+		t.Fatalf("unrepresentable pause reached persistence: %v writes=%d", err, writes)
+	}
+	repo.found = true
+	if _, replay, err := svc.Change(t.Context(), "current", change); err != nil || !replay || writes != 0 {
+		t.Fatalf("historical replay lost: %v replay=%v writes=%d", err, replay, writes)
+	}
+	repo.found = false
+	pause = pause.Truncate(time.Microsecond)
+	if _, replay, err := svc.Change(t.Context(), "current", change); err != nil || replay || writes != 1 {
+		t.Fatalf("representable pause rejected: %v replay=%v writes=%d", err, replay, writes)
+	}
+}

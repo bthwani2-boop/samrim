@@ -247,9 +247,11 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil || first.Version != 1 || first.Timezone != "Asia/Aden" || first.Weekly != nil {
 		t.Fatalf("unexpected empty Store availability %+v %v", first, err)
 	}
+	pause := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	command := AuthorizedChange{
 		Change: Change{StoreID: id, OperationID: "agent02-op-0001", ExpectedVersion: 1,
-			Timezone: "Asia/Aden", Weekly: []WeeklyWindow{{Weekday: time.Monday, Opens: 9 * 60, Closes: 17 * 60}},
+			Timezone: "Asia/Aden", Weekly: []WeeklyWindow{{Weekday: time.Friday, Opens: 600, Closes: 900}, {Weekday: time.Monday, Opens: 9 * 60, Closes: 17 * 60}},
+			PausedUntil:        &pause,
 			PreparationMinutes: 15, Reason: "Scheduled opening"},
 		ActorID: "synthetic-merchant-01", AuthoritySource: "MERCHANT_STORE_GRANT", PolicyVersion: limits.Version,
 	}
@@ -263,13 +265,22 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if _, _, err := repo.Apply(ctx, forgedOwner); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("owner changed before SQL commit was not denied: %v", err)
 	}
+	lossy := command
+	lossyPause := pause.Add(time.Nanosecond)
+	lossy.PausedUntil = &lossyPause
+	if _, _, err := repo.Apply(ctx, lossy); !errors.Is(err, ErrInvalidChange) {
+		t.Fatalf("direct writer admitted a lossy pause: %v", err)
+	}
 	committed, replay, err := repo.Apply(ctx, command)
 	if err != nil || replay || committed.Version != 2 {
 		t.Fatalf("first commit %+v replay %v err %v", committed, replay, err)
 	}
 	readback, err := repo.Read(ctx, id)
 	if err != nil || readback.Version != 2 || readback.Reason != command.Reason ||
-		len(readback.Weekly) != 1 || readback.Timezone != "Asia/Aden" {
+		len(readback.Weekly) != 2 || readback.Timezone != "Asia/Aden" ||
+		readback.PausedUntil == nil || committed.PausedUntil == nil || !readback.PausedUntil.Equal(pause) ||
+		!committed.PausedUntil.Equal(*readback.PausedUntil) ||
+		len(committed.Weekly) != 2 || committed.Weekly[0] != readback.Weekly[0] || committed.Weekly[1] != readback.Weekly[1] {
 		t.Fatalf("owner-backed readback %+v err %v", readback, err)
 	}
 	replayed, wasReplay, err := repo.Apply(ctx, command)

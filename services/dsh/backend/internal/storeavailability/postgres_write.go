@@ -46,11 +46,24 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 	if c.AuthoritySource == "MERCHANT_STORE_GRANT" && owner != c.ActorID {
 		return Snapshot{}, false, ErrForbidden
 	}
+	historical, found, err := r.readHistoricalReceipt(ctx, tx, c)
+	if err != nil || !found {
+		return historical, found, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Snapshot{}, false, ErrUnknownResult
+	}
+	return historical, true, nil
+}
+
+// Both the reconciliation read and the locked write path require the same
+// immutable command and audit evidence. Historical hashes are never changed.
+func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.Tx, c AuthorizedChange) (Snapshot, bool, error) {
 	var hash string
 	var encoded, audited []byte
 	var policyVersion sql.NullInt64
 	var auditActor, auditAuthority sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT c.request_hash,c.result_snapshot,a.after_snapshot,
+	err := tx.QueryRowContext(ctx, `SELECT c.request_hash,c.result_snapshot,a.after_snapshot,
 		a.policy_version,a.acting_actor_id,a.authority_source
 		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands c LEFT JOIN `+pq.QuoteIdentifier(r.schema)+`.store_operational_audit a
 		ON a.store_id=c.store_id AND a.operation_id=c.operation_id
@@ -80,9 +93,6 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 	}
 	if wantHash != hash {
 		return Snapshot{}, false, ErrOperationConflict
-	}
-	if err = tx.Commit(); err != nil {
-		return Snapshot{}, false, ErrUnknownResult
 	}
 	return historical, true, nil
 }
@@ -201,6 +211,21 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err = r.requireCurrentStoreAuthority(ctx, tx, c); err != nil {
 		return Snapshot{}, false, err
 	}
+	// Reconcile first, before new-write validation or initial-row insertion.
+	// This also handles a concurrent identical operation without bypassing audit.
+	previous, found, err := r.readHistoricalReceipt(ctx, tx, c)
+	if err != nil {
+		return Snapshot{}, false, err
+	}
+	if found {
+		if err = tx.Commit(); err != nil {
+			return Snapshot{}, false, ErrUnknownResult
+		}
+		return previous, true, nil
+	}
+	if !c.pauseFitsStorage() {
+		return Snapshot{}, false, ErrInvalidChange
+	}
 	// A first Store update creates an explicitly closed schedule record,
 	// inside the same transaction as the first authorized operation.
 	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_availability
@@ -208,29 +233,6 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 		VALUES ($1,$2,$3,$4) ON CONFLICT (store_id) DO NOTHING`,
 		c.StoreID, c.Timezone, c.ActorID, "Initial Store availability configuration")
 	if err != nil {
-		return Snapshot{}, false, normalizePgError(err)
-	}
-	// Stable operation ID is looked up BEFORE expected-version checking:
-	// an ambiguous commit can safely be reconciled as an idempotent replay.
-	var storedHash string
-	var storedJSON []byte
-	err = tx.QueryRowContext(ctx, `SELECT request_hash,result_snapshot
-		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands WHERE store_id=$1 AND operation_id=$2`,
-		c.StoreID, c.OperationID).Scan(&storedHash, &storedJSON)
-	if err == nil {
-		if storedHash != hash {
-			return Snapshot{}, false, ErrOperationConflict
-		}
-		var previous Snapshot
-		if err = json.Unmarshal(storedJSON, &previous); err != nil {
-			return Snapshot{}, false, err
-		}
-		if err = tx.Commit(); err != nil {
-			return Snapshot{}, false, ErrUnknownResult
-		}
-		return previous, true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, false, normalizePgError(err)
 	}
 	before, err := r.readSnapshot(ctx, tx, c.StoreID, snapshotExclusiveLock)
@@ -245,16 +247,12 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err = r.requireCurrentStorePolicy(ctx, tx, c); err != nil {
 		return Snapshot{}, false, err
 	}
-	after := Snapshot{
-		StoreID: c.StoreID, Timezone: c.Timezone, Weekly: append([]WeeklyWindow{}, c.Weekly...),
-		PausedUntil: c.PausedUntil, PreparationMinutes: c.PreparationMinutes,
-		Version: before.Version + 1, ActingActorID: c.ActorID, Reason: c.Reason,
-	}
+	version := before.Version + 1
 	_, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.store_operational_availability SET
 		store_timezone=$2,paused_until=$3,preparation_minutes=$4,version=$5,
 		changed_by_actor=$6,change_reason=$7,updated_at=now()
 		WHERE store_id=$1`, c.StoreID, c.Timezone, c.PausedUntil,
-		c.PreparationMinutes, after.Version, c.ActorID, c.Reason)
+		c.PreparationMinutes, version, c.ActorID, c.Reason)
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
@@ -262,13 +260,23 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
-	for _, window := range after.Weekly {
+	for _, window := range c.Weekly {
 		_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_weekly_hours
 			(store_id,weekday,opens_minute,closes_minute) VALUES($1,$2,$3,$4)`,
 			c.StoreID, int(window.Weekday), window.Opens, window.Closes)
 		if err != nil {
 			return Snapshot{}, false, normalizePgError(err)
 		}
+	}
+	// Construct the receipt and immutable audit from the actual stored rows,
+	// not a second in-memory representation of the submitted command.
+	after, err := r.readSnapshot(ctx, tx, c.StoreID, snapshotExclusiveLock)
+	if err != nil {
+		return Snapshot{}, false, normalizePgError(err)
+	}
+	if after.Version != version || (after.PausedUntil == nil) != (c.PausedUntil == nil) ||
+		(after.PausedUntil != nil && !after.PausedUntil.Equal(*c.PausedUntil)) {
+		return Snapshot{}, false, ErrUnknownResult
 	}
 	beforeJSON, err := json.Marshal(before)
 	if err != nil {

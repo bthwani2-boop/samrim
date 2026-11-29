@@ -44,7 +44,7 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 		"operationId": "historical-pause-001", "expectedVersion": 1,
 		"weekly":             []WeeklyWindow{{Weekday: time.Monday, Opens: 600, Closes: 1200}},
 		"preparationMinutes": 10, "reason": "Exact original request",
-		"pausedUntil": time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339Nano),
+		"pausedUntil": time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond).Format(time.RFC3339Nano),
 	}
 	patch := func(body map[string]any) (int, Snapshot, bool) {
 		encoded, err := json.Marshal(body)
@@ -66,6 +66,15 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 			}
 		}
 		return w.Code, result.Availability, result.Replay
+	}
+	// Reject a new nonrepresentable timestamp without consuming the operation ID.
+	invalid := make(map[string]any)
+	for key, value := range input {
+		invalid[key] = value
+	}
+	invalid["pausedUntil"] = time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond).Add(time.Nanosecond).Format(time.RFC3339Nano)
+	if code, _, _ := patch(invalid); code != http.StatusBadRequest {
+		t.Fatalf("lossy new pause admitted: %d", code)
 	}
 	code, original, replay := patch(input)
 	if code != 200 || replay || original.Version != 2 {

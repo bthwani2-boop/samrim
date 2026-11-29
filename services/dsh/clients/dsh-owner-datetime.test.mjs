@@ -45,8 +45,14 @@ test("valid owner Gregorian timestamps retain wire precision across the shared c
     assert.equal(isDateTime(stamp), true, stamp);
     assert.deepEqual(consumers(stamp), Array(6).fill(true), stamp);
     assert.equal(validStoreOperationalChange({ ...change, pausedUntil: stamp }), true);
-    assert.equal(parseStoreOperationalAvailability(availability(stamp), store).pausedUntil, stamp);
-    assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, { ...change, pausedUntil: stamp }).availability.pausedUntil, stamp);
+    assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: true }, store, { ...change, pausedUntil: stamp }).availability.pausedUntil, stamp);
+    if ((stamp.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, "").length > 6) {
+      assert.throws(() => parseStoreOperationalAvailability(availability(stamp), store), { code: "OWNER_RESPONSE_INVALID" });
+      assert.throws(() => confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, { ...change, pausedUntil: stamp }), { code: "OPERATION_RESULT_UNKNOWN" });
+    } else {
+      assert.equal(parseStoreOperationalAvailability(availability(stamp), store).pausedUntil, stamp);
+      assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, { ...change, pausedUntil: stamp }).availability.pausedUntil, stamp);
+    }
   }
   assert.equal(validStoreOperationalChange({ ...change, pausedUntil: null }), true);
 });

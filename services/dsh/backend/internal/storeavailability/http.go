@@ -52,9 +52,9 @@ func NewHandler(service *Service) (http.Handler, error) {
 				Opens   *int          `json:"opens"`
 				Closes  *int          `json:"closes"`
 			} `json:"weekly"`
-			PausedUntil        *time.Time `json:"pausedUntil"`
-			PreparationMinutes *int       `json:"preparationMinutes"`
-			Reason             string     `json:"reason"`
+			PausedUntil        *string `json:"pausedUntil"`
+			PreparationMinutes *int    `json:"preparationMinutes"`
+			Reason             string  `json:"reason"`
 		}
 		if decodeUniqueJSON(w, r, 16*1024, &input) != nil {
 			writeFailure(w, ErrInvalidChange)
@@ -73,14 +73,29 @@ func NewHandler(service *Service) (http.Handler, error) {
 			weekly = append(weekly, WeeklyWindow{Weekday: *slot.Weekday, Opens: *slot.Opens, Closes: *slot.Closes})
 		}
 		var pausedUntil *time.Time
+		precisionLost := false
 		if input.PausedUntil != nil {
-			t := *input.PausedUntil
-			pausedUntil = &t
+			raw := *input.PausedUntil
+			parsed, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				writeFailure(w, ErrInvalidChange)
+				return
+			}
+			pausedUntil = &parsed
+			// Go parses only nine fractional digits; inspect the original wire
+			// value before any significant digits can disappear.
+			if i := strings.IndexAny(raw, ".,"); i >= 0 {
+				fraction := raw[i+1:]
+				if end := strings.IndexAny(fraction, "Z+-"); end >= 0 {
+					fraction = fraction[:end]
+				}
+				precisionLost = len(strings.TrimRight(fraction, "0")) > 6
+			}
 		}
 		snapshot, replay, err := service.Change(r.Context(), token, Change{
 			StoreID: r.PathValue("storeID"), OperationID: input.OperationID,
 			ExpectedVersion: *input.ExpectedVersion,
-			Weekly:          weekly, PausedUntil: pausedUntil,
+			Weekly:          weekly, PausedUntil: pausedUntil, pausePrecisionLost: precisionLost,
 			PreparationMinutes: *input.PreparationMinutes, Reason: input.Reason,
 		})
 		if err != nil {
