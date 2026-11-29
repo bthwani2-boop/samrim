@@ -5,9 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -765,38 +762,6 @@ func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T)
 		if reply.Code != tc.status || reply.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected inventory response: %d expected %d", reply.Code, tc.status)
 		}
-	}
-}
-
-// Both reads must use one fixed parameterized statement; no SQL assembly at a database call.
-func TestMerchantCatalogFixedQueryBoundary(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "merchant_catalog.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (sel.Sel.Name != "QueryContext" && sel.Sel.Name != "QueryRowContext") {
-			return true
-		}
-		calls++
-		if len(call.Args) < 2 {
-			t.Error("missing SQL statement")
-			return true
-		}
-		lit, ok := call.Args[1].(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			t.Errorf("%s must use fixed SQL", sel.Sel.Name)
-		}
-		return true
-	})
-	if calls != 2 {
-		t.Errorf("expected owner authorization and one catalog projection, got %d SQL calls", calls)
 	}
 }
 

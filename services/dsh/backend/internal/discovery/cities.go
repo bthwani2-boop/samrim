@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+
+	"github.com/lib/pq"
 )
 
 func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -29,7 +31,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
-	tx, err := s.Owner.viewTx(ctx, "public_revision", "service_cities")
+	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -46,7 +48,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		cursorError(w, err)
 		return
 	}
-	items, err := readActiveCities(ctx, tx, after, limit+1)
+	items, err := s.readActiveCities(ctx, tx, after, limit+1)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -63,8 +65,8 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 	jsonResponse(w, 200, result)
 }
 
-func readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
+func (s *Server) readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -2,10 +2,11 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"strings"
+
+	"github.com/lib/pq"
 )
 
 // MerchantStore is the DSH owner's current business standing for a Store.
@@ -63,18 +64,12 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 }
 
 // ListOwnedMerchantStores reads *only* the rows owned by the verified actor.
-// It uses the established DSH schema-bound read transaction and a hard upper
-// bound; oversized results fail closed, never silently hide authority.
+// The owner query has a hard upper bound. Oversized results fail closed.
 func (g *PostgresStoreGrants) ListOwnedMerchantStores(ctx context.Context, actorID string) ([]MerchantStore, error) {
 	if g == nil || g.db == nil || actorID == "" || strings.TrimSpace(actorID) != actorID {
 		return nil, ErrForbidden
 	}
-	tx, err := dbscope.Begin(ctx, g.db, g.schema, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, "stores")
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,relation,published FROM stores
+	rows, err := g.db.QueryContext(ctx, `SELECT id,name,relation,published FROM `+pq.QuoteIdentifier(g.schema)+`.stores
         WHERE owner_actor_id=$1 ORDER BY id LIMIT 101`, actorID)
 	if err != nil {
 		return nil, err
@@ -95,9 +90,6 @@ func (g *PostgresStoreGrants) ListOwnedMerchantStores(ctx context.Context, actor
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
 	return stores, nil

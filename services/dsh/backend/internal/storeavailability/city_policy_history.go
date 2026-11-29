@@ -2,10 +2,11 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"strconv"
+
+	"github.com/lib/pq"
 )
 
 // History is the existing DSH immutable audit, including inactive cities;
@@ -27,13 +28,8 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 	if source == nil || source.db == nil {
 		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "store_operational_limits_audit")
-	if err != nil {
-		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
- acting_actor_id,reason,changed_at FROM store_operational_limits_audit
+	rows, err := source.db.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
+ acting_actor_id,reason,changed_at FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits_audit
  WHERE city_id=$1 AND ($2::bigint=0 OR version<$2)
  ORDER BY version DESC LIMIT $3`, city, before, limit+1)
 	if err != nil {
@@ -54,9 +50,6 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 		page.Entries = append(page.Entries, entry)
 	}
 	if rows.Err() != nil || rows.Close() != nil {
-		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 	}
 	return page, nil

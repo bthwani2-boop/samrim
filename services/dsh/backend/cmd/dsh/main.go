@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
@@ -230,7 +230,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 			return errors.New("DSH development database verification requires isolated mode")
 		}
-		if err := dbscope.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
+		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 			return err
 		}
 		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
@@ -253,11 +253,11 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		}
 		fmt.Println("DSH_ISOLATED_OWNER_IMPORT_PASS schema=" + schema)
 	case "serve":
-		if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || os.Getenv("REF_POSTGRES_DB") == dbscope.DevelopmentDatabase {
+		if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || os.Getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase {
 			if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 				return errors.New("DSH development runtime requires isolated mode")
 			}
-			if err := dbscope.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
+			if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 				return err
 			}
 		}

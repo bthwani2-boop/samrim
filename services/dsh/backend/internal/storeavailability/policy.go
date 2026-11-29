@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 var cityPolicyIDRule = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -29,30 +31,21 @@ func NewPostgresPolicySource(db *sql.DB, schema string) (*PostgresPolicySource, 
 }
 
 func (source *PostgresPolicySource) CurrentLimits(ctx context.Context, storeID string) (Limits, error) {
-	if storeID == "" {
+	if source == nil || source.db == nil || storeID == "" {
 		return Limits{}, ErrPolicyUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, source.db, source.schema,
-		&sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "stores", "service_cities", "store_operational_limits")
-	if err != nil {
-		return Limits{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
 
 	var seconds, preparation int
 	var version int64
-	err = tx.QueryRowContext(ctx, `SELECT p.max_pause_seconds, p.max_preparation_minutes, p.version
-        FROM stores s
-        JOIN service_cities city ON city.id = s.city_id
-        JOIN store_operational_limits p ON p.city_id = city.id
+	err := source.db.QueryRowContext(ctx, `SELECT p.max_pause_seconds, p.max_preparation_minutes, p.version
+        FROM `+pq.QuoteIdentifier(source.schema)+`.stores s
+        JOIN `+pq.QuoteIdentifier(source.schema)+`.service_cities city ON city.id = s.city_id
+        JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits p ON p.city_id = city.id
         WHERE s.id=$1 AND city.active`, storeID).Scan(&seconds, &preparation, &version)
 	if err != nil {
 		return Limits{}, ErrPolicyUnavailable
 	}
 	if version < 1 || seconds < 0 || seconds > 31536000 || preparation < 0 || preparation > 1440 {
-		return Limits{}, ErrPolicyUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return Limits{}, ErrPolicyUnavailable
 	}
 	return Limits{MaxPause: time.Duration(seconds) * time.Second,
@@ -84,17 +77,11 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 	if !cityPolicyIDRule.MatchString(cityID) {
 		return CityPolicy{}, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, source.db, source.schema,
-		&sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "service_cities", "store_operational_limits")
-	if err != nil {
-		return CityPolicy{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
 	var current CityPolicy
-	err = tx.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
+	err := source.db.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
 		p.max_preparation_minutes, p.changed_by_actor, p.change_reason, p.updated_at
-		FROM service_cities AS city
-		JOIN store_operational_limits AS p ON p.city_id=city.id
+		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities AS city
+		JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits AS p ON p.city_id=city.id
 		WHERE city.id=$1 AND city.active`, cityID).
 		Scan(&current.CityID, &current.Version, &current.MaxPauseSeconds,
 			&current.MaxPreparationMinutes, &current.ChangedByActor,
@@ -110,9 +97,6 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 		current.MaxPreparationMinutes < 0 || current.MaxPreparationMinutes > 1440 ||
 		strings.TrimSpace(current.ChangedByActor) == "" ||
 		strings.TrimSpace(current.ChangeReason) == "" || current.UpdatedAt.IsZero() {
-		return CityPolicy{}, ErrPolicyUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return CityPolicy{}, ErrPolicyUnavailable
 	}
 	return current, nil

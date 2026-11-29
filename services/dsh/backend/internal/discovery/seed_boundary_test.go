@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 // These tests only run under the native CI fixture runner, which explicitly
@@ -55,13 +56,8 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 			}
 			readback := func() [2]int64 {
 				t.Helper()
-				tx, err := owner.viewTx(t.Context(), "public_revision", "stores")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback()
 				var counts [2]int64
-				if err = tx.QueryRowContext(t.Context(), "SELECT revision,(SELECT count(*) FROM stores) FROM public_revision WHERE singleton").Scan(&counts[0], &counts[1]); err != nil {
+				if err := owner.DB.QueryRowContext(t.Context(), "SELECT revision,(SELECT count(*) FROM "+pq.QuoteIdentifier(owner.Schema)+".stores) FROM "+pq.QuoteIdentifier(owner.Schema)+".public_revision WHERE singleton").Scan(&counts[0], &counts[1]); err != nil {
 					t.Fatal(err)
 				}
 				return counts

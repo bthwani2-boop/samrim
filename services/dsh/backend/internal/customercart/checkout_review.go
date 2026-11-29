@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 // Review is a non-persisted, version-bound DSH snapshot, not a quote or Order.
@@ -140,17 +141,13 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := r.PathValue("storeID")
-	relations := append(snapshotRelations(), "store_operational_availability", "store_operational_weekly_hours", "city_fulfillment_policy_versions")
-	if input.AddressID != "" {
-		relations = append(relations, "customer_addresses", "service_city_delivery_policies")
-	}
-	tx, err := h.begin(ctx, false, relations...)
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	cart, err := snapshot(ctx, tx, actor, store)
+	cart, err := h.snapshot(ctx, tx, actor, store)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -168,8 +165,8 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	// as the cart, publication and offer evidence. The caller requests a
 	// channel; it never grants itself eligibility or financial rights.
 	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM stores s JOIN service_cities c ON c.id=s.city_id
-		JOIN verticals v ON v.id=s.vertical_id
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
 		WHERE s.id=$1 AND s.published AND c.active AND v.active
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
@@ -184,18 +181,18 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, store)
+	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, city, relation, input.FulfillmentMode)
+	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	if input.AddressID != "" {
-		delivery, err := readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
+		delivery, err := h.readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
 		if err != nil {
 			fail(w, 503, "OWNER_UNAVAILABLE")
 			return
@@ -209,7 +206,7 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Delivery = &delivery
-		result.DistanceFee, err = readDistanceFeeEstimate(ctx, tx, delivery)
+		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, delivery)
 		if err != nil {
 			fail(w, 503, "OWNER_UNAVAILABLE")
 			return

@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // CityDeliveryPolicy carries the effective radius/version used by checkout.
@@ -29,29 +31,25 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 	if source == nil || source.db == nil {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "service_cities", "service_city_delivery_policies")
-	if err != nil {
-		return CityDeliveryPolicy{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
 	var p CityDeliveryPolicy
+	var version, radius sql.NullInt64
+	var updated sql.NullTime
 	var raw []byte
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM service_city_delivery_policies WHERE city_id=c.id) FROM service_cities c WHERE c.id=$1 AND c.active", city).Scan(&exists); err != nil {
+	err := source.db.QueryRowContext(ctx, `SELECT c.id,p.version,p.radius_metres,p.updated_at,p.distance_bands
+		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities c
+		LEFT JOIN `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policies p ON p.city_id=c.id
+		WHERE c.id=$1 AND c.active`, city).Scan(&p.CityID, &version, &radius, &updated, &raw)
+	if err != nil || p.CityID != city {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
-	if !exists {
-		if tx.Commit() != nil {
-			return CityDeliveryPolicy{}, ErrPolicyUnavailable
-		}
+	if !version.Valid {
 		return CityDeliveryPolicy{CityID: city}, nil
 	}
-	err = tx.QueryRowContext(ctx, `SELECT p.city_id,p.version,p.radius_metres,p.updated_at,p.distance_bands
- FROM service_city_delivery_policies p JOIN service_cities c ON c.id=p.city_id
- WHERE c.id=$1 AND c.active`, city).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &p.UpdatedAt, &raw)
-	if err != nil || p.CityID != city || p.Version < 1 || p.Version > 9007199254740991 || p.RadiusMetres <= 0 || p.UpdatedAt.IsZero() {
+	if version.Int64 < 1 || version.Int64 > 9007199254740991 ||
+		!radius.Valid || radius.Int64 <= 0 || !updated.Valid || updated.Time.IsZero() {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
+	p.Version, p.RadiusMetres, p.UpdatedAt = version.Int64, radius.Int64, updated.Time.UTC()
 	if len(raw) != 0 {
 		var ok bool
 		p.DistanceBands, ok = DecodeDistanceBands(raw)
@@ -59,10 +57,6 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 			return CityDeliveryPolicy{}, ErrPolicyUnavailable
 		}
 	}
-	if tx.Commit() != nil {
-		return CityDeliveryPolicy{}, ErrPolicyUnavailable
-	}
-	p.UpdatedAt = p.UpdatedAt.UTC()
 	return p, nil
 }
 func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPolicyReader) http.HandlerFunc {

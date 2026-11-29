@@ -30,6 +30,12 @@ func TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory(t *testing.
 		t.Run(tc.schema+"_"+tc.enabled, func(t *testing.T) {
 			t.Setenv("BTHWANI_ISOLATED_TEST_MODE", tc.enabled)
 			owner, err := New(db, tc.schema)
+			if tc.schema == "public" || tc.schema == "identity_test_fake" || tc.schema == "dsh_test_" {
+				if err == nil || owner != nil {
+					t.Fatal("foreign or malformed schema admitted")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

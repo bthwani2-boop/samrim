@@ -2,14 +2,15 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Registration policy audit is sourced exclusively from immutable DSH commands.
@@ -67,15 +68,9 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, ErrRegistrationInvalid
 	}
-	tx, err := dbscope.Begin(ctx, s.grants.db, s.grants.schema,
-		&sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "store_registration_policy_commands")
-	if err != nil {
-		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT c.result_version,c.enabled,c.terms_version,
+	rows, err := s.grants.db.QueryContext(ctx, `SELECT c.result_version,c.enabled,c.terms_version,
 			c.actor_id,c.change_reason,c.applied_at
-		FROM store_registration_policy_commands c
+		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_policy_commands c
 		WHERE c.city_id=$1 AND c.relation=$2
 		  AND ($3::bigint=0 OR c.result_version<$3)
 		ORDER BY c.result_version DESC LIMIT $4`, cityID, relation, before, limit+1)
@@ -102,9 +97,6 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 	scanErr := rows.Err()
 	closeErr := rows.Close()
 	if err != nil || scanErr != nil || closeErr != nil {
-		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
 	}
 	return result, nil

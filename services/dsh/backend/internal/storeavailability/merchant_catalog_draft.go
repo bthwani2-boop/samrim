@@ -16,7 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 // Draft creation deliberately writes only DSH's existing Product, Variant and
@@ -53,13 +53,13 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 	return input, price, nil
 }
 
-func catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID string) (MerchantCatalogOffer, error) {
+func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID string) (MerchantCatalogOffer, error) {
 	var item MerchantCatalogOffer
 	item.StoreID = storeID
 	err := tx.QueryRowContext(ctx, `SELECT o.id,p.id,p.name,v.id,o.price_yer::text,
   o.stock_units,o.draft_version,p.active,v.sellable,v.required_attributes_valid,o.published,o.available
-  FROM offers o JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
-  JOIN variants v ON v.id=o.variant_id AND v.product_id=p.id
+  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
+  JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
   WHERE o.store_id=$1 AND o.id=$2`, storeID, offerID).
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
@@ -80,10 +80,8 @@ func (s *MerchantStoreRegistrar) confirmCatalogActor(ctx context.Context, token,
 }
 
 // All draft commands share one relation-bound transaction and actor lock.
-// Extra relations are explicit requirements of the individual command.
-func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor, storeID string, extraRelations ...string) (*sql.Tx, error) {
-	relations := append([]string{"stores", "offers", "products", "variants", "catalog_draft_commands"}, extraRelations...)
-	tx, err := dbscope.Begin(ctx, s.grants.db, s.grants.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, relations...)
+func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor, storeID string) (*sql.Tx, error) {
+	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
@@ -91,7 +89,7 @@ func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor,
 		_ = tx.Rollback()
 		return nil, ErrStoreOwnerUnavailable
 	}
-	if err = requireMerchantCatalogStore(ctx, tx, actor, storeID); err != nil {
+	if err = requireMerchantCatalogStore(ctx, tx, s.grants.schema, actor, storeID); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
@@ -138,7 +136,7 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 		return MerchantCatalogDraftResult{}, err
 	}
 	defer tx.Rollback()
-	result, err := createCatalogDraftTx(ctx, tx, actorID, storeID, input, price, fingerprint)
+	result, err := s.createCatalogDraftTx(ctx, tx, actorID, storeID, input, price, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
@@ -148,15 +146,15 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 	return result, nil
 }
 
-func createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
 	var oldHash, oldStore, offerID string
-	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM catalog_draft_commands
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
   WHERE actor_id=$1 AND operation_id=$2`, actorID, input.OperationID).Scan(&oldHash, &oldStore, &offerID)
 	if err == nil {
 		if oldHash != fingerprint || oldStore != storeID {
 			return MerchantCatalogDraftResult{}, ErrOperationConflict
 		}
-		offer, readErr := catalogDraftSnapshot(ctx, tx, storeID, offerID)
+		offer, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID)
 		if readErr != nil {
 			return MerchantCatalogDraftResult{}, readErr
 		}
@@ -180,20 +178,20 @@ func createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID stri
 	id := hex.EncodeToString(random[:])
 	productID, variantID := "p-"+id, "v-"+id
 	offerID = "of-" + id
-	if _, err = tx.ExecContext(ctx, `INSERT INTO products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
 		productID, storeID, input.Name); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
 		variantID, productID); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
   VALUES ($1,$2,$3,$4,false,false,$5,$6)`,
 		offerID, storeID, productID, variantID, price, input.StockUnits); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_draft_commands
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
   (actor_id,operation_id,request_hash,store_id,offer_id) VALUES ($1,$2,$3,$4,$5)`,
 		actorID, input.OperationID, fingerprint, storeID, offerID); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult

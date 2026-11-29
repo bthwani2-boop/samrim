@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 // DistanceFeeEstimate is advisory, not a payable quote, WLT authorization or
@@ -35,7 +36,7 @@ func estimateDistanceFee(delivery DeliveryServiceability, raw []byte) *DistanceF
 	return &DistanceFeeEstimate{PolicyVersion: e.PolicyVersion, DistanceMetres: distance, FeeYER: fee}
 }
 
-func readDistanceFeeEstimate(ctx context.Context, tx *sql.Tx, delivery DeliveryServiceability) (*DistanceFeeEstimate, error) {
+func (h *Handler) readDistanceFeeEstimate(ctx context.Context, tx *sql.Tx, delivery DeliveryServiceability) (*DistanceFeeEstimate, error) {
 	if delivery.Status != "SERVICEABLE" || delivery.Evidence == nil {
 		return nil, nil
 	}
@@ -43,7 +44,7 @@ func readDistanceFeeEstimate(ctx context.Context, tx *sql.Tx, delivery DeliveryS
 	var raw []byte
 	// Read from the SAME owner snapshot as serviceability. An absent schedule
 	// remains unavailable; there is no global/default tariff and no WLT effect.
-	err := tx.QueryRowContext(ctx, `SELECT distance_bands FROM service_city_delivery_policies
+	err := tx.QueryRowContext(ctx, `SELECT distance_bands FROM `+pq.QuoteIdentifier(h.schema)+`.service_city_delivery_policies
  WHERE city_id=$1 AND version=$2 AND radius_metres=$3`, e.StoreCityID, e.PolicyVersion, e.RadiusMetres).Scan(&raw)
 	if err != nil {
 		return nil, err

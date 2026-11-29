@@ -15,7 +15,7 @@ type PostgresRepository struct {
 	schema string
 }
 
-var postgresSchemaRule = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+var postgresSchemaRule = regexp.MustCompile(`^(dsh|dsh_test_[a-z0-9_]{1,54})$`)
 
 func NewPostgresRepository(db *sql.DB, schema string) (*PostgresRepository, error) {
 	if db == nil || !postgresSchemaRule.MatchString(schema) {

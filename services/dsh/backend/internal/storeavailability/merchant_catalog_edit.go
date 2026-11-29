@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 var ErrCatalogDraftVersionConflict = errors.New("CATALOG_DRAFT_VERSION_CONFLICT")
@@ -50,12 +52,12 @@ func (s *MerchantStoreRegistrar) EditCatalogDraft(
 	if _, _, err := validateMerchantCatalogEdit(change); err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
-	tx, err := s.beginCatalogCommand(ctx, actor, storeID, "catalog_draft_edit_commands")
+	tx, err := s.beginCatalogCommand(ctx, actor, storeID)
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
 	defer tx.Rollback()
-	result, err := editCatalogDraftTx(ctx, tx, actor, storeID, offerID, change, false)
+	result, err := s.editCatalogDraftTx(ctx, tx, actor, storeID, offerID, change, false)
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
@@ -65,7 +67,7 @@ func (s *MerchantStoreRegistrar) EditCatalogDraft(
 	return result, nil
 }
 
-func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID string, change MerchantCatalogDraftEditChange, keepName bool) (MerchantCatalogDraftEditResult, error) {
+func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID string, change MerchantCatalogDraftEditChange, keepName bool) (MerchantCatalogDraftEditResult, error) {
 	if !registrationPublicID.MatchString(offerID) {
 		return MerchantCatalogDraftEditResult{}, ErrRegistrationInvalid
 	}
@@ -87,7 +89,7 @@ func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID
 	var priorExpected, priorResult, priorPrice, priorStock int64
 	err = tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id,expected_version,result_version,
   result_name,result_price_yer,result_stock_units
-  FROM catalog_draft_edit_commands WHERE actor_id=$1 AND operation_id=$2`,
+  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_edit_commands WHERE actor_id=$1 AND operation_id=$2`,
 		actor, change.OperationID).Scan(&priorHash, &priorStore, &priorOffer, &priorExpected, &priorResult,
 		&name, &priorPrice, &priorStock)
 	if err == nil {
@@ -95,7 +97,7 @@ func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID
 			priorExpected != change.ExpectedVersion {
 			return MerchantCatalogDraftEditResult{}, ErrOperationConflict
 		}
-		snapshot, readErr := catalogDraftSnapshot(ctx, tx, storeID, offerID)
+		snapshot, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID)
 		if readErr != nil {
 			return MerchantCatalogDraftEditResult{}, readErr
 		}
@@ -121,9 +123,9 @@ func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID
 	offer.StoreID = storeID
 	err = tx.QueryRowContext(ctx, `SELECT o.id,p.id,p.name,v.id,o.price_yer::text,o.stock_units,o.draft_version,
   p.active,v.sellable,v.required_attributes_valid,o.published,o.available,
-  EXISTS(SELECT 1 FROM catalog_draft_commands d WHERE d.store_id=o.store_id AND d.offer_id=o.id)
-  FROM offers o JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
-  JOIN variants v ON v.id=o.variant_id AND v.product_id=p.id
+  EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands d WHERE d.store_id=o.store_id AND d.offer_id=o.id)
+  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
+  JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
   WHERE o.store_id=$1 AND o.id=$2 FOR UPDATE OF o,p,v`, storeID, offerID).
 		Scan(&offer.ID, &offer.ProductID, &offer.Name, &offer.VariantID, &offer.PriceYER,
 			&offer.StockUnits, &offer.DraftVersion, &offer.ProductActive, &offer.VariantSellable,
@@ -145,12 +147,12 @@ func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID
 		return MerchantCatalogDraftEditResult{}, ErrCatalogDraftVersionConflict
 	}
 	if !keepName {
-		if _, err = tx.ExecContext(ctx, "UPDATE products SET name=$1 WHERE id=$2 AND store_id=$3",
+		if _, err = tx.ExecContext(ctx, "UPDATE "+pq.QuoteIdentifier(s.grants.schema)+".products SET name=$1 WHERE id=$2 AND store_id=$3",
 			change.Name, offer.ProductID, storeID); err != nil {
 			return MerchantCatalogDraftEditResult{}, ErrUnknownResult
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE offers SET price_yer=$1,stock_units=$2,draft_version=draft_version+1
+	result, err := tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(s.grants.schema)+`.offers SET price_yer=$1,stock_units=$2,draft_version=draft_version+1
   WHERE id=$3 AND store_id=$4 AND draft_version=$5 AND NOT published AND NOT available`,
 		price, change.StockUnits, offerID, storeID, change.ExpectedVersion)
 	if err != nil {
@@ -162,7 +164,7 @@ func editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID
 	}
 	// Preserve the locked pre-edit snapshot and the new values atomically
 	// with the same command used for version checks and replay.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_draft_edit_commands
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_edit_commands
   (actor_id,operation_id,request_hash,store_id,offer_id,expected_version,result_version,
   old_name,old_price_yer,old_stock_units,result_name,result_price_yer,result_stock_units)
   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,

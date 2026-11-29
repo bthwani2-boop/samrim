@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 type Server struct {
@@ -42,13 +42,13 @@ func (s *Server) queryPublicStores(ctx context.Context, tx *sql.Tx, selection pu
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
 	if s.StoreAvailabilityEnabled {
-		return tx.QueryContext(ctx, storeavailability.PublicStoresWithScheduleSQL, args...)
+		return tx.QueryContext(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
 	}
 	return tx.QueryContext(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
 		NULL::jsonb, transaction_timestamp()
-		FROM stores s
-		JOIN service_cities c ON c.id=s.city_id
-		JOIN verticals v ON v.id=s.vertical_id
+		FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
 		WHERE s.published AND c.active AND v.active
 		  AND (($1::text<>'' AND s.id=$1) OR ($1='' AND s.relation='MARKETPLACE'
 			AND s.city_id=$2 AND s.id>$3
@@ -263,7 +263,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Zero-row reads validate their SQL and access without scanning business data or
 // requiring a nonempty catalog. The revision and projections share one snapshot.
 func (s *Server) verifyPublicReadiness(ctx context.Context) error {
-	tx, err := s.storeViewTx(ctx, "offers", "products", "variants")
+	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 	if err := stores.Err(); err != nil {
 		return err
 	}
-	offers, err := tx.QueryContext(ctx, publicOffersSQL, "", "", 0, "", searchArabicVariants, searchArabicReplacements)
+	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements)
 	if err != nil {
 		return err
 	}
@@ -341,25 +341,10 @@ func limitParam(r *http.Request) (int, bool) {
 	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
 }
 
-// viewTx admits only a repeatable owner snapshot whose required relations
-// resolve to the validated DSH schema, not an implicit temporary relation.
-func (o *Owner) viewTx(ctx context.Context, firstRelation string, additionalRelations ...string) (*sql.Tx, error) {
-	if o == nil {
+// A page and its revision must come from the same PostgreSQL snapshot.
+func (o *Owner) viewTx(ctx context.Context) (*sql.Tx, error) {
+	if o == nil || o.DB == nil {
 		return nil, errors.New("DSH owner unavailable")
 	}
-	relations := append([]string{firstRelation}, additionalRelations...)
-	return dbscope.Begin(ctx, o.DB, o.Schema, &sql.TxOptions{
-		ReadOnly: true, Isolation: sql.LevelRepeatableRead,
-	}, relations...)
-}
-
-// All Store projections share admission; optional schedule relations are
-// required only when enabled. Catalog readers add their required relations.
-func (s *Server) storeViewTx(ctx context.Context, catalogRelations ...string) (*sql.Tx, error) {
-	relations := []string{"stores", "service_cities", "verticals"}
-	if s.StoreAvailabilityEnabled {
-		relations = append(relations, "store_operational_availability", "store_operational_weekly_hours")
-	}
-	relations = append(relations, catalogRelations...)
-	return s.Owner.viewTx(ctx, "public_revision", relations...)
+	return o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 }

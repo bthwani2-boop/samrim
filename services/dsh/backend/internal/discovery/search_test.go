@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 func TestPublicDirectorySearchAdmission(t *testing.T) {
@@ -118,15 +118,15 @@ func TestOwnerBackedPublicVerticalDirectory(t *testing.T) {
 	if len(initial.Items) != 1 || initial.Items[0] != (publicVerticalSummary{ID: "grocery", StoreCount: 2}) {
 		t.Fatalf("incorrect vertical counts: %+v", initial)
 	}
-	tx, err := dbscope.Begin(t.Context(), owner.DB, owner.Schema, nil, "verticals", "stores")
+	tx, err := owner.DB.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(t.Context(), "INSERT INTO verticals(id,active) VALUES('test-vertical-directory',true)"); err != nil {
+	if _, err = tx.ExecContext(t.Context(), "INSERT INTO "+pq.QuoteIdentifier(owner.Schema)+".verticals(id,active) VALUES('test-vertical-directory',true)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(t.Context(), "UPDATE stores SET vertical_id='test-vertical-directory' WHERE id='market-sanaa-paused'"); err != nil {
+	if _, err = tx.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".stores SET vertical_id='test-vertical-directory' WHERE id='market-sanaa-paused'"); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -236,7 +236,7 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 	const path = "/v1/public/stores/market-sanaa/offers"
 	mutate := func(query string) {
 		t.Helper()
-		tx, err := dbscope.Begin(t.Context(), owner.DB, owner.Schema, nil, "products", "variants", "offers", "stores")
+		tx, err := owner.DB.BeginTx(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +248,7 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mutate("UPDATE products SET name=CASE id WHEN 'p-flour' THEN 'Flour \u062f\u064e\u0642\u0650\u0640\u064a\u0642 \u0623\u064f\u0631\u0652\u0632' WHEN 'p-water' THEN 'flour \u0645\u0627\u0621' ELSE name END WHERE store_id='market-sanaa'")
+	mutate("UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".products SET name=CASE id WHEN 'p-flour' THEN 'Flour \u062f\u064e\u0642\u0650\u0640\u064a\u0642 \u0623\u064f\u0631\u0652\u0632' WHEN 'p-water' THEN 'flour \u0645\u0627\u0621' ELSE name END WHERE store_id='market-sanaa'")
 	for _, tc := range []struct {
 		query string
 		count int
@@ -304,11 +304,11 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 		t.Fatal("cross Store offers")
 	}
 	for _, tc := range []struct{ deny, restore string }{
-		{"UPDATE products SET active=false WHERE id='p-flour'", "UPDATE products SET active=true WHERE id='p-flour'"},
-		{"UPDATE variants SET sellable=false WHERE id='v-p-flour'", "UPDATE variants SET sellable=true WHERE id='v-p-flour'"},
-		{"UPDATE variants SET required_attributes_valid=false WHERE id='v-p-flour'", "UPDATE variants SET required_attributes_valid=true WHERE id='v-p-flour'"},
-		{"UPDATE offers SET available=false WHERE id='of-flour'", "UPDATE offers SET available=true WHERE id='of-flour'"},
-		{"UPDATE offers SET price_yer=0 WHERE id='of-flour'", "UPDATE offers SET price_yer=1200 WHERE id='of-flour'"},
+		{"UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".products SET active=false WHERE id='p-flour'", "UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".products SET active=true WHERE id='p-flour'"},
+		{"UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".variants SET sellable=false WHERE id='v-p-flour'", "UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".variants SET sellable=true WHERE id='v-p-flour'"},
+		{"UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".variants SET required_attributes_valid=false WHERE id='v-p-flour'", "UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".variants SET required_attributes_valid=true WHERE id='v-p-flour'"},
+		{"UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".offers SET available=false WHERE id='of-flour'", "UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".offers SET available=true WHERE id='of-flour'"},
+		{"UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".offers SET price_yer=0 WHERE id='of-flour'", "UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".offers SET price_yer=1200 WHERE id='of-flour'"},
 	} {
 		mutate(tc.deny)
 		var denied page[map[string]any]
@@ -318,7 +318,7 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 		}
 		mutate(tc.restore)
 	}
-	mutate("UPDATE stores SET published=false WHERE id='market-sanaa'")
+	mutate("UPDATE " + pq.QuoteIdentifier(owner.Schema) + ".stores SET published=false WHERE id='market-sanaa'")
 	var denied map[string]string
 	readDiscoveryJSON(t, server, target+"&cursor="+cursor, 404, &denied)
 	if denied["error"] != "NOT_FOUND" {

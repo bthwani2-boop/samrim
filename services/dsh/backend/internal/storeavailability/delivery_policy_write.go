@@ -7,11 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 type CityDeliveryPolicyWriter interface {
@@ -76,12 +77,12 @@ func cityDeliveryPolicyWriteHandler(identity IdentitySessions, writer CityDelive
 	}
 }
 
-func readDeliveryCommand(ctx context.Context, tx *sql.Tx, city, operation, hash string) (CityDeliveryPolicy, bool, error) {
+func (source *PostgresPolicySource) readDeliveryCommand(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, city, operation, hash string) (CityDeliveryPolicy, bool, error) {
 	var p CityDeliveryPolicy
 	var storedHash string
 	var raw []byte
-	err := tx.QueryRowContext(ctx, `SELECT city_id,resulting_version,radius_metres,distance_bands,changed_at,request_hash
- FROM service_city_delivery_policy_commands WHERE city_id=$1 AND operation_id=$2`, city, operation).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &raw, &p.UpdatedAt, &storedHash)
+	err := queryRow(ctx, `SELECT city_id,resulting_version,radius_metres,distance_bands,changed_at,request_hash
+ FROM `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policy_commands WHERE city_id=$1 AND operation_id=$2`, city, operation).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &raw, &p.UpdatedAt, &storedHash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CityDeliveryPolicy{}, false, nil
 	}
@@ -122,16 +123,16 @@ func (source *PostgresPolicySource) ApplyCityDeliveryPolicy(ctx context.Context,
 	}
 	sum := sha256.Sum256(payload)
 	hash := hex.EncodeToString(sum[:])
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "service_cities", "service_city_delivery_policies", "service_city_delivery_policy_commands")
+	tx, err := source.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return CityDeliveryPolicy{}, false, ErrPolicyUnavailable
 	}
 	defer tx.Rollback()
 	var active bool
-	if err = tx.QueryRowContext(ctx, `SELECT active FROM service_cities WHERE id=$1 FOR UPDATE`, city).Scan(&active); err != nil || !active {
+	if err = tx.QueryRowContext(ctx, `SELECT active FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities WHERE id=$1 FOR UPDATE`, city).Scan(&active); err != nil || !active {
 		return CityDeliveryPolicy{}, false, ErrPolicyUnavailable
 	}
-	prior, found, err := readDeliveryCommand(ctx, tx, city, operation, hash)
+	prior, found, err := source.readDeliveryCommand(ctx, tx.QueryRowContext, city, operation, hash)
 	if errors.Is(err, ErrOperationConflict) {
 		return CityDeliveryPolicy{}, false, err
 	}
@@ -146,10 +147,10 @@ func (source *PostgresPolicySource) ApplyCityDeliveryPolicy(ctx context.Context,
 	}
 	var p CityDeliveryPolicy
 	if expected == 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO service_city_delivery_policies(city_id,version,radius_metres,distance_bands)
+		err = tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policies(city_id,version,radius_metres,distance_bands)
  VALUES($1,1,$2,$3::jsonb) ON CONFLICT(city_id) DO NOTHING RETURNING city_id,version,radius_metres,updated_at`, city, radius, string(raw)).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &p.UpdatedAt)
 	} else {
-		err = tx.QueryRowContext(ctx, `UPDATE service_city_delivery_policies SET version=version+1,radius_metres=$3,distance_bands=$4::jsonb,updated_at=transaction_timestamp()
+		err = tx.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policies SET version=version+1,radius_metres=$3,distance_bands=$4::jsonb,updated_at=transaction_timestamp()
  WHERE city_id=$1 AND version=$2 RETURNING city_id,version,radius_metres,updated_at`, city, expected, radius, string(raw)).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &p.UpdatedAt)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -160,7 +161,7 @@ func (source *PostgresPolicySource) ApplyCityDeliveryPolicy(ctx context.Context,
 	}
 	p.DistanceBands = bands
 	p.UpdatedAt = p.UpdatedAt.UTC()
-	_, err = tx.ExecContext(ctx, `INSERT INTO service_city_delivery_policy_commands(city_id,operation_id,request_hash,acting_actor_id,reason,resulting_version,radius_metres,distance_bands,changed_at)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policy_commands(city_id,operation_id,request_hash,acting_actor_id,reason,resulting_version,radius_metres,distance_bands,changed_at)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9)`, city, operation, hash, actor, reason, p.Version, p.RadiusMetres, string(raw), p.UpdatedAt)
 	if err != nil {
 		return CityDeliveryPolicy{}, false, ErrPolicyUnavailable
@@ -169,16 +170,11 @@ func (source *PostgresPolicySource) ApplyCityDeliveryPolicy(ctx context.Context,
 		return p, false, nil
 	}
 	// A lost commit reply is not proof of rollback. Only an identical command may be reconciled.
-	read, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true}, "service_city_delivery_policy_commands")
-	if err != nil {
-		return CityDeliveryPolicy{}, false, ErrUnknownResult
-	}
-	defer read.Rollback()
-	prior, found, err = readDeliveryCommand(ctx, read, city, operation, hash)
+	prior, found, err = source.readDeliveryCommand(ctx, source.db.QueryRowContext, city, operation, hash)
 	if errors.Is(err, ErrOperationConflict) {
 		return CityDeliveryPolicy{}, false, err
 	}
-	if err == nil && found && read.Commit() == nil {
+	if err == nil && found {
 		return prior, true, nil
 	}
 	return CityDeliveryPolicy{}, false, ErrUnknownResult

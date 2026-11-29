@@ -2,15 +2,15 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
+	"github.com/lib/pq"
 )
 
 // These are observed DSH facts, not an approval or an assertion of financial,
@@ -64,20 +64,15 @@ func (g *PostgresStoreGrants) readPublicationReview(ctx context.Context, cityID,
 	if g == nil || g.db == nil {
 		return PublicationReviewPage{}, ErrStoreOwnerUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, g.db, g.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "stores", "service_cities", "verticals", "store_registration_commands", "store_registration_terms", "store_operational_weekly_hours", "offers")
-	if err != nil {
-		return PublicationReviewPage{}, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `
+	rows, err := g.db.QueryContext(ctx, `
 SELECT s.id,s.name,s.vertical_id,c.active,v.active,
        s.latitude IS NOT NULL AND s.longitude IS NOT NULL,
-       EXISTS (SELECT 1 FROM store_registration_commands r
-          JOIN store_registration_terms t ON t.version=r.terms_version
+       EXISTS (SELECT 1 FROM `+pq.QuoteIdentifier(g.schema)+`.store_registration_commands r
+          JOIN `+pq.QuoteIdentifier(g.schema)+`.store_registration_terms t ON t.version=r.terms_version
           WHERE r.store_id=s.id AND r.actor_id=s.owner_actor_id),
-       EXISTS (SELECT 1 FROM store_operational_weekly_hours h WHERE h.store_id=s.id),
-       EXISTS (SELECT 1 FROM offers o WHERE o.store_id=s.id)
-FROM stores s JOIN service_cities c ON c.id=s.city_id JOIN verticals v ON v.id=s.vertical_id
+       EXISTS (SELECT 1 FROM `+pq.QuoteIdentifier(g.schema)+`.store_operational_weekly_hours h WHERE h.store_id=s.id),
+       EXISTS (SELECT 1 FROM `+pq.QuoteIdentifier(g.schema)+`.offers o WHERE o.store_id=s.id)
+FROM `+pq.QuoteIdentifier(g.schema)+`.stores s JOIN `+pq.QuoteIdentifier(g.schema)+`.service_cities c ON c.id=s.city_id JOIN `+pq.QuoteIdentifier(g.schema)+`.verticals v ON v.id=s.vertical_id
 WHERE s.city_id=$1 AND s.relation=$2 AND NOT s.published AND s.id COLLATE "C" > $3 COLLATE "C"
 ORDER BY s.id COLLATE "C" LIMIT $4`, cityID, relation, after, publicationReviewLimit+1)
 	if err != nil {
@@ -98,9 +93,6 @@ ORDER BY s.id COLLATE "C" LIMIT $4`, cityID, relation, after, publicationReviewL
 		page.Items = append(page.Items, item)
 	}
 	if rows.Err() != nil || rows.Close() != nil {
-		return PublicationReviewPage{}, ErrStoreOwnerUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return PublicationReviewPage{}, ErrStoreOwnerUnavailable
 	}
 	return page, nil

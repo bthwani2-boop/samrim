@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 type DeliveryEvidence struct {
@@ -60,13 +62,13 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, "stores", "service_cities", "verticals", "customer_addresses", "service_city_delivery_policies")
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	result, err := readDeliveryServiceability(ctx, tx, actor, store, address)
+	result, err := h.readDeliveryServiceability(ctx, tx, actor, store, address)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -83,7 +85,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 }
 
 // Both the geographic read and checkout review use this same owner snapshot.
-func readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, address string) (DeliveryServiceability, error) {
+func (h *Handler) readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, address string) (DeliveryServiceability, error) {
 	result := DeliveryServiceability{ActorID: actor, StoreID: store, AddressID: address, Status: "UNAVAILABLE"}
 	var evidence DeliveryEvidence
 	var lat, lon, alat, alon float64
@@ -91,12 +93,12 @@ func readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, a
 	// Eligibility uses one owner snapshot; no browsing preference or caller coordinates.
 	err := tx.QueryRowContext(ctx, `SELECT s.city_id,a.city_id,a.version,p.version,p.radius_metres,
   s.latitude,s.longitude,a.latitude,a.longitude
-  FROM stores s
-  JOIN service_cities sc ON sc.id=s.city_id AND sc.active
-  JOIN verticals v ON v.id=s.vertical_id AND v.active
-  JOIN customer_addresses a ON a.actor_id=$1 AND a.id=$3
-  JOIN service_cities ac ON ac.id=a.city_id AND ac.active
-  JOIN service_city_delivery_policies p ON p.city_id=s.city_id
+  FROM `+pq.QuoteIdentifier(h.schema)+`.stores s
+  JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities sc ON sc.id=s.city_id AND sc.active
+  JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id AND v.active
+  JOIN `+pq.QuoteIdentifier(h.schema)+`.customer_addresses a ON a.actor_id=$1 AND a.id=$3
+  JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities ac ON ac.id=a.city_id AND ac.active
+  JOIN `+pq.QuoteIdentifier(h.schema)+`.service_city_delivery_policies p ON p.city_id=s.city_id
   WHERE s.id=$2 AND s.published AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL`, actor, store, address).Scan(
 		&evidence.StoreCityID, &evidence.AddressCityID, &evidence.AddressVersion, &evidence.PolicyVersion, &evidence.RadiusMetres, &lat, &lon, &alat, &alon)
 	if err == nil {

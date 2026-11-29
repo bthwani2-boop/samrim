@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 func TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead(t *testing.T) {
@@ -40,15 +40,15 @@ func TestOwnerBackedActiveCityDirectory(t *testing.T) {
 	if failure["error"] != "INVALID_CURSOR" {
 		t.Fatalf("cross directory cursor: %v", failure)
 	}
-	tx, err := dbscope.Begin(t.Context(), owner.DB, owner.Schema, nil, "service_cities", "public_revision")
+	tx, err := owner.DB.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(t.Context(), "UPDATE service_cities SET active=false WHERE id='sanaa'"); err != nil {
+	if _, err = tx.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".service_cities SET active=false WHERE id='sanaa'"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(t.Context(), "UPDATE public_revision SET revision=revision+1 WHERE singleton"); err != nil {
+	if _, err = tx.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".public_revision SET revision=revision+1 WHERE singleton"); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {

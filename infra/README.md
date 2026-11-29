@@ -157,22 +157,25 @@ a host runtime on Lenovo or touching the shared Compose service. The
 native fixture tests remain source checks; the Docker probe is local only.
 Image vulnerability admission remains a separate local obligation.
 
-## Existing verification and CI
+## Local Docker verification and CI
 
-`tests/infra/test-owner-postgres-output.sh` exercises positive and negative
-admission of the native resolved Compose model. The existing
-`tests/infra/verify-owner-postgres-ci.sh` selects the PostgreSQL image from
-that model and checks isolated native Compose authentication, no host DB
-port, password rejection, retained-data survival across recreation and
-verified disposal of its own test resources before the owner PostgreSQL
-integration stages. Native BuildKit checks, exact image provenance, image contents and
-HIGH/CRITICAL vulnerability scanning are local image admission obligations,
-not GitHub CI or Graphify dependencies. Verify the actual image ID and
-retain the native scanner report at the existing owner. Image admission
-remains independent of CI source acceptance. Do not introduce another
-lifecycle engine or bypass a failing gate. The existing Docker-only owner
-database integration and its coverage consumers remain until a verified
-local transfer preserves their actual test obligations.
+Run the development Compose proof from the Surface Git Bash shell with
+Windows OpenSSH and the approved Lenovo context:
+
+```bash
+PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
+  bash tests/infra/test-owner-postgres-output.sh --development-compose
+```
+
+It checks the actual resolved model and verifies PostgreSQL authentication,
+absence of a host DB port, data survival across recreation and cleanup of
+its own disposable project. Use the existing PowerShell fresh database
+proof for isolated owner baselines, restore and restricted roles.
+
+GitHub Actions pins its PostgreSQL test image in the workflow. CI and
+Sonar coverage use isolated owner tests and their exact-candidate reports.
+Native BuildKit checks, exact image provenance, image contents and
+HIGH/CRITICAL vulnerability scanning remain local image admission obligations.
 
 Use the [engineering references](../docs/reference/engineering-references.md)
 and [repository placement owner](../REPOSITORY-STRUCTURE.md). Record actual

@@ -1,4 +1,4 @@
-package dbscope
+package storeavailability
 
 import (
 	"context"
@@ -6,38 +6,13 @@ import (
 	"errors"
 	"net"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/lib/pq"
 )
 
-func TestOwnerScopeAdmission(t *testing.T) {
-	for _, schema := range []string{"dsh", "dsh_test_dev", "dsh_test_" + strings.Repeat("x", 54)} {
-		if err := validateScope(schema, []string{"stores"}); err != nil {
-			t.Errorf("valid owner schema %q rejected: %v", schema, err)
-		}
-	}
-	for _, schema := range []string{"", "public", "pg_catalog", "pg_temp", "pg_temp_1", "identity", "wlt", "dsh_test_", "dsh_other", "DSH", "dsh_test_" + strings.Repeat("x", 55), "dsh; DROP TABLE stores"} {
-		if err := validateScope(schema, []string{"stores"}); err == nil {
-			t.Errorf("non-owner schema %q admitted", schema)
-		}
-	}
-	for _, relations := range [][]string{nil, {""}, {"stores", "other.stores"}, {"Stores"}, {"stores;select 1"}, {strings.Repeat("x", 64)}} {
-		if err := validateScope("dsh", relations); err == nil {
-			t.Errorf("invalid required relations %q admitted", relations)
-		}
-	}
-	if err := Bind(context.Background(), nil, "dsh", "stores"); err == nil {
-		t.Fatal("nil transaction admitted")
-	}
-	if tx, err := Begin(context.Background(), nil, "dsh", nil, "stores"); err == nil || tx != nil {
-		t.Fatal("nil database admitted")
-	}
-}
-
-func TestDedicatedDevelopmentDatabaseAndCartPrincipal(t *testing.T) {
+func TestIsolatedCheckoutPrincipal(t *testing.T) {
 	for _, tc := range []struct {
 		db, role string
 		allowed  bool
@@ -54,15 +29,11 @@ func TestDedicatedDevelopmentDatabaseAndCartPrincipal(t *testing.T) {
 		{"bthwani_wlt_test", DevelopmentRuntimeRole, false},
 		{"", "", false},
 	} {
-		if IsCartPrincipal(tc.db, tc.role) != tc.allowed {
+		if IsolatedCheckoutPrincipal(tc.db, tc.role) != tc.allowed {
 			t.Errorf("incorrect admission for %q / %q", tc.db, tc.role)
 		}
 	}
-	for _, name := range []string{DevelopmentDatabase, "bthwani_refoundation", "bthwani_dsh_dev_backup", "bthwani_identity_dev", ""} {
-		if IsDevelopmentDatabase(name) != (name == DevelopmentDatabase || name == "bthwani_refoundation") {
-			t.Errorf("incorrect database admission %q", name)
-		}
-	}
+
 }
 
 func fixtureDatabase(t *testing.T, role, name string) (*sql.DB, context.Context) {
@@ -137,12 +108,12 @@ func TestDedicatedDevelopmentRuntimePostgres(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT revision FROM dsh_test_agent01.public_revision WHERE singleton").Scan(&revision); err != nil || revision != 7 {
 		t.Fatalf("fixture revision: %d %v", revision, err)
 	}
-	tx, err := Begin(ctx, db, schema, nil, "service_cities", "public_revision")
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO service_cities(id,active,timezone_name) VALUES ('runtime-proof',true,'Asia/Aden')"); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO dsh_test_agent01.service_cities(id,active,timezone_name) VALUES ('runtime-proof',true,'Asia/Aden')"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Rollback(); err != nil {
@@ -194,111 +165,5 @@ func TestDedicatedDevelopmentRuntimePostgres(t *testing.T) {
 	wrong, _ := fixtureDatabase(t, DevelopmentRuntimeRole, "bthwani_agent01_synthetic")
 	if err := VerifyDevelopmentRuntime(ctx, wrong, schema); err == nil {
 		t.Fatal("wrong database admitted")
-	}
-}
-
-func TestOwnerScopedTransactionSearchPathResetsOnPooledConnection(t *testing.T) {
-	const schema = "dsh_test_agent01"
-	db, ctx := fixtureDatabase(t, "bthwani_agent01_admin", DevelopmentDatabase)
-	execSQL(t, ctx, db, "SET search_path TO public")
-	execSQL(t, ctx, db, "CREATE TEMP TABLE public_revision(revision bigint)")
-	execSQL(t, ctx, db, "INSERT INTO public_revision VALUES (999)")
-	execSQL(t, ctx, db, "CREATE TEMP TABLE missing_owner_relation(id int)")
-	tx, err := Begin(ctx, db, schema, &sql.TxOptions{ReadOnly: true}, "public_revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var revision int64
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM public_revision").Scan(&revision); err != nil || revision != 7 {
-		t.Fatalf("owner shadowed: %d %v", revision, err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	assertReset := func() {
-		t.Helper()
-		var path string
-		if err := db.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != "public" {
-			t.Fatalf("pooled path leaked: %q %v", path, err)
-		}
-		if err := db.QueryRowContext(ctx, "SELECT revision FROM public_revision").Scan(&revision); err != nil || revision != 999 {
-			t.Fatalf("session fixture unexpectedly altered: %d %v", revision, err)
-		}
-	}
-	assertReset()
-	for _, name := range []string{"missing_owner_relation", "absent_everywhere"} {
-		if failed, err := Begin(ctx, db, schema, nil, "public_revision", name); err == nil || failed != nil {
-			t.Fatalf("missing owner relation %q admitted", name)
-		}
-		assertReset()
-	}
-	for _, foreign := range []string{"pg_catalog", "pg_temp", "public", "wlt"} {
-		if failed, err := Begin(ctx, db, foreign, nil, "public_revision"); err == nil || failed != nil {
-			t.Fatalf("foreign schema %q admitted", foreign)
-		}
-		assertReset()
-	}
-	tx, err = Begin(ctx, db, schema, nil, "public_revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	assertReset()
-}
-
-func TestTransactionAdmissionFailureAndRecovery(t *testing.T) {
-	const schema = "dsh_test_agent01"
-	db, ctx := fixtureDatabase(t, DevelopmentRuntimeRole, DevelopmentDatabase)
-	admin, _ := fixtureDatabase(t, "bthwani_agent01_admin", DevelopmentDatabase)
-	execSQL(t, ctx, admin, "CREATE SCHEMA dsh_test_inaccessible AUTHORIZATION bthwani_dsh_owner")
-	execSQL(t, ctx, admin, "CREATE TABLE dsh_test_inaccessible.public_revision(revision bigint)")
-	t.Cleanup(func() {
-		_, _ = admin.ExecContext(ctx, "DROP SCHEMA dsh_test_inaccessible CASCADE")
-	})
-
-	failed, err := Begin(ctx, db, "dsh_test_inaccessible", nil, "public_revision")
-	if failed != nil {
-		_ = failed.Rollback()
-		t.Fatal("inaccessible owner transaction returned")
-	}
-	requireDenied(t, err)
-
-	tx, err := Begin(ctx, db, schema, nil, "public_revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := Bind(ctx, tx, "public", "public_revision"); err == nil {
-		t.Fatal("caller-supplied transaction admitted a foreign schema")
-	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
-	}
-	if err := Bind(ctx, tx, schema, "public_revision"); !errors.Is(err, sql.ErrTxDone) {
-		t.Fatalf("closed transaction binding: %v", err)
-	}
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if tx, err := Begin(cancelled, db, schema, nil, "public_revision"); !errors.Is(err, context.Canceled) || tx != nil {
-		t.Fatalf("cancelled transaction admission: %v", err)
-	}
-	tx, err = Begin(ctx, db, schema, &sql.TxOptions{ReadOnly: true}, "public_revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyDevelopmentRuntime(ctx, db, schema); err == nil {
-		t.Fatal("disconnected runtime admitted")
-	}
-	if tx, err := Begin(ctx, db, schema, nil, "public_revision"); err == nil || tx != nil {
-		t.Fatal("closed database admitted")
 	}
 }

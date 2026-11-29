@@ -1,9 +1,11 @@
 package captainstanding
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"go/ast"
+	"go/format"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -64,8 +66,29 @@ func TestCaptainStandingRepositoryUsesStaticOwnerSQL(t *testing.T) {
 					if len(call.Args) < 2 {
 						t.Fatal("missing SQL argument")
 					}
-					if literal, ok := call.Args[1].(*ast.BasicLit); !ok || literal.Kind != token.STRING {
-						t.Errorf("%s must receive fixed SQL text", method.Sel.Name)
+					{
+						var query bytes.Buffer
+						if err := format.Node(&query, token.NewFileSet(), call.Args[1]); err != nil {
+							t.Fatal(err)
+						}
+						// The only inserted identifier is the quoted, constructor-validated owner schema.
+						expr, ok := call.Args[1].(*ast.BinaryExpr)
+						if !ok || expr.Op != token.ADD {
+							t.Fatal("expected schema-qualified owner query")
+						}
+						left, ok := expr.X.(*ast.BinaryExpr)
+						if !ok || left.Op != token.ADD {
+							t.Fatal("expected fixed SQL prefix and quoted schema")
+						}
+						prefix, p := left.X.(*ast.BasicLit)
+						suffix, s := expr.Y.(*ast.BasicLit)
+						var quoted bytes.Buffer
+						if !p || !s || prefix.Kind != token.STRING || suffix.Kind != token.STRING ||
+							!strings.Contains(suffix.Value, ".captain_") ||
+							format.Node(&quoted, token.NewFileSet(), left.Y) != nil ||
+							quoted.String() != "pq.QuoteIdentifier(r.schema)" {
+							t.Errorf("invalid owner SQL: %s", query.String())
+						}
 					}
 				}
 				return true

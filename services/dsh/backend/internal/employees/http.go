@@ -15,8 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 type identitySessions interface {
@@ -90,7 +90,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 	var ready bool
 	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_database() IN ('bthwani_refoundation',$3)
 		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL`,
-		schema+".employees", schema+".employee_registration_audit", dbscope.DevelopmentDatabase).Scan(&ready)
+		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase).Scan(&ready)
 	if err != nil || !ready {
 		return nil, errors.New("isolated employee directory migration unavailable")
 	}

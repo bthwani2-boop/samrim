@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$admin = 'bthwani_agent01_admin' # existing dbscope integration fixture contract
+$admin = 'bthwani_agent01_admin' # existing development role fixture contract
 $sourceDb = 'bthwani_agent01_synthetic'
 $dshDb = 'bthwani_dsh_dev'
 $dshSchema = 'dsh_test_agent01'
@@ -18,7 +18,7 @@ $nonce = [guid]::NewGuid().ToString('N')
 $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"
 $container = $null
-# One ephemeral credential for the existing disposable dbscope fixture's
+# One ephemeral credential for the existing disposable development role fixture's
 # principals. No retained credential or application connection is used.
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
@@ -134,22 +134,26 @@ try {
     }
     $revision = git rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
-    $inputs = @('infra/compose.yaml','infra/.env.example','services/identity/database/schema',
+    $inputs = @('services/identity/database/schema',
         'services/dsh/database/schema','services/wlt/database/schema','services/wlt/database/sandbox',
-        'services/dsh/backend/internal/dbscope','services/dsh/backend/go.mod','services/dsh/backend/go.sum',
+        'services/dsh/backend/internal/storeavailability','services/dsh/backend/go.mod','services/dsh/backend/go.sum',
         '.go-version','tools/dev/check-go.mjs')
+    if ($DockerContext -ne 'default') { $inputs += @('infra/compose.yaml','infra/.env.example') }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
-    $oldRevision = $env:BTHWANI_BUILD_SHA
-    try {
-        $env:BTHWANI_BUILD_SHA = $revision
-        $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
-            '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
-    } finally { $env:BTHWANI_BUILD_SHA = $oldRevision }
-    $image = $model.services.postgres.image
+    $image = $env:BTHWANI_CI_POSTGRES_IMAGE
+    if ($DockerContext -ne 'default') {
+        $oldRevision = $env:BTHWANI_BUILD_SHA
+        try {
+            $env:BTHWANI_BUILD_SHA = $revision
+            $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
+                '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
+            $image = $model.services.postgres.image
+        } finally { $env:BTHWANI_BUILD_SHA = $oldRevision }
+    }
     if ($image -cnotmatch '^postgres:18@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL image is not pinned' }
     if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
 
-    # Compile the original native dbscope tests using the pinned Go resolver.
+    # Compile the native development-role test using the pinned Go resolver.
     $goExecutable = & node --input-type=module -e 'import {readFileSync} from "node:fs"; import {resolvePinnedGo} from "./tools/dev/check-go.mjs"; process.stdout.write(resolvePinnedGo(readFileSync(".go-version","utf8").trim()));'
     if ($LASTEXITCODE -ne 0 -or @($goExecutable).Count -ne 1 -or !$goExecutable) { throw 'Pinned Go unavailable' }
     $previous = @{}
@@ -158,7 +162,7 @@ try {
         $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; $env:GOTOOLCHAIN='local'; $env:GOWORK='off'; $env:GOFLAGS=''
         Push-Location services/dsh/backend
         try {
-            & $goExecutable test -mod=readonly -c -o $binary ./internal/dbscope
+            & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
         } finally { Pop-Location }
     } finally { foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') } }
@@ -243,20 +247,20 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
     $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
-    # Use the existing native shell gate for both complete inventory and
-    # actual execution. No second PowerShell lifecycle parser or filtered list.
-    $bash = if ($IsWindows) { Join-Path $env:ProgramFiles 'Git/bin/bash.exe' } else { 'bash' }
-    $listed = Invoke-Docker @('exec',$container,'/tmp/dsh-db-proof','-test.list','^Test')
-    $listed | & $bash --noprofile --norc -c 'source tests/infra/verify-owner-postgres-ci.sh; accept_owner_inventory "$dbscope_expected"'
-    if ($LASTEXITCODE -ne 0) { throw 'Native DSH test inventory changed' }
+    # Run the role-admission proof against the restored disposable owner.
+    $roleTest = 'TestDedicatedDevelopmentRuntimePostgres'
+    $rolePattern = '^' + $roleTest + '$'
+    $listed = Invoke-Docker @('exec',$container,'/tmp/dsh-db-proof','-test.list',$rolePattern)
+    if ($listed -cne $roleTest) { throw 'Native DSH development-role test is missing' }
     $result = Invoke-Docker @('exec','-e','BTHWANI_DSH_DEV_DB_PROOF=network-none-disposable',$container,
-        '/tmp/dsh-db-proof','-test.v','-test.run','^Test','-test.count=1','-test.timeout=120s')
+        '/tmp/dsh-db-proof','-test.v','-test.run',$rolePattern,'-test.count=1','-test.timeout=120s')
     $result | Write-Output
-    $result | & $bash --noprofile --norc -c 'source tests/infra/verify-owner-postgres-ci.sh; accept_owner_output "$dbscope_expected"'
-    if ($LASTEXITCODE -ne 0) { throw 'Native DSH proof incomplete or unsuccessful' }
+    if ($result -cnotcontains 'PASS' -or !($result -cmatch ('^--- PASS: '+$roleTest+' \('))) {
+        throw 'Native DSH development-role proof did not pass'
+    }
     Assert-DshReadback $dshDb
     if ($original -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
-    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes native_dbscope_tests=complete'
+    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes development_role_proof=complete'
 
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.

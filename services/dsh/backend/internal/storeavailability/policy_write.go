@@ -7,9 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 // CityPolicyChange represents a complete, deliberate city-policy replacement.
@@ -92,11 +93,11 @@ func scanCityPolicyRow(row *sql.Row) (CityPolicy, error) {
 	return policy, err
 }
 
-func readCommittedPolicy(ctx context.Context, tx *sql.Tx, cityID, operationID, hash string) (CityPolicy, bool, error) {
+func (source *PostgresPolicySource) readCommittedPolicy(ctx context.Context, tx *sql.Tx, cityID, operationID, hash string) (CityPolicy, bool, error) {
 	var storedHash string
 	var appliedVersion int64
 	err := tx.QueryRowContext(ctx, `SELECT request_hash,resulting_version
-		FROM store_operational_policy_commands WHERE city_id=$1 AND operation_id=$2`,
+		FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_policy_commands WHERE city_id=$1 AND operation_id=$2`,
 		cityID, operationID).Scan(&storedHash, &appliedVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CityPolicy{}, false, nil
@@ -109,7 +110,7 @@ func readCommittedPolicy(ctx context.Context, tx *sql.Tx, cityID, operationID, h
 	}
 	policy, err := scanCityPolicyRow(tx.QueryRowContext(ctx, `SELECT city_id,version,max_pause_seconds,
 		max_preparation_minutes,acting_actor_id,reason,changed_at
-		FROM store_operational_limits_audit WHERE city_id=$1 AND version=$2`,
+		FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits_audit WHERE city_id=$1 AND version=$2`,
 		cityID, appliedVersion))
 	if err != nil {
 		return CityPolicy{}, false, err
@@ -120,12 +121,12 @@ func readCommittedPolicy(ctx context.Context, tx *sql.Tx, cityID, operationID, h
 func (source *PostgresPolicySource) committedCityPolicy(
 	ctx context.Context, cityID, operationID, hash string,
 ) (CityPolicy, bool, error) {
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true}, "store_operational_policy_commands", "store_operational_limits_audit")
+	tx, err := source.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return CityPolicy{}, false, err
 	}
 	defer tx.Rollback()
-	policy, found, err := readCommittedPolicy(ctx, tx, cityID, operationID, hash)
+	policy, found, err := source.readCommittedPolicy(ctx, tx, cityID, operationID, hash)
 	if err != nil {
 		return CityPolicy{}, false, err
 	}
@@ -138,7 +139,7 @@ func (source *PostgresPolicySource) committedCityPolicy(
 func (source *PostgresPolicySource) applyCityPolicyOnce(
 	ctx context.Context, actorID string, change CityPolicyChange, hash string,
 ) (CityPolicy, bool, error) {
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "service_cities", "store_operational_limits", "store_operational_policy_commands", "store_operational_limits_audit")
+	tx, err := source.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return CityPolicy{}, false, ErrPolicyUnavailable
 	}
@@ -147,7 +148,7 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 	// Check live city eligibility and lock its canonical row throughout the
 	// command, not in a preflight request susceptible to a concurrent change.
 	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT active FROM service_cities WHERE id=$1 FOR UPDATE`,
+	err = tx.QueryRowContext(ctx, `SELECT active FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities WHERE id=$1 FOR UPDATE`,
 		change.CityID).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) || !active {
 		return CityPolicy{}, false, ErrPolicyUnavailable
@@ -155,7 +156,7 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 	if err != nil {
 		return CityPolicy{}, false, ErrPolicyUnavailable
 	}
-	prior, found, err := readCommittedPolicy(ctx, tx, change.CityID, change.OperationID, hash)
+	prior, found, err := source.readCommittedPolicy(ctx, tx, change.CityID, change.OperationID, hash)
 	if err != nil {
 		if errors.Is(err, ErrOperationConflict) {
 			return CityPolicy{}, false, ErrOperationConflict
@@ -170,7 +171,7 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 	}
 
 	var version int64
-	err = tx.QueryRowContext(ctx, `SELECT version FROM store_operational_limits
+	err = tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits
 		WHERE city_id=$1 FOR UPDATE`, change.CityID).Scan(&version)
 	if !errors.Is(err, sql.ErrNoRows) && err != nil {
 		return CityPolicy{}, false, ErrPolicyUnavailable
@@ -182,12 +183,12 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 		return CityPolicy{}, false, ErrPolicyVersionConflict
 	}
 	if version == 0 {
-		_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_limits
+		_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits
 			(city_id,max_pause_seconds,max_preparation_minutes,version,changed_by_actor,change_reason)
 			VALUES ($1,$2,$3,1,$4,$5)`, change.CityID,
 			change.MaxPauseSeconds, change.MaxPreparationMinutes, actorID, change.Reason)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE store_operational_limits SET
+		_, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits SET
 			max_pause_seconds=$2,max_preparation_minutes=$3,version=version+1,
 			changed_by_actor=$4,change_reason=$5 WHERE city_id=$1`,
 			change.CityID, change.MaxPauseSeconds, change.MaxPreparationMinutes, actorID, change.Reason)
@@ -197,13 +198,13 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 	}
 	current, err := scanCityPolicyRow(tx.QueryRowContext(ctx, `SELECT city_id,version,max_pause_seconds,
 		max_preparation_minutes,changed_by_actor,change_reason,updated_at
-		FROM store_operational_limits WHERE city_id=$1`, change.CityID))
+		FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits WHERE city_id=$1`, change.CityID))
 	if err != nil || current.Version != version+1 {
 		return CityPolicy{}, false, ErrPolicyUnavailable
 	}
 	// 004's audit trigger executes in this transaction, before the immutable
 	// command references that audit row. Rollback removes both if either fails.
-	_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_policy_commands
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.store_operational_policy_commands
 		(city_id,operation_id,request_hash,acting_actor_id,resulting_version)
 		VALUES ($1,$2,$3,$4,$5)`, change.CityID, change.OperationID, hash, actorID, current.Version)
 	if err != nil {

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 // Reuse the admitted DSH TLS peer and host-loopback Compose transport;
@@ -20,7 +20,7 @@ func isolatedAvailabilityTransport(listen string, getenv func(string) string) bo
 		getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" &&
 		getenv("DSH_IDENTITY_VERIFIER_URL") == isolatedDSHVerifierURL &&
 		getenv("DSH_DB_HOST") == "postgres" &&
-		dbscope.IsDevelopmentDatabase(getenv("REF_POSTGRES_DB"))
+		(getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase || getenv("REF_POSTGRES_DB") == "bthwani_refoundation")
 }
 
 func verifyAvailabilityContainerDatabase(ctx context.Context, db *sql.DB, schema string) error {
@@ -33,7 +33,7 @@ func verifyAvailabilityContainerDatabase(ctx context.Context, db *sql.DB, schema
     WHERE n.nspname=$1 AND c.relkind='r' AND c.relname IN
     ('stores','service_cities','store_operational_availability','store_operational_weekly_hours',
     'store_operational_commands','store_operational_audit','store_operational_limits',
-    'store_operational_limits_audit','store_operational_policy_commands'))=9`, schema, dbscope.DevelopmentDatabase).Scan(&verified)
+    'store_operational_limits_audit','store_operational_policy_commands'))=9`, schema, storeavailability.DevelopmentDatabase).Scan(&verified)
 	if err != nil || !verified {
 		return errors.New("Store availability requires the verified isolated database and complete owner schema")
 	}

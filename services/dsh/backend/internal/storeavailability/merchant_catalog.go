@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 // MerchantCatalogOffer is the private Store-scoped DSH projection of the
@@ -199,12 +199,12 @@ func merchantCatalogPageParameters(r *http.Request) (int, string, string, string
 // permits PostgreSQL to push the page predicates into the Store-scoped join;
 // the inventory branch is independent of page, cursor and search limits.
 func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, actorID, storeID string, limit int, cursor, query, status string, inventory bool) ([]byte, error) {
-	tx, err := dbscope.Begin(ctx, db, schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "stores", "offers", "products", "variants")
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	if err := requireMerchantCatalogStore(ctx, tx, actorID, storeID); err != nil {
+	if err := requireMerchantCatalogStore(ctx, tx, schema, actorID, storeID); err != nil {
 		return nil, err
 	}
 	var projection []byte
@@ -215,9 +215,9 @@ func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, acto
 			v.required_attributes_valid, o.published, o.available,
 			(o.published AND o.available AND p.active AND v.sellable
 				AND v.required_attributes_valid AND o.price_yer>0 AND o.stock_units>0) AS eligible
-		FROM offers o
-		JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN variants v ON v.id=o.variant_id AND v.product_id=p.id
+		FROM `+pq.QuoteIdentifier(schema)+`.offers o
+		JOIN `+pq.QuoteIdentifier(schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
+		JOIN `+pq.QuoteIdentifier(schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
 		WHERE o.store_id=$1
 	)
 	SELECT CASE WHEN $6::boolean THEN (
@@ -290,9 +290,9 @@ type MerchantInventorySummary struct {
 	StockoutOffers    int64  `json:"stockoutOffers"`
 }
 
-func requireMerchantCatalogStore(ctx context.Context, tx *sql.Tx, actorID, storeID string) error {
+func requireMerchantCatalogStore(ctx context.Context, tx *sql.Tx, schema, actorID, storeID string) error {
 	var owner string
-	if err := tx.QueryRowContext(ctx, "SELECT owner_actor_id FROM stores WHERE id=$1 FOR SHARE", storeID).Scan(&owner); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+pq.QuoteIdentifier(schema)+".stores WHERE id=$1 FOR SHARE", storeID).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrForbidden
 		}

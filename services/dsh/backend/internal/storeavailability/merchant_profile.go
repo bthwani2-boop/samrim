@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 var ErrStoreProfileVersionConflict = errors.New("STORE_PROFILE_VERSION_CONFLICT")
@@ -42,13 +42,13 @@ func validateProfileChange(c MerchantStoreProfileChange) bool {
 	return operationIDRule.MatchString(c.OperationID) && c.ExpectedVersion >= 1 && c.ExpectedVersion < 9007199254740991 && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
 }
 
-func readProfile(ctx context.Context, tx *sql.Tx, actor, storeID string, lock bool) (MerchantStoreProfile, error) {
+func (s *MerchantStoreRegistrar) readProfile(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, actor, storeID string, lock bool) (MerchantStoreProfile, error) {
 	p := MerchantStoreProfile{StoreID: storeID, ActorID: actor}
-	query := `SELECT name,description,published,profile_version FROM stores WHERE id=$1 AND owner_actor_id=$2`
+	query := `SELECT name,description,published,profile_version FROM ` + pq.QuoteIdentifier(s.grants.schema) + `.stores WHERE id=$1 AND owner_actor_id=$2`
 	if lock {
 		query += " FOR UPDATE"
 	}
-	err := tx.QueryRowContext(ctx, query, storeID, actor).Scan(&p.Name, &p.Description, &p.Published, &p.Version)
+	err := queryRow(ctx, query, storeID, actor).Scan(&p.Name, &p.Description, &p.Published, &p.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantStoreProfile{}, ErrForbidden
 	}
@@ -69,21 +69,13 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 	if s.grants == nil {
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, s.grants.db, s.grants.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "stores")
-	if err != nil {
-		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
-	profile, err := readProfile(ctx, tx, actor, storeID, false)
+	profile, err := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
 	if err != nil {
 		return MerchantStoreProfile{}, err
 	}
 	current, err := s.actor(ctx, token)
 	if err != nil || current != actor {
 		return MerchantStoreProfile{}, ErrUnauthorized
-	}
-	if err = tx.Commit(); err != nil {
-		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
 	return profile, nil
 }
@@ -99,7 +91,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if s.grants == nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, s.grants.db, s.grants.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "stores", "store_profile_commands")
+	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
@@ -109,7 +101,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84933,hashtext($1))", actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
-	p, err := readProfile(ctx, tx, actor, storeID, true)
+	p, err := s.readProfile(ctx, tx.QueryRowContext, actor, storeID, true)
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
@@ -118,7 +110,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	}
 	var priorStore, priorName, priorDescription string
 	var priorExpected, priorVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
+	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
 	replay := err == nil
 	if replay {
 		if priorStore != storeID || priorExpected != change.ExpectedVersion || priorName != change.Name || priorDescription != change.Description {
@@ -132,7 +124,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		if p.Version != change.ExpectedVersion {
 			return MerchantStoreProfileResult{}, ErrStoreProfileVersionConflict
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE stores SET name=$1,description=$2,profile_version=profile_version+1,updated_at=now() WHERE id=$3 AND owner_actor_id=$4 AND NOT published AND profile_version=$5`, change.Name, change.Description, storeID, actor, p.Version)
+		result, err := tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(s.grants.schema)+`.stores SET name=$1,description=$2,profile_version=profile_version+1,updated_at=now() WHERE id=$3 AND owner_actor_id=$4 AND NOT published AND profile_version=$5`, change.Name, change.Description, storeID, actor, p.Version)
 		if err != nil {
 			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 		}
@@ -140,7 +132,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		if err != nil || n != 1 {
 			return MerchantStoreProfileResult{}, ErrStoreProfileVersionConflict
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO store_profile_commands(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, actor, change.OperationID, storeID, p.Version, p.Version+1, p.Name, p.Description, change.Name, change.Description); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.store_profile_commands(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, actor, change.OperationID, storeID, p.Version, p.Version+1, p.Name, p.Description, change.Name, change.Description); err != nil {
 			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 		}
 		p.Name, p.Description, p.Version = change.Name, change.Description, p.Version+1

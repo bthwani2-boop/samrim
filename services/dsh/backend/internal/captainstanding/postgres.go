@@ -10,11 +10,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
-// PostgresRepository owns only DSH Captain standing. Every operation binds
-// the exact owner relations in a transaction, without constructing SQL text.
+// PostgresRepository owns DSH Captain standing in the configured owner schema.
 type PostgresRepository struct {
 	db     *sql.DB
 	schema string
@@ -39,16 +38,11 @@ func (r *PostgresRepository) Read(ctx context.Context, actorID string) (Standing
 	if r == nil || r.db == nil || !validActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{ReadOnly: true}, "captain_standing")
-	if err != nil {
-		return Standing{}, ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	result, err := scanStanding(tx.QueryRowContext(ctx, "SELECT actor_id,status,version FROM captain_standing WHERE actor_id=$1", actorID))
+	result, err := scanStanding(r.db.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE actor_id=$1", actorID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Standing{}, ErrNotEligible
 	}
-	if err != nil || tx.Commit() != nil {
+	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	return result, nil
@@ -59,12 +53,7 @@ func (r *PostgresRepository) List(ctx context.Context, status Status, after stri
 	if r == nil || r.db == nil || !reviewStatus(status) || limit < 1 || limit > 51 || (after != "" && !reviewActorID(after)) {
 		return nil, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{ReadOnly: true}, "captain_standing")
-	if err != nil {
-		return nil, ErrOwnerUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT actor_id,status,version FROM captain_standing WHERE status=$1 AND ($2='' OR actor_id>$2) ORDER BY actor_id LIMIT $3", status, after, limit)
+	rows, err := r.db.QueryContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE status=$1 AND ($2='' OR actor_id>$2) ORDER BY actor_id LIMIT $3", status, after, limit)
 	if err != nil {
 		return nil, ErrOwnerUnavailable
 	}
@@ -77,7 +66,7 @@ func (r *PostgresRepository) List(ctx context.Context, status Status, after stri
 		}
 		items = append(items, item)
 	}
-	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
+	if rows.Err() != nil || rows.Close() != nil {
 		return nil, ErrOwnerUnavailable
 	}
 	return items, nil
@@ -88,15 +77,15 @@ func (r *PostgresRepository) Apply(ctx context.Context, actorID string) (Standin
 	if r == nil || r.db == nil || !validActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "captain_standing")
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "INSERT INTO captain_standing (actor_id,status,version,changed_by_actor,change_reason) VALUES ($1,'PENDING',1,$1,'Verified Customer application') ON CONFLICT (actor_id) DO NOTHING", actorID); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(r.schema)+".captain_standing (actor_id,status,version,changed_by_actor,change_reason) VALUES ($1,'PENDING',1,$1,'Verified Customer application') ON CONFLICT (actor_id) DO NOTHING", actorID); err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
-	result, err := scanStanding(tx.QueryRowContext(ctx, "SELECT actor_id,status,version FROM captain_standing WHERE actor_id=$1 FOR SHARE", actorID))
+	result, err := scanStanding(tx.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE actor_id=$1 FOR SHARE", actorID))
 	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
@@ -132,14 +121,13 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 	if err != nil {
 		return Standing{}, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted},
-		"captain_standing", "captain_standing_commands", "captain_standing_audit")
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	defer tx.Rollback()
 
-	old, err := scanStanding(tx.QueryRowContext(ctx, "SELECT actor_id,status,version FROM captain_standing WHERE actor_id=$1 FOR UPDATE", c.ActorID))
+	old, err := scanStanding(tx.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE actor_id=$1 FOR UPDATE", c.ActorID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Standing{}, ErrNotEligible
 	}
@@ -149,13 +137,13 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 
 	var priorHash string
 	var priorVersion int64
-	err = tx.QueryRowContext(ctx, "SELECT request_hash,resulting_version FROM captain_standing_commands WHERE actor_id=$1 AND operation_id=$2", c.ActorID, c.OperationID).Scan(&priorHash, &priorVersion)
+	err = tx.QueryRowContext(ctx, "SELECT request_hash,resulting_version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing_commands WHERE actor_id=$1 AND operation_id=$2", c.ActorID, c.OperationID).Scan(&priorHash, &priorVersion)
 	if err == nil {
 		if priorHash != fingerprint {
 			return Standing{}, ErrVersionConflict
 		}
 		var priorStatus Status
-		if err := tx.QueryRowContext(ctx, "SELECT new_status FROM captain_standing_audit WHERE actor_id=$1 AND operation_id=$2 AND version=$3", c.ActorID, c.OperationID, priorVersion).Scan(&priorStatus); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT new_status FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing_audit WHERE actor_id=$1 AND operation_id=$2 AND version=$3", c.ActorID, c.OperationID, priorVersion).Scan(&priorStatus); err != nil {
 			return Standing{}, ErrOwnerUnavailable
 		}
 		if tx.Commit() != nil {
@@ -171,7 +159,7 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 		(c.Status == Approved && old.Status != Pending) || old.Status == c.Status {
 		return Standing{}, ErrVersionConflict
 	}
-	next, err := scanStanding(tx.QueryRowContext(ctx, "UPDATE captain_standing SET status=$2,version=version+1,changed_by_actor=$3,change_reason=$4,updated_at=clock_timestamp() WHERE actor_id=$1 AND version=$5 RETURNING actor_id,status,version",
+	next, err := scanStanding(tx.QueryRowContext(ctx, "UPDATE "+pq.QuoteIdentifier(r.schema)+".captain_standing SET status=$2,version=version+1,changed_by_actor=$3,change_reason=$4,updated_at=clock_timestamp() WHERE actor_id=$1 AND version=$5 RETURNING actor_id,status,version",
 		c.ActorID, c.Status, c.ActingActorID, c.Reason, c.ExpectedVersion))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Standing{}, ErrVersionConflict
@@ -179,10 +167,10 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO captain_standing_commands (actor_id,operation_id,request_hash,resulting_version) VALUES($1,$2,$3,$4)", c.ActorID, c.OperationID, fingerprint, next.Version); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(r.schema)+".captain_standing_commands (actor_id,operation_id,request_hash,resulting_version) VALUES($1,$2,$3,$4)", c.ActorID, c.OperationID, fingerprint, next.Version); err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO captain_standing_audit (actor_id,version,operation_id,previous_status,new_status,acting_actor_id,change_reason) VALUES($1,$2,$3,$4,$5,$6,$7)",
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(r.schema)+".captain_standing_audit (actor_id,version,operation_id,previous_status,new_status,acting_actor_id,change_reason) VALUES($1,$2,$3,$4,$5,$6,$7)",
 		c.ActorID, next.Version, c.OperationID, old.Status, next.Status, c.ActingActorID, c.Reason); err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}

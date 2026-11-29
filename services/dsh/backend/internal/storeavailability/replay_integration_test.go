@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Called only from the existing guarded disposable PostgreSQL test. Requests
@@ -173,7 +175,7 @@ func assertReplayFallbackRechecksOwnership(t *testing.T, ctx context.Context, db
 	t.Helper()
 	// Hold availability so Apply has acquired Store authority but cannot yet
 	// discover its stale expectedVersion. Queue a transfer behind its Store lock.
-	blocker, err := dbscope.Begin(ctx, db, schema, nil, "store_operational_availability")
+	blocker, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +185,7 @@ func assertReplayFallbackRechecksOwnership(t *testing.T, ctx context.Context, db
 		t.Fatal(err)
 	}
 	var version int64
-	if err = blocker.QueryRowContext(ctx, `SELECT version FROM store_operational_availability WHERE store_id=$1 FOR UPDATE`, storeID).Scan(&version); err != nil {
+	if err = blocker.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(schema)+`.store_operational_availability WHERE store_id=$1 FOR UPDATE`, storeID).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	change := AuthorizedChange{Change: Change{StoreID: storeID, OperationID: "fallback-race-001", ExpectedVersion: version - 1,

@@ -8,8 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 func commandHash(c AuthorizedChange) (string, error) {
@@ -29,13 +30,13 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 		(c.AuthoritySource != "MERCHANT_STORE_GRANT" && c.AuthoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, false, ErrForbidden
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "stores", "store_operational_commands", "store_operational_audit")
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Snapshot{}, false, err
 	}
 	defer tx.Rollback()
 	var owner string
-	err = tx.QueryRowContext(ctx, `SELECT owner_actor_id FROM stores WHERE id=$1 FOR SHARE`, c.StoreID).Scan(&owner)
+	err = tx.QueryRowContext(ctx, `SELECT owner_actor_id FROM `+pq.QuoteIdentifier(r.schema)+`.stores WHERE id=$1 FOR SHARE`, c.StoreID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, false, ErrStoreMissing
 	}
@@ -51,7 +52,7 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 	var auditActor, auditAuthority sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT c.request_hash,c.result_snapshot,a.after_snapshot,
 		a.policy_version,a.acting_actor_id,a.authority_source
-		FROM store_operational_commands c LEFT JOIN store_operational_audit a
+		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands c LEFT JOIN `+pq.QuoteIdentifier(r.schema)+`.store_operational_audit a
 		ON a.store_id=c.store_id AND a.operation_id=c.operation_id
 		WHERE c.store_id=$1 AND c.operation_id=$2`, c.StoreID, c.OperationID).
 		Scan(&hash, &encoded, &audited, &policyVersion, &auditActor, &auditAuthority)
@@ -118,14 +119,14 @@ func (r *PostgresRepository) Apply(ctx context.Context, c AuthorizedChange) (Sna
 
 // requireCurrentStoreAuthority locks both Store and City in the mutation
 // transaction. A previously read grant is never sufficient at commit time.
-func requireCurrentStoreAuthority(ctx context.Context, tx *sql.Tx, c AuthorizedChange) error {
+func (r *PostgresRepository) requireCurrentStoreAuthority(ctx context.Context, tx *sql.Tx, c AuthorizedChange) error {
 	if c.AuthoritySource != "MERCHANT_STORE_GRANT" && c.AuthoritySource != "OPERATOR_OPERATIONS" {
 		return ErrForbidden
 	}
 	var currentOwner string
 	var authoritativeTimezone sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT s.owner_actor_id, city.timezone_name
-		FROM stores s JOIN service_cities city ON city.id=s.city_id
+		FROM `+pq.QuoteIdentifier(r.schema)+`.stores s JOIN `+pq.QuoteIdentifier(r.schema)+`.service_cities city ON city.id=s.city_id
 		WHERE s.id=$1 FOR SHARE OF s,city`, c.StoreID).
 		Scan(&currentOwner, &authoritativeTimezone)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -148,14 +149,14 @@ func requireCurrentStoreAuthority(ctx context.Context, tx *sql.Tx, c AuthorizedC
 
 // requireCurrentStorePolicy validates the locked, owner-authored policy
 // without trusting caller-provided pause or preparation bounds.
-func requireCurrentStorePolicy(ctx context.Context, tx *sql.Tx, c AuthorizedChange) error {
+func (r *PostgresRepository) requireCurrentStorePolicy(ctx context.Context, tx *sql.Tx, c AuthorizedChange) error {
 	var livePolicyVersion int64
 	var maxPauseSeconds, maxPreparationMinutes int
 	var databaseNow time.Time
 	err := tx.QueryRowContext(ctx, `SELECT p.version, p.max_pause_seconds, p.max_preparation_minutes, clock_timestamp()
-		FROM stores s
-		JOIN service_cities city ON city.id=s.city_id
-		JOIN store_operational_limits p ON p.city_id=city.id
+		FROM `+pq.QuoteIdentifier(r.schema)+`.stores s
+		JOIN `+pq.QuoteIdentifier(r.schema)+`.service_cities city ON city.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(r.schema)+`.store_operational_limits p ON p.city_id=city.id
 		WHERE s.id=$1 AND city.active FOR SHARE OF p`, c.StoreID).
 		Scan(&livePolicyVersion, &maxPauseSeconds, &maxPreparationMinutes, &databaseNow)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -190,19 +191,19 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err := ValidateSchedule(c.Weekly); err != nil {
 		return Snapshot{}, false, err
 	}
-	tx, err := dbscope.Begin(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelSerializable}, "stores", "service_cities", "store_operational_limits", "store_operational_availability", "store_operational_weekly_hours", "store_operational_commands", "store_operational_audit")
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return Snapshot{}, false, err
 	}
 	defer tx.Rollback()
 	// Lock canonical Store/City authority in the same serializable transaction;
 	// a concurrent ownership transfer or timezone change must fail closed.
-	if err = requireCurrentStoreAuthority(ctx, tx, c); err != nil {
+	if err = r.requireCurrentStoreAuthority(ctx, tx, c); err != nil {
 		return Snapshot{}, false, err
 	}
 	// A first Store update creates an explicitly closed schedule record,
 	// inside the same transaction as the first authorized operation.
-	_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_availability
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_availability
 		(store_id,store_timezone,changed_by_actor,change_reason)
 		VALUES ($1,$2,$3,$4) ON CONFLICT (store_id) DO NOTHING`,
 		c.StoreID, c.Timezone, c.ActorID, "Initial Store availability configuration")
@@ -214,7 +215,7 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	var storedHash string
 	var storedJSON []byte
 	err = tx.QueryRowContext(ctx, `SELECT request_hash,result_snapshot
-		FROM store_operational_commands WHERE store_id=$1 AND operation_id=$2`,
+		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands WHERE store_id=$1 AND operation_id=$2`,
 		c.StoreID, c.OperationID).Scan(&storedHash, &storedJSON)
 	if err == nil {
 		if storedHash != hash {
@@ -241,7 +242,7 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	}
 	// Hold the DSH policy lock through commit, so policy edits cannot make
 	// an authorized Store change retroactively valid or invalid.
-	if err = requireCurrentStorePolicy(ctx, tx, c); err != nil {
+	if err = r.requireCurrentStorePolicy(ctx, tx, c); err != nil {
 		return Snapshot{}, false, err
 	}
 	after := Snapshot{
@@ -249,7 +250,7 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 		PausedUntil: c.PausedUntil, PreparationMinutes: c.PreparationMinutes,
 		Version: before.Version + 1, ActingActorID: c.ActorID, Reason: c.Reason,
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE store_operational_availability SET
+	_, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.store_operational_availability SET
 		store_timezone=$2,paused_until=$3,preparation_minutes=$4,version=$5,
 		changed_by_actor=$6,change_reason=$7,updated_at=now()
 		WHERE store_id=$1`, c.StoreID, c.Timezone, c.PausedUntil,
@@ -257,12 +258,12 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
-	_, err = tx.ExecContext(ctx, "DELETE FROM store_operational_weekly_hours WHERE store_id=$1", c.StoreID)
+	_, err = tx.ExecContext(ctx, "DELETE FROM "+pq.QuoteIdentifier(r.schema)+".store_operational_weekly_hours WHERE store_id=$1", c.StoreID)
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
 	for _, window := range after.Weekly {
-		_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_weekly_hours
+		_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_weekly_hours
 			(store_id,weekday,opens_minute,closes_minute) VALUES($1,$2,$3,$4)`,
 			c.StoreID, int(window.Weekday), window.Opens, window.Closes)
 		if err != nil {
@@ -277,14 +278,14 @@ func (r *PostgresRepository) applyOnce(ctx context.Context, c AuthorizedChange, 
 	if err != nil {
 		return Snapshot{}, false, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_commands
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands
 		(store_id,operation_id,request_hash,resulting_version,result_snapshot)
 		VALUES ($1,$2,$3,$4,$5)`,
 		c.StoreID, c.OperationID, hash, after.Version, afterJSON)
 	if err != nil {
 		return Snapshot{}, false, normalizePgError(err)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO store_operational_audit
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.store_operational_audit
 		(store_id,operation_id,acting_actor_id,authority_source,reason,before_snapshot,after_snapshot,policy_version)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
 		c.StoreID, c.OperationID, c.ActorID, c.AuthoritySource, c.Reason, beforeJSON, afterJSON, c.PolicyVersion)

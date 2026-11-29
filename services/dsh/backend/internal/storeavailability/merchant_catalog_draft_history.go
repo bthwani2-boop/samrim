@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 // Only committed draft edits are represented; this is not published price
@@ -36,16 +36,16 @@ func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, ac
 		limit < 1 || limit > 50 || before < 0 || before > maxCatalogVersion {
 		return MerchantCatalogDraftHistoryPage{}, ErrInvalidChange
 	}
-	tx, err := dbscope.Begin(ctx, db, schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, "stores", "offers", "catalog_draft_edit_commands")
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MerchantCatalogDraftHistoryPage{}, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	if err = requireMerchantCatalogStore(ctx, tx, actorID, storeID); err != nil {
+	if err = requireMerchantCatalogStore(ctx, tx, schema, actorID, storeID); err != nil {
 		return MerchantCatalogDraftHistoryPage{}, err
 	}
 	var scopedOffer string
-	err = tx.QueryRowContext(ctx, "SELECT id FROM offers WHERE store_id=$1 AND id=$2 FOR SHARE", storeID, offerID).Scan(&scopedOffer)
+	err = tx.QueryRowContext(ctx, "SELECT id FROM "+pq.QuoteIdentifier(schema)+".offers WHERE store_id=$1 AND id=$2 FOR SHARE", storeID, offerID).Scan(&scopedOffer)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantCatalogDraftHistoryPage{}, ErrForbidden
 	}
@@ -54,7 +54,7 @@ func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, ac
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT result_version,old_price_yer::text,result_price_yer::text,
 		old_stock_units,result_stock_units,committed_at
-		FROM catalog_draft_edit_commands
+		FROM `+pq.QuoteIdentifier(schema)+`.catalog_draft_edit_commands
 		WHERE store_id=$1 AND offer_id=$2 AND ($3::bigint=0 OR result_version<$3)
 		ORDER BY result_version DESC LIMIT $4`, storeID, offerID, before, limit+1)
 	if err != nil {

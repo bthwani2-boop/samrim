@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,29 +76,11 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if _, err = shadowRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT"); err == nil {
 		t.Error("missing owner admitted a temporary availability snapshot")
 	}
-	if tx, err := dbscope.Begin(ctx, shadow, schema, nil); err == nil {
-		_ = tx.Rollback()
-		t.Error("undeclared transaction scope admitted")
+	validGrants, err := NewPostgresStoreGrants(shadow, schema)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if tx, err := dbscope.Begin(ctx, shadow, schema, nil, "stores", "missing_owner_relation"); err == nil {
-		_ = tx.Rollback()
-		t.Error("incomplete owner relation set admitted")
-	}
-	if err := func() error {
-		tx, err := dbscope.Begin(ctx, shadow, schema, nil, "stores")
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		var got string
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM stores WHERE id=$1", id).Scan(&got); err != nil {
-			return err
-		}
-		if got != id {
-			return fmt.Errorf("unexpected canonical store %s", got)
-		}
-		return tx.Commit()
-	}(); err != nil {
+	if err = validGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err != nil {
 		t.Errorf("valid owner scope rejected: %v", err)
 	}
 	if t.Failed() {
@@ -235,12 +217,8 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err = isolatedGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err != nil {
 		t.Fatalf("Store owner on same connection: %v", err)
 	}
-	wrongSchemaRepo, err := NewPostgresRepository(singleConnDB, "public")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = wrongSchemaRepo.Read(ctx, id); err == nil {
-		t.Fatal("another schema incorrectly exposed the Store")
+	if _, err = NewPostgresRepository(singleConnDB, "public"); !errors.Is(err, ErrInvalidChange) {
+		t.Fatal("foreign schema incorrectly admitted")
 	}
 	if _, err = isolatedRepo.Read(ctx, id); err != nil {
 		t.Fatalf("schema was not restored after failed read: %v", err)

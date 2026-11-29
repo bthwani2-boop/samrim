@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
@@ -46,8 +45,6 @@ func canonicalFulfillmentModes(modes []string) ([]string, bool) {
 	return ordered, len(ordered) == len(modes)
 }
 
-// Bind the owner schema once per transaction, then issue only fixed SQL with
-// bound values. Do not construct statement fragments or schema-qualified SQL.
 func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, write bool) (*sql.Tx, error) {
 	if source == nil || source.db == nil || !strings.HasPrefix(source.schema, "dsh_test_") {
 		return nil, ErrPolicyUnavailable
@@ -56,12 +53,12 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 	if write {
 		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	tx, err := dbscope.Begin(ctx, source.db, source.schema, options, "service_cities", "city_fulfillment_policy_versions")
+	tx, err := source.db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, ErrPolicyUnavailable
 	}
 	var database, principal string
-	if err := tx.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&database, &principal); err != nil || !dbscope.IsCartPrincipal(database, principal) {
+	if err := tx.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&database, &principal); err != nil || !IsolatedCheckoutPrincipal(database, principal) {
 		_ = tx.Rollback()
 		return nil, ErrPolicyUnavailable
 	}
@@ -84,9 +81,9 @@ func scanFulfillmentPolicy(row *sql.Row, city, relation string) (CityFulfillment
 	return policy, nil
 }
 
-func currentFulfillmentPolicy(ctx context.Context, tx *sql.Tx, city, relation string) (CityFulfillmentPolicy, error) {
+func currentFulfillmentPolicy(ctx context.Context, tx *sql.Tx, schema, city, relation string) (CityFulfillmentPolicy, error) {
 	row := tx.QueryRowContext(ctx, `SELECT version,allowed_modes,acting_actor_id,reason,recorded_at
-		FROM city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 ORDER BY version DESC LIMIT 1`, city, relation)
+		FROM `+pq.QuoteIdentifier(schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 ORDER BY version DESC LIMIT 1`, city, relation)
 	policy, err := scanFulfillmentPolicy(row, city, relation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CityFulfillmentPolicy{CityID: city, Relation: relation, AllowedModes: []string{}}, nil
@@ -102,8 +99,8 @@ type CityFulfillmentEvidence struct {
 
 // ReadCityFulfillmentEvidence projects the ceiling for the selected mode in
 // the caller's admitted DSH snapshot.
-func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, city, relation, mode string) (CityFulfillmentEvidence, error) {
-	policy, err := currentFulfillmentPolicy(ctx, tx, city, relation)
+func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, schema, city, relation, mode string) (CityFulfillmentEvidence, error) {
+	policy, err := currentFulfillmentPolicy(ctx, tx, schema, city, relation)
 	if err != nil {
 		return CityFulfillmentEvidence{}, err
 	}
@@ -127,10 +124,10 @@ func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Contex
 	}
 	defer tx.Rollback()
 	var active bool
-	if err := tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1", city).Scan(&active); err != nil || !active {
+	if err := tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(source.schema)+".service_cities WHERE id=$1", city).Scan(&active); err != nil || !active {
 		return CityFulfillmentPolicy{}, ErrPolicyUnavailable
 	}
-	policy, err := currentFulfillmentPolicy(ctx, tx, city, relation)
+	policy, err := currentFulfillmentPolicy(ctx, tx, source.schema, city, relation)
 	if err != nil || tx.Commit() != nil {
 		return CityFulfillmentPolicy{}, ErrPolicyUnavailable
 	}
@@ -156,11 +153,11 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 	defer tx.Rollback()
 
 	var active bool
-	if err := tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR UPDATE", city).Scan(&active); err != nil || !active {
+	if err := tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(source.schema)+".service_cities WHERE id=$1 FOR UPDATE", city).Scan(&active); err != nil || !active {
 		return CityFulfillmentPolicy{}, false, ErrPolicyUnavailable
 	}
 	prior, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `SELECT version,allowed_modes,acting_actor_id,reason,recorded_at
-		FROM city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 AND operation_id=$3`,
+		FROM `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 AND operation_id=$3`,
 		city, relation, operation), city, relation)
 	switch {
 	case err == nil:
@@ -176,14 +173,14 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 		return CityFulfillmentPolicy{}, false, ErrPolicyUnavailable
 	}
 
-	current, err := currentFulfillmentPolicy(ctx, tx, city, relation)
+	current, err := currentFulfillmentPolicy(ctx, tx, source.schema, city, relation)
 	if err != nil {
 		return CityFulfillmentPolicy{}, false, ErrPolicyUnavailable
 	}
 	if current.Version != expected {
 		return CityFulfillmentPolicy{}, false, ErrPolicyVersionConflict
 	}
-	policy, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `INSERT INTO city_fulfillment_policy_versions
+	policy, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions
 		(city_id,relation,version,operation_id,allowed_modes,acting_actor_id,reason)
 		VALUES($1,$2,$3,$4,$5,$6,$7)
 		RETURNING version,allowed_modes,acting_actor_id,reason,recorded_at`,
@@ -267,5 +264,17 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			Policy CityFulfillmentPolicy `json:"policy"`
 			Replay bool                  `json:"replay"`
 		}{policy, replay})
+	}
+}
+
+// IsolatedCheckoutPrincipal admits the exact serving roles for checkout fixtures and development.
+func IsolatedCheckoutPrincipal(database, role string) bool {
+	switch database {
+	case DevelopmentDatabase:
+		return role == DevelopmentRuntimeRole
+	case "bthwani_refoundation":
+		return role == "bthwani_ci" || role == "bthwani_agent02"
+	default:
+		return false
 	}
 }

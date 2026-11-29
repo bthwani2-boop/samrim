@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
@@ -34,18 +34,18 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 		name, testMode, containerMode, schema, listen, verifier, dbHost, database string
 		allowed                                                                   bool
 	}{
-		{"verified container", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, true},
+		{"verified container", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, true},
 		{"verified loopback", "true", "", "dsh_test_employees", "127.0.0.1:8080", "http://127.0.0.1:3302", "", "", true},
 		{"IPv6 loopback", "true", "", "dsh_test_employees", "[::1]:8080", "http://127.0.0.1:3302", "", "", true},
-		{"missing isolation", "", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"missing container mode", "true", "", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"protected schema", "true", "true", "dsh", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"empty isolated schema suffix", "true", "true", "dsh_test_", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong port", "true", "true", "dsh_test_employees", "0.0.0.0:8081", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong verifier", "true", "true", "dsh_test_employees", "0.0.0.0:8080", "https://outside.example", "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong database host", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "outside.example", dbscope.DevelopmentDatabase, false},
+		{"missing isolation", "", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"missing container mode", "true", "", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"protected schema", "true", "true", "dsh", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"empty isolated schema suffix", "true", "true", "dsh_test_", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong port", "true", "true", "dsh_test_employees", "0.0.0.0:8081", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong verifier", "true", "true", "dsh_test_employees", "0.0.0.0:8080", "https://outside.example", "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong database host", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "outside.example", storeavailability.DevelopmentDatabase, false},
 		{"protected database", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", "production", false},
-		{"wildcard shorthand", "true", "true", "dsh_test_employees", ":8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
+		{"wildcard shorthand", "true", "true", "dsh_test_employees", ":8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
 		{"protected loopback schema", "true", "", "dsh", "127.0.0.1:8080", "http://127.0.0.1:3302", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

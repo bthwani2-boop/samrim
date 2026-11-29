@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 const catalogImportMaxRows = 5000
@@ -176,20 +178,20 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 			return MerchantCatalogImportResult{}, err
 		}
 	}
-	tx, err := s.beginCatalogCommand(ctx, actor, storeID, "catalog_draft_edit_commands", "catalog_import_runs", "catalog_import_outcomes")
+	tx, err := s.beginCatalogCommand(ctx, actor, storeID)
 	if err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
 	defer tx.Rollback()
 	var storedStore, storedDigest string
 	var storedManifest []byte
-	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM catalog_import_runs
+	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_runs
 		WHERE actor_id=$1 AND run_id=$2`, actor, runID).Scan(&storedStore, &storedDigest, &storedManifest)
 	if errors.Is(err, sql.ErrNoRows) {
 		if start == nil {
 			return MerchantCatalogImportResult{}, ErrStoreMissing
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
 			VALUES($1,$2,$3,$4,$5::jsonb)`, actor, runID, storeID, digest, string(manifest)); err != nil {
 			return MerchantCatalogImportResult{}, ErrUnknownResult
 		}
@@ -206,7 +208,7 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 	}
 	result := MerchantCatalogImportResult{ActorID: actor, RunID: runID, StoreID: storeID, SourceSHA256: change.SourceSHA256, Total: len(change.Rows), Outcomes: make([]MerchantCatalogImportOutcome, 0)}
 	rows, err := tx.QueryContext(ctx, `SELECT row_number,status,reason,coalesce(offer_id,''),coalesce(result_version,0)
-		FROM catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
+		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
 	if err != nil {
 		return MerchantCatalogImportResult{}, ErrStoreOwnerUnavailable
 	}
@@ -261,7 +263,7 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 			if e != nil {
 				return MerchantCatalogImportResult{}, e
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
+			if _, e = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
 				VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8::bigint,0))`, actor, runID, storeID, out.Row, out.Status, out.Reason, out.OfferID, out.ResultVersion); e != nil {
 				return MerchantCatalogImportResult{}, ErrUnknownResult
 			}
@@ -307,7 +309,7 @@ func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx
 	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: units}
 	var count int
 	var matchingID, matchingName string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(p.name),'') FROM offers o JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(p.name),'') FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
 		WHERE o.store_id=$1 AND lower(normalize(btrim(p.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
 	if err != nil {
 		return out, ErrStoreOwnerUnavailable
@@ -319,7 +321,7 @@ func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx
 	// This is the same edit writer as individual draft edits. A selected
 	// row cannot rename its Product or change published/active records.
 	change.Name = matchingName
-	edited, err := editCatalogDraftTx(ctx, tx, actor, store, row.OfferID, change, true)
+	edited, err := s.editCatalogDraftTx(ctx, tx, actor, store, row.OfferID, change, true)
 	switch {
 	case errors.Is(err, ErrForbidden):
 		out.Reason = "INELIGIBLE"

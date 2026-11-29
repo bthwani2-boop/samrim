@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 func newDiscoveryTestOwner(t *testing.T) *Owner {
@@ -163,16 +165,16 @@ func discoveryItems(t *testing.T, body map[string]any) []any {
 func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
 	owner, _ := seededDiscoveryFixture(t)
 	ctx := t.Context()
-	tx, err := dbscope.Begin(ctx, owner.DB, owner.Schema, nil, "service_cities", "store_operational_availability", "store_operational_weekly_hours")
+	tx, err := owner.DB.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
 	var configured int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM service_cities WHERE id IN ('sanaa','aden') AND timezone_name='Asia/Aden'").Scan(&configured); err != nil || configured != 2 {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(owner.Schema)+".service_cities WHERE id IN ('sanaa','aden') AND timezone_name='Asia/Aden'").Scan(&configured); err != nil || configured != 2 {
 		t.Fatalf("city timezones %d %v", configured, err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_operational_availability
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(owner.Schema)+`.store_operational_availability
  (store_id,store_timezone,paused_until,preparation_minutes,changed_by_actor,change_reason)
  VALUES ('market-sanaa','Asia/Aden',now()+interval '30 minutes',15,'private-actor','private-reason'),
  ('direct-sanaa','Asia/Aden',now()-interval '1 minute',15,'private-actor','private-reason'),
@@ -183,7 +185,7 @@ func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
  preparation_minutes=EXCLUDED.preparation_minutes,store_timezone=EXCLUDED.store_timezone`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_operational_weekly_hours(store_id,weekday,opens_minute,closes_minute)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(owner.Schema)+`.store_operational_weekly_hours(store_id,weekday,opens_minute,closes_minute)
  SELECT 'market-aden',weekday,0,1440 FROM generate_series(0,6) weekday
  ON CONFLICT (store_id,weekday,opens_minute) DO NOTHING`); err != nil {
 		t.Fatal(err)
@@ -269,23 +271,23 @@ func TestOwnerBackedUnpublishedStoreRejectsOfferContinuation(t *testing.T) {
 		t.Fatal("missing published cursor")
 	}
 	ctx := t.Context()
-	tx, err := dbscope.Begin(ctx, owner.DB, owner.Schema, nil, "stores")
+	tx, err := owner.DB.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "UPDATE stores SET published=false WHERE id='market-sanaa'"); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".stores SET published=false WHERE id='market-sanaa'"); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	readback, err := owner.viewTx(ctx, "stores")
+	readback, err := owner.viewTx(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var published bool
-	err = readback.QueryRowContext(ctx, "SELECT published FROM stores WHERE id='market-sanaa'").Scan(&published)
+	err = readback.QueryRowContext(ctx, "SELECT published FROM "+pq.QuoteIdentifier(owner.Schema)+".stores WHERE id='market-sanaa'").Scan(&published)
 	_ = readback.Rollback()
 	if err != nil || published {
 		t.Fatalf("durable withdrawal not proven: %t %v", published, err)
@@ -469,28 +471,16 @@ func testPublicRevisionDomain(t *testing.T) {
 	readName(sentinel)
 }
 
-func TestOwnerScopedTransactionSearchPathResetsOnPooledConnection(t *testing.T) {
+func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T) {
 	owner, server := seededDiscoveryFixture(t)
 	owner.DB.SetMaxOpenConns(1)
 	ctx := t.Context()
-	tx, err := owner.viewTx(ctx, "public_revision", "stores")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	var scoped string
-	if err = tx.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&scoped); err != nil || !strings.Contains(scoped, owner.Schema) {
-		t.Fatalf("wrong owner scope %q %v", scoped, err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var after string
-	if err = owner.DB.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&after); err != nil || strings.Contains(after, owner.Schema) {
-		t.Fatalf("pooled scope leaked %q %v", after, err)
-	}
 	other, err := New(owner.DB, owner.Schema+"_absent")
 	if err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := owner.DB.QueryRowContext(ctx, "SHOW search_path").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	for _, relation := range []string{"public_revision", "stores", "service_cities", "verticals", "offers", "products", "variants"} {
@@ -507,6 +497,10 @@ func TestOwnerScopedTransactionSearchPathResetsOnPooledConnection(t *testing.T) 
 	}
 	if body := readDiscoveryPage(t, server, "/v1/public/stores/market-sanaa", 200); body["id"] != "market-sanaa" {
 		t.Fatalf("valid owner not restored: %v", body)
+	}
+	var after string
+	if err := owner.DB.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+		t.Fatalf("pooled session search_path changed: %q -> %q: %v", before, after, err)
 	}
 }
 

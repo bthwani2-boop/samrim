@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/lib/pq"
 )
 
 type offerEstimate struct {
@@ -34,7 +36,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	tx, err := s.storeViewTx(ctx, "offers", "products", "variants")
+	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
@@ -49,9 +51,9 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	// The estimate shares the same Store, product and Offer eligibility as listing.
 	query := `SELECT o.variant_id, o.price_yer::text,
 		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer
-		FROM offers o
-		JOIN products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN variants v ON v.id=o.variant_id AND v.product_id=o.product_id
+		FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.offers o
+		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.products p ON p.id=o.product_id AND p.store_id=o.store_id
+		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
 		WHERE o.store_id=$1 AND p.active AND v.sellable AND v.required_attributes_valid
 			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0
 			AND o.id=$2`

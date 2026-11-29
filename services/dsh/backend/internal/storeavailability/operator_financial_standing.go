@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+
 	"net/http"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
+	"github.com/lib/pq"
 )
 
 // FinancialStanding is the minimum DSH-owned identity of a Store for
@@ -44,20 +46,12 @@ func (g *PostgresStoreGrants) readFinancialStanding(ctx context.Context, store s
 	if g == nil || g.db == nil {
 		return FinancialStanding{}, ErrStoreOwnerUnavailable
 	}
-	tx, err := dbscope.Begin(ctx, g.db, g.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, "stores")
-	if err != nil {
-		return FinancialStanding{}, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
 	var result FinancialStanding
-	err = tx.QueryRowContext(ctx, "SELECT id,relation,owner_actor_id FROM stores WHERE id=$1", store).Scan(&result.StoreID, &result.Relation, &result.OwnerActorID)
+	err := g.db.QueryRowContext(ctx, "SELECT id,relation,owner_actor_id FROM "+pq.QuoteIdentifier(g.schema)+".stores WHERE id=$1", store).Scan(&result.StoreID, &result.Relation, &result.OwnerActorID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FinancialStanding{}, ErrStoreMissing
 	}
 	if err != nil || result.StoreID != store || !validRegistrationRelation(result.Relation) || !identityaccess.ValidActorID(result.OwnerActorID) {
-		return FinancialStanding{}, ErrStoreOwnerUnavailable
-	}
-	if err = tx.Commit(); err != nil {
 		return FinancialStanding{}, ErrStoreOwnerUnavailable
 	}
 	return result, nil

@@ -181,12 +181,33 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if _, err = missing.List(ctx, InterestFilter{Limit: 20}); !errors.Is(err, ErrOwnerUnavailable) {
 		t.Fatalf("missing canonical schema resolved to a temporary table: %v", err)
 	}
+	third := candidate
+	third.Phone = "773333333"
+	if err = missing.Insert(ctx, third); !errors.Is(err, ErrUnknownResult) {
+		t.Fatalf("missing canonical insert admitted: %v", err)
+	}
+	if _, err = missing.MarkContacted(ctx, newID, "operator-test-actor"); !errors.Is(err, ErrOwnerUnavailable) {
+		t.Fatalf("missing canonical update admitted: %v", err)
+	}
 	if _, err = reader.ExecContext(ctx, "DELETE FROM pg_temp.captain_interest"); err != nil {
 		t.Fatal(err)
 	}
+	if err = stored.Insert(ctx, third); err != nil {
+		t.Fatal(err)
+	}
 	canonical, err := stored.List(ctx, InterestFilter{Limit: 20})
-	if err != nil || len(canonical.Items) != 2 {
+	if err != nil || len(canonical.Items) != 3 || canonical.Items[0].Phone != third.Phone {
 		t.Fatalf("temporary table shadowed owner relation: %+v %v", canonical, err)
+	}
+	if updated, e := stored.MarkContacted(ctx, canonical.Items[0].ID, "operator-test-actor"); e != nil || !updated.Contacted {
+		t.Fatalf("canonical contact update failed: %+v %v", updated, e)
+	}
+	var ownerCount, temporaryCount int
+	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+escaped+".captain_interest WHERE phone=$1 AND contacted_by_actor=$2", third.Phone, "operator-test-actor").Scan(&ownerCount); err != nil || ownerCount != 1 {
+		t.Fatalf("independent owner readback: %d %v", ownerCount, err)
+	}
+	if err = reader.QueryRowContext(ctx, "SELECT count(*) FROM pg_temp.captain_interest").Scan(&temporaryCount); err != nil || temporaryCount != 0 {
+		t.Fatalf("temporary table unexpectedly mutated: %d %v", temporaryCount, err)
 	}
 }
 func boolPtr(v bool) *bool { return &v }
