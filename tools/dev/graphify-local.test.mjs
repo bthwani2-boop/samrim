@@ -322,7 +322,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
     assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
     cli(["sync"]);
     assert.notEqual(proof().head, first.head);
-    cli(["query", "example"]);
+    cli(["query", "example_example"]);
     const verified = readFileSync(stamp, "utf8");
     const wrong = { ...JSON.parse(verified), repository: "foreign" };
     writeFileSync(stamp, JSON.stringify(wrong));
@@ -335,7 +335,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
     const lock = join(dir, "graphify-out", ".local-refresh.lock");
     writeFileSync(lock, "");
     cli(["sync"], 2);
-    cli(["query", "example"]);
+    cli(["query", "example_example"]);
     rmSync(lock);
     proof();
     // The production ignore file is the only architectural corpus policy.
