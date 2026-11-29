@@ -159,3 +159,12 @@ test("malformed successful response remains invalid GET and uncertain PATCH", as
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "PATCH", change),
     502, "OPERATION_RESULT_UNKNOWN");
 });
+
+test("shared private transport rejects malformed bearer without coercion or dispatch", async t => {
+  const calls = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected dispatch"));
+  for (const token of [null, [], [bearer], "", bearer + " ", "a b", 7, {}, undefined]) {
+    await errorCode(() => privateOwnerRequest(origin, path, token, "GET"), 401, "UNAUTHENTICATED");
+    await errorCode(() => privateOwnerRequest(origin, path, token, "PATCH", change), 401, "UNAUTHENTICATED");
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});
