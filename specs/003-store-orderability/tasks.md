@@ -1,16 +1,17 @@
-# Tasks — Store orderability and city policy
+# Tasks - Store orderability and city policy
 
 ARTIFACT_CLASS: DERIVED_SPEC_KIT_TASKS
 
-Use [spec.md](spec.md) and [plan.md](plan.md). Actual state, ownership and evidence stay at the authorized work source; reuse only valid current evidence.
+Use [spec.md](spec.md) and [plan.md](plan.md). Actual state, ownership and evidence stay at the authorized work source; reuse only valid current evidence. Task identifiers T01-T06 remain unchanged; the former combined T07 is separated into owner and surface verification, and former T08 delivery is T09.
 
-- [ ] T01 — Current Store/Identity/DSH/WLT boundaries, donor obligations, owner contracts/SQL, affected consumers and native pre-edit evidence.
-- [ ] T02 — AC-01/02/04: actual scoped owner schedule/pause/method behavior, full input validation, timezone/overnight, policy-version bounds, immutable attributable audit, single-effect concurrency, changed replay and owner recovery.
-- [ ] T03 — AC-03: distinguish public visibility and selected-method orderability; actual checkout revalidation and no unsupported substitution, Order or financial effect.
-- [ ] T04 — AC-05: current/same-city historical comparison, draft-only copy/cleared reason, no unauthorized write, pending/recovery refusal and fresh paging/retry with failed-read withdrawal.
-- [ ] T05 — AC-06: current delivery policy, exact tariff/radius, initial/unconfigured state, expected version, stable operation identity, actor/city pending recovery, immutable command/snapshot and geographic readback; no payable quote claim.
-- [ ] T06 — AC-07: explicit versioned city/relation fulfillment ceiling, unconfigured/empty denial, scoped authority, replay/conflict/concurrency, actual SDK and affected consumer evidence.
-- [ ] T07 — AC-08/09: actual owner and consumer tests, real isolated PostgreSQL fresh/restore, role/schema isolation, revocation, pool/shadow safety, Web/Android and current runtime proof.
-- [ ] T08 — Verify source and consumer reconciliation, recurrence, technical risk, native checks, exact owned Commit/Push and applicable CI; keep unproven criteria at the actual owner.
+- [ ] T01 - Current Store/Identity/DSH/WLT boundaries, donor obligations, owner contracts/SQL, affected consumers and native pre-edit evidence.
+- [ ] T02 - AC-01, AC-02, AC-04: actual scoped owner schedule/pause/method behavior in `services/dsh/backend/internal/storeavailability/`, full input validation, timezone/overnight, explicit policy-version bounds, immutable attributable audit, single-effect concurrency and changed replay. Verify actual isolated owner restart with the same synthetic database, fresh authorized readback of version, actor, reason, UTC timestamp, policy version and operation/audit identity; verify equivalent derived status at the same evaluation instant, expiry at a later instant, same-key recovery with no duplicate effect and rejection of stale/foreign/changed commands.
+- [ ] T03 - AC-03: distinguish public visibility and selected-method orderability in DSH and the actual Customer checkout consumers; actual checkout revalidation and no unsupported substitution, Order or financial effect.
+- [ ] T04 - AC-05: current/same-city historical comparison in `apps/control-panel/src/features/policies/`, draft-only copy/cleared reason, no unauthorized write, pending/recovery refusal and fresh paging/retry with failed-read withdrawal.
+- [ ] T05 - AC-06: current DSH delivery policy and Operator policy consumers, exact tariff/radius, initial/unconfigured state, expected version, stable operation identity, actor/city pending recovery, immutable command/snapshot and geographic readback; no payable quote claim.
+- [ ] T06 - AC-07: explicit versioned city/relation fulfillment ceiling, unconfigured/empty denial, scoped authority, replay/conflict/concurrency, actual DSH SDK and affected consumer evidence.
+- [ ] T07 - AC-09: run actual owner Go/HTTP/PostgreSQL and consumer contract tests using existing isolated baseline/restore tooling; prove fresh/restore, role/schema isolation, revocation, pool/shadow safety, invalid input, replay, race, recovery and independent durable readback. Preserve separate Identity/DSH/WLT authority; no retained-data upgrade or production acceptance.
+- [ ] T08 - AC-08: actual Merchant/Customer Web and Android and Operator Web surfaces under `governance/experience.md`; verify Arabic RTL/mixed-direction readability, system/light/dark and contrast, accessible names and announcements, keyboard/focus on Web and native accessibility, text scaling, errors/retry, actor/Store switch, late-response withdrawal and actual owner outcome. Record each applicable platform result independently; no screenshot-only or mocked acceptance.
+- [ ] T09 - Verify source and consumer reconciliation, recurrence, technical risk, native checks, exact owned Commit/Push and applicable CI; keep unproven criteria at the actual owner. T02 restart proof, T07 owner evidence and T08 surface evidence are independent mandatory acceptance dimensions, not interchangeable.
 
-Historical T001–T022, SQL transitions, exact commits, isolated test results and unresolved proof: [prior immutable feature tree](https://github.com/bthwani2-boop/samrim/tree/f0934d9c73acfbef042c818a600d4e4b32ccf0ac/specs/003-store-orderability). No historical checklist is current acceptance.
+Historical T001-T022, SQL transitions, exact commits, isolated test results and unresolved proof: [prior immutable feature tree](https://github.com/bthwani2-boop/samrim/tree/f0934d9c73acfbef042c818a600d4e4b32ccf0ac/specs/003-store-orderability). No historical checklist is current acceptance.
