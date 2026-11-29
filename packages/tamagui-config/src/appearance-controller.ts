@@ -32,8 +32,8 @@ export type MobileAppearanceSnapshot = {
 
 export type MobileAppearanceController = ReturnType<typeof createMobileAppearanceController>;
 
-// One app-scoped owner holds the durable baseline, optimistic intent and
-// complete save lifecycle across mounted preference surfaces.
+// One app-scoped owner holds observed durable state, optimistic intent and
+// save lifecycle independently of mounted preference surfaces.
 export function createMobileAppearanceController({ storage, key, appearance }: { storage: AppearanceStorage; key: string; appearance: AppearancePort }) {
   let systemScheme = appearance.getColorScheme();
   const listeners = new Set<() => void>();
@@ -43,9 +43,9 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   let snapshot = snapshotFor("system", false, "idle");
-  // The initial rendering default is not evidence of a persisted preference.
+  // Undefined means durable state is unknown, not that the system default was stored.
   let confirmedPreference: ThemePreference | undefined;
-  let initialRead: Promise<ThemePreference> | undefined;
+  let baselineRead: Promise<ThemePreference | undefined> | undefined;
   let mounted: object | undefined;
   let revision = 0;
   let writeTail: Promise<void> = Promise.resolve();
@@ -58,27 +58,33 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
     for (const listener of listeners) listener();
   }
 
-  async function readPreference(): Promise<ThemePreference> {
+  async function observePreference(): Promise<ThemePreference | undefined> {
     try {
       const stored = await storage.getItem(key);
       return isThemePreference(stored) ? stored : "system";
     } catch {
-      return "system";
+      // An unavailable read is not evidence of an absent or invalid value.
+      return undefined;
     }
   }
 
-  function readBaseline(): Promise<ThemePreference> {
-    // A late initial read can establish an unknown baseline, but cannot
-    // replace the result of a successful, more recent durable write.
-    initialRead ??= readPreference().then(preference => confirmedPreference ??= preference);
-    return initialRead;
+  function readBaseline(): Promise<ThemePreference | undefined> {
+    if (confirmedPreference !== undefined) return Promise.resolve(confirmedPreference);
+    // Share concurrent observation only; a failed observation is never cached as durable truth.
+    baselineRead ??= observePreference().then(preference => {
+      confirmedPreference ??= preference;
+      return confirmedPreference;
+    }).finally(() => {
+      baselineRead = undefined;
+    });
+    return baselineRead;
   }
 
   async function restore() {
     if (!mounted || snapshot.ready) return;
     const preference = await readBaseline();
     if (!mounted || snapshot.ready) return;
-    publish(preference, true, "idle", true);
+    publish(preference ?? "system", true, "idle", true);
   }
 
   async function settleWrite(write: Promise<void>, intent: number, preference: ThemePreference) {
@@ -88,10 +94,10 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
     } catch (error) {
       if (intent === revision) {
         const baseline = confirmedPreference ?? await readBaseline();
-        // Baseline recovery may itself have been superseded by a later intent.
+        // Recovery must not overwrite a newer intent or confirm an unavailable default.
         if (intent === revision) {
           pendingWrite = undefined;
-          publish(baseline, true, "failed", true);
+          publish(baseline ?? "system", true, "failed", true);
         }
       }
       throw error;
@@ -106,7 +112,8 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   async function setPreference(preference: ThemePreference) {
     if (!mounted) throw new Error("Appearance controller not mounted");
     if (!isThemePreference(preference)) throw new Error("Invalid theme preference");
-    if (snapshot.ready && snapshot.preference === preference) return pendingWrite;
+    if (snapshot.ready && snapshot.preference === preference &&
+        (pendingWrite || confirmedPreference === preference)) return pendingWrite;
 
     const intent = ++revision;
     const write = writeTail.then(() => storage.setItem(key, preference));

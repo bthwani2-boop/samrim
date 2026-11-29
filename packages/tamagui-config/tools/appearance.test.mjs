@@ -496,3 +496,58 @@ test("a failed intent awaiting its initial baseline cannot overwrite a newer dur
     unmount();
   }
 });
+
+test("a temporary read failure never confirms the rendering default", async () => {
+  let reads = 0;
+  let stored = "dark";
+  let available = false;
+  let writable = false;
+  const { controller, unmount } = harness({
+    getItem() {
+      reads++;
+      if (!available) throw new Error("read unavailable");
+      return stored;
+    },
+    setItem(_, value) {
+      if (!writable) throw new Error("write unavailable");
+      stored = value;
+    },
+  });
+  try {
+    await controller.restore();
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().ready, true);
+    await assert.rejects(controller.setPreference("light"), /write unavailable/);
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    available = true;
+    await assert.rejects(controller.setPreference("light"), /write unavailable/);
+    assert.equal(controller.getSnapshot().preference, "dark");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(reads, 3);
+    assert.equal(stored, "dark");
+    writable = true;
+    await controller.setPreference("light");
+    assert.equal(controller.getSnapshot().preference, "light");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+    assert.equal(stored, "light");
+  } finally {
+    unmount();
+  }
+});
+
+test("a default intent can become durable after an unavailable initial read", async () => {
+  let stored = "dark";
+  const { controller, unmount } = harness({
+    getItem() { throw new Error("read unavailable"); },
+    setItem(_, value) { stored = value; },
+  });
+  try {
+    await controller.restore();
+    await controller.setPreference("system");
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+  } finally {
+    unmount();
+  }
+});
