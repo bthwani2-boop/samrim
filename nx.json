@@ -109,6 +109,6 @@
       ]
     }
   },
-  "analytics": true,
-  "nxCloudId": "6af8f845af7ceb84ecbf6673"
+  "analytics": false,
+  "neverConnectToCloud": true
 }

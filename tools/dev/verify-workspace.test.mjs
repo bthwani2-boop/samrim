@@ -88,7 +88,7 @@ test("native Git admission rejects an ignored tracked file", t => {
   assert.throws(() => verifyGitIgnore(base), /Ignored tracked source/);
 });
 
-test("native frozen resolution rejects actual manifest and lock divergence", t => {
+function workspaceFixture(t) {
   const base = serviceFixture(t);
   function copy(name) {
     mkdirSync(dirname(join(base, name)), { recursive: true });
@@ -106,6 +106,28 @@ test("native frozen resolution rejects actual manifest and lock divergence", t =
   }
   git(base, "init", "-q");
   git(base, "add", ".gitignore");
+  return base;
+}
+
+test("local Nx admission rejects telemetry, cloud connection and custom runner configuration", t => {
+  const base = workspaceFixture(t);
+  const nx = JSON.parse(readFileSync(join(base, "nx.json"), "utf8"));
+  for (const [overrides, expected] of [
+    [{ analytics: true }, /usage telemetry/],
+    [{ neverConnectToCloud: false }, /Cloud connection/],
+    [{ nxCloudId: "0123456789abcdef01234567" }, /configuration: nxCloudId/],
+    [{ nxCloudAccessToken: "" }, /configuration: nxCloudAccessToken/],
+    [{ nxCloudUrl: "https://example.invalid" }, /configuration: nxCloudUrl/],
+    [{ nxCloudEncryptionKey: "" }, /configuration: nxCloudEncryptionKey/],
+    [{ tasksRunnerOptions: { default: { runner: "nx-cloud" } } }, /configuration: tasksRunnerOptions/],
+  ]) {
+    put(base, "nx.json", JSON.stringify({ ...nx, ...overrides }));
+    assert.throws(() => verifyWorkspace(base), expected);
+  }
+});
+
+test("native frozen resolution rejects actual manifest and lock divergence", t => {
+  const base = workspaceFixture(t);
   const manifest = JSON.parse(readFileSync(join(base, "package.json"), "utf8"));
   manifest.devDependencies.nx = "24.0.8";
   put(base, "package.json", JSON.stringify(manifest));

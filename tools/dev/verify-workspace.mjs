@@ -182,8 +182,10 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
     assert.ok(nx.targetDefaults[target].cache === true && nx.targetDefaults[target].inputs.includes("nodeToolchain"), "Nx target input: " + target);
   for (const input of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", ".node-version"])
     assert.ok(nx.namedInputs.nodeToolchain.includes("{workspaceRoot}/" + input), "Nx input: " + input);
-  assert.ok(/^[a-f0-9]{24}$/.test(nx.nxCloudId) && nx.nxCloudId !== "6aa9eedc45c07f39423ffa9f" &&
-    !Object.hasOwn(nx, "nxCloudAccessToken") && !Object.hasOwn(nx, "nxCloudUrl"), "Dedicated Nx configuration");
+  assert.equal(nx.analytics, false, "Nx usage telemetry must be disabled");
+  assert.equal(nx.neverConnectToCloud, true, "Nx Cloud connection must be disabled");
+  for (const key of ["nxCloudId", "nxCloudAccessToken", "nxCloudUrl", "nxCloudEncryptionKey", "tasksRunnerOptions"])
+    assert.ok(!Object.hasOwn(nx, key), "Unexpected Nx cloud or custom runner configuration: " + key);
 
   verifyServicePlacement(base);
   const expected = new Map([["", manifest.name]]);
