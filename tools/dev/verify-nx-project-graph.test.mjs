@@ -14,16 +14,25 @@ const env = { ...process.env, NX_DAEMON: "false", NX_NO_CLOUD: "true", NX_SKIP_N
 delete env.NX_LEGACY_AFFECTED;
 
 const goProjects = ["dsh-backend", "identity-backend", "wlt-backend"];
-const nodeProjects = [
-  "@bthwani/captain",
-  "@bthwani/control-panel",
-  "@bthwani/customer",
-  "@bthwani/dsh",
-  "@bthwani/identity",
-  "@bthwani/merchant",
-  "@bthwani/tamagui-config",
-  "@bthwani/wlt",
-];
+const design = "@bthwani/design-system";
+const harnessScript = "node ../../tools/dev/run-coverage.mjs --project";
+
+// Git identifies authored project manifests independently of the Nx graph
+// being tested. Native workspace admission separately checks pnpm membership.
+const packageFiles = spawnSync("git", ["ls-files", "-z", "--", "apps/*/package.json", "packages/*/package.json", "services/*/package.json"], {
+  cwd: root, encoding: "utf8", shell: false, windowsHide: true, timeout: 30_000,
+});
+assert.ifError(packageFiles.error);
+assert.equal(packageFiles.status, 0, packageFiles.stderr);
+const manifests = packageFiles.stdout.split("\0").filter(file => /^(apps|packages|services)\/[^/]+\/package\.json$/u.test(file))
+  .map(file => ({ file, ...JSON.parse(readFileSync(resolve(root, file), "utf8")) }));
+assert.ok(manifests.length > 0);
+assert.equal(new Set(manifests.map(pkg => pkg.name)).size, manifests.length);
+for (const pkg of manifests) {
+  assert.equal(pkg.name, "@bthwani/" + pkg.file.split("/")[1], pkg.file);
+  assert.equal(pkg.scripts?.test, pkg.name === design ? "pnpm run theme:check && pnpm run theme:verify" : harnessScript, pkg.file);
+}
+const nodeProjects = manifests.filter(pkg => pkg.scripts.test === harnessScript).map(pkg => pkg.name).sort();
 
 function projects(...args) {
   const result = spawnSync(process.execPath, [nx, "show", "projects", ...args, "--json"], {
@@ -48,7 +57,7 @@ function affected(file, target = "test") {
 }
 
 test("native test targets retain all admitted owner and surface suites", () => {
-  assert.deepEqual(projects("--with-target=test"), [...goProjects, ...nodeProjects, "@bthwani/design-system"].sort());
+  assert.deepEqual(projects("--with-target=test"), [...goProjects, ...manifests.map(pkg => pkg.name)].sort());
 });
 
 test("owner contracts and database changes reach Go tests and their actual HTTP consumers", () => {
@@ -120,6 +129,12 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
   ]) {
     assert.deepEqual(affected(file, "check:config"), mobile, file);
   }
+});
+
+test("shared HTTP JSON source selects exactly its package and both application consumers", () => {
+  assert.deepEqual(affected("packages/http-json/src/index.ts"), [
+    "@bthwani/customer", "@bthwani/http-json", "@bthwani/merchant",
+  ]);
 });
 
 test("merchant-local feature change does not select unrelated owner or app tests", () => {
