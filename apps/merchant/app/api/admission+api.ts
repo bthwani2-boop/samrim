@@ -2,7 +2,7 @@ import * as dsh from "@bthwani/dsh";
 import * as identity from "@bthwani/identity";
 import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
-import { readMutationBody } from "../../src/features/access/merchant-json.ts";
+import { readBoundedJSON } from "@bthwani/http-json";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Config = Readonly<{ browser: string; identity: string; dsh: string | null; wlt: string | null }>;
@@ -194,7 +194,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
     return credentials(new Response(null, { status: 204, headers }));
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
-  const input = record(await readMutationBody(request, 512));
+  const input = record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 }));
   if (!input) return failure("INVALID_REQUEST", 400);
   if (exact(input, ["refresh"]) && input.refresh === true) return renew(target, saved, signal);
   if (saved.access || saved.refresh) return failure("SIGN_OUT_REQUIRED", 409);
@@ -376,7 +376,7 @@ async function serve(request: Request, method: Method): Promise<Response> {
     if (!actor) return failure("INVALID_REQUEST", 400);
     const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
     if (withoutBody && !noBody(request)) return failure("INVALID_REQUEST", 400);
-    const body = withoutBody ? null : record(await readMutationBody(request, op === "import" ? 8 * 1024 * 1024 : 16 * 1024));
+    const body = withoutBody ? null : record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: op === "import" ? 8 * 1024 * 1024 : 16 * 1024, timeoutMs: 2000 }));
     if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
     const session = await current(target, saved.access, signal, saved.actorId);
     if (session.actorId !== actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);

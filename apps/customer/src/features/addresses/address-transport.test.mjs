@@ -56,7 +56,7 @@ async function owners(t) {
     if (nextFailure) {
       const { status, code } = nextFailure;
       nextFailure = null;
-      return json(res, status, { code });
+      return json(res, status, { error: code });
     }
     const url = new URL(req.url, "http://localhost");
     const actorId = identity.actorId;
@@ -69,14 +69,14 @@ async function owners(t) {
       return json(res, 200, { actorId, storeId: store, addressId: id, status: "UNAVAILABLE" });
     }
     assert.equal(url.pathname, "/v1/addresses/" + id);
-    if (req.method === "GET") return row ? json(res, 200, { actorId, address: row }) : json(res, 404, { code: "ADDRESS_NOT_FOUND" });
+    if (req.method === "GET") return row ? json(res, 200, { actorId, address: row }) : json(res, 404, { error: "ADDRESS_NOT_FOUND" });
     assert.equal(req.method, "PUT");
     let data = "";
     for await (const chunk of req) data += chunk;
     const { expectedVersion, ...command } = JSON.parse(data);
     const proposed = { id, ...command, version: expectedVersion + 1 };
     const replay = JSON.stringify(row) === JSON.stringify(proposed);
-    if (!replay && (row?.version ?? 0) !== expectedVersion) return json(res, 409, { code: "ADDRESS_VERSION_CONFLICT" });
+    if (!replay && (row?.version ?? 0) !== expectedVersion) return json(res, 409, { error: "ADDRESS_VERSION_CONFLICT" });
     row = proposed;
     if (revokeAfterWrite) revoked = true;
     return json(res, 200, { actorId, address: badReceipt ? { ...row, label: "Different receipt" } : row, replay });
@@ -129,6 +129,10 @@ test("address boundary denies cross-origin, spoofed context, malformed query/bod
   assert.equal((await GET(request(path, "", "GET", undefined, { "X-Customer-Context": "%ZZ" }))).status, 400);
   assert.equal((await GET(request(path, "", "GET", undefined, { "X-Customer-Context": "foreign" }))).status, 403);
   assert.equal((await PUT(request(path, "?addressId=" + id, "PUT", { ...change, unexpected: true }))).status, 400);
+  const ambiguous = new Request(request(path, "?addressId=" + id, "PUT", change), {
+    body: JSON.stringify(change).replace('"expectedVersion":0', '"expectedVersion":1,"expectedVersion":0'),
+  });
+  assert.equal((await PUT(ambiguous)).status, 400);
   assert.equal((await serviceability(request(servicePath, "?storeId=UPPER&addressId=" + id))).status, 400);
   f.changeIdentity({ ...session(), role: "merchant" });
   assert.equal((await GET(request())).status, 403);

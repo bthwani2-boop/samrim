@@ -1,6 +1,6 @@
 import { DshPublicError, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { readBoundedCustomerJSON } from "../../../src/features/access/bounded-customer-json.ts";
+import { readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
@@ -32,7 +32,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   try {
-    const input = await readBoundedCustomerJSON({ headers: request.headers, body: request.body, signal }, 4096);
+    const input = await readBoundedJSON(request, { direction: "request", signal, maxBytes: 4096, timeoutMs: 2000 });
     if (!validCustomerCheckoutReviewInput(input)) return reject(400);
     const before = await readCurrentCustomer(config, cookies.access, signal);
     if (before.actorId !== expected) return reject(403);

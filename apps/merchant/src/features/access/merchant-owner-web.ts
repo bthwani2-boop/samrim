@@ -1,6 +1,6 @@
 import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
-import { discardMerchantResponse, readMerchantJSON } from "./merchant-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{
@@ -71,7 +71,7 @@ async function request(method: Method, query: string, encodedActor: string | und
           ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(data === undefined ? {} : { body: data }),
       }).then(response => {
-        if (lifetime.aborted) { discardMerchantResponse(response); return null; }
+        if (lifetime.aborted) { discardResponse(response); return null; }
         return response;
       });
       reply = await Promise.race([pending, interrupted]);
@@ -89,7 +89,7 @@ async function request(method: Method, query: string, encodedActor: string | und
       if (signal.aborted) throw stale();
       return { status: 204, document: {} };
     }
-    const value = document(await readMerchantJSON(reply, lifetime, reply.ok ? byteLimit : 4096, 5000));
+    const value = document(await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: reply.ok ? byteLimit : 4096, timeoutMs: 5000 }));
     current();
     if (signal.aborted) throw stale();
     if (!reply.ok) {
@@ -101,7 +101,7 @@ async function request(method: Method, query: string, encodedActor: string | und
   } finally {
     clearTimeout(timer);
     lifetime.removeEventListener("abort", stop);
-    if (reply) discardMerchantResponse(reply);
+    if (reply) discardResponse(reply);
   }
 }
 

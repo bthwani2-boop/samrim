@@ -1,7 +1,7 @@
 import {
   type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
 } from "@bthwani/dsh";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
@@ -19,7 +19,7 @@ async function request<T>(path: string, actor: string, signal: AbortSignal,
   try {
     signal.throwIfAborted();
     if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new DshCartError(503, "OWNER_UNAVAILABLE");
-    const body = await readBoundedCustomerJSON({ headers: reply.headers, body: reply.body, signal }, 65536);
+    const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: 65536, timeoutMs: 2000 });
     signal.throwIfAborted();
     if (reply.status === 200) return parse(body);
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 ||
@@ -27,7 +27,7 @@ async function request<T>(path: string, actor: string, signal: AbortSignal,
     const error = new DshCartError(reply.status, body.error);
     if (([401, 403].includes(error.status) && ["UNAUTHORIZED", "FORBIDDEN"].includes(error.code)) || isDefinitiveCustomerCartRejection(error)) throw error;
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
-  } finally { discardCustomerResponse(reply); }
+  } finally { discardResponse(reply); }
 }
 const path = (store: string) => "/api/customer-auth/cart?storeId=" + encodeURIComponent(store);
 

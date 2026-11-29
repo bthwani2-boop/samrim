@@ -1,5 +1,5 @@
 import { DshPublicError, isFavoriteStoreId, parseFavoriteStorePage, parseFavoriteStoreState } from "@bthwani/dsh";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { favoriteDenied, favoriteInvalid, favoriteUnavailable, runFavoriteOperation, verifyFavoriteActor } from "./favorite-stores-session.ts";
 
@@ -22,7 +22,7 @@ function execute<T extends { actorId: string }>(
       lifetime.throwIfAborted();
       if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw favoriteUnavailable();
       if (reply.status !== 200) throw new DshPublicError(reply.status, "OWNER_UNAVAILABLE");
-      const body = await readBoundedCustomerJSON({ headers: reply.headers, body: reply.body, signal: lifetime }, 4096);
+      const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 4096, timeoutMs: 2000 });
       lifetime.throwIfAborted();
       const value = parse(body, before.actorId);
       const current = await verifyFavoriteActor(readCustomerAdmission, lifetime, before.actorId);
@@ -30,7 +30,7 @@ function execute<T extends { actorId: string }>(
       lifetime.throwIfAborted();
       if (value.actorId !== current.actorId || !(expiresAt > Date.now())) throw favoriteDenied();
       return { value, expiresAt };
-    } finally { discardCustomerResponse(reply); }
+    } finally { discardResponse(reply); }
   });
 }
 

@@ -2,7 +2,7 @@ import {
   type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange,
   parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability,
 } from "@bthwani/dsh";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation, verifyAddressActor } from "./address-session.ts";
 
@@ -28,7 +28,7 @@ async function execute<T extends { actorId: string }>(
     try {
       lifetime.throwIfAborted();
       if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw addressUnavailable();
-      const body = await readBoundedCustomerJSON({ headers: reply.headers, body: reply.body, signal: lifetime }, 32 * 1024);
+      const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 32 * 1024, timeoutMs: 2000 });
       lifetime.throwIfAborted();
       let value: T | null = null;
       let rejection: DshPublicError | null = null;
@@ -52,7 +52,7 @@ async function execute<T extends { actorId: string }>(
       if (rejection) throw rejection;
       if (!value || value.actorId !== after.actorId) throw addressDenied();
       return { value, expiresAt };
-    } finally { discardCustomerResponse(reply); }
+    } finally { discardResponse(reply); }
   });
 }
 

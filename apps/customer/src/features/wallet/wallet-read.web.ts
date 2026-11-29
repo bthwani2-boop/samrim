@@ -1,6 +1,6 @@
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 import { parseCustomerFundingHistory, parseCustomerWalletBalance } from "@bthwani/wlt";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 type Result<T> = { kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" };
@@ -38,17 +38,16 @@ async function verifiedRead<T extends { actorId: string }>(
     try {
       lifetime.throwIfAborted();
       if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") return { kind: "unavailable" };
-      const message = { headers: reply.headers, body: reply.body, signal: lifetime };
       if (reply.status === 401 || reply.status === 403) {
         // Only the canonical BFF envelope can establish a denial. A gateway,
         // malformed response or unrelated error cannot establish sign-out.
         const error = reply.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
-        const receipt = await readBoundedCustomerJSON(message, 256, JSON.stringify({ error }));
+        const receipt = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 256, timeoutMs: 2000, expectedDocument: JSON.stringify({ error }) });
         lifetime.throwIfAborted();
         return { kind: receipt === null ? "unavailable" : "signed-out" };
       }
       if (reply.status !== 200) return { kind: "unavailable" };
-      const body = await readBoundedCustomerJSON(message, limit);
+      const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: limit, timeoutMs: 2000 });
       lifetime.throwIfAborted();
       const value = parse(body);
       const after = await admission(lifetime);
@@ -57,7 +56,7 @@ async function verifiedRead<T extends { actorId: string }>(
       if (!after.enabled || value.actorId !== session.actorId || !(expiresAt > Date.now())) return { kind: "signed-out" };
       return { kind: "ready", value, expiresAt };
     } finally {
-      discardCustomerResponse(reply);
+      discardResponse(reply);
     }
   }
   try {

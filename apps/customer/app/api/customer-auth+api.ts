@@ -3,7 +3,7 @@ import {
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
-import { readBoundedCustomerJSON } from "../../src/features/access/bounded-customer-json.ts";
+import { readBoundedJSON } from "@bthwani/http-json";
 import {
   type CustomerCookies, customerCookieName, customerRefreshCookieName, readCustomerCookies,
 } from "../../src/features/access/customer-session-cookie.ts";
@@ -99,7 +99,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!trustedCustomerRequest(request, target, "POST", "/api/customer-auth")) return error("FORBIDDEN", 403);
   const saved = readCustomerCookies(request);
   if (!saved) return error("INVALID_REQUEST", 400);
-  const parsed = await readBoundedCustomerJSON(request, 512);
+  const parsed = await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 });
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return error("INVALID_REQUEST", 400);
   const body = parsed as Record<string, unknown>;
   const keys = Object.keys(body);

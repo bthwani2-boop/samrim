@@ -77,7 +77,8 @@ async function fixture(t) {
     assert.ok([path, path + "/" + id, path + "/" + id + "/registration-audit"].includes(url.pathname));
     if (method === "POST") {
       assert.equal(url.pathname, path);
-      if (outcome === "conflict") return { status: 409, body: { code: "EMPLOYEE_CONFLICT" } };
+      if (outcome === "conflict") return { status: 409, body: { code: "EMPLOYEE_OPERATION_REUSED" } };
+      if (outcome === "unrecognized-conflict") return { status: 409, body: { code: "EMPLOYEE_CONFLICT" } };
       if (outcome === "unavailable") return { status: 503, body: { code: "OWNER_UNAVAILABLE" } };
       if (outcome === "invalid-receipt") return { body: { id: "not-an-id" } };
       return { body: { id } };
@@ -185,13 +186,17 @@ test("employee browser registration preserves operation identity and distinguish
   const f = await fixture(t);
   const submit = body => POST(f.request("employees=store-a", { method: "POST", body }));
   await expectReply(await submit({ ...registration, employerId: "store-b" }), 400, { code: "INVALID_REQUEST" });
+  const ambiguous = new Request(f.request("employees=store-a", { method: "POST", body: registration }), {
+    body: '{"displayName":"Different",' + JSON.stringify(registration).slice(1),
+  });
+  await expectReply(await POST(ambiguous), 400, { code: "INVALID_REQUEST" });
   assert.deepEqual(f.ownerCalls, []);
   for (let i = 0; i < 2; i++) {
     await expectReply(await submit(registration), 200, { employee: { actorId: actor, storeId: "store-a", id } });
   }
   assert.deepEqual(f.ownerCalls.map(call => call.input), [registration, registration]);
   for (const [mode, status, code] of [
-    ["conflict", 409, "EMPLOYEE_CONFLICT"], ["denied", 403, "EMPLOYEE_SCOPE_FORBIDDEN"],
+    ["conflict", 409, "EMPLOYEE_OPERATION_REUSED"], ["unrecognized-conflict", 503, "OPERATION_RESULT_UNKNOWN"], ["denied", 403, "EMPLOYEE_SCOPE_FORBIDDEN"],
     ["unavailable", 503, "OPERATION_RESULT_UNKNOWN"], ["invalid-receipt", 503, "OPERATION_RESULT_UNKNOWN"],
   ]) {
     f.outcome(mode);

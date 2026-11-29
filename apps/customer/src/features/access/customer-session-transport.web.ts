@@ -1,7 +1,7 @@
 import {
   IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "./bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 
 type State = { enabled: boolean; session: VerifiedIdentitySession | null };
 function record(value: unknown): Record<string, unknown> {
@@ -37,7 +37,7 @@ async function webRequest(method: "GET" | "POST" | "DELETE", status: number, sig
       return undefined;
     }
     if (mutation && reply.status >= 500) throw invalid();
-    const body = await readBoundedCustomerJSON({ body: reply.body, headers: reply.headers, signal: lifetime }, 16384);
+    const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 16384, timeoutMs: 2000 });
     if (body === null || lifetime.aborted) throw invalid();
     if (!reply.ok) {
       const value = record(body);
@@ -45,7 +45,7 @@ async function webRequest(method: "GET" | "POST" | "DELETE", status: number, sig
       throw new IdentityClientError(reply.status, value.code);
     }
     return body;
-  } finally { discardCustomerResponse(reply); }
+  } finally { discardResponse(reply); }
 }
 function parseState(value: unknown): State & { renewalRequired: boolean } {
   const body = record(value);

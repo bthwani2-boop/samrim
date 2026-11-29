@@ -213,8 +213,8 @@ test("route refuses cross-owner configuration and verifies denial after the actu
   assert.equal((await POST(request())).status, 403);
   state.setCurrent(session());
   assert.deepEqual(state.calls, []);
-  for (const [status, expected] of [[400,400], [401,401], [403,403], [500,503]]) {
-    state.setStatus(status); state.setValue({ error: "OWNER_UNAVAILABLE" });
+  for (const [status, expected, error] of [[400,400,"INVALID_REQUEST"], [401,401,"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], [403,403,"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], [500,503,"OWNER_UNAVAILABLE"], [400,503,"OWNER_UNAVAILABLE"]]) {
+    state.setStatus(status); state.setValue({ error });
     assert.equal((await POST(request())).status, expected);
   }
 });

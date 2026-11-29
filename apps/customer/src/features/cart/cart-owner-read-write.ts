@@ -3,7 +3,7 @@ import {
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
 
@@ -38,7 +38,7 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   let command: CustomerCartChange | undefined;
   if (kind === "PUT") {
-    try { command = prepareCustomerCartChange(await readBoundedCustomerJSON({ headers: request.headers, body: request.body, signal }, 8192)); }
+    try { command = prepareCustomerCartChange(await readBoundedJSON(request, { direction: "request", signal, maxBytes: 8192, timeoutMs: 2000 })); }
     catch { return reject(400); }
   }
   let dispatched = false;

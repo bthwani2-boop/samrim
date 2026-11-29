@@ -3,7 +3,7 @@ import {
   isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
 import { definitiveAddressRejection } from "./address-session.ts";
@@ -32,7 +32,7 @@ async function admit(request: Request, method: Method): Promise<Command | null> 
   }
   if (method === "PUT") {
     if (query.size !== 1 || !id || !isCustomerAddressId(id)) return null;
-    const change = normalizeCustomerAddressChange(await readBoundedCustomerJSON(request, 4096));
+    const change = normalizeCustomerAddressChange(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 4096, timeoutMs: 2000 }));
     return change ? { kind: "save", id, change } : null;
   }
   if (id !== null) return query.size === 1 && isCustomerAddressId(id) ? { kind: "read", id } : null;

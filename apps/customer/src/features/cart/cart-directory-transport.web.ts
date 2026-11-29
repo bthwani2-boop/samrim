@@ -1,6 +1,6 @@
 import { type CustomerCartDirectory, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
@@ -64,7 +64,7 @@ export function readVerifiedCartDirectory(caller: AbortSignal, after?: string, a
       signal.throwIfAborted();
       if (reply.status === 401 || reply.status === 403) throw denied();
       if (reply.status !== 200 || reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw unavailable();
-      const body = await readBoundedCustomerJSON({ headers: reply.headers, body: reply.body, signal }, 32768);
+      const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: 32768, timeoutMs: 2000 });
       signal.throwIfAborted();
       const value = parseCustomerCartDirectory(body, before.actorId, after);
       const current = await currentSession(signal, before.actorId);
@@ -73,7 +73,7 @@ export function readVerifiedCartDirectory(caller: AbortSignal, after?: string, a
       if (value.actorId !== current.actorId || !(expiresAt > Date.now())) throw denied();
       return { value, expiresAt };
     } finally {
-      discardCustomerResponse(reply);
+      discardResponse(reply);
     }
   });
 }
