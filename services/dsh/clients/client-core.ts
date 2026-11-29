@@ -52,10 +52,18 @@ export function onlyKeys(value: Record<string, unknown>, allowed: readonly strin
   return Object.keys(value).every(key => allowed.includes(key));
 }
 
+/** Admit Gregorian owner timestamps, preserving their original offset and
+ * fractional precision. Go time.Time does not support leap-second notation.
+ * Validate the local calendar before any offset conversion: Date.parse
+ * alone normalizes impossible calendar dates and 24:00.
+ */
 export function isDateTime(value: unknown): value is string {
-  return typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-    Number.isFinite(Date.parse(value));
+  if (typeof value !== "string") return false;
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  const wall = match?.[1];
+  if (!wall || match[0] !== value) return false;
+  const instant = Date.parse(wall + "Z");
+  return Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 19) === wall;
 }
 
 const bodyDeadlineMs = 5_000;
