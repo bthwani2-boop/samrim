@@ -400,7 +400,7 @@ test("owner error codes are allowlisted and cannot expose raw private server dat
       () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), status, code));
   }
   await withFetch(async () => response({ error: "DATABASE_PASSWORD_EXPOSED" }, 401),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401, "OWNER_REQUEST_FAILED"));
+    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
   await withFetch(async () => new Response("private stack trace", { status: 503 }),
     () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 503, "OWNER_REQUEST_FAILED"));
   await withFetch(async () => new Response("unavailable", { status: 503 }),
@@ -794,8 +794,8 @@ test("owner representation and error classification follow the exact private wir
       else await rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN");
     });
     await withFetch(async () => response({ error: "UNAUTHORIZED" }, 401, headers),
-      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401,
-        accepted ? "UNAUTHORIZED" : "OWNER_REQUEST_FAILED"));
+      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), accepted ? 401 : 502,
+        accepted ? "UNAUTHORIZED" : "OWNER_RESPONSE_INVALID"));
     await withFetch(async () => new Response(null, { status: 204, headers }), async () => {
       if (accepted) await revokeVerifiedIdentitySession(origin, bearer);
       else await rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN");
@@ -974,8 +974,7 @@ test("Identity aborts oversized success and denial streams before buffering the 
     }});
     await withFetch(async () => res, () => status === 201 ?
       rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN") :
-      rejectsAs(() => readVerifiedIdentitySession(origin, bearer), status === 200 ? 502 : 401,
-        status === 200 ? "OWNER_RESPONSE_INVALID" : "OWNER_REQUEST_FAILED"));
+      rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
     assert.ok(cancelled, "oversized stream must be cancelled, status " + status);
     assert.ok(pulls < 12, "must not read remaining oversized response");
     assert.equal(res.body.locked, false);
@@ -987,7 +986,7 @@ test("Identity measures UTF-8 bytes and rejects malformed encoding", async () =>
   // parsed as an allowlisted rejection despite crossing the owner byte cap.
   const denial = { error: "UNAUTHORIZED", detail: "ع".repeat(9000) };
   await withFetch(async () => response(denial, 401),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401, "OWNER_REQUEST_FAILED"));
+    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
   const malformed = new Uint8Array([...new TextEncoder().encode('{"actorId":"a'), 0xff,
     ...new TextEncoder().encode('","role":"customer","sessionExpiresAt":"' + expires() + '"}')]);
   await withFetch(async () => new Response(malformed, { headers: {
@@ -1515,4 +1514,109 @@ test("actual Identity permission HTTP preserves exact mathematical integer recei
   }
   assert.equal(calls, 29, "all cases must reach the actual isolated HTTP owner once");
   assert.deepEqual(outcomes, [], "rounded wire values cannot become confirmed revisions");
+});
+
+test("Identity admits only exact, operation-scoped rejection and unambiguous JSON over HTTP", async () => {
+  const { createServer } = await import("node:http");
+  let reply;
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store"});
+    res.end(reply.body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0,"127.0.0.1",resolve);
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  const read = () => readVerifiedIdentitySession(base,bearer);
+  const write = () => admitCurrentCustomerAsMerchant(base,bearer);
+  try {
+    for (const [status,body,headers] of [
+      [401,'{"error":"FORBIDDEN"}'],
+      [401,'{"error":"UNAUTHORIZED","extra":true}'],
+      [401,'{"error":"FORBIDDEN","error":"UNAUTHORIZED"}'],
+      [401,'{"error":"UNAUTHORIZED","err\\u006fr":"UNAUTHORIZED"}'],
+      [401,'<html>gateway</html>',{"Content-Type":"text/html","Cache-Control":"public"}],
+      [409,'{"error":"ALREADY_PROVISIONED","extra":true}'],
+      [409,'{"error":"UNAUTHORIZED","error":"ALREADY_PROVISIONED"}'],
+      [409,'{"error":"CONFLICT"}'],
+      [403,'{"error":"CAPTAIN_NOT_ACTIVE"}'],
+    ]) {
+      reply={status,body,headers};
+      const before=calls;
+      await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+      await rejectsAs(write,502,"OPERATION_RESULT_UNKNOWN");
+      assert.equal(calls,before+2);
+    }
+    reply={status:409,body:'{"error":"ALREADY_PROVISIONED"}'};
+    await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+    await rejectsAs(write,409,"ALREADY_PROVISIONED");
+    reply={status:401,body:'{"error":"UNAUTHORIZED"}'};
+    await rejectsAs(read,401,"UNAUTHORIZED");
+    await rejectsAs(write,401,"UNAUTHORIZED");
+    reply={status:401,body:'{"error":"FORBIDDEN"}'};
+    const before=calls;
+    await rejectsAs(() => readPersistentIdentityRole(base,bearer,rotatedBearer,"customer",
+      new AbortController().signal, async()=>assert.fail("unverified denial caused rotation"),
+      async()=>assert.fail("unverified denial caused handoff")),502,"OWNER_RESPONSE_INVALID");
+    assert.equal(calls,before+1);
+    const current=principal();
+    reply={status:200,body:'{"actorId":"other",'+JSON.stringify(current).slice(1)};
+    await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+    reply={status:201,body:'{"accessToken":"other",'+JSON.stringify(admission()).slice(1)};
+    await rejectsAs(write,502,"OPERATION_RESULT_UNKNOWN");
+    reply={status:200,body:JSON.stringify(current)};
+    assert.deepEqual(await read(),current);
+    reply={status:201,body:JSON.stringify(admission())};
+    assert.equal((await write()).accessToken,rotatedBearer);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
+});
+
+test("Identity preserves only rejection codes admitted by the dispatched operation", async () => {
+  const read = () => readVerifiedIdentitySession(origin,bearer);
+  const review = () => reviewOriginalOperatorPermissions(origin,bearer,"operator-a");
+  const write = () => changeOriginalOperatorPermission(origin,bearer,"operator-a","finance",{
+    state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"fixture",
+  });
+  const phone = () => issueCustomerPhoneChallenge(origin,"+967770000001");
+  const rotate = () => rotatePersistentIdentitySession(origin,bearer);
+  const revoke = () => revokePersistentIdentitySession(origin,bearer);
+  const cases = [
+    [review,403,"FORBIDDEN",403,"FORBIDDEN"],
+    [review,404,"NOT_FOUND",404,"NOT_FOUND"],
+    [write,404,"NOT_FOUND",404,"NOT_FOUND"],
+    [write,403,"FORBIDDEN",403,"FORBIDDEN"],
+    [review,404,"FORBIDDEN",502,"OWNER_RESPONSE_INVALID"],
+    [read,404,"NOT_FOUND",502,"OWNER_RESPONSE_INVALID"],
+    [phone,429,"PHONE_CHALLENGE_LIMIT",429,"PHONE_CHALLENGE_LIMIT"],
+    [phone,401,"UNAUTHORIZED",502,"OPERATION_RESULT_UNKNOWN"],
+    [phone,429,"INVALID_REQUEST",502,"OPERATION_RESULT_UNKNOWN"],
+    [read,429,"PHONE_CHALLENGE_LIMIT",502,"OWNER_RESPONSE_INVALID"],
+    [read,405,"METHOD_NOT_ALLOWED",502,"OWNER_RESPONSE_INVALID"],
+    [read,400,"INVALID_REQUEST",400,"INVALID_REQUEST"],
+    [read,400,"UNAUTHORIZED",502,"OWNER_RESPONSE_INVALID"],
+    [read,503,"OWNER_UNAVAILABLE",503,"OWNER_UNAVAILABLE"],
+    [read,500,"FORBIDDEN",503,"OWNER_REQUEST_FAILED"],
+    [rotate,409,"CONFLICT",409,"CONFLICT"],
+    [rotate,409,"ALREADY_PROVISIONED",502,"OPERATION_RESULT_UNKNOWN"],
+    [revoke,409,"CONFLICT",502,"OPERATION_RESULT_UNKNOWN"],
+    [read,409,"CONFLICT",502,"OWNER_RESPONSE_INVALID"],
+  ];
+  for (const [run,status,error,expectedStatus,expectedCode] of cases) {
+    await withFetch(async()=>response({error},status),
+      ()=>rejectsAs(run,expectedStatus,expectedCode));
+  }
+  for (const value of [null,[],{},{"error":true},{"error":0}]) {
+    await withFetch(async()=>response(value,401),
+      ()=>rejectsAs(read,502,"OWNER_RESPONSE_INVALID"));
+  }
+  const row='{"permission":"finance","state":"ACTIVE","version":1,"version":2}';
+  await withFetch(async()=>new Response('{"targetActorId":"operator-a","permissions":['+row+']}',
+    {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
+    ()=>rejectsAs(review,502,"OWNER_RESPONSE_INVALID"));
 });

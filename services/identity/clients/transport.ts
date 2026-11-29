@@ -21,12 +21,39 @@ type RequestScope = Readonly<{ signal: AbortSignal; caller: AbortSignal | undefi
 export const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-const ownerErrors = new Set([
-  "INVALID_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "VERIFICATION_REQUIRED",
-  "ALREADY_PROVISIONED", "MERCHANT_NOT_ACTIVE", "OWNER_UNAVAILABLE",
-  "NOT_FOUND", "METHOD_NOT_ALLOWED", "CONFLICT",
-  "PHONE_CHALLENGE_LIMIT", "CAPTAIN_NOT_APPROVED", "CAPTAIN_NOT_ACTIVE",
-]);
+/** A definitive refusal must match the owner operation, status and exact Error envelope. */
+function confirmedOwnerError(path: string, method: Method, status: number, value: unknown): string | undefined {
+  const failure = record(value);
+  if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
+  const code = failure.error;
+  const ops = identityOperations;
+  const phoneIssue = path === ops.issueCustomerPhoneChallenge.path;
+  const merchantAdmit = path === ops.admitVerifiedCurrentCustomerAsMerchant.path;
+  const merchantResume = path === ops.resumeVerifiedCurrentCustomerMerchantSession.path;
+  const captainAdmit = path === ops.admitVerifiedCustomerAsApprovedCaptain.path;
+  const captainResume = path === ops.resumeApprovedCaptainRoleSession.path;
+  const operatorAccess = /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions(?:\/[A-Za-z0-9_-]+)?$/.test(path);
+
+  switch (status) {
+    case 400: return code === "INVALID_REQUEST" ? code : undefined;
+    case 401: return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
+    case 403:
+      if (operatorAccess && code === "FORBIDDEN") return code;
+      if ((merchantAdmit || merchantResume || captainAdmit || captainResume) && code === "VERIFICATION_REQUIRED") return code;
+      if (merchantResume && code === "MERCHANT_NOT_ACTIVE") return code;
+      if ((captainAdmit || captainResume) && code === "CAPTAIN_NOT_APPROVED") return code;
+      return captainResume && code === "CAPTAIN_NOT_ACTIVE" ? code : undefined;
+    case 404: return operatorAccess && code === "NOT_FOUND" ? code : undefined;
+    case 409:
+      if (merchantAdmit || captainAdmit) return code === "ALREADY_PROVISIONED" ? code : undefined;
+      return (method === "PATCH" && operatorAccess || method === "POST" &&
+        (path === ops.establishPersistentIdentitySession.path || path === ops.rotatePersistentIdentitySession.path)) &&
+        code === "CONFLICT" ? code : undefined;
+    case 429: return phoneIssue && code === "PHONE_CHALLENGE_LIMIT" ? code : undefined;
+    case 503: return code === "OWNER_UNAVAILABLE" ? code : undefined;
+    default: return undefined;
+  }
+}
 
 function endpoint(origin: string, path: string): URL {
   if (typeof origin !== "string") {
@@ -176,32 +203,53 @@ function admitsRepresentation(headers: Headers, representation: Representation):
     (declared === null || (/^\d+$/.test(declared) && Number(declared) <= responseByteLimit));
 }
 
-// Identity currently exposes JSON numbers only as permission revisions.
-// Check the original native JSON token, not the already rounded Number.
-// Other primitives (including opaque credentials and actor IDs) are unchanged.
+// Identity exposes only exact safe-integer permission revisions as numbers.
+// Validate their original decimal tokens, independently of runtime reviver
+// context support and without allocating exponent-sized integers.
+function exactWireInteger(lexeme: string): boolean {
+  const value = Number(lexeme);
+  if (!Number.isSafeInteger(value)) return false;
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(lexeme);
+  if (!match) return false;
+  const fraction = match[3] ?? "";
+  const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
+  if (digits.length === 0 && value === 0) return true;
+  const significant = digits.replace(/0+$/, "");
+  const shift = Number(match[4] ?? "0") - fraction.length + digits.length - significant.length;
+  return Number.isSafeInteger(shift) && shift >= 0 && shift <= 15 &&
+    significant.length + shift <= 16 &&
+    (match[1] ?? "") + significant + "0".repeat(shift) === String(value);
+}
+
+// The native parser owns JSON syntax. Inspect the same bounded document for
+// ambiguous member names and numeric precision lost during ordinary parsing.
 function parseOwnerJSON(text: string): unknown {
-  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
-    if (typeof value !== "number") return value;
-    if (!Number.isSafeInteger(value) || typeof context?.source !== "string") {
-      throw new Error("Owner number is not an exact safe integer");
+  const parsed: unknown = JSON.parse(text);
+  const stack: (Set<string> | null)[] = [];
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const token of text.matchAll(tokens)) {
+    const lexeme = token[0];
+    switch (lexeme) {
+      case "{": stack.push(new Set<string>()); break;
+      case "[": stack.push(null); break;
+      case "}":
+      case "]": stack.pop(); break;
+      default: {
+        if (lexeme[0] !== '"') {
+          if (!exactWireInteger(lexeme)) throw new Error("Invalid Identity owner integer");
+          break;
+        }
+        let after = token.index + lexeme.length;
+        while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
+        if (text.charAt(after) !== ":") break;
+        const names = stack.at(-1);
+        const name: string = JSON.parse(lexeme);
+        if (!names || names.has(name)) throw new Error("Duplicate Identity owner member");
+        names.add(name);
+      }
     }
-    // JSON.parse has already validated the JSON grammar. Normalize only
-    // the numeric token's decimal coefficient and exponent; never reparse
-    // the document or allocate an exponent-sized integer.
-    const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(context.source);
-    if (!match) throw new Error("Invalid owner number source");
-    const fraction = match[3] ?? "";
-    const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
-    if (digits.length === 0 && value === 0) return value;
-    const significant = digits.replace(/0+$/, "");
-    const shift = Number(match[4] ?? "0") - fraction.length + digits.length - significant.length;
-    if (!Number.isSafeInteger(shift) || shift < 0 || shift > 15 ||
-        significant.length + shift > 16 ||
-        (match[1] ?? "") + significant + "0".repeat(shift) !== String(value)) {
-      throw new Error("Owner number is not an exact safe integer");
-    }
-    return value;
-  }) as unknown;
+  }
+  return parsed;
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
@@ -271,7 +319,7 @@ async function dispatch(
   }
 }
 
-async function admit(reply: Response, expectedStatus: number, scope: RequestScope): Promise<unknown> {
+async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method): Promise<unknown> {
   if (scope.signal.aborted) {
     discardReply(reply);
     throw interrupted(scope);
@@ -289,14 +337,19 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
     discardReply(reply);
     throw invalidReply(scope);
   }
-  let code = "OWNER_REQUEST_FAILED";
+  let code: string | undefined;
   try {
-    const failure = record(await receive(reply, "json", scope.signal));
-    if (typeof failure?.error === "string" && ownerErrors.has(failure.error)) code = failure.error;
-  } catch { /* Never admit an unverified error description. */ }
+    code = confirmedOwnerError(path, method, reply.status, await receive(reply, "json", scope.signal));
+  } catch { /* An unavailable representation cannot establish a refusal. */ }
   if (scope.signal.aborted) throw interrupted(scope);
-  throw new IdentityClientError(reply.status,
-    scope.mutation && reply.status >= 500 ? "OPERATION_RESULT_UNKNOWN" : code);
+  // A failed owner command may already have committed. No error payload can
+  // turn a server failure into confirmed rejection or authorize replay.
+  if (scope.mutation && reply.status >= 500) {
+    throw new IdentityClientError(reply.status, "OPERATION_RESULT_UNKNOWN");
+  }
+  if (code !== undefined) throw new IdentityClientError(reply.status, code);
+  if (reply.status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
+  throw invalidReply(scope);
 }
 
 export async function ownerRequest(
@@ -315,7 +368,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, requestBudget(method, path, cleanup));
   try {
-    return await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope);
+    return await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope, path, method);
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", stop);
