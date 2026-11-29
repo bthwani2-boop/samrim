@@ -240,3 +240,43 @@ test("direction writes are classified by complete assignment targets, not the im
     'delete other.value;',
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
+
+test("HTTP framing options use the actual lexical owner, never presentation direction", () => {
+  const direct = 'import {readBoundedJSON} from "@bthwani/http-json";';
+  const aliased = 'import {readBoundedJSON as readJSON} from "@bthwani/http-json";';
+  for (const source of [
+    direct + 'readBoundedJSON(message,{direction:"request",signal,maxBytes:512,timeoutMs:2000});',
+    aliased + 'readJSON(reply,{direction:"response",signal,maxBytes:4096,timeoutMs:2000});',
+    aliased + 'readJSON(request,{["direction"]:"request",signal,maxBytes:512,timeoutMs:2000});',
+    direct + 'async function load(){return await readBoundedJSON(message,{direction:incoming?"request":"response",signal,maxBytes:512,timeoutMs:2000});}',
+    aliased + 'function consume(){return readJSON(reply,{direction:"response"});}',
+    aliased + 'function unrelated(readJSON){return readJSON(reply,options);} readJSON(reply,{direction:"response"});',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+  for (const source of [
+    'const style={direction:"request"};',
+    '<View direction="response"/>;',
+    'readJSON(reply,{direction:"response"});',
+    'import {readBoundedJSON as readJSON} from "other";readJSON(reply,{direction:"response"});',
+    aliased + 'function consume(readJSON){return readJSON(reply,{direction:"response"});}',
+    aliased + 'function consume(){const readJSON=other;return readJSON(reply,{direction:"response"});}',
+    aliased + 'readJSON(reply,{direction:"rtl"});',
+    aliased + 'readJSON(reply,{direction:"auto"});',
+    aliased + 'readJSON(reply,{direction:unknown});',
+    aliased + 'readJSON(reply,{direction:"response",...other});',
+    aliased + 'readJSON(reply,{direction:"response",direction:"rtl"});',
+    aliased + 'readJSON(reply,{direction:"response",["direction"]:"request"});',
+    aliased + 'readJSON(reply,{direction:"response",[unknown]:"request"});',
+    aliased + 'readJSON(reply,{direction:"response",direction(){return "rtl";}});',
+    aliased + 'readJSON(...replies,{direction:"response"});',
+    aliased + 'const style={direction:"response"};readJSON(reply,style);',
+    aliased + 'readJSON(reply,{direction:"response",style:{direction:"rtl"}});',
+    aliased + 'readJSON(reply,{direction:"response",textAlign:"right"});',
+    aliased + 'readJSON({direction:"response"},{direction:"request"});',
+    aliased + 'const render=readJSON;render(reply,{direction:"response"});',
+    'import type {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
+    'import {type readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
+  ]) rejected(source);
+  const mixed = aliased +
+    'readJSON(reply,{direction:"response"}); function consume(readJSON){return readJSON(reply,{direction:"response"});}';
+  assert.equal(sourceViolations(mixed, screen).length, 1);
+});

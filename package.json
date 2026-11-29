@@ -23,6 +23,7 @@
   },
   "devDependencies": {
     "@babel/parser": "7.29.8",
+    "@babel/traverse": "7.29.8",
     "@biomejs/biome": "2.5.12",
     "@redocly/cli": "2.84.0",
     "knip": "6.34.0",

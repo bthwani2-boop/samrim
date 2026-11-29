@@ -191,6 +191,9 @@ importers:
       '@babel/parser':
         specifier: 7.29.8
         version: 7.29.8
+      '@babel/traverse':
+        specifier: 7.29.8
+        version: 7.29.8(supports-color@8.1.1)
       '@biomejs/biome':
         specifier: 2.5.12
         version: 2.5.12
