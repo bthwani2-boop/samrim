@@ -56,11 +56,26 @@ export function exactKeys(value: Record<string, unknown>, fields: readonly strin
   return Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
 }
 
-export function validDate(value: unknown): value is string {
-  if (typeof value !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return false;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) && timestamp > Date.now();
+/** Identity Go emits RFC3339 timestamps with at most nanosecond precision.
+ * Validate the local calendar before conversion: Date.parse normalizes
+ * impossible days and 24:00 instead of rejecting them.
+ */
+export function sessionExpiryMilliseconds(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const [, wall = "", fraction = "", zone = ""] = match;
+  const local = Date.parse(wall + "Z");
+  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== wall) return null;
+  const instant = Date.parse(wall + zone);
+  if (!Number.isFinite(instant)) return null;
+  // Browser clocks compare milliseconds; truncate rather than extending expiry.
+  return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
+}
+
+export function validSessionExpiry(value: unknown): value is string {
+  const expiry = sessionExpiryMilliseconds(value);
+  return expiry !== null && expiry > Date.now();
 }
 
 function validActorId(value: unknown): value is string {
@@ -75,7 +90,7 @@ export function sessionFrom(value: unknown): VerifiedIdentitySession {
   if (!session || !exactKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
       !validActorId(session.actorId) || typeof session.role !== "string" ||
       !["customer", "merchant", "captain", "operator"].includes(session.role) ||
-      !validDate(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   return session as unknown as VerifiedIdentitySession;
 }
 
@@ -83,7 +98,7 @@ export function issuedSessionFrom(value: unknown): IssuedRoleSession {
   const session = record(value);
   if (!session || !exactKeys(session, ["accessToken", "sessionExpiresAt"]) ||
       typeof session.accessToken !== "string" || !credential.test(session.accessToken) ||
-      !validDate(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   return session as unknown as IssuedRoleSession;
 }
 

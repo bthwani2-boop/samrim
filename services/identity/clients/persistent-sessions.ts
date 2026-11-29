@@ -1,7 +1,7 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import { readVerifiedIdentitySession } from "./sessions.ts";
 import {
-  credential, exactKeys, IdentityClientError, issuedSessionFrom, ownerRequest, validDate,
+  credential, exactKeys, IdentityClientError, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
 } from "./transport.ts";
 import type {
   IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
@@ -26,7 +26,7 @@ function receipt(value: unknown, keys: readonly string[]): Record<string, unknow
 function grantFrom(value: unknown): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
   if (typeof grant.refreshToken !== "string" || !credential.test(grant.refreshToken) ||
-      !validDate(grant.refreshExpiresAt)) throw unknownResult();
+      !validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
   return { refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt };
 }
 
@@ -64,7 +64,7 @@ export async function revokePersistentIdentitySession(
 
 function activeRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {
   if (signal.aborted) throw staleView();
-  if (!validDate(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
+  if (!validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
   return { session, bearer };
 }
 
@@ -78,9 +78,9 @@ async function deliverVerified(
   try {
     const session = await verify();
     if (view?.aborted) throw staleView();
-    if (!validDate(grant.refreshExpiresAt) ||
-        (issuedAccessExpiry !== undefined && !validDate(issuedAccessExpiry))) throw unknownResult();
-    if (!validDate(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
+    if (!validSessionExpiry(grant.refreshExpiresAt) ||
+        (issuedAccessExpiry !== undefined && !validSessionExpiry(issuedAccessExpiry))) throw unknownResult();
+    if (!validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
     if (!await commit(received, previous, rotated)) throw staleView();
     return session;
   } catch (error) {
@@ -144,7 +144,8 @@ export async function readPersistentIdentityRole(
   if (current) {
     if (current.role !== role) throw new IdentityClientError(403, "FORBIDDEN");
     if (!refreshToken) return enrollCurrent(origin, current, bearer, signal, commit);
-    if (Date.parse(current.sessionExpiresAt) - Date.now() > 120_000) return activeRead(current, bearer, signal);
+    const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
+    if (expiry !== null && expiry - Date.now() > 120_000) return activeRead(current, bearer, signal);
   }
   if (!refreshToken) throw new IdentityClientError(401, "UNAUTHORIZED");
   return rotateVerified(origin, bearer, refreshToken, role, current, signal, prepareRotation, commit);

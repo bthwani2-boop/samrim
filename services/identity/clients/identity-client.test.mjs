@@ -1370,3 +1370,45 @@ test("Identity revocation admits only empty private receipts over real HTTP", { 
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test("Identity expiry admission rejects normalized impossible owner timestamps across all receipt types", async () => {
+  const invalid = [
+    "2099-02-30T12:00:00Z",
+    "2100-02-29T12:00:00+03:00",
+    "2099-04-31T12:00:00-03:00",
+    "2099-02-28T24:00:00Z",
+    "2099-02-28T12:60:00Z",
+    "2099-02-28T12:00:60Z",
+    "2099-02-28T12:00:00+24:00",
+    "2099-02-28T12:00:00+03:60",
+    "2099-02-28T12:00:00.1234567890Z",
+    "2099-02-28T12:00:00Z\n",
+  ];
+  const valid = [
+    "2096-02-29T12:00:00Z",
+    "2100-02-28T12:00:00.123456789+03:00",
+    "2099-04-30T23:59:59.1-03:30",
+  ];
+  const routes = [
+    [readVerifiedIdentitySession, stamp => ({ ...principal(), sessionExpiresAt: stamp }), 200, "OWNER_RESPONSE_INVALID"],
+    [admitCurrentCustomerAsMerchant, stamp => ({ ...admission(), sessionExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
+    [establishPersistentIdentitySession, stamp => ({ refreshToken: rotatedBearer, refreshExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ ...admission(), refreshToken: bearer, refreshExpiresAt: stamp }), 200, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ accessToken: rotatedBearer, sessionExpiresAt: stamp, refreshToken: bearer, refreshExpiresAt: expires() }), 200, "OPERATION_RESULT_UNKNOWN"],
+  ];
+  for (const [invoke, receipt, status, code] of routes) {
+    for (const stamp of valid) {
+      const expected = receipt(stamp);
+      await withFetch(async () => response(expected, status), async () =>
+        assert.deepEqual(await invoke(origin, bearer), expected));
+    }
+    for (const stamp of invalid) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response(receipt(stamp), status);
+      }, () => rejectsAs(() => invoke(origin, bearer), 502, code));
+      assert.equal(requests, 1);
+    }
+  }
+});
