@@ -1,6 +1,6 @@
 import {
   establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
-  readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession,
+  revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
 import { readBoundedCustomerJSON } from "../../src/features/access/bounded-customer-json.ts";
@@ -8,47 +8,14 @@ import {
   type CustomerCookies, customerCookieName, customerRefreshCookieName, readCustomerCookies,
 } from "../../src/features/access/customer-session-cookie.ts";
 
-type Config = Readonly<{ browser: string; owner: string }>;
+import { type CustomerWebConfig as Config, customerWebConfig as config, readCurrentCustomer as current, trustedCustomerRequest } from "../../src/features/access/customer-web-boundary.ts";
+
 type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const state = (enabled: boolean, session: VerifiedIdentitySession | null, renewalRequired = false) =>
   ({ enabled, session, renewalRequired });
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
 const error = (code: string, status: number) => json({ code }, status);
-
-function loopback(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) &&
-      Boolean(url.port) && raw === url.origin ? raw : null;
-  } catch { return null; }
-}
-
-// Explicitly isolated only; no inferred owner, public configuration or production activation.
-function config(): Config | null {
-  if (process.env.BTHWANI_ISOLATED_TEST_MODE !== "true") return null;
-  const browser = loopback(process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN);
-  const owner = loopback(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
-  return browser && owner && browser !== owner ? { browser, owner } : null;
-}
-
-function trusted(request: Request, target: Config, method: string): boolean {
-  try {
-    const url = new URL(request.url);
-    const origin = request.headers.get("Origin");
-    const forwardedHost = request.headers.get("X-Forwarded-Host");
-    const forwardedProto = request.headers.get("X-Forwarded-Proto");
-    return request.method === method && url.origin === target.browser &&
-      url.pathname === "/api/customer-auth" && !url.search && !url.hash &&
-      request.headers.get("Host") === url.host &&
-      request.headers.get("Sec-Fetch-Site") === "same-origin" &&
-      (method === "GET" ? origin === null || origin === target.browser : origin === target.browser) &&
-      (forwardedHost === null || forwardedHost === url.host) &&
-      (forwardedProto === null || forwardedProto === "http") &&
-      !["Authorization", "X-Actor-Id", "X-Role", "X-Operator-Role"].some(name => request.headers.has(name));
-  } catch { return false; }
-}
 
 function lifetime(expiry: string): number {
   return Math.max(0, Math.floor((Date.parse(expiry) - Date.now()) / 1000));
@@ -76,12 +43,6 @@ async function cleanup(owner: string, bearer: string, refresh?: string): Promise
   if (refresh) await revokePersistentIdentitySession(owner, refresh, AbortSignal.timeout(2000)).catch(() => undefined);
   await revokeVerifiedIdentitySession(owner, bearer, AbortSignal.timeout(2000)).catch(() => undefined);
 }
-async function current(target: Config, bearer: string, signal: AbortSignal) {
-  const session = await readVerifiedIdentitySession(target.owner, bearer, signal);
-  if (session.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");
-  signal.throwIfAborted();
-  return session;
-}
 function receipt(session: VerifiedIdentitySession, bearer: string, grant: Grant, login: boolean): Response {
   const seconds = lifetime(session.sessionExpiresAt);
   if (seconds <= 0 || lifetime(grant.refreshExpiresAt) <= 0) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
@@ -92,7 +53,7 @@ function receipt(session: VerifiedIdentitySession, bearer: string, grant: Grant,
 export async function GET(request: Request): Promise<Response> {
   const target = config();
   if (!target) return json(state(false, null));
-  if (!trusted(request, target, "GET")) return error("FORBIDDEN", 403);
+  if (!trustedCustomerRequest(request, target, "GET", "/api/customer-auth")) return error("FORBIDDEN", 403);
   const saved = readCustomerCookies(request);
   if (!saved) return error("INVALID_REQUEST", 400);
   if (!saved.access) return json(state(true, null, Boolean(saved.refresh)));
@@ -135,7 +96,7 @@ async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal
 export async function POST(request: Request): Promise<Response> {
   const target = config();
   if (!target) return error("OWNER_UNAVAILABLE", 503);
-  if (!trusted(request, target, "POST")) return error("FORBIDDEN", 403);
+  if (!trustedCustomerRequest(request, target, "POST", "/api/customer-auth")) return error("FORBIDDEN", 403);
   const saved = readCustomerCookies(request);
   if (!saved) return error("INVALID_REQUEST", 400);
   const parsed = await readBoundedCustomerJSON(request, 512);
@@ -168,7 +129,7 @@ export async function POST(request: Request): Promise<Response> {
 export async function DELETE(request: Request): Promise<Response> {
   const target = config();
   if (!target) return error("OWNER_UNAVAILABLE", 503);
-  if (!trusted(request, target, "DELETE")) return error("FORBIDDEN", 403);
+  if (!trustedCustomerRequest(request, target, "DELETE", "/api/customer-auth")) return error("FORBIDDEN", 403);
   if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
     request.headers.has("Transfer-Encoding")) return error("INVALID_REQUEST", 400);
   const saved = readCustomerCookies(request);
