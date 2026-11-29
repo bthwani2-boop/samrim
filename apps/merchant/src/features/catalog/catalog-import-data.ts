@@ -43,7 +43,10 @@ export async function readCatalogCsv(
     }
     if (offset !== size) throw new Error("CSV_FORMAT");
     try {
-      return { source: new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes };
+      // Preserve the decoded code points and original bytes. CSV framing,
+      // including its single optional leading BOM, belongs to the parser.
+      const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return { source, bytes };
     } catch {
       throw new Error("CSV_FORMAT");
     }

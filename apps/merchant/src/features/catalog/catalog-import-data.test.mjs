@@ -38,7 +38,7 @@ test("bounded file reader preserves UTF-8, rejects inconsistent size and never r
   assert.deepEqual(read.bytes,new TextEncoder().encode(csv));
   const bom=new Uint8Array([239,187,191,...read.bytes]);
   const withBom=await readCatalogCsv(new Blob([bom]),signal);
-  assert.equal(withBom.source,csv);
+  assert.equal(withBom.source, `\uFEFF${csv}`);
   assert.deepEqual(withBom.bytes,bom);
   await assert.rejects(readCatalogCsv(new Blob([new Uint8Array([0xff])]), signal), /CSV_FORMAT/);
   await assert.rejects(readCatalogCsv({ size: csvPreviewByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
@@ -216,4 +216,22 @@ test("manifest preserves bounded invalid-row diagnostics without granting edit t
     ],
   });
   assert.equal(rows[0].editableDraft, draft);
+});
+
+test("file decoding and direct CSV admission agree on one optional UTF-8 BOM", async () => {
+  const signal = new AbortController().signal;
+  const csv = `${header}قهوة,1200,5`;
+  for (const count of [0, 1, 2, 3]) {
+    const text = "\uFEFF".repeat(count) + csv;
+    const bytes = new TextEncoder().encode(text);
+    const file = await readCatalogCsv(new Blob([bytes]), signal);
+    assert.deepEqual(file.bytes, bytes);
+    assert.equal(file.source, text);
+    if (count <= 1) {
+      assert.deepEqual(previewCatalogCsv(file.source), previewCatalogCsv(text));
+    } else {
+      assert.throws(() => previewCatalogCsv(text), /CSV_HEADER/);
+      assert.throws(() => previewCatalogCsv(file.source), /CSV_HEADER/);
+    }
+  }
 });
