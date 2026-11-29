@@ -32,8 +32,8 @@ export type MobileAppearanceSnapshot = {
 
 export type MobileAppearanceController = ReturnType<typeof createMobileAppearanceController>;
 
-// One app-scoped owner holds confirmed and optimistic preference, write lifecycle,
-// and native appearance. A newly mounted consumer observes the same save state.
+// One app-scoped owner holds the durable baseline, optimistic intent and
+// complete save lifecycle across mounted preference surfaces.
 export function createMobileAppearanceController({ storage, key, appearance }: { storage: AppearanceStorage; key: string; appearance: AppearancePort }) {
   let systemScheme = appearance.getColorScheme();
   const listeners = new Set<() => void>();
@@ -43,9 +43,10 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   let snapshot = snapshotFor("system", false, "idle");
-  let confirmedPreference: ThemePreference = "system";
-  let mounted: object | undefined;
+  // The initial rendering default is not evidence of a persisted preference.
+  let confirmedPreference: ThemePreference | undefined;
   let initialRead: Promise<ThemePreference> | undefined;
+  let mounted: object | undefined;
   let revision = 0;
   let writeTail: Promise<void> = Promise.resolve();
   let pendingWrite: Promise<void> | undefined;
@@ -66,13 +67,40 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
     }
   }
 
+  function readBaseline(): Promise<ThemePreference> {
+    // A late initial read can establish an unknown baseline, but cannot
+    // replace the result of a successful, more recent durable write.
+    initialRead ??= readPreference().then(preference => confirmedPreference ??= preference);
+    return initialRead;
+  }
+
   async function restore() {
     if (!mounted || snapshot.ready) return;
-    initialRead ??= readPreference();
-    const preference = await initialRead;
+    const preference = await readBaseline();
     if (!mounted || snapshot.ready) return;
-    confirmedPreference = preference;
     publish(preference, true, "idle", true);
+  }
+
+  async function settleWrite(write: Promise<void>, intent: number, preference: ThemePreference) {
+    try {
+      await write;
+      confirmedPreference = preference;
+    } catch (error) {
+      if (intent === revision) {
+        const baseline = confirmedPreference ?? await readBaseline();
+        // Baseline recovery may itself have been superseded by a later intent.
+        if (intent === revision) {
+          pendingWrite = undefined;
+          publish(baseline, true, "failed", true);
+        }
+      }
+      throw error;
+    }
+
+    if (intent === revision) {
+      pendingWrite = undefined;
+      publish(preference, true, "idle");
+    }
   }
 
   async function setPreference(preference: ThemePreference) {
@@ -82,26 +110,12 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
 
     const intent = ++revision;
     const write = writeTail.then(() => storage.setItem(key, preference));
+    // Serialize durable writes, not recovery of superseded presentation state.
     writeTail = write.then(() => undefined, () => undefined);
-    pendingWrite = write;
+    const completion = settleWrite(write, intent, preference);
+    pendingWrite = completion;
     publish(preference, true, "saving", true);
-
-    try {
-      await write;
-      confirmedPreference = preference;
-    } catch (error) {
-      if (intent === revision) {
-        pendingWrite = undefined;
-        publish(confirmedPreference, true, "failed", true);
-      }
-      throw error;
-    }
-
-    // A superseded write can update the durable baseline, never the newer intent.
-    if (intent === revision) {
-      pendingWrite = undefined;
-      publish(preference, true, "idle");
-    }
+    return completion;
   }
 
   return {

@@ -434,3 +434,65 @@ test("save admission and failure remain visible to a newly mounted preference su
     assert.equal(controller.canSelectPreference(), true);
   } finally { close(); }
 });
+
+test("failed pre-restore writes reconcile the actual durable preference before settling", async () => {
+  for (const restoringFirst of [false, true]) {
+    const read = deferred();
+    let reads = 0;
+    const stored = "dark";
+    const { controller, unmount } = harness({
+      getItem() { reads++; return read.promise; },
+      setItem() { throw new Error("storage failure"); },
+    });
+    try {
+      const restoring = restoringFirst ? controller.restore() : undefined;
+      const first = controller.setPreference("light");
+      const second = controller.setPreference("light");
+      const observed = [first, second].map(save => save.catch(error => ({
+        message: error.message, snapshot: controller.getSnapshot(),
+      })));
+      await new Promise(resolve => setImmediate(resolve));
+      const pending = controller.getSnapshot().saveState;
+      read.resolve(stored);
+      const results = await Promise.all(observed);
+      await restoring;
+      await controller.restore();
+      assert.equal(controller.getSnapshot().preference, stored);
+      assert.equal(controller.getSnapshot().saveState, "failed");
+      assert.equal(pending, "saving");
+      assert.equal(reads, 1);
+      for (const result of results) {
+        assert.equal(result.message, "storage failure");
+        assert.equal(result.snapshot.preference, stored);
+        assert.equal(result.snapshot.saveState, "failed");
+      }
+    } finally {
+      unmount();
+    }
+  }
+});
+
+test("a failed intent awaiting its initial baseline cannot overwrite a newer durable success", async () => {
+  const read = deferred();
+  let stored = "dark";
+  const { controller, unmount } = harness({
+    getItem: () => read.promise,
+    setItem(_, value) {
+      if (value === "light") throw new Error("storage failure");
+      stored = value;
+    },
+  });
+  try {
+    const restoring = controller.restore();
+    const failed = assert.rejects(controller.setPreference("light"), /storage failure/);
+    await new Promise(resolve => setImmediate(resolve));
+    await controller.setPreference("system");
+    read.resolve("dark");
+    await Promise.all([failed, restoring]);
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+  } finally {
+    unmount();
+  }
+});
