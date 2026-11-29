@@ -90,6 +90,13 @@ func validBearer(header string) bool {
 	return err == nil && len(digest) == 32
 }
 
+// Identity owns the opaque actor identifier. WLT admits its exact UTF-8
+// representation at every authority boundary without normalization.
+func validActorID(id string) bool {
+	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
+		strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
+}
+
 func (identity identityReader) read(ctx context.Context, auth string) (principal, int) {
 	return identity.readRole(ctx, auth, "customer")
 }
@@ -100,9 +107,7 @@ func (identity identityReader) readRole(ctx context.Context, auth, role string) 
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if actor.ActorID == "" || utf8.RuneCountInString(actor.ActorID) > 128 ||
-		strings.TrimSpace(actor.ActorID) != actor.ActorID || strings.ContainsFunc(actor.ActorID, unicode.IsControl) ||
-		!actor.Expires.After(time.Now()) || actor.Role == "" {
+	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) || actor.Role == "" {
 		return principal{}, http.StatusServiceUnavailable
 	}
 	if actor.Role != role {

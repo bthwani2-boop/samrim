@@ -10,11 +10,22 @@ $isolation$;
 CREATE SCHEMA wlt;
 REVOKE ALL ON SCHEMA wlt FROM PUBLIC;
 
+-- Identity owns the actor reference; WLT persists the same nonempty UTF-8
+-- byte domain without trimming, normalization or locale-dependent classes.
+-- PostgreSQL text already excludes NUL and malformed server-encoding text.
+CREATE FUNCTION wlt.valid_actor_id(actor text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $actor$
+    SELECT octet_length(convert_to(actor, 'UTF8')) BETWEEN 1 AND 128
+       AND actor COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
+       AND actor COLLATE "C" = btrim(actor, U&'\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') COLLATE "C";
+$actor$;
+REVOKE ALL ON FUNCTION wlt.valid_actor_id(text) FROM PUBLIC;
+
 -- One row fixes both legs of a posted Customer funding journal to one amount.
 -- The funding operation and the external evidence each identify at most one row.
 CREATE TABLE wlt.customer_funding_journal (
     funding_id text PRIMARY KEY CHECK (funding_id ~ '^[a-zA-Z0-9._-]{8,128}$'),
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND btrim(actor_id) = actor_id),
+    actor_id text NOT NULL CONSTRAINT customer_funding_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
     provider_id text NOT NULL CHECK (provider_id ~ '^[a-z0-9-]{1,64}$'),
     provider_reference text NOT NULL CHECK (char_length(provider_reference) BETWEEN 1 AND 128 AND btrim(provider_reference) = provider_reference),
     amount_yer bigint NOT NULL CHECK (amount_yer > 0),

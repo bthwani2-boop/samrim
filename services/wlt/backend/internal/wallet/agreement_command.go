@@ -114,11 +114,6 @@ type financialStanding struct {
 	OwnerActorID string `json:"ownerActorId"`
 }
 
-func validStandingActor(actor string) bool {
-	return actor != "" && utf8.RuneCountInString(actor) <= 128 && strings.TrimSpace(actor) == actor &&
-		!strings.ContainsFunc(actor, unicode.IsControl)
-}
-
 // Shared DSH authority read for isolated proposal and decision commands.
 // An unpublished Store is eligible for review but conveys no checkout rights.
 func financeStoreStanding(ctx context.Context, identity identityReader, origin, auth, actorID, storeID string) (financialStanding, int) {
@@ -131,7 +126,7 @@ func financeStoreStanding(ctx context.Context, identity identityReader, origin, 
 	if status != http.StatusOK {
 		return financialStanding{}, status
 	}
-	if standing.ActorID != actorID || standing.StoreID != storeID || !validStandingActor(standing.OwnerActorID) ||
+	if standing.ActorID != actorID || standing.StoreID != storeID || !validActorID(standing.OwnerActorID) ||
 		(standing.Relation != "DIRECT" && standing.Relation != "MARKETPLACE") {
 		return financialStanding{}, http.StatusServiceUnavailable
 	}

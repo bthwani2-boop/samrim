@@ -30,8 +30,7 @@ CREATE TABLE wlt.store_commercial_agreement_proposals (
             + ('CUSTOMER_PICKUP' = ANY(fulfillment_modes))::integer
     ),
     proposed_effective_at timestamptz NOT NULL CHECK (isfinite(proposed_effective_at)),
-    proposed_by_actor text NOT NULL CHECK (char_length(proposed_by_actor) BETWEEN 1 AND 128
-        AND btrim(proposed_by_actor)=proposed_by_actor AND proposed_by_actor !~ '[[:cntrl:]]'),
+    proposed_by_actor text NOT NULL CONSTRAINT commercial_proposal_actor_domain CHECK (wlt.valid_actor_id(proposed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(change_reason) BETWEEN 1 AND 300
         AND btrim(change_reason)=change_reason AND change_reason !~ '[[:cntrl:]]'),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
@@ -78,7 +77,8 @@ BEGIN
     END IF;
     IF p_store_id IS NULL OR p_store_id !~ '^[a-z0-9-]{1,64}$'
         OR p_expected_version IS NULL OR p_expected_version < 0 OR p_expected_version >= 9007199254740991
-        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$' THEN
+        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$'
+        OR wlt.valid_actor_id(p_actor) IS NOT TRUE THEN
         RAISE EXCEPTION 'Invalid proposal identity or version' USING ERRCODE = '23514';
     END IF;
     -- A single Store's successor version is decided after obtaining its lock.
@@ -132,8 +132,7 @@ CREATE TABLE wlt.store_commercial_agreement_decisions (
     stage text GENERATED ALWAYS AS (
         CASE WHEN decision IN ('ACCEPTED','DECLINED') THEN 'MERCHANT' ELSE 'FINANCE' END
     ) STORED,
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128
-        AND btrim(actor_id)=actor_id AND actor_id !~ '[[:cntrl:]]'),
+    actor_id text NOT NULL CONSTRAINT commercial_decision_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
     reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 300
         AND btrim(reason)=reason AND reason !~ '[[:cntrl:]]'),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
@@ -166,8 +165,7 @@ BEGIN
        OR p_proposal_operation IS NULL OR p_proposal_operation !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_decision IS NULL OR p_decision NOT IN ('ACCEPTED','DECLINED','FINANCE_APPROVED','FINANCE_REJECTED')
-       OR p_actor IS NULL OR char_length(p_actor) NOT BETWEEN 1 AND 128
-       OR p_actor<>btrim(p_actor) OR p_actor ~ '[[:cntrl:]]'
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
        OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300
        OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid agreement decision' USING ERRCODE='23514';

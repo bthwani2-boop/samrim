@@ -858,3 +858,51 @@ func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, actor string
+		admitted    bool
+	}{
+		{"ascii127", strings.Repeat("a", 127), true},
+		{"ascii128", strings.Repeat("a", 128), true},
+		{"ascii129", strings.Repeat("a", 129), false},
+		{"arabic64", strings.Repeat("\u0639", 64), true},
+		{"arabic65", strings.Repeat("\u0639", 65), false},
+		{"astral32", strings.Repeat("\U0001f600", 32), true},
+		{"astral33", strings.Repeat("\U0001f600", 33), false},
+		{"bom", "\ufeffactor", true},
+		{"edge whitespace", "actor\u00a0", false},
+		{"control", "a\u0085b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if r.URL.Path == sessionPath {
+					fmt.Fprintf(w, "{\"actorId\":%q,\"role\":\"operator\",\"sessionExpiresAt\":%q}", tc.actor, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+				} else {
+					fmt.Fprintf(w, "{\"actorId\":\"operator-a\",\"storeId\":\"store-a\",\"relation\":\"DIRECT\",\"ownerActorId\":%q}", tc.actor)
+				}
+			}))
+			defer owner.Close()
+			reader, err := newIdentityReader(owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := http.StatusServiceUnavailable
+			if tc.admitted {
+				want = http.StatusOK
+			}
+			actor, status := reader.readRole(t.Context(), token, "operator")
+			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
+				t.Errorf("Identity admission status=%d want=%d", status, want)
+			}
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			if status != want || (tc.admitted && standing.OwnerActorID != tc.actor) || (!tc.admitted && standing != (financialStanding{})) {
+				t.Errorf("DSH standing admission status=%d want=%d", status, want)
+			}
+		})
+	}
+}

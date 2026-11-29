@@ -120,6 +120,7 @@ WITH
       ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)'),
       ('wlt.release_order_payment(text,text,text,text)'),
       ('wlt.available_order_wallet_yer(text)'),
+      ('wlt.valid_actor_id(text)'),
       ('wlt.reject_funding_rewrite()'),
       ('wlt.verify_funding_reversal()'),
       ('wlt.guard_reserved_funding_reversal()')
@@ -130,10 +131,14 @@ WITH
       ('customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7),
       ('customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7)
   ),
-  required_journal_checks(name) AS (
+  required_owner_checks(relation, name) AS (
     VALUES
-      ('customer_funding_reversal_provider'),
-      ('customer_funding_posted_at_domain')
+      ('customer_funding_journal','customer_funding_reversal_provider'),
+      ('customer_funding_journal','customer_funding_posted_at_domain'),
+      ('customer_funding_journal','customer_funding_actor_domain'),
+      ('store_commercial_agreement_proposals','commercial_proposal_actor_domain'),
+      ('store_commercial_agreement_decisions','commercial_decision_actor_domain'),
+      ('order_payment_allocations','order_payment_actor_domain')
   )
 SELECT
   current_database() = 'bthwani_wlt_test'
@@ -165,10 +170,10 @@ SELECT
     )
   )
   AND NOT EXISTS (
-    SELECT 1 FROM required_journal_checks r
+    SELECT 1 FROM required_owner_checks r
     WHERE NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
-      WHERE o.relname='customer_funding_journal' AND o.kind='r'
+      WHERE o.relname=r.relation AND o.kind='r'
         AND c.conname=r.name AND c.contype='c' AND c.conenforced AND c.convalidated
     )
   )

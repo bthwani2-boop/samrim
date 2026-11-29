@@ -770,10 +770,60 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			t.Fatalf("timestamp fixture survived rollback: %d %v", retained, err)
 		}
 	})
-	for _, name := range []string{"customer_funding_reversal_provider", "customer_funding_posted_at_domain"} {
+	t.Run("actor byte domain", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, actor string
+			valid       bool
+		}{
+			{"ASCII127", strings.Repeat("a", 127), true},
+			{"ASCII128", strings.Repeat("a", 128), true},
+			{"ASCII129", strings.Repeat("a", 129), false},
+			{"Arabic64", strings.Repeat("\u0628", 64), true},
+			{"Arabic65", strings.Repeat("\u0628", 65), false},
+			{"astral32", strings.Repeat("\U0001F600", 32), true},
+			{"astral33", strings.Repeat("\U0001F600", 33), false},
+			{"empty", "", false},
+			{"BOM", "\uFEFFactor", true},
+			{"interior space", "actor one", true},
+			{"leading NBSP", "\u00A0actor", false},
+			{"trailing EM space", "actor\u2003", false},
+			{"C1 control", "a\u0085b", false},
+			{"C0 control", "a\u001Fb", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				var actor string
+				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer) VALUES('actor-domain-check',$1,'synthetic','actor-domain-check',1) RETURNING actor_id", tc.actor).Scan(&actor)
+				if !tc.valid {
+					assertSQLState(t, err, "23514")
+					return
+				}
+				if err != nil || actor != tc.actor {
+					t.Fatalf("actor changed: %q %v", actor, err)
+				}
+			})
+		}
+		var retained int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='actor-domain-check'").Scan(&retained); err != nil || retained != 0 {
+			t.Fatalf("actor fixture survived rollback: %d %v", retained, err)
+		}
+	})
+	for _, check := range []struct{ relation, name string }{
+		{"customer_funding_journal", "customer_funding_reversal_provider"},
+		{"customer_funding_journal", "customer_funding_posted_at_domain"},
+		{"customer_funding_journal", "customer_funding_actor_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_actor_domain"},
+		{"store_commercial_agreement_decisions", "commercial_decision_actor_domain"},
+		{"order_payment_allocations", "order_payment_actor_domain"},
+	} {
+		name := check.name
 		t.Run(name+" absent", func(t *testing.T) {
-			executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT "+name+" TO fixture_missing_check")
-			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT fixture_missing_check TO "+name)
+			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
+			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
 			if err := checkDatabase(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required journal check")
 			}
@@ -782,10 +832,10 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			t.Run(name+" "+mode, func(t *testing.T) {
 				// Keep the actual enforced constraint intact while testing a
 				// catalog entry with the expected name but inadequate status.
-				executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT "+name+" TO fixture_original_check")
-				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal RENAME CONSTRAINT fixture_original_check TO "+name)
-				executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ADD CONSTRAINT "+name+" CHECK (true) "+mode)
-				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DROP CONSTRAINT "+name)
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_original_check")
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_original_check TO "+name)
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" ADD CONSTRAINT "+name+" CHECK (true) "+mode)
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" DROP CONSTRAINT "+name)
 				if err := checkDatabase(ctx, reader); err == nil {
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}

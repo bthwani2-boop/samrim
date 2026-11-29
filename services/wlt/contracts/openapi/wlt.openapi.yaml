@@ -28,12 +28,17 @@ components:
       type: http
       scheme: bearer
   schemas:
+    IdentityActorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Opaque Identity-owned reference, valid Unicode encoded as 1–128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit.
     CustomerWalletBalance:
       type: object
       additionalProperties: false
       required: [actorId, currency, balanceYer, availableYer]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         currency: { type: string, const: YER }
         balanceYer:
           $ref: '#/components/schemas/NonnegativeAggregateYer'
@@ -66,7 +71,7 @@ components:
       additionalProperties: false
       required: [actorId, currency, items, hasMore, nextCursor]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         currency: { type: string, const: YER }
         items:
           type: array
@@ -83,7 +88,7 @@ components:
       additionalProperties: false
       required: [actorId, checkoutId, allocation]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         checkoutId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         allocation:
           oneOf:

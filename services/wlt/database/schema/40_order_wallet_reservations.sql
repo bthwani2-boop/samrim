@@ -10,7 +10,7 @@ $isolation$;
 
 CREATE TABLE wlt.order_payment_allocations (
     checkout_id text PRIMARY KEY CHECK (checkout_id ~ '^[A-Za-z0-9._-]{8,128}$'),
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND btrim(actor_id)=actor_id AND actor_id !~ '[[:cntrl:]]'),
+    actor_id text NOT NULL CONSTRAINT order_payment_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
     store_id text NOT NULL CHECK (store_id ~ '^[a-z0-9-]{1,64}$'),
     quote_digest text NOT NULL CHECK (quote_digest ~ '^[0-9a-f]{64}$'),
     method text NOT NULL CHECK (method IN ('COD','WALLET','MIXED')),
@@ -63,7 +63,7 @@ BEGIN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;
     IF p_checkout IS NULL OR p_checkout !~ '^[A-Za-z0-9._-]{8,128}$'
-       OR p_actor IS NULL OR char_length(p_actor) NOT BETWEEN 1 AND 128 OR p_actor<>btrim(p_actor) OR p_actor ~ '[[:cntrl:]]'
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
        OR p_store IS NULL OR p_store !~ '^[a-z0-9-]{1,64}$'
        OR p_digest IS NULL OR p_digest !~ '^[0-9a-f]{64}$'
        OR p_method IS NULL OR p_method NOT IN ('COD','WALLET','MIXED')
@@ -99,7 +99,7 @@ BEGIN
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;
-    IF p_checkout IS NULL OR p_actor IS NULL OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
+    IF p_checkout IS NULL OR wlt.valid_actor_id(p_actor) IS NOT TRUE OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
         OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid release' USING ERRCODE='23514';
     END IF;

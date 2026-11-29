@@ -141,3 +141,29 @@ test("reversal links and page continuation must be internally consistent", () =>
     assert.throws(() => parseCustomerFundingHistory(malformed), { status: 502 });
   }
 });
+
+test("all customer financial projections preserve the Identity UTF-8 actor domain", async () => {
+  const { parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } = await import("./order-payment-readback.ts");
+  const checkoutId = "checkout-0001";
+  for (const [actorId, admitted] of [
+    ["a".repeat(127), true], ["a".repeat(128), true], ["a".repeat(129), false],
+    ["\u0639".repeat(64), true], ["\u0639".repeat(65), false],
+    ["\u{1F600}".repeat(32), true], ["\u{1F600}".repeat(33), false],
+    ["\uFEFFactor", true], ["actor\u00A0", false], ["\u2003actor", false],
+    ["a\u0000b", false], ["a\u0085b", false], ["a\uD800", false],
+  ]) {
+    const balance = {actorId, currency: "YER", balanceYer: "1", availableYer: "1"};
+    const history = { ...page([]), actorId };
+    const allocation = {actorId, checkoutId, allocation: null};
+    for (const [parse, expected] of [
+      [() => parseCustomerWalletBalance(balance), balance],
+      [() => parseCustomerFundingHistory(history), history],
+      [() => parseCustomerOrderPaymentReadback(allocation, actorId, checkoutId), allocation],
+    ]) {
+      if (admitted) assert.deepEqual(parse(), expected);
+      else assert.throws(parse, {status: 502});
+    }
+    if (!admitted) await assert.rejects(
+      readCurrentCustomerOrderPaymentAllocation("http://127.0.0.1:1", "invalid", actorId, checkoutId, AbortSignal.timeout(100)), {status: 400});
+  }
+});

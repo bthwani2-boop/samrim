@@ -10,13 +10,19 @@ export function exactRecord(value: unknown, required: readonly string[], optiona
   return value as Record<string, unknown>;
 }
 
-// Shared WLT readback field validation and isolated native-origin admission.
-// The WLT Go boundary counts Unicode scalar values and uses strings.TrimSpace
-// and unicode.IsControl. JavaScript trim includes BOM and is not equivalent.
+// Identity owns the opaque actor reference. Bound its UTF-8 bytes, not
+// Unicode scalar count or UTF-16 length; do not trim or normalize identity.
+// Reject invalid Unicode before counting, without browser-only globals.
 export function actorValid(id: unknown): id is string {
-  return typeof id === "string" && id.length > 0 &&
-    !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(id) &&
-    Array.from(id).length <= 128;
+  if (typeof id !== "string" || id.length === 0 || id.length > 128 ||
+      /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(id)) return false;
+  let bytes = 0;
+  for (const character of id) {
+    const code = character.charCodeAt(0);
+    bytes += character.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (bytes > 128) return false;
+  }
+  return true;
 }
 
 // A wallet aggregate is a nonnegative decimal projection, not one bigint entry.

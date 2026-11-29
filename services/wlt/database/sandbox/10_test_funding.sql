@@ -17,7 +17,7 @@ BEGIN
     IF current_database() <> 'bthwani_wlt_test' OR session_user <> 'bthwani_wlt_sandbox' THEN
         RAISE EXCEPTION 'sandbox funding is isolated' USING ERRCODE = '42501';
     END IF;
-    IF reference IS NULL OR reference !~ '^[a-z0-9-]{8,64}$' OR whole_yer IS NULL OR whole_yer < 1 THEN
+    IF wlt.valid_actor_id(customer) IS NOT TRUE OR reference IS NULL OR reference !~ '^[a-z0-9-]{8,64}$' OR whole_yer IS NULL OR whole_yer < 1 THEN
         RAISE EXCEPTION 'invalid synthetic posting' USING ERRCODE = '23514';
     END IF;
 
