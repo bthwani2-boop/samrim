@@ -39,7 +39,8 @@ jobs:
           node tools/dev/verify-workspace.mjs
           node tools/security/verify-secrets.mjs
           git status --short
-          test -z "$(git status --porcelain)"
+          status="$(git status --porcelain)"
+          test -z "$status"
       - name: Validate GitHub Actions definitions with checksum-pinned Actionlint
         shell: bash
         run: |
@@ -71,7 +72,9 @@ jobs:
           set -euo pipefail
           corepack enable pnpm
           pnpm --version
-          printf 'path=%s\n' "$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          store="$(pnpm store path --silent)"
+          test -n "$store"
+          printf 'path=%s\n' "$store" >> "$GITHUB_OUTPUT"
       - &store
         name: Cache pnpm store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -274,9 +277,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export BTHWANI_BUILD_SHA="$(git rev-parse HEAD)"
+          BTHWANI_BUILD_SHA="$(git rev-parse HEAD)"
+          export BTHWANI_BUILD_SHA
           [[ "$BTHWANI_BUILD_SHA" =~ ^[a-f0-9]{40}$ && "$BTHWANI_BUILD_SHA" == "$GITHUB_SHA" ]]
-          test -z "$(git status --porcelain)"
+          status="$(git status --porcelain)"
+          test -z "$status"
           compose=(docker compose --project-name bthwani-ci --env-file infra/.env.example -f infra/compose.yaml --profile '*')
           model="$("${compose[@]}" config --format json)"
           jq -e '
@@ -293,11 +298,16 @@ jobs:
 
           dir="$(mktemp -d "$RUNNER_TEMP/container-security.XXXXXX")"
           container=""
-          cleanup() {
-            if [[ -n "$container" ]]; then docker rm "$container" >/dev/null || true; fi
-            rm -rf -- "$dir"
-          }
-          trap cleanup EXIT
+          trap '
+            status=$?
+            if [[ -n "$container" ]] && ! docker rm "$container" >/dev/null; then
+              status=1
+            fi
+            if ! rm -rf -- "$dir"; then
+              status=1
+            fi
+            exit "$status"
+          ' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 \
             https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz \
             --output "$dir/trivy.tar.gz"
