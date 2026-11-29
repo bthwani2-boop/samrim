@@ -50,6 +50,20 @@ The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and applicatio
 
 These commands prove only their actual build/loopback scope, not browser hydration, native binaries or owner journeys. Test affected Chrome and Android surfaces directly. Use the actual registered manifests and app identity verifier. Registered identities, EAS configuration and signing are governed by [platform](governance/platform.md) and [engineering](governance/engineering.md). The [donor manifest inventory](https://github.com/bthwani2-boop/samrim/blob/1a50fce55cc0eacca61152ac86b5621f344c92db/docs/reference/MOBILE-FOUNDATION-SOURCE-MANIFESTS.json) is historical provenance.
 
+### Application owner endpoints
+
+Supply the admitted environment configuration to Expo from the application root (the shell or the app's local environment file). Expo SDK 58 inlines statically named `process.env.EXPO_PUBLIC_*` references into client bundles. Use the same explicitly selected environment for the corresponding build/update; reload or rebuild to verify the effective configuration. Public values are visible to users and must never contain credentials, bearer tokens, private keys or personal data.
+
+| Configuration | Responsibility |
+| --- | --- |
+| `EXPO_PUBLIC_DSH_API_URL` | DSH public discovery, Store and city reads in Customer; the same public owner contract is required for Merchant's publication recheck. Merchant's consumer transition remains open under issue #18 until verified. |
+| `EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN` | Explicit isolated DSH owner endpoint for the admitted Captain synthetic flow, including its contact intake and authenticated standing. Not a public discovery fallback or production credential destination. |
+| `EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN` | Customer Web storefront destination for sharing links; not a DSH API endpoint. Customer Web can use its own current origin for its own storefront when the explicit destination is absent; native and Merchant sharing need the explicit destination. |
+
+An endpoint is an origin (scheme, host and optional port), not a path or embedded credential. Retain the DSH SDK's existing origin admission and exact owner route contracts. Do not introduce per-app aliases or fallback from a private owner request to the public discovery origin. Missing or invalid owner configuration must remain an explicit unavailable state, not a fabricated successful read. The isolated owner namespaces must not be repointed across trust domains. These are configuration responsibilities, not proof of an admitted runtime.
+
+See [native development infrastructure](infra/README.md) for the actual Surface/Lenovo boundary. Docker's SSH context and Lenovo's loopback service ports do not establish application reachability from Surface or Android. Verify an authorized transport, effective destination, TLS/firewall policy and public/private route access before admitting a runtime. No production activation or retained session migration is implied.
+
 Expo configuration obtains mobile keys from explicitly provided variables or the authorized BTHWANI_SECRETS_ROOT\env\mobile.env source. Use BTHWANI_ENFORCE_NATIVE_KEYS=1 for a separately authorized native build. Do not infer donor secrets or initiate signing, EAS or release effects without authorization.
 
 ## Native Spec Kit and applicable Graphify
