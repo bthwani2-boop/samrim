@@ -3,7 +3,6 @@ package discovery
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -110,15 +109,6 @@ type page[T any] struct {
 	NextCursor string `json:"nextCursor,omitempty"`
 	Revision   int64  `json:"revision"`
 }
-type pageCursor struct {
-	Kind     string `json:"kind"`
-	Scope    string `json:"scope"`
-	After    string `json:"after"`
-	Revision int64  `json:"revision"`
-}
-
-var errStale = errors.New("cursor is stale")
-var errInvalid = errors.New("invalid cursor")
 
 // Public route admission is shared by the actual GET dispatch and CORS
 // preflight. Match the canonical escaped path; an encoded or trailing-slash
@@ -321,48 +311,6 @@ func limitParam(r *http.Request) (int, bool) {
 	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
 }
 
-// Validate the public cursor wire contract before any owner transaction.
-// Semantic scope and revision validation remains in the canonical cursor decoder.
-func validPublicCursorParam(r *http.Request) bool {
-	values, present := r.URL.Query()["cursor"]
-	if !present {
-		return true
-	}
-	if len(values) != 1 || len(values[0]) < 1 || len(values[0]) > 512 {
-		return false
-	}
-	for _, ch := range values[0] {
-		if !(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
-			return false
-		}
-	}
-	return true
-}
-func makeCursor(c pageCursor) string {
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-func parseCursor(raw, kind, scope string, rev int64) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	if len(raw) > 512 {
-		return "", errInvalid
-	}
-	b, e := base64.RawURLEncoding.DecodeString(raw)
-	if e != nil {
-		return "", errInvalid
-	}
-	var c pageCursor
-	if e = json.Unmarshal(b, &c); e != nil || c.Kind != kind || c.Scope != scope || !validID(c.After) || c.Revision <= 0 {
-		return "", errInvalid
-	}
-	if c.Revision != rev {
-		return "", errStale
-	}
-	return c.After, nil
-}
-
 // viewTx admits only a repeatable owner snapshot whose required relations
 // resolve to the validated DSH schema, not an implicit temporary relation.
 func (o *Owner) viewTx(ctx context.Context, firstRelation string, additionalRelations ...string) (*sql.Tx, error) {
@@ -384,11 +332,4 @@ func (s *Server) storeViewTx(ctx context.Context, catalogRelations ...string) (*
 	}
 	relations = append(relations, catalogRelations...)
 	return s.Owner.viewTx(ctx, "public_revision", relations...)
-}
-func cursorError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errStale) {
-		errorJSON(w, 409, "STALE_CURSOR")
-		return
-	}
-	errorJSON(w, 400, "INVALID_CURSOR")
 }
