@@ -1,9 +1,9 @@
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { parsePublicStoreBrowse } from "../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 

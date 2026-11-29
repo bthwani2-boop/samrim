@@ -1,4 +1,3 @@
-import { privateResponseHeaders as privateHeaders } from "../../../../src/server/request-security";
 import {
   IdentityClientError,
   identityOperations,
@@ -12,7 +11,7 @@ import { readOperatorAccessState } from "../../../../src/server/operator-passkey
 import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, type OperatorPasskeyConfig, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 import { isEmptyRequestBody, operatorIdentityRequest } from "../../../../src/server/operator-passkey-transport";
 import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
-import { unavailableSessionResponse } from "../../../../src/server/request-security";
+import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

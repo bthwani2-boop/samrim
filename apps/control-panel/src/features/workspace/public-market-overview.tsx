@@ -1,6 +1,6 @@
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { listPublicCities, listPublicStores, listPublicVerticals } from "@bthwani/dsh";
+import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import { parsePublicStoreBrowse } from "../stores/public-store-query";
 import { parseOperatorHomeCity } from "./operator-home-city";

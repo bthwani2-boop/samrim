@@ -1,10 +1,10 @@
-import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 import { changeOriginalOperatorPermission, IdentityClientError, isOperatorActorId } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { isOperatorPermission } from "../../../../../../../src/features/session/operator-permissions";
 import { currentOriginalOperatorPermissions } from "../../../../../../../src/server/current-operator-access";
 import { isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
+import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 

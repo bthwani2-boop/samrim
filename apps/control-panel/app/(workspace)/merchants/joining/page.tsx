@@ -1,9 +1,9 @@
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { listPublicCities } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { readOperatorPublicationReview } from "../../../../src/server/operator-publication-review";
 
 export const dynamic = "force-dynamic";

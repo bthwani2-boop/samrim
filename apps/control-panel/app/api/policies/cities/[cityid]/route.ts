@@ -1,4 +1,3 @@
-import { privateResponseHeaders as privateHeaders } from "../../../../../src/server/request-security";
 import {
   type CityStoreOperationalPolicyChange, DshPublicError, getCityDeliveryPolicy, getCityStoreOperationalPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput,
   listCityStoreOperationalPolicyHistory, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityStoreOperationalPolicy,
@@ -8,7 +7,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../src/server/operator-passkey-transport";
-import { unavailableSessionResponse } from "../../../../../src/server/request-security";
+import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

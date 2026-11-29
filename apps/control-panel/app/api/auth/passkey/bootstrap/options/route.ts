@@ -1,10 +1,9 @@
-import { privateResponseHeaders as privateHeaders } from "../../../../../../src/server/request-security";
 import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, resolveInitialOperatorBootstrapConfig } from "../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../../src/server/operator-passkey-transport";
 import { parseInitialOperatorOptions, validInitialOperatorPayload } from "../../../../../../src/server/operator-passkey-validation";
-import { unavailableSessionResponse } from "../../../../../../src/server/request-security";
+import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

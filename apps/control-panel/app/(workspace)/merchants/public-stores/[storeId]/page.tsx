@@ -1,4 +1,3 @@
-import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
 import {
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore,
 } from "@bthwani/dsh";
@@ -6,6 +5,7 @@ import styles from "../../../../../src/features/operator-shell/operator-shell.mo
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 import { parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 

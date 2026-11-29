@@ -1,5 +1,5 @@
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config.ts";
 import { listPublicCities } from "@bthwani/dsh";
+import { isolatedOperatorOrigin } from "../../server/operator-passkey-config.ts";
 
 export type PolicyCityDirectory = Readonly<{
   cities: readonly { value: string; label: string }[];
