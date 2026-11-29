@@ -99,9 +99,9 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
   assert.match(renderer, /import \{ animations \} from "\.\/animations"/);
   assert.match(renderer, /^\s+animations,/m);
   assert.doesNotMatch(renderer, /\.\.\.defaultConfig\.themes\s*,/);
-  for (const path of ["animations.ts", "animations.native.ts", "animations.web.ts"]) {
-    assert.ok(exists("packages/tamagui-config/src/" + path), "Missing animation owner " + path);
-  }
+  assert.match(read("packages/tamagui-config/src/animations.ts"), /from "@tamagui\/config\/animations-css"/);
+  assert.match(read("packages/tamagui-config/src/animations.native.ts"), /from "@tamagui\/config\/animations-rn"/);
+  assert.equal(exists("packages/tamagui-config/src/animations.web.ts"), false, "Web and SSR must share the same animation owner");
   const appearance = read("packages/tamagui-config/src/appearance.tsx");
   assert.doesNotMatch(appearance, /if\s*\(\s*!ready\s*\)\s*return null/);
   assert.doesNotMatch(appearance, /from "@expo\/ui"/);

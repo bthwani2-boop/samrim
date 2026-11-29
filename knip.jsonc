@@ -21,7 +21,7 @@
     "apps/{captain,customer,merchant}/fingerprint.config.js",
     // Type declaration for the CJS Expo config helper.
     "tools/mobile/define-bthwani-expo-app.d.cts",
-    // Metro/Web resolve these platform variants from "./animations".
-    "packages/tamagui-config/src/animations.{native,web}.ts"
+    // Metro resolves the native override from "./animations".
+    "packages/tamagui-config/src/animations.native.ts"
   ]
 }

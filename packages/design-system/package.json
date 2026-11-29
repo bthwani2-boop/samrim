@@ -51,7 +51,6 @@
         "{workspaceRoot}/packages/tamagui-config/src/appearance.tsx",
         "{workspaceRoot}/packages/tamagui-config/src/animations.ts",
         "{workspaceRoot}/packages/tamagui-config/src/animations.native.ts",
-        "{workspaceRoot}/packages/tamagui-config/src/animations.web.ts",
         "{workspaceRoot}/apps/customer/package.json",
         "{workspaceRoot}/apps/merchant/package.json",
         "{workspaceRoot}/apps/captain/package.json"

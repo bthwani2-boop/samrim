@@ -161,7 +161,6 @@ test("design verification follows all direct renderer and manifest consumers", (
     "packages/tamagui-config/src/appearance.tsx",
     "packages/tamagui-config/src/animations.ts",
     "packages/tamagui-config/src/animations.native.ts",
-    "packages/tamagui-config/src/animations.web.ts",
     "apps/customer/package.json",
     "apps/merchant/package.json",
     "apps/captain/package.json",
