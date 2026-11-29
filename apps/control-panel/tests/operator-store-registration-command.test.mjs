@@ -433,3 +433,26 @@ test("recovery persists and clears only the captured command despite synchronous
   clearPendingRegistrationPolicy(storage,actor,pending);
   assert.equal(readPendingRegistrationPolicy(storage,actor),null);
 });
+
+test("policy owner admits only unambiguous private response documents", async t => {
+  const { requestPolicyOwner } = await import("../src/features/policies/policy-owner-web.ts");
+  const cases = [
+    ['{"code":"VERSION_CONFLICT"}', 409, {}, true],
+    ['{"code":"UNRELATED","code":"VERSION_CONFLICT"}', 409, {}, false],
+    [String.raw`{"c\u006fde":"UNRELATED","code":"VERSION_CONFLICT"}`, 409, {}, false],
+    ['{"code":"VERSION_CONFLICT"}', 409, { "Content-Length": "1" }, false],
+    ['{"version":1,"version":2}', 200, {}, false],
+    ['{"version":9007199254740990.9}', 200, {}, false],
+    ['{"version":2}', 200, {}, true],
+  ];
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const [body, status, extra, valid] of cases) {
+    response = new Response(body, { status, headers: {
+      "Cache-Control": "private, no-store, max-age=0", "Content-Type": "application/json", ...extra,
+    } });
+    if (valid) assert.equal((await requestPolicyOwner(endpoint, actor)).status, status);
+    else await assert.rejects(requestPolicyOwner(endpoint, actor), /response invalid/, body);
+    assert.equal(response.body.locked, false);
+  }
+});

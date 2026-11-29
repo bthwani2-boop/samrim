@@ -1,4 +1,4 @@
-import { isStoreRegistrationPolicyActor } from "@bthwani/dsh";
+import { consumeOwnerResponse, fetchOwnerHeaders, isStoreRegistrationPolicyActor, readBoundedOwnerJSON } from "@bthwani/dsh";
 
 type PolicyMethod = "GET" | "PATCH" | "POST";
 type PolicyReply =
@@ -15,23 +15,12 @@ export function policyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function discard(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
-  try { await acquire()?.cancel(); } catch { /* Cleanup must not change the outcome. */ }
-}
-
-function discardResponse(reply: Response): void {
-  void discard(() => {
-    const body = reply.body;
-    return body && !body.locked && !reply.bodyUsed ? body : null;
-  });
-}
-
-function admitsJSON(reply: Response, limit: number): boolean {
-  const length = reply.headers.get("Content-Length");
+// The same-origin BFF emits a private cache directive list, whereas the
+// direct DSH owner emits its exact private-json representation.
+function admitsJSON(reply: Response): boolean {
   return reply.headers.get("Cache-Control")?.split(",")
     .some(value => value.trim().toLowerCase() === "no-store") === true
-    && reply.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json"
-    && (length === null || (/^\d+$/.test(length) && Number(length) <= limit));
+    && reply.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json";
 }
 
 function definitiveStatus(status: number, document: unknown): status is 400 | 401 | 403 | 409 {
@@ -54,18 +43,8 @@ export async function requestPolicyOwner(
   const lifetime = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
   if (lifetime.aborted) throw invalid();
   const timer = setTimeout(() => deadline.abort(), deadlineMs);
-  let rejectStopped: (reason: Error) => void;
-  const stopped = new Promise<never>((_resolve, reject) => { rejectStopped = reject; });
-  const onAbort = () => rejectStopped(invalid());
-  lifetime.addEventListener("abort", onAbort, { once: true });
-  let response: Response | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let complete = false;
-  const current = () => { if (lifetime.aborted) throw invalid(); };
-
-  async function exchange(): Promise<PolicyReply> {
-    current();
-    const reply = await fetch(endpoint, {
+  try {
+    const reply = await fetchOwnerHeaders(endpoint, {
       method, credentials: "same-origin", cache: "no-store", redirect: "error", signal: lifetime,
       headers: {
         "X-BThwani-Operator": encodeURIComponent(actorId),
@@ -73,44 +52,20 @@ export async function requestPolicyOwner(
       },
       ...(method === "GET" ? {} : { body: JSON.stringify(change) }),
     });
-    if (lifetime.aborted) { discardResponse(reply); throw invalid(); }
-    response = reply;
-    const success = reply.status === 200;
-    if (!success && ![400, 401, 403, 409].includes(reply.status)) throw invalid();
-    const limit = success ? maxReplyBytes : 4096;
-    if (!admitsJSON(reply, limit) || !reply.body || reply.body.locked) throw invalid();
-    const acquired = reply.body.getReader();
-    reader = acquired;
-    const buffer = new Uint8Array(limit);
-    let size = 0;
-    for (;;) {
-      const { done, value } = await acquired.read();
-      current();
-      if (done) break;
-      if (value.byteLength > limit - size) throw invalid();
-      buffer.set(value, size);
-      size += value.byteLength;
-    }
-    const document: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)));
-    current();
-    complete = true;
-    if (success) return { status: 200, document };
-    if (!definitiveStatus(reply.status, document)) throw invalid();
-    return { status: reply.status, document: null };
-  }
-
-  try {
-    return await Promise.race([exchange(), stopped]);
+    return await consumeOwnerResponse(reply, async () => {
+      const status = reply.status;
+      const success = status === 200;
+      if ((!success && ![400, 401, 403, 409].includes(status)) || !admitsJSON(reply)) throw invalid();
+      const limit = success ? maxReplyBytes : 4096;
+      const document = await readBoundedOwnerJSON(reply, limit, limit, lifetime);
+      if (lifetime.aborted) throw invalid();
+      if (success) return { status: 200, document };
+      if (!definitiveStatus(status, document)) throw invalid();
+      return { status, document: null };
+    });
   } catch {
     throw invalid();
   } finally {
     clearTimeout(timer);
-    lifetime.removeEventListener("abort", onAbort);
-    if (reader) {
-      if (!complete) void discard(() => reader ?? null);
-      reader.releaseLock();
-    } else if (response) {
-      discardResponse(response);
-    }
   }
 }

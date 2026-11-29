@@ -906,3 +906,16 @@ test("DSH actual private HTTP wire admission preserves read rejection and unknow
   raw = '{"version":200e-2,"evidence":{"distanceMetres":125.625}}';
   assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
 });
+
+test("bounded owner decoder checks unencoded declared octets without confusing decoded content encoding", async () => {
+  const payload = '{"name":"\u064a"}';
+  const exact = String(Buffer.byteLength(payload));
+  const read = (headers) => readBoundedOwnerJSON(new Response(payload, { headers }), 128, 256);
+  assert.deepEqual(await read({ "Content-Length": exact }), { name: "\u064a" });
+  assert.deepEqual(await read({ "Content-Length": exact, "Content-Encoding": "identity" }), { name: "\u064a" });
+  await assert.rejects(read({ "Content-Length": String(payload.length) }), /length/i);
+  await assert.rejects(read({ "Content-Length": String(Number(exact) + 1) }), /length/i);
+  await assert.rejects(read({ "Content-Length": exact, "Transfer-Encoding": "chunked" }), /length|framing/i);
+  assert.deepEqual(await read({ "Content-Length": "40", "Content-Encoding": "gzip" }), { name: "\u064a" });
+  assert.deepEqual(await read({ "Transfer-Encoding": "chunked" }), { name: "\u064a" });
+});
