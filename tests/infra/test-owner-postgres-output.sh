@@ -203,20 +203,19 @@ coverage_enabled=no
 echo 'OWNER_COVERAGE_ADMISSION_GATE_PASS positive=1 negative=9'
 echo 'OWNER_COVERAGE_SEAL_PASS positive=1 negative=6'
 
-# Compare the declared discovery inventory against native Go selection before
-# starting any disposable Docker stage. Retain the explicit reviewed allowlist.
-pattern="$discovery_pattern"
-expected="$discovery_expected"
-[[ -n "$pattern" && -n "$expected" && "$pattern" != *$'\n'* && "$expected" != *$'\n'* ]] || {
-  echo "Missing or ambiguous discovery test selection" >&2
-  exit 1
-}
-listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list "$pattern")"
+# Compare the reviewed inventory with the complete native package, not with
+# a potentially incomplete runner filter. Every top-level test must execute in
+# the disposable stage; a new test cannot disappear through an arbitrary name.
+listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
 actual="$(printf '%s\n' "$listed" | awk '/^Test[^[:space:]]+$/ {print}' | LC_ALL=C sort)"
-declared="$(printf '%s\n' "$expected" | tr ',' '\n' | LC_ALL=C sort)"
+declared="$(printf '%s\n' "$discovery_expected" | tr ',' '\n' | LC_ALL=C sort)"
 if [[ -z "$actual" || "$actual" != "$declared" ]]; then
-  echo "Discovery owner test inventory differs from native Go selection" >&2
+  echo "Discovery owner inventory differs from the complete native Go package" >&2
   diff -u <(printf '%s\n' "$declared") <(printf '%s\n' "$actual") >&2 || true
+  exit 1
+fi
+if [[ "$discovery_pattern" != '^Test' ]]; then
+  echo "Discovery owner runner must select the complete native test package" >&2
   exit 1
 fi
 echo 'DISCOVERY_OWNER_TEST_INVENTORY_PASS'
