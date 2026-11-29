@@ -255,7 +255,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     $result = Invoke-Docker @('exec','-e','BTHWANI_DSH_DEV_DB_PROOF=network-none-disposable',$container,
         '/tmp/dsh-db-proof','-test.v','-test.run',$rolePattern,'-test.count=1','-test.timeout=120s')
     $result | Write-Output
-    if ($result -cnotcontains 'PASS' -or !($result -cmatch ('^--- PASS: '+$roleTest+' \('))) {
+    $testLines = $result -split '\r?\n'
+    if ($testLines -cnotcontains 'PASS' -or !($testLines -cmatch ('^--- PASS: '+$roleTest+' \('))) {
         throw 'Native DSH development-role proof did not pass'
     }
     Assert-DshReadback $dshDb
