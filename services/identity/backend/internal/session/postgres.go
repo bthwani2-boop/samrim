@@ -324,6 +324,14 @@ SELECT EXISTS (
    AND (NOT r.locks OR pg_catalog.has_any_column_privilege(c.oid,'UPDATE'))
   )
  )
+ AND EXISTS (
+  SELECT 1 FROM pg_catalog.pg_constraint k
+  JOIN pg_catalog.pg_class c ON c.oid=k.conrelid
+  JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attname='id' AND NOT a.attisdropped
+  WHERE c.relnamespace=n.oid AND c.relname='actors' AND c.relkind='r'
+    AND k.conname='actors_id_domain' AND k.contype='c'
+    AND k.conenforced AND k.convalidated AND k.conkey=ARRAY[a.attnum]
+ )
  AND NOT EXISTS (
   SELECT 1 FROM required_triggers r
   WHERE NOT EXISTS (
