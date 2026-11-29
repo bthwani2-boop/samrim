@@ -20,9 +20,11 @@ test("production Operator HR documents preserve scope, paging and final authoriz
   const { app, nextCli, mode, env } = operatorInvocation([]);
   const expiry = new Date(Date.now() + 15 * 60000).toISOString();
   let allowed = true;
-  let listStatus = 200;
-  let auditStatus = 200;
-  let detailStatus = 200;
+  // Identity and DSH have different error envelopes. Keep the synthetic
+  // response at the actual owner boundary, not the SDK's normalized error.
+  let listFailure = null;
+  let auditFailure = null;
+  let detailFailure = null;
   let malformedPage = false;
   const calls = [];
   const owner = createServer((request, response) => {
@@ -33,15 +35,19 @@ test("production Operator HR documents preserve scope, paging and final authoriz
     if (url.pathname.startsWith(directory)) {
       calls.push({ method: request.method, path: url.pathname, query: Object.fromEntries(url.searchParams) });
     }
-    if (request.headers.authorization !== `Bearer ${token}`) return send(401, { error: "UNAUTHORIZED" });
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      if (url.pathname.startsWith(directory)) return send(401, { code: "UNAUTHENTICATED" });
+      response.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return send(401, { error: "UNAUTHORIZED" });
+    }
     if (url.pathname === "/v1/sessions/current") return send(200, { actorId: actor, role: "operator", sessionExpiresAt: expiry });
     if (url.pathname.startsWith("/v1/operators/me/permissions/")) {
       return allowed && url.pathname.endsWith("/hr")
         ? send(200, { actorId: actor, permission: "hr" }) : send(403, { error: "FORBIDDEN" });
     }
-    if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
+    if (request.method !== "GET") return send(405, { code: "METHOD_NOT_ALLOWED" });
     if (url.pathname === directory) {
-      if (listStatus !== 200) return send(listStatus, { error: listStatus === 403 ? "FORBIDDEN" : "OWNER_UNAVAILABLE" });
+      if (listFailure) return send(...listFailure);
       const selected = url.searchParams.get("endState") === "HAS_END_DATE" ? [ended]
         : url.searchParams.get("endState") === "NO_END_DATE" ? records : [...records, ended];
       const remaining = selected.filter(item => item.id > (url.searchParams.get("cursor") ?? ""));
@@ -50,12 +56,10 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       return send(200, { items, nextCursor: remaining.length > 30 ? items.at(-1).id : null });
     }
     if (url.pathname === `${directory}/${records[0].id}/registration-audit`) {
-      return auditStatus === 200 ? send(200, audit)
-        : send(auditStatus, { error: auditStatus === 404 ? "EMPLOYEE_NOT_FOUND" : "FORBIDDEN" });
+      return auditFailure ? send(...auditFailure) : send(200, audit);
     }
     if (url.pathname === `${directory}/${records[0].id}`) {
-      return detailStatus === 200 ? send(200, records[0])
-        : send(detailStatus, { error: detailStatus === 404 ? "EMPLOYEE_NOT_FOUND" : "FORBIDDEN" });
+      return detailFailure ? send(...detailFailure) : send(200, records[0]);
     }
     return send(404, { error: "NOT_FOUND" });
   });
@@ -139,17 +143,22 @@ test("production Operator HR documents preserve scope, paging and final authoriz
     });
     await t.test("continuation outage offers filtered first page but denial does not expose actions", async () => {
       const route = `${path}?cursor=${employeeId(30)}&endState=NO_END_DATE`;
-      listStatus = 503;
+      listFailure = [503, { code: "EMPLOYEE_OWNER_UNAVAILABLE" }];
       const outage = await document(route);
       noPrivate(outage);
       assert.ok(link(outage, `${path}?endState=NO_END_DATE`));
       noPrivate(await document(path));
-      listStatus = 403;
+      listFailure = [403, { error: "FORBIDDEN" }];
+      const malformed = await document(route);
+      noPrivate(malformed);
+      assert.ok(link(malformed, `${path}?endState=NO_END_DATE`), "an unverified error is not an authoritative scope denial");
+      listFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       const denied = await document(route);
       noPrivate(denied);
       assert.equal(link(denied, `${path}?endState=NO_END_DATE`), undefined);
-      listStatus = 200;
-      requestPaths([read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" }), read(directory), read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" })]);
+      listFailure = null;
+      requestPaths([read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" }), read(directory),
+        read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" }), read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" })]);
     });
     await t.test("audit is read first, then employee; final denial hides both serialized records", async () => {
       const route = `${path}/${records[0].id}`;
@@ -157,19 +166,26 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       assert.match(confirmed.text, /Synthetic HR employee 01/);
       assert.match(confirmed.text, /synthetic-registrar/);
       requestPaths([read(event), read(detail)]);
-      detailStatus = 403;
+      detailFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       noPrivate(await document(route));
       requestPaths([read(event), read(detail)]);
-      detailStatus = 200;
-      auditStatus = 403;
+      detailFailure = null;
+      auditFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       noPrivate(await document(route));
       requestPaths([read(event)]);
-      auditStatus = 404;
+      auditFailure = [404, { error: "EMPLOYEE_NOT_FOUND" }];
+      const unverifiedAudit = await document(route);
+      assert.match(unverifiedAudit.text, /Synthetic HR employee 01/);
+      assert.doesNotMatch(unverifiedAudit.html, /synthetic-registrar/);
+      assert.ok(unverifiedAudit.text.includes("تعذّرت قراءة حدث التسجيل من DSH."));
+      requestPaths([read(event), read(detail)]);
+      auditFailure = [404, { code: "EMPLOYEE_NOT_FOUND" }];
       const noAudit = await document(route);
       assert.match(noAudit.text, /Synthetic HR employee 01/);
       assert.doesNotMatch(noAudit.html, /synthetic-registrar/);
+      assert.ok(noAudit.text.includes("لا يوجد حدث تسجيل مثبت لهذا السجل."));
       requestPaths([read(event), read(detail)]);
-      auditStatus = 200;
+      auditFailure = null;
       noPrivate(await document(`${path}/invalid`));
       requestPaths([]);
     });
