@@ -30,6 +30,12 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
   const history = new Map();
   const ownerCalls = [];
   const dshCalls = [];
+  const interestCalls = [];
+  const interest = {
+    id: 13, name: "Synthetic Captain Interest", phone: "771234567", city: "Sanaa",
+    district: "Synthetic District", vehicleType: "MOTORCYCLE", plateRegistered: true,
+    phoneType: "SMART", experienced: false, contacted: false, createdAt: "2026-11-23T00:00:00Z",
+  };
   const identity = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     ownerCalls.push(url.pathname);
@@ -53,10 +59,18 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
   });
   const dsh = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    dshCalls.push({ method: request.method, route: url.pathname });
     response.setHeader("Content-Type", "application/json");
     response.setHeader("Cache-Control", "no-store");
     const send = (status, body) => { response.writeHead(status); response.end(JSON.stringify(body)); };
+    if (url.pathname === "/v1/operators/captain-interest") {
+      interestCalls.push({ method: request.method, query: Object.fromEntries(url.searchParams), bearer: request.headers.authorization });
+      if (!allowed || ![token, replacementToken].some(bearer => request.headers.authorization === `Bearer ${bearer}`)) {
+        return send(403, { error: "FORBIDDEN" });
+      }
+      if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
+      return send(200, { items: [interest], nextCursor: "13" });
+    }
+    dshCalls.push({ method: request.method, route: url.pathname });
     if (![token, replacementToken].some(bearer => request.headers.authorization === `Bearer ${bearer}`) || !allowed) {
       return send(403, { error: "FORBIDDEN" });
     }
@@ -119,7 +133,7 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
       OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
       OPERATOR_PASSKEY_BROWSER_ORIGIN: base,
       OPERATOR_PASSKEY_IDENTITY_ORIGIN: `http://127.0.0.1:${identityPort}`,
-      OPERATOR_POLICY_DSH_ORIGIN: `http://127.0.0.1:${dshPort}` } }, "http://127.0.0.1:" + port, async () => {
+      OPERATOR_POLICY_DSH_ORIGIN: `http://127.0.0.1:${dshPort}` } }, `http://127.0.0.1:${port}`, async () => {
     let response = await call(api);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
@@ -186,6 +200,48 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     assert.equal(response.status, 503, "unknown committed outcome must not be reported success");
     assert.equal(standing.status, "SUSPENDED");
     assert.equal(history.size, 2);
+
+    // The candidate-registration document reads the original DSH contract,
+    // not a second application HTTP endpoint. Bearer and errors stay server-side.
+    const registrations = `${base}/captains/registrations`;
+    const document = async (suffix = "", headers = {}) => {
+      const reply = await fetch(registrations + suffix, {
+        headers: { cookie, ...headers }, cache: "no-store", signal: AbortSignal.timeout(7000),
+      });
+      assert.equal(reply.status, 200);
+      assert.match(reply.headers.get("cache-control") ?? "", /no-store/);
+      assert.equal(reply.headers.get("referrer-policy"), "no-referrer");
+      return reply.text();
+    };
+    let html = await document("?city=Sanaa&vehicle=MOTORCYCLE&contacted=false");
+    assert.match(html, /Synthetic Captain Interest/);
+    assert.doesNotMatch(html, new RegExp(token));
+    assert.deepEqual(interestCalls, [{
+      method: "GET", query: { limit: "20", city: "Sanaa", vehicle: "MOTORCYCLE", contacted: "false" },
+      bearer: `Bearer ${token}`,
+    }]);
+    html = await document("?before=14&city=Sanaa");
+    assert.match(html, /Synthetic Captain Interest/);
+    assert.deepEqual(interestCalls.at(-1).query, { limit: "20", before: "14", city: "Sanaa" });
+    const interestCount = interestCalls.length;
+    for (const query of ["?before=0", "?before=1&before=2", "?actorId=forged", "?contacted=1"]) {
+      html = await document(query);
+      assert.doesNotMatch(html, /Synthetic Captain Interest/);
+    }
+    for (const headers of [{ cookie: "" }, { origin: "http://attacker.invalid" }, { "x-actor-id": "forged" }]) {
+      html = await document("", headers);
+      assert.doesNotMatch(html, /Synthetic Captain Interest/);
+    }
+    allowed = false;
+    html = await document();
+    assert.doesNotMatch(html, /Synthetic Captain Interest/);
+    allowed = true;
+    assert.equal(interestCalls.length, interestCount, "invalid/denied reads never reach DSH");
+    for (const [method, route] of [["GET", "/api/captains/interest"], ["PATCH", "/api/captains/interest/13/contact"]]) {
+      const retired = await call(base + route, { method });
+      assert.equal(retired.status, 404, "the superseded relay must not exist");
+    }
+    assert.equal(interestCalls.length, interestCount, "retired API paths must not contact DSH");
 
     identityAvailable = false;
     const count = dshCalls.length;
