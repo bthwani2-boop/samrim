@@ -1,6 +1,6 @@
 import { type CustomerCartDirectory, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");

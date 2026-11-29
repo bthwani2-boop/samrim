@@ -1,6 +1,6 @@
 import { DshPublicError, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
 import { readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 

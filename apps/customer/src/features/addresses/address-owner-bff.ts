@@ -2,8 +2,8 @@ import {
   type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress,
   isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
 } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
 import { readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
 import { definitiveAddressRejection } from "./address-session.ts";

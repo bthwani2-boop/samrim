@@ -1,7 +1,7 @@
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import {
   IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 
 type State = { enabled: boolean; session: VerifiedIdentitySession | null };
 function record(value: unknown): Record<string, unknown> {

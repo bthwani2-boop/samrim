@@ -1,9 +1,9 @@
+import { readBoundedJSON } from "@bthwani/http-json";
 import {
   establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
-import { readBoundedJSON } from "@bthwani/http-json";
 import {
   type CustomerCookies, customerCookieName, customerRefreshCookieName, readCustomerCookies,
 } from "../../src/features/access/customer-session-cookie.ts";

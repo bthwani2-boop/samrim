@@ -1,6 +1,6 @@
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 import { parseCustomerFundingHistory, parseCustomerWalletBalance } from "@bthwani/wlt";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 type Result<T> = { kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" };
