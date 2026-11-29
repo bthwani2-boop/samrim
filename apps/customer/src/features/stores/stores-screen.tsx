@@ -1,4 +1,4 @@
-import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
+import { listPublicStores, listPublicVerticals, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
@@ -6,7 +6,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 import ServiceCityScope from "../location/service-city-scope";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readPublicSearch, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
 
 const INITIAL_CITY = process.env.EXPO_PUBLIC_DSH_CITY_ID ?? "sanaa";
@@ -176,7 +176,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const headerAction = { ...buttonStyle, justifyContent: "center",
     alignItems: "center", backgroundColor: theme.surface } as const;
   const browseParams = { city: cityId, ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
-  const admittedDraft = readPublicSearch(draftQuery);
+  const admittedDraft = normalizePublicSearch(draftQuery);
   const submitSearch = () => {
     if (admittedDraft !== null) setQuery(admittedDraft);
   };

@@ -1,9 +1,9 @@
-import { getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore } from "@bthwani/dsh";
+import { getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern } from "@bthwani/dsh";
 import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { parsePublishedOfferQuery, publicSearchInputPattern, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
+import { parsePublishedOfferQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 

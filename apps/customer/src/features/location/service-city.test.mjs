@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { capturePublicSearchDraft, normalizeBrowseId, publicVerticalLabel, readPublicSearch, readPublicStoreId, readStoreBrowseScope, serviceCityLabel } from "./serviceability.ts";
+import { normalizePublicSearch } from "@bthwani/dsh";
+import { capturePublicSearchDraft, normalizeBrowseId, publicVerticalLabel, readPublicStoreId, readStoreBrowseScope, serviceCityLabel } from "./serviceability.ts";
 
 test("city scope is normalized but never asserts serviceability", () => {
   assert.equal(normalizeBrowseId(" SANAA "), "sanaa");
@@ -33,17 +34,17 @@ test("route search validates raw scalar length before owner-compatible whitespac
 
 test("public search preserves literal Unicode, validates raw input, and trims exactly Unicode White_Space", () => {
   const whitespace = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
-  for (const scalar of whitespace) assert.equal(readPublicSearch(scalar.concat("مخبز", scalar)), "مخبز");
-  assert.equal(readPublicSearch(whitespace), "");
-  assert.equal(readPublicSearch("a\u0085b"), "a\u0085b");
-  assert.equal(readPublicSearch("\u180e\u200b\ufeff"), "\u180e\u200b\ufeff");
-  assert.equal(readPublicSearch("�".repeat(80)), "�".repeat(80));
+  for (const scalar of whitespace) assert.equal(normalizePublicSearch(scalar.concat("مخبز", scalar)), "مخبز");
+  assert.equal(normalizePublicSearch(whitespace), "");
+  assert.equal(normalizePublicSearch("a\u0085b"), "a\u0085b");
+  assert.equal(normalizePublicSearch("\u180e\u200b\ufeff"), "\u180e\u200b\ufeff");
+  assert.equal(normalizePublicSearch("�".repeat(80)), "�".repeat(80));
   for (const value of [null, undefined, ["a"], "�".repeat(81), "bad\u0000query", "\ud800", "\udfff", "a".repeat(80).concat(" ")]) {
-    assert.equal(readPublicSearch(value), null);
+    assert.equal(normalizePublicSearch(value), null);
   }
   assert.equal(capturePublicSearchDraft("�".repeat(80)), "�".repeat(80));
   assert.equal(capturePublicSearchDraft("�".repeat(100)), "�".repeat(81));
-  assert.equal(readPublicSearch(capturePublicSearchDraft("�".repeat(100))), null);
+  assert.equal(normalizePublicSearch(capturePublicSearchDraft("�".repeat(100))), null);
 });
 
 test("Store identifiers use owner admission without coercion", () => {
@@ -51,8 +52,8 @@ test("Store identifiers use owner admission without coercion", () => {
   for (const value of ["", "../store", "Store-A", "a".repeat(65), null, ["store-a"]]) {
     assert.equal(readPublicStoreId(value), null);
   }
-  assert.equal(readPublicSearch("�".repeat(81)), null);
-  assert.equal(readPublicSearch("�".repeat(80)), "�".repeat(80));
+  assert.equal(normalizePublicSearch("�".repeat(81)), null);
+  assert.equal(normalizePublicSearch("�".repeat(80)), "�".repeat(80));
   assert.equal(serviceCityLabel("constructor"), "constructor");
   assert.equal(serviceCityLabel("aden"), "عدن");
 });

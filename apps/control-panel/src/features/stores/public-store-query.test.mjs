@@ -53,7 +53,7 @@ test("search uses code point bounds and owner Unicode whitespace, not JS trim", 
     assert.equal(parsePublishedOfferQuery({ store: "store-a", q }).query, expected);
     assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }).offerQuery, expected);
   }
-  for (const q of [["a", "b"], "x".repeat(81), "😀".repeat(81), "\u0000", "\u001f", "\u007f", "\uD800", "\uDFFF"]) {
+  for (const q of [["a", "b"], "x".repeat(81), "😀".repeat(81), "\u0000", "\uD800", "\uDFFF"]) {
     assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }), null);
     assert.equal(parsePublishedOfferQuery({ store: "store-a", q }), null);
     assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
@@ -88,7 +88,7 @@ test("Store detail preserves directory and offer filters independently", () => {
 });
 
 test("native HTML and URL admission enforce the same Unicode scalar boundary without truncation", async () => {
-  const { publicSearchInputPattern } = await import("./public-store-query.ts");
+  const { publicSearchInputPattern } = await import("@bthwani/dsh");
   assert.equal(typeof publicSearchInputPattern, "string", "forms need the shared Unicode pattern");
   const nativePattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
   const astral = String.fromCodePoint(0x1f600);
@@ -98,10 +98,19 @@ test("native HTML and URL admission enforce the same Unicode scalar boundary wit
     assert.notEqual(parsePublishedOfferQuery({ store: "store-a", q }), null);
     assert.notEqual(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
   }
-  for (const q of ["x".repeat(81), astral.repeat(81), astral.repeat(80) + " ", "\uD800", "\uDFFF", "\u007f", ...Array.from({ length: 32 }, (_, i) => String.fromCodePoint(i))]) {
+  for (const q of ["x".repeat(81), astral.repeat(81), astral.repeat(80) + " ", "\uD800", "\uDFFF", "\u0000"]) {
     assert.equal(nativePattern.test(q), false, JSON.stringify(q));
     assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }), null);
     assert.equal(parsePublishedOfferQuery({ store: "store-a", q }), null);
     assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
+  }
+});
+
+test("owner-admitted non-NUL control scalars retain exact public search scope", () => {
+  for (const q of ["\tmarket\r", "a\u0001b", "a\u007fb", "\u0085market\u0085"]) {
+    const expected = q.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", q })?.query, expected);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q })?.query, expected);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q })?.offerQuery, expected);
   }
 });

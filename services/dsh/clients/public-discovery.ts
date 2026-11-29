@@ -90,6 +90,18 @@ function validPublicText(value: unknown, maximum: number): value is string {
   }
   return true;
 }
+// Shared public search representation. Native HTML uses the same scalar domain.
+export const publicSearchScalarLimit = 80;
+export const publicSearchInputPattern = String.raw`[^\u0000\uD800-\uDFFF]{0,${publicSearchScalarLimit}}`;
+
+// Go strings.TrimSpace follows Unicode White_Space (includes NEL, excludes BOM).
+const ownerWhitespace = String.raw`[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
+const ownerWhitespaceEdges = new RegExp(`^${ownerWhitespace}+|${ownerWhitespace}+$`, "g");
+
+export function normalizePublicSearch(value: unknown): string | null {
+  return validPublicText(value, publicSearchScalarLimit) ? value.replace(ownerWhitespaceEdges, "") : null;
+}
+
 function isPublicName(value: unknown, maximum: number): value is string {
   // The durable name constraint uses PostgreSQL trim (ASCII space).
   // Preserve the exact original name; do not normalize a received projection.
@@ -223,7 +235,7 @@ function validateCityId(cityId: string): void {
 }
 function validatePublicSearch(query: unknown): void {
   // Validate the raw wire value before URLSearchParams can replace invalid scalars.
-  if (query !== undefined && !validPublicText(query, 80)) {
+  if (query !== undefined && !validPublicText(query, publicSearchScalarLimit)) {
     throw new DshPublicError(400, "INVALID_SEARCH");
   }
 }

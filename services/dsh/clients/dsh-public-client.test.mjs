@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DshPublicError, estimatePublicOffer, getPublicStore,
-  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, parseOfferEstimateQuantity, publicStorefrontPath, publicStorefrontUrl,
+  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontPath, publicStorefrontUrl,
 } from "./index.ts";
 
 test("canonical public Store path and URL use the owner string contract without private context", () => {
@@ -746,4 +746,31 @@ test("public search preserves raw owner text and rejects non-scalar or oversized
     }
   });
   assert.equal(calls, 12);
+});
+
+test("public search uses one owner-compatible scalar admission for normalization and wire dispatch", async () => {
+  const pattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
+  const astral = String.fromCodePoint(0x1f600);
+  const valid = ["", astral.repeat(80), "\tmarket\r", "a\u0001b", "a\u007fb", "\u0085market\u0085", "\ufeffmarket", "\u180e", "\u200b"];
+  const invalid = ["\u0000", "\ud800", "\udfff", astral.repeat(81), " ".concat(astral.repeat(80))];
+  for (const q of valid) {
+    assert.equal(pattern.test(q), true);
+    assert.equal(normalizePublicSearch(q), q.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("q"), q);
+      return json({ items: [], revision: 1 });
+    }, async () => {
+      await listPublicStores(base, "sanaa", { query: q });
+      await listPublicOffers(base, store.id, { query: q });
+    });
+  }
+  for (const q of invalid) {
+    assert.equal(pattern.test(q), false);
+    assert.equal(normalizePublicSearch(q), null);
+    await withFetch(async () => assert.fail("invalid search reached transport"), async () => {
+      await rejectsAs(() => listPublicStores(base, "sanaa", { query: q }), 400, "INVALID_SEARCH");
+      await rejectsAs(() => listPublicOffers(base, store.id, { query: q }), 400, "INVALID_SEARCH");
+    });
+  }
+  for (const q of [undefined, null, [], 1]) assert.equal(normalizePublicSearch(q), null);
 });

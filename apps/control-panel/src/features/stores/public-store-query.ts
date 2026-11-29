@@ -1,5 +1,5 @@
 /** Operator URL state for DSH public reads. No HTTP relay or owner authority. */
-import { isPublicId } from "@bthwani/dsh";
+import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
 
 type QueryParams = Record<string, string | string[] | undefined>;
 type SearchPage = Readonly<{ query: string; cursor?: string }>;
@@ -14,20 +14,10 @@ function admits(params: QueryParams, keys: readonly string[]): boolean {
     && keys.every(key => !(key in params) || Object.hasOwn(params, key));
 }
 
-// HTML pattern and server admission count Unicode scalars, never UTF-16 units.
-export const publicSearchInputPattern = String.raw`[^\u0000-\u001f\u007f\uD800-\uDFFF]{0,80}`;
 export const publicSearchInputTitle = "استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
-const publicSearchPattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
-
-function search(value: unknown): string | null {
-  if (value === undefined) return "";
-  if (typeof value !== "string" || !publicSearchPattern.test(value)) return null;
-  // Match the owner's Unicode whitespace normalization, not JS trim (BOM differs).
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 
 function page(query: unknown, cursor: unknown): SearchPage | null {
-  const text = search(query);
+  const text = normalizePublicSearch(query === undefined ? "" : query);
   if (text === null || (cursor !== undefined &&
       (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(cursor)))) return null;
   return { query: text, ...(typeof cursor === "string" ? { cursor } : {}) };
@@ -57,7 +47,7 @@ export function parsePublicStoreDetail(storeId: string, params: QueryParams): St
   if (!isPublicId(storeId) || !admits(params, ["city", "q", "vertical", "cursor", "offerQ"])) return null;
   const { offerQ, ...directory } = params;
   const scope = parsePublicStoreBrowse(directory);
-  const offerQuery = search(offerQ);
+  const offerQuery = normalizePublicSearch(offerQ === undefined ? "" : offerQ);
   return scope?.city && offerQuery !== null
     ? { storeId, ...scope, ...(offerQuery ? { offerQuery } : {}) } : null;
 }

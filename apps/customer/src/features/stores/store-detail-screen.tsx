@@ -1,4 +1,4 @@
-import { DshPublicError, getPublicStore, listPublicOffers } from "@bthwani/dsh";
+import { DshPublicError, getPublicStore, listPublicOffers, normalizePublicSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
@@ -8,7 +8,7 @@ import { useStoreCart } from "../cart/use-store-cart";
 import StoreProducts, { StoreCartBar } from "../catalog/store-products";
 import FavoriteStores from "../discovery/favorite-stores";
 import { mergePublicPage, publicFailureCode } from "../discovery/public-page";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readPublicSearch, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { publicStorefrontPath } from "../sharing/store-share";
 import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
@@ -82,7 +82,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
         setState((v) => v.scope !== scope ? v : recoverPublicStoreDetail(v, error));
     }
   };
-  const admittedDraft = readPublicSearch(draft);
+  const admittedDraft = normalizePublicSearch(draft);
   const submitSearch = () => {
     if (admittedDraft === null) return;
     setSearch({ storeId: id, draft, query: admittedDraft });

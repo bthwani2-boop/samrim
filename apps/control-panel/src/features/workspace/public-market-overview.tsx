@@ -1,8 +1,8 @@
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
-import { listPublicCities, listPublicStores, listPublicVerticals } from "@bthwani/dsh";
+import { listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
-import { parsePublicStoreBrowse, publicSearchInputPattern, publicSearchInputTitle } from "../stores/public-store-query";
+import { parsePublicStoreBrowse, publicSearchInputTitle } from "../stores/public-store-query";
 import { parseOperatorHomeCity } from "./operator-home-city";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
