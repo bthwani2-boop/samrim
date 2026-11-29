@@ -6,7 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -72,23 +72,22 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
-	decoder.DisallowUnknownFields()
+	body := http.MaxBytesReader(w, r.Body, 512)
 	switch r.URL.Path {
 	case PhoneChallengePath:
-		h.challenge(ctx, w, decoder)
+		h.challenge(ctx, w, body)
 	case PhoneVerifyPath:
-		h.verify(ctx, w, decoder)
+		h.verify(ctx, w, body)
 	default:
 		phoneError(w, http.StatusNotFound, "NOT_FOUND")
 	}
 }
 
-func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, decoder *json.Decoder) {
+func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, body io.Reader) {
 	var input struct {
 		Phone string `json:"phone"`
 	}
-	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF {
+	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -118,12 +117,12 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	respond(w, http.StatusCreated, map[string]string{"ticket": ticket})
 }
 
-func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, decoder *json.Decoder) {
+func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body io.Reader) {
 	var input struct {
 		Ticket string `json:"ticket"`
 		Code   string `json:"code"`
 	}
-	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
+	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
 		!phoneTicket.MatchString(input.Ticket) || !phoneCode.MatchString(input.Code) {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return

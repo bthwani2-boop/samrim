@@ -394,3 +394,35 @@ func TestDeliverPhoneCodeCancelsConnectedTransport(t *testing.T) {
 		})
 	}
 }
+
+func TestPhoneJSONRejectsAmbiguousFieldsBeforeOwner(t *testing.T) {
+	h := &customerPhoneHandler{owner: &PostgresReader{}, phones: map[string]struct{}{"+967770000003": {}}}
+	for _, body := range []string{`{"phone":"+967770000004","phone":"+967770000003"}`, `{"Phone":"+967770000003"}`, `{"phone":"+967770000003","\u0070hone":"+967770000003"}`, `{"phone":null}`, `{"phone":"+967770000003"} {}`} {
+		req := httptest.NewRequest(http.MethodPost, PhoneChallengePath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("ambiguous phone JSON reached owner: %d", rr.Code)
+		}
+	}
+}
+
+func TestPhoneVerificationJSONRejectsAmbiguousFieldsBeforeOwner(t *testing.T) {
+	h := &customerPhoneHandler{owner: &PostgresReader{}, key: make([]byte, 32)}
+	ticket := strings.Repeat("a", 48)
+	for _, body := range []string{
+		`{"ticket":"` + ticket + `","code":"123456","code":"654321"}`,
+		`{"TICKET":"` + ticket + `","CODE":"123456"}`,
+		`{"ticket":"` + ticket + `","code":null}`,
+		`{"ticket":"` + ticket + `","code":"123456"} {}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, PhoneVerifyPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("ambiguous verification JSON reached owner: %d", rr.Code)
+		}
+	}
+}

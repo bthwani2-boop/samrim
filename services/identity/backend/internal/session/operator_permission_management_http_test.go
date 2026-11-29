@@ -179,3 +179,25 @@ func TestOperatorPermissionManagementHTTPAcceptsEscapedUnicodeReasonAtMaximum(t 
 		t.Fatalf("valid escaped Unicode reason rejected: status=%d calls=%d runes=%d", rr.Code, spy.called, utf8.RuneCountInString(spy.last.Reason))
 	}
 }
+
+func TestOperatorPermissionStrictUnicodeWire(t *testing.T) {
+	path := "/v1/operators/synthetic-operator-b/permissions/operations"
+	for _, tc := range []struct {
+		reason string
+		status int
+	}{
+		{"Valid synthetic reason " + string([]byte{0xff}), 400},
+		{`Valid synthetic reason \ud800`, 400},
+		{`Valid synthetic reason \udc00`, 400},
+		{"Valid synthetic reason \uFFFD", 200},
+		{`Valid synthetic reason \ud83d\ude00`, 200},
+	} {
+		spy := &operatorPermissionManagerSpy{}
+		body := strings.Replace(validOperatorAdminBody(), "Explicit isolated Operator permission grant", tc.reason, 1)
+		rr := httptest.NewRecorder()
+		NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, path, body))
+		if rr.Code != tc.status || (tc.status == 400 && spy.called != 0) || (tc.status == 200 && spy.called != 1) {
+			t.Errorf("strict wire status=%d expected=%d calls=%d", rr.Code, tc.status, spy.called)
+		}
+	}
+}
