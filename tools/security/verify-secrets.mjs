@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -238,16 +238,22 @@ function verifyTrackedSecrets(git, format) {
     " working=" + working + " binary_markers_scanned=true full_history=NOT_SCANNED");
 }
 
-// The hook supplies an immutable tree or commit identity from Git itself.
-// Never accept a path, symbolic ref or caller-selected alternate object store.
-function verifyImmutableSecrets(git, format, object) {
-  const oidLength = format === "sha256" ? 64 : 40;
-  assert.ok(typeof object === "string" && new RegExp("^[a-f0-9]{" + oidLength + "}$").test(object), "Exact Git object required");
-  const type = git("cat-file", "-t", object).toString("ascii").trim();
-  assert.ok(type === "tree" || type === "commit", "Expected Git tree or commit");
-  const tree = type === "tree" ? object : git("rev-parse", object + "^{tree}").toString("ascii").trim();
-  const entries = parseInventory(git("ls-tree", "-r", "-l", "-z", "--full-tree", tree), format, true);
+// Verify every distinct immutable tree's path policy and authenticate each
+// unique blob once per invocation. No persistent cache or reused evidence.
+function verifyImmutableTrees(git, format, trees) {
   const violations = [];
+  const blobs = new Map();
+  let files = 0;
+  for (const tree of new Set(trees)) {
+    const entries = parseInventory(git("ls-tree", "-r", "-l", "-z", "--full-tree", tree), format, true);
+    files += entries.length;
+    for (const entry of entries) {
+      if (!admittedName(entry.name, violations)) continue;
+      const existing = blobs.get(entry.oid);
+      if (existing) assert.equal(existing.size, entry.size, "Inconsistent Git blob size");
+      else blobs.set(entry.oid, entry);
+    }
+  }
   let batch = [];
   let bound = 0;
   function verifyBatch() {
@@ -269,8 +275,7 @@ function verifyImmutableSecrets(git, format, object) {
     batch = [];
     bound = 0;
   }
-  for (const entry of entries) {
-    if (!admittedName(entry.name, violations)) continue;
+  for (const entry of blobs.values()) {
     const cost = entry.size + 128;
     if (bound + cost > maxBytes) verifyBatch();
     batch.push(entry);
@@ -279,8 +284,68 @@ function verifyImmutableSecrets(git, format, object) {
   verifyBatch();
   git.assertCheckout();
   assert.deepEqual(violations, [], "Immutable source secret guard failed; inspect locally without printing values.");
+  return { files, blobs: blobs.size };
+}
+
+function exactOid(format, object) {
+  const length = format === "sha256" ? 64 : 40;
+  return typeof object === "string" && new RegExp("^[a-f0-9]{" + length + "}$").test(object);
+}
+
+function verifyImmutableSecrets(git, format, object) {
+  assert.ok(exactOid(format, object), "Exact Git object required");
+  const type = git("cat-file", "-t", object).toString("ascii").trim();
+  assert.ok(type === "tree" || type === "commit", "Expected Git tree or commit");
+  const tree = type === "tree" ? object : git("rev-parse", object + "^{tree}").toString("ascii").trim();
+  const { files, blobs } = verifyImmutableTrees(git, format, [tree]);
   console.log("IMMUTABLE_SECRET_MARKERS_PASS object=" + object + " tree=" + tree +
-    " files=" + entries.length + " binary_markers_scanned=true full_history=NOT_SCANNED");
+    " files=" + files + " unique_blobs=" + blobs + " binary_markers_scanned=true full_history=NOT_SCANNED");
+}
+
+// Git supplies exact outgoing refs on stdin. Existing-branch fast-forwards
+// alone are admitted; other publication flows require separate authority.
+function verifyPush(git, format, protocol) {
+  const reject = reason => { throw new Error("PRE_PUSH_REJECT: " + reason); };
+  const commits = new Map();
+  for (const line of protocol.split("\n")) {
+    if (!line) continue;
+    const fields = line.split(" ");
+    if (fields.length !== 4 || fields.some(field => !field)) reject("invalid ref protocol");
+    const [, local, remoteRef, remote] = fields;
+    if (!remoteRef.startsWith("refs/heads/")) reject("unsupported ref; separate authorized validation required");
+    if (!exactOid(format, local) || !exactOid(format, remote)) reject("invalid object identities");
+    if (/^0+$/.test(local)) reject("ref deletion is outside this guard");
+    if (/^0+$/.test(remote)) reject("new ref is outside this guard");
+    for (const [oid, side] of [[local, "local"], [remote, "remote"]]) {
+      try {
+        if (git("cat-file", "-t", oid).toString("ascii").trim() !== "commit") reject("invalid " + side + " commit");
+      } catch { reject("missing or invalid " + side + " commit"); }
+    }
+    try { git("merge-base", "--is-ancestor", remote, local); }
+    catch { reject("not a proven fast-forward"); }
+    let rows;
+    try {
+      rows = git("rev-list", "--format=%H %T", "--no-commit-header", remote + ".." + local)
+        .toString("ascii").trim();
+    } catch { reject("cannot enumerate outgoing commits"); }
+    for (const row of rows ? rows.split(/\r?\n/) : []) {
+      const [commit, tree, extra] = row.split(" ");
+      if (extra !== undefined || !exactOid(format, commit) || !exactOid(format, tree)) reject("invalid outgoing commit inventory");
+      commits.set(commit, tree);
+    }
+  }
+  if (!commits.size) return;
+  // Preserve the native structural check for every commit and merge parent.
+  for (const commit of commits.keys()) {
+    try { git("diff-tree", "--check", "--root", "-r", "-m", commit, "--"); }
+    catch { reject("invalid outgoing diff " + commit); }
+  }
+  let result;
+  try { result = verifyImmutableTrees(git, format, commits.values()); }
+  catch (error) { throw new Error("PRE_PUSH_REJECT: invalid outgoing secret markers", { cause: error }); }
+  console.log("OUTGOING_SOURCE_PASS commits=" + commits.size + " trees=" + new Set(commits.values()).size +
+    " files=" + result.files + " unique_blobs=" + result.blobs +
+    " binary_markers_scanned=true full_history=NOT_SCANNED");
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
@@ -289,8 +354,9 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   assert.ok(["sha1", "sha256"].includes(format), "Unsupported Git object format");
   const args = process.argv.slice(2);
   if (!args.length) verifyTrackedSecrets(git, format);
+  else if (args.length === 1 && args[0] === "--pre-push") verifyPush(git, format, readFileSync(0, "utf8"));
   else {
-    assert.ok(args.length === 2 && args[0] === "--object", "Expected --object followed by an exact Git tree or commit identity");
+    assert.ok(args.length === 2 && args[0] === "--object", "Expected --object with an exact Git identity or --pre-push");
     verifyImmutableSecrets(git, format, args[1]);
   }
 }

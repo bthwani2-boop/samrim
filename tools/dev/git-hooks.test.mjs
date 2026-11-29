@@ -119,6 +119,36 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
     local(["hook", "run", `--to-stdin=${protocol}`, "pre-push", "--", remote, remote], /PRE_PUSH_REJECT: not a proven fast-forward/);
     assert.equal(remoteHead(), valid);
     assert.equal(local(["rev-parse", ":peer.txt"]), peerBlob);
+
+    // Multiple outgoing refs share the same three commits and one immutable tree.
+    // The original Git hook must scan each distinct blob once, not each file visit.
+    const same1 = local(["commit-tree", safeTree, "-p", valid, "-m", "same immutable tree"]);
+    const same2 = local(["commit-tree", safeTree, "-p", same1, "-m", "same immutable tree again"]);
+    writeFileSync(protocol, [
+      `refs/heads/fixture ${same2} refs/heads/fixture ${base}`,
+      `refs/heads/second ${same1} refs/heads/second ${base}`,
+    ].join("\n") + "\n");
+    const repeated = spawnSync("git", ["-C", source, "hook", "run", `--to-stdin=${protocol}`, "pre-push", "--", remote, remote],
+      { cwd: fixture, env, encoding: "utf8", windowsHide: true, timeout: 30000 });
+    assert.ifError(repeated.error);
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.match(repeated.stdout + repeated.stderr,
+      /OUTGOING_SOURCE_PASS commits=3 trees=1 files=2 unique_blobs=2\b/);
+
+    // A previously admitted blob under a newly forbidden path must still fail.
+    // Build immutable objects without mutating the other writer's staged index.
+    const blob = local(["rev-parse", valid + ":main.txt"]);
+    const treeResult = spawnSync("git", ["-C", source, "mktree"], {
+      cwd: fixture, env, encoding: "utf8", windowsHide: true, timeout: 30000,
+      input: `100644 blob ${blob}\t.env\n100644 blob ${blob}\tmain.txt\n`,
+    });
+    assert.ifError(treeResult.error);
+    assert.equal(treeResult.status, 0, treeResult.stderr);
+    const forbidden = local(["commit-tree", treeResult.stdout.trim(), "-p", valid, "-m", "forbidden historical path"]);
+    const repairedPath = local(["commit-tree", safeTree, "-p", forbidden, "-m", "remove forbidden path"]);
+    local(["push", remote, repairedPath + ":refs/heads/fixture"], /forbidden tracked credential filename/);
+    assert.equal(remoteHead(), valid);
+    assert.equal(local(["rev-parse", ":peer.txt"]), peerBlob);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
