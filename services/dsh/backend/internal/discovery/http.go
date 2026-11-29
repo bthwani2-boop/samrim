@@ -38,13 +38,13 @@ type publicStoreSelection struct {
 // The same published/active boundary serves a direct Store link and the
 // marketplace listing. Only bound selectors vary; hours-disabled deployments
 // must not reference operational tables that have not been installed.
-func (s *Server) queryPublicStores(ctx context.Context, tx *sql.Tx, selection publicStoreSelection) (*sql.Rows, error) {
+func (s *Server) queryPublicStores(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), selection publicStoreSelection) (*sql.Rows, error) {
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
 	if s.StoreAvailabilityEnabled {
-		return tx.QueryContext(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
+		return query(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
 	}
-	return tx.QueryContext(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
+	return query(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
 		NULL::jsonb, transaction_timestamp()
 		FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
 		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
@@ -271,7 +271,7 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 	if _, err := s.Owner.revision(ctx, tx); err != nil {
 		return err
 	}
-	stores, err := s.queryPublicStores(ctx, tx, publicStoreSelection{limit: 0})
+	stores, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{limit: 0})
 	if err != nil {
 		return err
 	}

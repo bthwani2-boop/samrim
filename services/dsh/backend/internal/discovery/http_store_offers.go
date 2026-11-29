@@ -9,11 +9,11 @@ import (
 	"github.com/lib/pq"
 )
 
-func (s *Server) visibleStore(ctx context.Context, tx *sql.Tx, id string) (publicStore, error) {
+func (s *Server) visibleStore(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), id string) (publicStore, error) {
 	if !validID(id) {
 		return publicStore{}, sql.ErrNoRows
 	}
-	rows, err := s.queryPublicStores(ctx, tx, publicStoreSelection{id: id, limit: 1})
+	rows, err := s.queryPublicStores(ctx, query, publicStoreSelection{id: id, limit: 1})
 	if err != nil {
 		return publicStore{}, err
 	}
@@ -31,22 +31,16 @@ func (s *Server) visibleStore(ctx context.Context, tx *sql.Tx, id string) (publi
 	return store, rows.Close()
 }
 func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id string) {
-	tx, e := s.Owner.viewTx(ctx)
-	if e != nil {
+	if s.Owner == nil || s.Owner.DB == nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	defer tx.Rollback()
-	st, e := s.visibleStore(ctx, tx, id)
+	st, e := s.visibleStore(ctx, s.Owner.DB.QueryContext, id)
 	if errors.Is(e, sql.ErrNoRows) {
 		errorJSON(w, 404, "NOT_FOUND")
 		return
 	}
 	if e != nil {
-		errorJSON(w, 503, "OWNER_UNAVAILABLE")
-		return
-	}
-	if e = tx.Commit(); e != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
@@ -92,7 +86,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	defer tx.Rollback()
-	_, err = s.visibleStore(ctx, tx, id)
+	_, err = s.visibleStore(ctx, tx.QueryContext, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		errorJSON(w, 404, "NOT_FOUND")
 		return

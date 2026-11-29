@@ -168,7 +168,7 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		cursorError(w, err)
 		return
 	}
-	rows, err := s.queryPublicStores(ctx, tx, publicStoreSelection{
+	rows, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{
 		city: city, after: after, search: search, vertical: vertical, limit: limit + 1,
 	})
 	if err != nil {

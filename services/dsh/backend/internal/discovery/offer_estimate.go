@@ -42,7 +42,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 		return
 	}
 	defer tx.Rollback()
-	if _, err := s.visibleStore(ctx, tx, storeID); err != nil {
+	if _, err := s.visibleStore(ctx, tx.QueryContext, storeID); err != nil {
 		estimateReadError(w, err)
 		return
 	}

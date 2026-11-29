@@ -160,7 +160,7 @@ Image vulnerability admission remains a separate local obligation.
 ## Local Docker verification and CI
 
 Run the development Compose proof from the Surface Git Bash shell with
-Windows OpenSSH and the approved Lenovo context:
+Windows OpenSSH and the approved Lenovo context.
 
 ```bash
 PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
