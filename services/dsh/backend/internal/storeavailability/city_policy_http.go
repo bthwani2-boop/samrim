@@ -43,6 +43,10 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 		if !recheckCityPolicyOperator(w, r, identity, actor) {
 			return
 		}
+		if !validCityPolicyProjection(current, r.PathValue("cityID")) {
+			writeFailure(w, ErrPolicyUnavailable)
+			return
+		}
 		writeJSON(w, http.StatusOK, current)
 	})
 	if owner, ok := policies.(cityFulfillmentPolicyOwner); ok {
@@ -98,6 +102,10 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			result, replay, err := writer.ApplyCityPolicy(r.Context(), actor, change)
 			if err != nil {
 				writeFailure(w, err)
+				return
+			}
+			if !matchesCityPolicyChange(result, actor, change) {
+				writeFailure(w, ErrUnknownResult)
 				return
 			}
 			writeJSON(w, http.StatusOK, struct {

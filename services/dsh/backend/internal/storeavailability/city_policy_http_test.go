@@ -46,6 +46,97 @@ func (reader *recordedCityPolicyReader) ReadCityPolicy(_ context.Context, cityID
 	return result, nil
 }
 
+type exactCityPolicyOwner struct {
+	value CityPolicy
+	page  CityPolicyHistoryPage
+}
+
+func (o exactCityPolicyOwner) ReadCityPolicy(context.Context, string) (CityPolicy, error) {
+	return o.value, nil
+}
+func (o exactCityPolicyOwner) ReadCityPolicyHistory(context.Context, string, int, int64) (CityPolicyHistoryPage, error) {
+	return o.page, nil
+}
+func (o exactCityPolicyOwner) ApplyCityPolicy(context.Context, string, CityPolicyChange) (CityPolicy, bool, error) {
+	return o.value, false, nil
+}
+
+func TestCityPolicyProjectionFailsClosed(t *testing.T) {
+	const path = "/v1/operators/cities/city-a/store-availability-policy"
+	const payload = `{"operationId":"city-policy-001","expectedVersion":1,"maxPauseSeconds":100,"maxPreparationMinutes":20,"reason":"Reviewed"}`
+	valid := CityPolicy{CityID: "city-a", Version: 2, MaxPauseSeconds: 100, MaxPreparationMinutes: 20, ChangedByActor: "operator-a", ChangeReason: "Reviewed", UpdatedAt: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
+	id := policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}
+	request := func(t *testing.T, o exactCityPolicyOwner, method, target string, want int) {
+		t.Helper()
+		h, err := NewCityPolicyHandler(id, o, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := ""
+		if method == "PATCH" {
+			body = payload
+		}
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer verified")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s %s status=%d want=%d body=%s", method, target, w.Code, want, w.Body.String())
+		}
+		if want != 200 && strings.Contains(w.Body.String(), `"changedByActor"`) {
+			t.Error("invalid projection exposed")
+		}
+	}
+	request(t, exactCityPolicyOwner{value: valid}, "GET", path, 200)
+	request(t, exactCityPolicyOwner{value: valid}, "PATCH", path, 200)
+	for name, alter := range map[string]func(*CityPolicy){
+		"foreign city":    func(p *CityPolicy) { p.CityID = "city-b" },
+		"malformed actor": func(p *CityPolicy) { p.ChangedByActor = "operator\u0085x" },
+		"oversized actor": func(p *CityPolicy) { p.ChangedByActor = strings.Repeat("ش", 65) },
+		"unsafe version":  func(p *CityPolicy) { p.Version = 9007199254740992 },
+		"zero version":    func(p *CityPolicy) { p.Version = 0 },
+		"invalid bounds":  func(p *CityPolicy) { p.MaxPauseSeconds = 31536001 },
+		"invalid reason":  func(p *CityPolicy) { p.ChangeReason = " Reviewed" },
+		"invalid time":    func(p *CityPolicy) { p.UpdatedAt = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := valid
+			alter(&bad)
+			o := exactCityPolicyOwner{value: bad, page: CityPolicyHistoryPage{CityID: "city-a", Entries: []CityPolicy{bad}}}
+			request(t, o, "GET", path, 503)
+			request(t, o, "PATCH", path, 503)
+			request(t, o, "GET", path+"/history", 503)
+		})
+	}
+	for name, alter := range map[string]func(*CityPolicy){
+		"other actor":   func(p *CityPolicy) { p.ChangedByActor = "operator-b" },
+		"other version": func(p *CityPolicy) { p.Version = 3 },
+		"other reason":  func(p *CityPolicy) { p.ChangeReason = "Different" },
+		"other limits":  func(p *CityPolicy) { p.MaxPreparationMinutes = 21 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := valid
+			alter(&bad)
+			request(t, exactCityPolicyOwner{value: bad}, "PATCH", path, 503)
+		})
+	}
+	older := valid
+	older.Version = 1
+	request(t, exactCityPolicyOwner{page: CityPolicyHistoryPage{CityID: "city-a", Entries: []CityPolicy{valid, older}, NextBeforeVersion: "1"}}, "GET", path+"/history?limit=2", 200)
+	for _, page := range []CityPolicyHistoryPage{
+		{CityID: "city-b", Entries: []CityPolicy{}},
+		{CityID: "city-a", Entries: nil},
+		{CityID: "city-a", Entries: []CityPolicy{older, valid}},
+		{CityID: "city-a", Entries: []CityPolicy{valid, valid}},
+		{CityID: "city-a", Entries: []CityPolicy{valid, older}, NextBeforeVersion: "2"},
+		{CityID: "city-a", Entries: []CityPolicy{valid}, NextBeforeVersion: "2"},
+	} {
+		request(t, exactCityPolicyOwner{page: page}, "GET", path+"/history?limit=2", 503)
+	}
+	request(t, exactCityPolicyOwner{page: CityPolicyHistoryPage{CityID: "city-a", Entries: []CityPolicy{valid}}}, "GET", path+"/history?beforeVersion=2", 503)
+}
+
 func TestCityPolicyReadRequiresCurrentPlatformPoliciesPermission(t *testing.T) {
 	for _, tc := range []struct {
 		name, token, path, method string
@@ -155,7 +246,7 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 					copy := *seq
 					id = &copy
 				}
-				reader := &recordedCityPolicyReader{value: CityPolicy{Version: 1}}
+				reader := &recordedCityPolicyReader{value: CityPolicy{Version: 1, ChangedByActor: "operator-a", ChangeReason: "Reviewed", UpdatedAt: time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)}}
 				writer := &recordingPolicyWriter{}
 				h, err := NewCityPolicyHandler(id, reader, writer)
 				if err != nil {

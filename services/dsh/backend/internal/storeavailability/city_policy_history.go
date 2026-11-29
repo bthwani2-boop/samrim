@@ -22,7 +22,7 @@ type CityPolicyHistoryReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, city string, limit int, before int64) (CityPolicyHistoryPage, error) {
-	if !cityPolicyIDRule.MatchString(city) || limit < 1 || limit > 50 || before < 0 {
+	if !cityPolicyIDRule.MatchString(city) || limit < 1 || limit > 50 || before < 0 || before > maxCityPolicyVersion {
 		return CityPolicyHistoryPage{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
@@ -37,22 +37,45 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 	}
 	defer rows.Close()
 	page := CityPolicyHistoryPage{CityID: city, Entries: make([]CityPolicy, 0, limit)}
+	previous := cityPolicyHistoryUpperBound(before)
 	for rows.Next() {
-		var entry CityPolicy
-		if err = rows.Scan(&entry.CityID, &entry.Version, &entry.MaxPauseSeconds, &entry.MaxPreparationMinutes, &entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
+		entry, err := scanCityPolicyRow(rows)
+		if err != nil || entry.CityID != city || entry.Version >= previous {
 			return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 		}
 		if len(page.Entries) == limit {
 			page.NextBeforeVersion = strconv.FormatInt(page.Entries[len(page.Entries)-1].Version, 10)
 			break
 		}
-		entry.UpdatedAt = entry.UpdatedAt.UTC()
+		previous = entry.Version
 		page.Entries = append(page.Entries, entry)
 	}
 	if rows.Err() != nil || rows.Close() != nil {
 		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 	}
 	return page, nil
+}
+
+func cityPolicyHistoryUpperBound(before int64) int64 {
+	if before == 0 {
+		return maxCityPolicyVersion + 1
+	}
+	return before
+}
+
+func validCityPolicyHistoryPage(page CityPolicyHistoryPage, city string, limit int, before int64) bool {
+	if page.CityID != city || page.Entries == nil || len(page.Entries) > limit {
+		return false
+	}
+	previous := cityPolicyHistoryUpperBound(before)
+	for _, entry := range page.Entries {
+		if !validCityPolicyProjection(entry, city) || entry.Version >= previous {
+			return false
+		}
+		previous = entry.Version
+	}
+	return page.NextBeforeVersion == "" ||
+		(len(page.Entries) == limit && page.NextBeforeVersion == strconv.FormatInt(previous, 10))
 }
 
 func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistoryReader) http.HandlerFunc {
@@ -64,7 +87,7 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !ok || before > maxCityPolicyVersion || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
@@ -83,6 +106,10 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 		}
 		if actor != current {
 			writeFailure(w, ErrForbidden)
+			return
+		}
+		if !validCityPolicyHistoryPage(page, r.PathValue("cityID"), limit, before) {
+			writeFailure(w, ErrPolicyUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, page)

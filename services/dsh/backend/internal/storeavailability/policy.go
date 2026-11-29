@@ -3,14 +3,16 @@ package storeavailability
 import (
 	"context"
 	"database/sql"
-	"errors"
-
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
+
+const maxCityPolicyVersion int64 = 9007199254740991
 
 var cityPolicyIDRule = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
@@ -35,21 +37,17 @@ func (source *PostgresPolicySource) CurrentLimits(ctx context.Context, storeID s
 		return Limits{}, ErrPolicyUnavailable
 	}
 
-	var seconds, preparation int
-	var version int64
-	err := source.db.QueryRowContext(ctx, `SELECT p.max_pause_seconds, p.max_preparation_minutes, p.version
+	policy, err := scanCityPolicyRow(source.db.QueryRowContext(ctx, `SELECT p.city_id,p.version,p.max_pause_seconds,p.max_preparation_minutes,
+        p.changed_by_actor,p.change_reason,p.updated_at
         FROM `+pq.QuoteIdentifier(source.schema)+`.stores s
         JOIN `+pq.QuoteIdentifier(source.schema)+`.service_cities city ON city.id = s.city_id
         JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits p ON p.city_id = city.id
-        WHERE s.id=$1 AND city.active`, storeID).Scan(&seconds, &preparation, &version)
+        WHERE s.id=$1 AND city.active`, storeID))
 	if err != nil {
 		return Limits{}, ErrPolicyUnavailable
 	}
-	if version < 1 || seconds < 0 || seconds > 31536000 || preparation < 0 || preparation > 1440 {
-		return Limits{}, ErrPolicyUnavailable
-	}
-	return Limits{MaxPause: time.Duration(seconds) * time.Second,
-		MaxPreparationMinutes: preparation, Version: version}, nil
+	return Limits{MaxPause: time.Duration(policy.MaxPauseSeconds) * time.Second,
+		MaxPreparationMinutes: policy.MaxPreparationMinutes, Version: policy.Version}, nil
 }
 
 // CityPolicy is DSH's current, versioned Store operational policy readback.
@@ -77,27 +75,43 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 	if !cityPolicyIDRule.MatchString(cityID) {
 		return CityPolicy{}, ErrInvalidChange
 	}
-	var current CityPolicy
-	err := source.db.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
+	current, err := scanCityPolicyRow(source.db.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
 		p.max_preparation_minutes, p.changed_by_actor, p.change_reason, p.updated_at
 		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities AS city
 		JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits AS p ON p.city_id=city.id
-		WHERE city.id=$1 AND city.active`, cityID).
-		Scan(&current.CityID, &current.Version, &current.MaxPauseSeconds,
-			&current.MaxPreparationMinutes, &current.ChangedByActor,
-			&current.ChangeReason, &current.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CityPolicy{}, ErrPolicyUnavailable
-	}
-	if err != nil {
-		return CityPolicy{}, ErrPolicyUnavailable
-	}
-	if current.CityID != cityID || current.Version < 1 ||
-		current.MaxPauseSeconds < 0 || current.MaxPauseSeconds > 31536000 ||
-		current.MaxPreparationMinutes < 0 || current.MaxPreparationMinutes > 1440 ||
-		strings.TrimSpace(current.ChangedByActor) == "" ||
-		strings.TrimSpace(current.ChangeReason) == "" || current.UpdatedAt.IsZero() {
+		WHERE city.id=$1 AND city.active`, cityID))
+	if err != nil || current.CityID != cityID {
 		return CityPolicy{}, ErrPolicyUnavailable
 	}
 	return current, nil
+}
+
+// All current, historical and command projections share the owner contract.
+func validCityPolicyProjection(policy CityPolicy, cityID string) bool {
+	if !cityPolicyIDRule.MatchString(cityID) || policy.CityID != cityID ||
+		policy.Version < 1 || policy.Version > maxCityPolicyVersion ||
+		policy.MaxPauseSeconds < 0 || policy.MaxPauseSeconds > 31536000 ||
+		policy.MaxPreparationMinutes < 0 || policy.MaxPreparationMinutes > 1440 ||
+		!identityaccess.ValidActorID(policy.ChangedByActor) ||
+		!utf8.ValidString(policy.ChangeReason) || policy.ChangeReason == "" ||
+		strings.TrimSpace(policy.ChangeReason) != policy.ChangeReason ||
+		utf8.RuneCountInString(policy.ChangeReason) > 300 || policy.UpdatedAt.IsZero() {
+		return false
+	}
+	_, err := policy.UpdatedAt.MarshalJSON()
+	return err == nil
+}
+
+func scanCityPolicyRow(row interface{ Scan(...any) error }) (CityPolicy, error) {
+	var policy CityPolicy
+	if err := row.Scan(&policy.CityID, &policy.Version, &policy.MaxPauseSeconds,
+		&policy.MaxPreparationMinutes, &policy.ChangedByActor, &policy.ChangeReason,
+		&policy.UpdatedAt); err != nil {
+		return CityPolicy{}, err
+	}
+	policy.UpdatedAt = policy.UpdatedAt.UTC()
+	if !validCityPolicyProjection(policy, policy.CityID) {
+		return CityPolicy{}, ErrPolicyUnavailable
+	}
+	return policy, nil
 }
