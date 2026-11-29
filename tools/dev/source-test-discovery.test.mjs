@@ -263,6 +263,7 @@ test("incomplete coverage is not published even when the tests pass", () => cove
   const result = run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /Real test coverage missing required source/);
+  assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
   assert.equal(existsSync(report), false);
   assert.deepEqual(readdirSync(join(root, "coverage")), []);
 }));
@@ -273,6 +274,7 @@ test("discovery-only leaves prior evidence untouched and real success publishes 
   assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
   const result = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^NATIVE_NODE_TEST_EXECUTION_PASS files=1$/m);
   assert.match(result.stdout, /REAL_SOURCE_LCOV_PASS/);
   const lcov = readFileSync(report, "utf8");
   assert.match(lcov, /SF:tools\/mobile\/verify-app-identity\.mjs/);
@@ -336,11 +338,13 @@ test("project feedback executes only the admitted project tests and never replac
   const selected = run(join(root, "apps/customer"));
   assert.equal(selected.status, 0, selected.stdout + selected.stderr);
   assert.match(selected.stdout, /selected customer test/);
+  assert.match(selected.stdout, /^NATIVE_NODE_TEST_EXECUTION_PASS files=1$/m);
   assert.doesNotMatch(selected.stdout, /unrelated merchant test/);
   assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
   const rejected = run(join(root, "apps/merchant"));
   assert.equal(rejected.status, 1);
   assert.match(rejected.stdout, /unrelated merchant test/);
+  assert.doesNotMatch(rejected.stdout + rejected.stderr, /^NATIVE_NODE_TEST_EXECUTION_PASS(?:\s|$)/m);
   assert.equal(run(root).status, 1);
 }));
 
@@ -445,6 +449,7 @@ test("source changed by a passing native test invalidates LCOV before publicatio
   const result=run();
   assert.equal(result.status,1,result.stdout+result.stderr);
   assert.match(result.stderr,/TEST_SOURCE_CHANGED_DURING_EXECUTION/);
+  assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
   assert.equal(existsSync(report),false);
 }));
 test("ignored tests cannot be executed or silently admitted as candidate evidence", () => coverageFixture(({add,report,run})=>{
@@ -524,4 +529,35 @@ test("Windows native source and SSR safety require every owner and exclude local
     writeFileSync(target, "");
     assert.deepEqual(discoverWindowsPlatformTests(root), expected);
   }
+}));
+
+test("native outcome never reports PASS for mixed success and failure", () => coverageFixture(({ add, report, run }) => {
+  for (const failure of [
+    'test("failed", () => { throw new Error("fixture failure"); });',
+    'test("cancelled", { signal: AbortSignal.timeout(10) }, async () => { await new Promise(resolve => setTimeout(resolve, 100)); });',
+  ]) {
+    add("tools/dev/mixed.test.mjs", [
+      'import test from "node:test";',
+      'test("passed", () => {});',
+      failure,
+    ].join("\n"));
+    const result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Error: NATIVE_NODE_TEST_FAILED (?:failed|cancelled)/);
+    assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
+    assert.equal(existsSync(report), false);
+  }
+}));
+
+test("publication cleanup failure never reports success or removes unknown work", () => coverageFixture(({ root, add, run }) => {
+  add("tools/dev/cleanup.test.mjs", [
+    'import test from "node:test";',
+    'import { writeFileSync } from "node:fs";',
+    'test("leave unexpected reservation entry", () => writeFileSync("coverage/.lcov-running/unknown", "preserve"));',
+  ].join("\n"));
+  const result = run();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /ENOTEMPTY/);
+  assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
+  assert.equal(readFileSync(join(root, "coverage/.lcov-running/unknown"), "utf8"), "preserve");
 }));

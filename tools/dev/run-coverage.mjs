@@ -23,49 +23,68 @@ const requiredSources = [
   "packages/design-system/src/semantics/themes.ts",
 ];
 
-// Native reporter events distinguish real tests from synthetic file successes.
-// Keep the reporter in this owner; no temporary executable or report pathname.
-async function* requireExecutedTests(source) {
-  const { resolve } = await import("node:path");
+// Admit the native final outcome and real execution of every expected file.
+// File-level successes alone cannot certify a run with a failed or cancelled test.
+export default async function* requireExecutedTests(source) {
   const canonical = file => process.platform === "win32" ? resolve(file).toLowerCase() : resolve(file);
   const expected = new Set(JSON.parse(process.env.BTHWANI_NATIVE_TEST_FILES).map(canonical));
   const executed = new Set();
   let passed = 0;
+  let permittedSkips = 0;
+  let rejection;
+  let summary;
   for await (const { type, data } of source) {
-    if (!["test:pass", "test:fail"].includes(type) || !data.entryFile) continue;
-    if (data.todo) throw new Error("NATIVE_NODE_TEST_TODO " + data.name);
-    if (data.skip) {
-      const windowsOnly = process.platform !== "win32" &&
-        canonical(data.entryFile) === canonical("tools/security/verify-secrets.test.mjs") &&
-        data.name === "native Windows 8.3 spelling admits the same regular file without relaxing link safety";
-      if (!windowsOnly) throw new Error("NATIVE_NODE_TEST_SKIPPED " + data.name);
+    if (type === "test:summary" && data.file === undefined) {
+      if (summary) throw new Error("NATIVE_NODE_TEST_DUPLICATE_SUMMARY");
+      summary = data;
       continue;
     }
-    if (type === "test:pass" && data.details.type === "test") {
-      const file = canonical(data.entryFile);
-      if (!expected.has(file)) throw new Error("NATIVE_NODE_TEST_UNEXPECTED_FILE " + file);
+    if (type === "test:interrupted") {
+      rejection ??= "NATIVE_NODE_TEST_INTERRUPTED";
+      continue;
+    }
+    if (type !== "test:pass" && type !== "test:fail") continue;
+    if (type === "test:fail") rejection ??= "NATIVE_NODE_TEST_FAILED " + data.name;
+    if (!data.entryFile) continue;
+    const file = canonical(data.entryFile);
+    if (!expected.has(file)) rejection ??= "NATIVE_NODE_TEST_UNEXPECTED_FILE " + file;
+    if (data.todo) rejection ??= "NATIVE_NODE_TEST_TODO " + data.name;
+    if (data.skip) {
+      const windowsOnly = process.platform !== "win32" &&
+        file === canonical("tools/security/verify-secrets.test.mjs") &&
+        data.name === "native Windows 8.3 spelling admits the same regular file without relaxing link safety";
+      if (windowsOnly) permittedSkips++;
+      else rejection ??= "NATIVE_NODE_TEST_SKIPPED " + data.name;
+      continue;
+    }
+    if (type === "test:pass" && !data.todo && data.details.type === "test") {
       executed.add(file);
       passed++;
     }
   }
-  if (executed.size !== expected.size || !passed) throw new Error("NATIVE_NODE_TEST_EXECUTION_INCOMPLETE");
-  yield "NATIVE_NODE_TEST_EXECUTION_PASS files=" + executed.size + " tests=" + passed + "\n";
+  if (rejection) throw new Error(rejection);
+  if (!summary) throw new Error("NATIVE_NODE_TEST_SUMMARY_MISSING");
+  if (!summary.success || summary.counts.failed || summary.counts.cancelled || summary.counts.todo)
+    throw new Error("NATIVE_NODE_TEST_SUMMARY_FAILED");
+  if (executed.size !== expected.size || !passed || passed !== summary.counts.passed ||
+    permittedSkips !== summary.counts.skipped) throw new Error("NATIVE_NODE_TEST_EXECUTION_INCOMPLETE");
+  yield "NATIVE_NODE_TEST_SUMMARY files=" + executed.size + " tests=" + passed + "\n";
 }
 
-export function nativeTests(files, concurrency, measure = false, checkout = root) {
+function nativeTests(files, concurrency, measure = false) {
   assert.ok(files.length, "No admitted source tests");
-  const reporter = "data:text/javascript," + encodeURIComponent("export default " + requireExecutedTests.toString());
+  const reporter = import.meta.url;
   const destination = measure ? "stderr" : "stdout";
   const reporters = [
     "--test-reporter=spec", "--test-reporter-destination=" + destination,
     "--test-reporter=" + reporter, "--test-reporter-destination=" + destination,
   ];
   if (measure) reporters.push("--experimental-test-coverage", "--test-reporter=lcov", "--test-reporter-destination=stdout");
-  // Native process isolation supplies entryFile; the LCOV stream remains private
-  // to the parent and is admitted only after all reporters complete successfully.
+  // The subprocess must also exit successfully. Neither the reporter's
+  // execution summary nor a partially produced LCOV stream replaces this gate.
   const result = spawnSync(process.execPath, [...nodeOptions, "--test-isolation=process", "--test-concurrency=" + concurrency,
     ...reporters, "--test", ...files], {
-    cwd: checkout, stdio: measure ? ["ignore", "pipe", "inherit"] : "inherit", maxBuffer: maxReportBytes,
+    cwd: root, stdio: measure ? ["ignore", "pipe", "inherit"] : "inherit", maxBuffer: maxReportBytes,
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       !["NODE_OPTIONS", "NODE_V8_COVERAGE", "NODE_TEST_CONTEXT", "NODE_TEST_REPORTER"].includes(key.toUpperCase()))),
       BTHWANI_NATIVE_TEST_FILES: JSON.stringify(files) },
@@ -92,12 +111,13 @@ function checkCandidate(before, inventory) {
   assert.deepEqual(candidate(inventory()), before, "TEST_SOURCE_CHANGED_DURING_EXECUTION");
 }
 
-function testSuite(inventory, concurrency, measure = false) {
+function testSuite(inventory, concurrency) {
   const files = inventory();
   const before = candidate(files);
-  const output = nativeTests(files, concurrency, measure);
+  nativeTests(files, concurrency);
   checkCandidate(before, inventory);
-  return { before, output, count: files.length };
+  console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + files.length);
+  return files.length;
 }
 
 function projectInventory() {
@@ -242,7 +262,7 @@ function normalizeLCOV(raw, scope, admitted) {
 }
 
 function publishCoverage() {
-  withPublication(publish => {
+  const { count, result } = withPublication(publish => {
     const files = sourceFiles();
     const before = candidate(files);
     const scope = sonarScope();
@@ -251,12 +271,14 @@ function publishCoverage() {
     const result = normalizeLCOV(raw, scope, new Set(before.files));
     assert.ok(result.bytes.length <= maxReportBytes, "Normalized LCOV exceeds bounded report size");
     publish(result.bytes, () => checkCandidate(before, sourceFiles));
-    console.log("LCOV_EXTERNAL_RECORDS_EXCLUDED count=" + result.external);
-    console.log("LCOV_SONAR_SCOPE_RECORDS_EXCLUDED count=" + result.outsideScope);
-    console.log("REAL_SOURCE_LCOV_PASS files=" + result.count + " records=" + result.records +
-      " record_hits=" + result.hit + " record_lines=" + result.found +
-      " unique_line_percentage=NOT_COMPUTED scanner_owns_aggregation=true other_sources_not_assumed_covered=true");
+    return { count: files.length, result };
   });
+  console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + count);
+  console.log("LCOV_EXTERNAL_RECORDS_EXCLUDED count=" + result.external);
+  console.log("LCOV_SONAR_SCOPE_RECORDS_EXCLUDED count=" + result.outsideScope);
+  console.log("REAL_SOURCE_LCOV_PASS files=" + result.count + " records=" + result.records +
+    " record_hits=" + result.hit + " record_lines=" + result.found +
+    " unique_line_percentage=NOT_COMPUTED scanner_owns_aggregation=true other_sources_not_assumed_covered=true");
 }
 
 function main(args) {
@@ -275,14 +297,14 @@ function main(args) {
       testSuite(projectInventory, 2);
       break;
     case "--operator-runtime": {
-      const result = testSuite(() => discoverWorkspaceTestSuites(root).operatorRuntime, 1);
-      console.log("OPERATOR_RUNTIME_TESTS_PASS files=" + result.count);
+      const count = testSuite(() => discoverWorkspaceTestSuites(root).operatorRuntime, 1);
+      console.log("OPERATOR_RUNTIME_TESTS_PASS files=" + count);
       break;
     }
     case "--windows-platform": {
       assert.equal(process.platform, "win32", "Windows platform tests require Windows");
-      const result = testSuite(() => discoverWindowsPlatformTests(root), 2);
-      console.log("WINDOWS_PLATFORM_TESTS_PASS files=" + result.count + " powershell_coverage=NOT_MEASURED");
+      const count = testSuite(() => discoverWindowsPlatformTests(root), 2);
+      console.log("WINDOWS_PLATFORM_TESTS_PASS files=" + count + " powershell_coverage=NOT_MEASURED");
       break;
     }
     default:
