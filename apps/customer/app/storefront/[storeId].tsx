@@ -2,7 +2,7 @@ import { type Href, Redirect, useLocalSearchParams } from "expo-router";
 import type { GenerateMetadataFunction } from "expo-router/server";
 import { Platform } from "react-native";
 import { readPublicStoreId, readStoreBrowseScope } from "../../src/features/location/serviceability";
-import StorefrontScreen from "../../src/features/stores/storefront-screen";
+import PublicStoreDetail from "../../src/features/stores/store-detail-screen";
 
 // Public listing does not authorize search indexing of Store sites before release approval.
 export const generateMetadata: GenerateMetadataFunction = () => ({
@@ -26,5 +26,5 @@ export default function FullStorefrontRoute() {
   }
   // Same public DSH Store/Offer owner as the marketplace, with a wider Web presentation.
   // Never infer checkout eligibility from publication.
-  return <StorefrontScreen storeId={storeId} />;
+  return <PublicStoreDetail storeID={storeId} fullPage />;
 }

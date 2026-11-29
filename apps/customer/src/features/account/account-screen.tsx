@@ -4,7 +4,6 @@ import { Link } from "expo-router";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import FavoriteStores from "../discovery/favorite-stores";
-import StoreInvitations from "./store-invitations";
 
 export default function AccountScreen() {
   const { theme } = useMobileAppearance();
@@ -50,7 +49,6 @@ export default function AccountScreen() {
         </Link>
         <FavoriteStores />
         <AppearancePreferences />
-        <StoreInvitations />
       </ScrollView>
     </SafeAreaView>
   );
