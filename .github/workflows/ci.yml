@@ -146,24 +146,38 @@ jobs:
       - *pnpm
       - *store
       - *install
-      - name: Export Expo Web presentation hosts (SSR artifacts only)
-        run: |
-          pnpm --dir apps/customer exec expo export --platform web
-          pnpm --dir apps/merchant exec expo export --platform web
-      - name: Smoke-test approved Customer/Merchant Expo Web SSR on loopback
-        run: node tools/mobile/verify-expo-web-http.mjs
-      - name: Export Customer/Merchant Android JavaScript (NOT a native binary)
-        run: |
-          pnpm --dir apps/customer exec expo export --platform android
-          pnpm --dir apps/merchant exec expo export --platform android
+      - name: Export Customer Expo Web presentation host (SSR artifacts only)
+        id: customer_web
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm --dir apps/customer exec expo export --platform web
+      - name: Smoke-test Customer Expo Web SSR on loopback
+        if: ${{ !cancelled() && steps.customer_web.outcome == 'success' }}
+        run: node tools/mobile/verify-expo-web-http.mjs --app customer
+      - name: Export Merchant Expo Web presentation host (SSR artifacts only)
+        id: merchant_web
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm --dir apps/merchant exec expo export --platform web
+      - name: Smoke-test Merchant Expo Web SSR on loopback
+        if: ${{ !cancelled() && steps.merchant_web.outcome == 'success' }}
+        run: node tools/mobile/verify-expo-web-http.mjs --app merchant
+      - name: Export Customer Android JavaScript (NOT a native binary)
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm --dir apps/customer exec expo export --platform android
+      - name: Export Merchant Android JavaScript (NOT a native binary)
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: pnpm --dir apps/merchant exec expo export --platform android
       - name: Export Captain Android JavaScript (NOT a native binary)
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm --dir apps/captain exec expo export --platform android
       - name: Build the pinned Next.js Operator presentation host
+        id: operator_build
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: pnpm --dir apps/control-panel build
       - name: Smoke-test production Operator SSR, RTL and headers on loopback
-        run: |
-          node tools/dev/verify-operator-http.mjs
+        if: ${{ !cancelled() && steps.operator_build.outcome == 'success' }}
+        run: node tools/dev/verify-operator-http.mjs
       - name: Execute discovered production Operator runtime suite
+        if: ${{ !cancelled() && steps.operator_build.outcome == 'success' }}
         run: node tools/dev/run-coverage.mjs --operator-runtime
 
   backend:

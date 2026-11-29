@@ -212,21 +212,31 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
 }
 
 async function main(args) {
-  if (args.length) {
-    const host = hosts.find(item => item.name === args[1]);
-    assert.ok(args.length === 2 && args[0] === "--host" && host, "Unknown isolated Expo host");
+  const host = hosts.find(item => item.name === args[1]);
+  if (args[0] === "--host") {
+    assert.ok(args.length === 2 && host, "Unknown isolated Expo host");
     assertIsolatedSsrEnvironment(process.env);
     await verifyHost(host);
     return;
   }
-  for (const host of hosts) {
-    const result = spawnSync(process.execPath, [process.argv[1], "--host", host.name], {
+
+  assert.ok(args.length === 0 || (args.length === 2 && args[0] === "--app" && host),
+    "Usage: verify-expo-web-http.mjs [--app customer|merchant]");
+  const selected = args.length === 0 ? hosts : [host];
+  const failed = [];
+  for (const app of selected) {
+    const result = spawnSync(process.execPath, [process.argv[1], "--host", app.name], {
       cwd: root, env: isolatedSsrEnvironment(), stdio: "inherit", windowsHide: true, timeout: 120000,
     });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, "Expo SSR host failed: " + host.name);
+    if (result.error || result.status !== 0) {
+      failed.push(app.name);
+      if (result.error) console.error("Expo SSR child execution failed: " + app.name, result.error.message);
+    }
   }
-  console.log("EXPO_WEB_SMOKE_PASS hosts=2 native_captain_web=NOT_ADMITTED browser_hydration=NOT_RUN");
+  assert.equal(failed.length, 0, "Expo SSR host failed: " + failed.join(", "));
+  console.log("EXPO_WEB_SMOKE_PASS hosts=" + selected.length +
+    " apps=" + selected.map(app => app.name).join(",") +
+    " native_captain_web=NOT_ADMITTED browser_hydration=NOT_RUN");
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)

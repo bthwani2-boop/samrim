@@ -137,10 +137,19 @@ const hostEnvironment = new Set([
   "CI", "TERM", "COLORTERM", "NO_COLOR", "FORCE_COLOR", "NUMBER_OF_PROCESSORS",
 ]);
 
+// libuv on Windows copies missing required_vars from the parent into the
+// child environment block. Explicit empty entries prevent inheritance of
+// the unneeded account/domain metadata without admitting arbitrary values.
+// https://github.com/libuv/libuv/blob/v1.52.1/src/win/process.c
+const windowsBlankEnvironment = ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "USERDOMAIN", "USERNAME"];
+
 export function isolatedSsrEnvironment(source = process.env, mode = "production") {
   assert.ok(mode === "production" || mode === "development", "Unknown SSR mode");
   const environment = Object.fromEntries(Object.entries(source).filter(([name, value]) =>
     hostEnvironment.has(name.toUpperCase()) && typeof value === "string"));
+  if (process.platform === "win32") {
+    for (const name of windowsBlankEnvironment) environment[name] = "";
+  }
   return { ...environment, NODE_ENV: mode, NEXT_TELEMETRY_DISABLED: "1",
     EXPO_NO_TELEMETRY: "1", EXPO_NO_DOTENV: "1" };
 }
@@ -149,8 +158,8 @@ export function assertIsolatedSsrEnvironment(source, mode = "production") {
   const expected = isolatedSsrEnvironment(source, mode);
   assert.deepEqual(Object.keys(source).sort(), Object.keys(expected).sort(),
     "SSR worker environment is not isolated");
-  for (const name of ["NODE_ENV", "NEXT_TELEMETRY_DISABLED", "EXPO_NO_TELEMETRY", "EXPO_NO_DOTENV"]) {
-    assert.equal(source[name], expected[name], "Invalid isolated SSR setting: " + name);
+  for (const [name, value] of Object.entries(expected)) {
+    assert.ok(source[name] === value, "Invalid isolated SSR setting: " + name);
   }
 }
 

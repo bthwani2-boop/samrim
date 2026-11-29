@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, isolatedSsrEnvironment, mimeEssence, requestSsr } from "../dev/ssr-document.mjs";
 import { assertAssetResponse, assertPublicRedirect, documentAssets } from "./verify-expo-web-http.mjs";
 
@@ -351,6 +353,40 @@ test("real loopback rejects oversized bodies, duplicate security fields and late
   await assert.rejects(requestSsr(base, { maxBytes: -1 }), /Invalid SSR response limit/);
 });
 
+test("actual spawned SSR worker cannot inherit Windows account metadata or owner settings", () => {
+  const shared = new URL("../dev/ssr-document.mjs", import.meta.url).href;
+  const names = ["HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "USERDOMAIN", "USERNAME"];
+  const blocked = ["BTHWANI_SYNTHETIC_SECRET", "EXPO_PUBLIC_DSH_API_URL", "NODE_OPTIONS", "HTTPS_PROXY"];
+  const probe = [
+    'import assert from "node:assert/strict";',
+    `import { assertIsolatedSsrEnvironment } from ${JSON.stringify(shared)};`,
+    `const names = ${JSON.stringify(names)};`,
+    `const blocked = ${JSON.stringify(blocked)};`,
+    "assertIsolatedSsrEnvironment(process.env);",
+    'for (const name of blocked) assert.equal(process.env[name], undefined, name);',
+    'for (const name of names) {',
+    '  assert.equal(process.env[name], process.platform === "win32" ? "" : undefined, name);',
+    '  assert.throws(() => assertIsolatedSsrEnvironment({ ...process.env, [name]: "SYNTHETIC" }));',
+    '}',
+  ].join("\n");
+  const parent = [
+    'import assert from "node:assert/strict";',
+    'import { spawnSync } from "node:child_process";',
+    `import { isolatedSsrEnvironment } from ${JSON.stringify(shared)};`,
+    `for (const name of ${JSON.stringify([...names, ...blocked])}) process.env[name] = "SYNTHETIC";`,
+    `const result = spawnSync(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(probe)}], {`,
+    '  env: isolatedSsrEnvironment(), encoding: "utf8", timeout: 10000, windowsHide: true,',
+    '});',
+    "assert.equal(result.error, undefined, result.error?.message);",
+    "assert.equal(result.status, 0, result.stderr);",
+  ].join("\n");
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", parent], {
+    env: isolatedSsrEnvironment(), encoding: "utf8", timeout: 15000, windowsHide: true,
+  });
+  assert.equal(result.error, undefined, result.error?.message);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("owner-connected environment files cannot be admitted to an isolated smoke host", t => {
   const app = mkdtempSync(join(tmpdir(), "bthwani-ssr-fixture-"));
   t.after(() => rmSync(app, { recursive: true, force: true }));
@@ -361,5 +397,53 @@ test("owner-connected environment files cannot be admitted to an isolated smoke 
     writeFileSync(file, "FIXTURE_ONLY=1");
     assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
     rmSync(file);
+  }
+});
+
+test("application build retains every platform check with only its actual prerequisite", () => {
+  const workflow = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs.application_build;
+  const steps = job.steps;
+  const byRun = command => {
+    const matches = steps.filter(step => step.run === command);
+    assert.equal(matches.length, 1, command);
+    return matches[0];
+  };
+  const ready = id => `\${{ !cancelled() && steps.${id}.outcome == 'success' }}`;
+  const independent = ready("dependencies");
+  for (const app of ["customer", "merchant"]) {
+    const build = byRun(`pnpm --dir apps/${app} exec expo export --platform web`);
+    assert.equal(build.id, `${app}_web`);
+    assert.equal(build.if, independent);
+    const smoke = byRun(`node tools/mobile/verify-expo-web-http.mjs --app ${app}`);
+    assert.equal(smoke.if, ready(build.id));
+    assert.ok(steps.indexOf(smoke) > steps.indexOf(build));
+  }
+  for (const app of ["customer", "merchant", "captain"]) {
+    assert.equal(byRun(`pnpm --dir apps/${app} exec expo export --platform android`).if, independent);
+  }
+  const operator = byRun("pnpm --dir apps/control-panel build");
+  assert.equal(operator.if, independent);
+  assert.equal(operator.id, "operator_build");
+  for (const command of ["node tools/dev/verify-operator-http.mjs", "node tools/dev/run-coverage.mjs --operator-runtime"]) {
+    const step = byRun(command);
+    assert.equal(step.if, ready(operator.id));
+    assert.ok(steps.indexOf(step) > steps.indexOf(operator));
+  }
+  assert.equal(steps.filter(step => step.id === "dependencies").length, 1);
+  assert.ok(!steps.some(step => Object.hasOwn(step, "continue-on-error")));
+  assert.ok(!Object.hasOwn(job, "continue-on-error"));
+  assert.ok(workflow.jobs.required_ci.needs.includes("application_build"));
+  assert.equal(workflow.jobs.required_ci.steps[0].env.APPLICATION_BUILD, `\${{ needs.application_build.result }}`);
+});
+
+test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {
+  const script = fileURLToPath(new URL("./verify-expo-web-http.mjs", import.meta.url));
+  for (const args of [["--app", "captain"], ["--app"], ["--app", "merchant", "customer"], ["--host", "captain"], ["--other", "customer"]]) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
+    assert.equal(result.error, undefined, result.error?.message);
+    assert.notEqual(result.status, 0, args.join(" "));
+    assert.match(result.stderr, /Usage: verify-expo-web-http|Unknown isolated Expo host/);
+    assert.doesNotMatch(result.stdout, /EXPO_WEB_SMOKE_PASS/);
   }
 });
