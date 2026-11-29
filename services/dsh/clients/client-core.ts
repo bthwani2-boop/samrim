@@ -215,43 +215,61 @@ function admitOwnerDocument(text: string): unknown {
   }
   return document;
 }
-// Pinned Expo and browser fetch expose streams. A text-only bridge cannot
-// establish a byte bound before allocating the complete reply. Reject it.
+type OwnerFrame = { ceiling: number; expected: number | null };
+
+function admitOwnerFrame(
+  headers: Headers, maxTextLength: number, maxBytes: number, representation: "json" | "private-json",
+): OwnerFrame {
+  if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0 ||
+      !Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid DSH owner reply bounds");
+  const media = headers.get("Content-Type");
+  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media) ||
+      (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
+    throw new Error("Invalid DSH owner representation");
+  }
+  const length = headers.get("Content-Length");
+  const transfer = headers.get("Transfer-Encoding");
+  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) {
+    throw new Error("Invalid DSH owner reply framing");
+  }
+  const declared = length === null ? null : Number(length);
+  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
+      declared <= 0 || declared > maxBytes)) throw new Error("Oversized or invalid DSH owner reply length");
+  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
+  if (encoding === "identity") return { ceiling: declared ?? maxBytes, expected: declared };
+  // Fetch returns decoded content, while Content-Length describes encoded octets.
+  if (!["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new Error("Invalid DSH owner content encoding");
+  return { ceiling: maxBytes, expected: null };
+}
+
+function decodeOwnerBytes(bytes: Uint8Array, maxTextLength: number): unknown {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("Invalid DSH owner BOM");
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  if (!decoder.fatal) throw new Error("DSH owner strict UTF-8 decoder unavailable");
+  const text = decoder.decode(bytes);
+  if (text.length > maxTextLength) throw new Error("Oversized DSH owner reply");
+  return admitOwnerDocument(text);
+}
+
+// One native byte-stream owner for public, private and same-origin DSH replies.
+// Preserve both independent bounds and the absolute deadline on every read.
 export async function readBoundedOwnerJSON(
   response: Response, maxTextLength: number, strictByteLimit?: number, signal?: AbortSignal,
   representation: "json" | "private-json" = "json",
 ): Promise<unknown> {
   const maxBytes = strictByteLimit ?? 3 * maxTextLength;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let complete = false;
+  let ended = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
-
   try {
-    if (representation === "private-json" &&
-      (response.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
-        response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) {
-      throw new Error("Invalid private DSH owner representation");
-    }
-    const length = response.headers.get("Content-Length");
-    const transfer = response.headers.get("Transfer-Encoding");
-    const encoding = response.headers.get("Content-Encoding");
-    if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes || transfer !== null)) {
-      throw new Error("Oversized or invalid DSH owner reply length");
-    }
-    // Fetch exposes decoded bytes; encoded wire lengths cannot be compared
-    // against them. The decoded stream is always independently bounded.
-    const expectedBytes = length !== null && (encoding === null || encoding.trim().toLowerCase() === "identity")
-      ? Number(length) : undefined;
+    if (signal?.aborted) throw new Error("DSH owner read cancelled");
+    const frame = admitOwnerFrame(response.headers, maxTextLength, maxBytes, representation);
     const body = response.body;
-    if (signal?.aborted || !body?.getReader || typeof TextDecoder !== "function") {
-      throw new Error(signal?.aborted ? "DSH owner read cancelled" : "DSH owner reply stream unavailable");
-    }
+    if (!body?.getReader || typeof TextDecoder !== "function") throw new Error("DSH owner reply stream unavailable");
     const acquired = body.getReader();
     reader = acquired;
-    const bytes = new Uint8Array(maxBytes);
     const expires = performance.now() + bodyDeadlineMs;
-    let size = 0;
     const assertCurrent = () => {
       if (signal?.aborted) throw new Error("DSH owner read cancelled");
       if (performance.now() >= expires) throw new Error("DSH owner body deadline exceeded");
@@ -267,35 +285,38 @@ export async function readBoundedOwnerJSON(
     const result = await Promise.race([
       stopped,
       (async () => {
+        const bytes = new Uint8Array(frame.ceiling);
+        let size = 0;
         for (;;) {
           assertCurrent();
           const chunk = await acquired.read();
           assertCurrent();
-          if (chunk.done) break;
-          if (chunk.value.byteLength > maxBytes - size) throw new Error("Oversized DSH owner reply");
+          if (chunk.done) {
+            ended = true;
+            if (frame.expected !== null && size !== frame.expected) throw new Error("DSH owner reply length mismatch");
+            return decodeOwnerBytes(bytes.subarray(0, size), maxTextLength);
+          }
+          if (!(chunk.value instanceof Uint8Array)) throw new Error("Invalid DSH owner byte stream");
+          if (chunk.value.byteLength > bytes.length - size) {
+            throw new Error(frame.expected === null ? "Oversized DSH owner reply" : "DSH owner reply length mismatch");
+          }
           bytes.set(chunk.value, size);
           size += chunk.value.byteLength;
         }
-        if (expectedBytes !== undefined && size !== expectedBytes) throw new Error("DSH owner reply length mismatch");
-        const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
-        if (decoded.length > maxTextLength) throw new Error("Oversized DSH owner reply");
-        return admitOwnerDocument(decoded);
       })(),
     ]);
     assertCurrent();
-    complete = true;
     return result;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
-    if (reader) {
-      if (!complete) void discardStream(() => reader ?? null);
-      reader.releaseLock();
-    } else {
-      // The enclosing response owner performs final unread-body cancellation
-      // for rejected private representations; raw decoder callers still own
-      // their supplied response.
-      if (representation === "json") discardUnread(response);
+    const acquired = reader;
+    if (acquired) {
+      if (!ended) void discardStream(() => acquired);
+      try { acquired.releaseLock(); } catch { /* Cleanup cannot replace the established result. */ }
+    } else if (representation === "json") {
+      // Private replies are enclosed by consumeOwnerResponse.
+      discardUnread(response);
     }
   }
 }

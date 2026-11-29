@@ -19,7 +19,7 @@ test("abandoned pending body read cancels and releases the reader", async () => 
   const stream = new ReadableStream({
     cancel() { cancelled = true; },
   });
-  const result = readBoundedOwnerJSON(new Response(stream), 128, 256, abort.signal);
+  const result = readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256, abort.signal);
   abort.abort();
   let timer;
   try {
@@ -40,7 +40,7 @@ test("stream byte bounds are enforced before consuming the remaining data", asyn
     start(controller) { controller.enqueue(new Uint8Array(257)); },
     cancel() { cancelled = true; },
   });
-  await assert.rejects(() => readBoundedOwnerJSON(new Response(stream), 128, 256), /Oversized/);
+  await assert.rejects(() => readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256), /Oversized/);
   assert.equal(cancelled, true);
   assert.equal(stream.locked, false);
 });
@@ -85,7 +85,7 @@ test("a stalled body has an absolute deadline and releases its reader", { timeou
   let timer;
   try {
     await assert.rejects(Promise.race([
-      readBoundedOwnerJSON(new Response(stream), 128, 256),
+      readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256),
       new Promise(resolve => { timer = setTimeout(() => resolve("no deadline"), 5500); }),
     ]), /deadline/i);
     assert.equal(cancelled, true);
@@ -307,7 +307,7 @@ test("reader cancellation sync exceptions and asynchronous rejections retain the
       cancel() { cancelled++; return cancel(); },
       releaseLock() { released = true; },
     };
-    const response = { headers: new Headers(), body: { getReader: () => reader } };
+    const response = { headers: new Headers({ "Content-Type": "application/json" }), body: { getReader: () => reader } };
     await assert.rejects(readBoundedOwnerJSON(response, 128, 256), /Oversized DSH owner reply/);
     assert.equal(cancelled, 1);
     assert.equal(released, true);
@@ -340,7 +340,7 @@ test("pre-aborted and unadmitted response bodies are discarded without reader ac
     async cancel() { cancelled++; },
   };
   await assert.rejects(readBoundedOwnerJSON({ headers: new Headers(), body }, 128, 256, caller.signal), /cancelled/);
-  await assert.rejects(readBoundedOwnerJSON({ headers: new Headers({ "Content-Length": "invalid" }), body }, 128, 256), /invalid/);
+  await assert.rejects(readBoundedOwnerJSON({ headers: new Headers({ "Content-Type": "application/json", "Content-Length": "invalid" }), body }, 128, 256), /invalid/);
   assert.equal(acquired, 0);
   assert.equal(cancelled, 2);
 });
@@ -350,7 +350,7 @@ test("abort during native reader acquisition still releases ownership", async ()
   let cancelled = 0;
   let released = false;
   const response = {
-    headers: new Headers(),
+    headers: new Headers({ "Content-Type": "application/json" }),
     body: {
       getReader() {
         caller.abort();
@@ -867,7 +867,7 @@ test("Captain projection rejects nonrecords and every malformed version represen
 
 
 test("DSH bounded JSON preserves exact integer wire values and rejects duplicate members without losing legitimate decimal evidence", async () => {
-  const read = raw => readBoundedOwnerJSON(new Response(raw), 4096, 4096);
+  const read = raw => readBoundedOwnerJSON(new Response(raw, { headers: { "Content-Type": "application/json" } }), 4096, 4096);
   for (const [raw, expected] of [
     ['{"version":2}', { version: 2 }],
     ['{"version":2.00e0,"priceYer":9.007199254740991e15}', { version: 2, priceYer: Number.MAX_SAFE_INTEGER }],
@@ -910,7 +910,7 @@ test("DSH actual private HTTP wire admission preserves read rejection and unknow
 test("bounded owner decoder checks unencoded declared octets without confusing decoded content encoding", async () => {
   const payload = '{"name":"\u064a"}';
   const exact = String(Buffer.byteLength(payload));
-  const read = (headers) => readBoundedOwnerJSON(new Response(payload, { headers }), 128, 256);
+  const read = (headers) => readBoundedOwnerJSON(new Response(payload, { headers: { "Content-Type": "application/json", ...headers } }), 128, 256);
   assert.deepEqual(await read({ "Content-Length": exact }), { name: "\u064a" });
   assert.deepEqual(await read({ "Content-Length": exact, "Content-Encoding": "identity" }), { name: "\u064a" });
   await assert.rejects(read({ "Content-Length": String(payload.length) }), /length/i);
@@ -918,4 +918,42 @@ test("bounded owner decoder checks unencoded declared octets without confusing d
   await assert.rejects(read({ "Content-Length": exact, "Transfer-Encoding": "chunked" }), /length|framing/i);
   assert.deepEqual(await read({ "Content-Length": "40", "Content-Encoding": "gzip" }), { name: "\u064a" });
   assert.deepEqual(await read({ "Transfer-Encoding": "chunked" }), { name: "\u064a" });
+});
+
+test("DSH JSON admission rejects incompatible representation metadata and leading BOM", async () => {
+  for (const representation of ["json", "private-json"]) {
+    for (const [raw, extra] of [
+      ['\ufeff{"ok":true}', {}],
+      ['{"ok":true}', {"Content-Type":"application/json; charset=latin1"}],
+      ['{"ok":true}', {"Content-Type":"application/json; charset=utf-8; charset=utf-8"}],
+      ['{"ok":true}', {"Content-Type":"text/plain"}],
+      ['{"ok":true}', {"Transfer-Encoding":"gzip, chunked"}],
+      ['{"ok":true}', {"Content-Encoding":"unknown"}],
+      ['{"ok":true}', {"Content-Length":"0"}],
+    ]) {
+      const reply = new Response(raw, {headers: {"Cache-Control":"no-store","Content-Type":"application/json", ...extra}});
+      await assert.rejects(readBoundedOwnerJSON(reply, 128, 256, undefined, representation), undefined, JSON.stringify(extra)+raw);
+      assert.equal(reply.body.locked, false);
+    }
+    for (const extra of [{}, {"Content-Type":"Application/JSON; charset=\"UTF-8\""}, {"Transfer-Encoding":"chunked"}, {"Content-Encoding":"gzip","Content-Length":"40"}]) {
+      const reply = new Response('{"ok":true}', {headers: {"Cache-Control":"no-store","Content-Type":"application/json", ...extra}});
+      assert.deepEqual(await readBoundedOwnerJSON(reply, 128, 256, undefined, representation), {ok:true});
+    }
+  }
+});
+
+test("DSH decoder rejects non-byte streams and retains established outcome if release fails", async () => {
+  const headers = new Headers({"Content-Type":"application/json"});
+  const malformed = new Response(new ReadableStream({start(c) { c.enqueue([123,125]); c.close(); }}), {headers});
+  await assert.rejects(readBoundedOwnerJSON(malformed, 128, 256));
+  assert.equal(malformed.body.locked, false);
+  let reads = 0;
+  let releases = 0;
+  const body = {getReader() {return {
+    async read() {return reads++ ? {done:true} : {done:false,value:Buffer.from('{"ok":true}')};},
+    async cancel() {assert.fail("completed body must not be cancelled");},
+    releaseLock() {releases++; throw new Error("adapter cleanup failure");},
+  };}};
+  assert.deepEqual(await readBoundedOwnerJSON({headers,body},128,256), {ok:true});
+  assert.equal(releases,1);
 });
