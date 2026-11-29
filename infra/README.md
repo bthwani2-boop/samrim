@@ -27,23 +27,35 @@ project-owned volumes, not historical external volume prerequisites.
 are intentional; the previous local `.env` is protected and is not a valid
 new-model configuration until a separately verified credential/retention
 transition. Never overwrite or print it merely to make Compose start.
-For full-candidate local builds, `BTHWANI_BUILD_SHA` supplies the common
-commit. For selective local reconciliation, leave that default empty and
-supply the four service-specific `BTHWANI_*_BUILD_SHA` values from verified
-committed source. Compose uses each effective SHA both for the image tag
-and the original Dockerfile provenance argument. An unchanged owner's
-verified image may retain its earlier commit label only when its entire
-build context tree is identical to the current candidate's tree; an
-ancestor SHA alone is not proof. This conservative comparison can include
-non-build files within an owner context, but never ignores a possible input.
-A change elsewhere in the repository does not require a new owner image.
-Use native Git tree comparison (for example
-`git rev-parse "<image-source-commit>:services/identity"` and
-`git rev-parse "<candidate>:services/identity"`) and the actual image
-labels/ID. For Payment Mock the context is `tests/infra/payment-mock`.
-No mutable tags, retagging an old image as HEAD or automatic dirty-source
-builds are admitted. Provide private runtime credentials separately through
-the owning configuration.
+For a full-candidate build, use the verified commit as the common
+`BTHWANI_BUILD_SHA`. For selective reconciliation, leave that default empty
+and supply the four verified service-specific `BTHWANI_*_BUILD_SHA` values.
+Each image retains its actual source commit and image ID.
+
+Rebuild only when an effective build input changes. Compare the recorded
+image-source commit with the desired committed candidate using native
+`git diff --name-status <image-source> <candidate> -- <service-context>`.
+Review the original Dockerfile, effective ignore rules, actual Compose build
+configuration, platform, build arguments and pinned external inputs at both
+revisions. The Dockerfile and effective ignore rules own which context files
+can affect the image; do not maintain a second file inventory or fingerprint
+engine. At present the Go images consume the Dockerfile, ignore rules,
+Go manifests and non-test Go sources, plus DSH's packaged schema SQL.
+Payment Mock consumes its Dockerfile, ignore rules and admitted mappings.
+Changes to these rules, context, external inputs or build configuration must
+be reconciled before reusing an image. When equivalence or original
+provenance cannot be established, build the affected service from the exact
+reviewed candidate using native BuildKit; do not assume an ancestor SHA or
+an image label proves the input bytes.
+
+SDK, test-only and documentation changes do not by themselves require a
+backend image build. Verify affected contracts, SDKs, owner tests and SQL
+that is not embedded in an image independently; a matching image never
+proves schema, grants, runtime configuration or consumer compatibility.
+Keep the original source label on an unchanged verified image. Never retag
+an older image as the new candidate or build dirty source under a committed
+SHA. Private runtime credentials remain separate in the owning configuration.
+
 The PostgreSQL administrator password uses the native Compose secret sourced
 from `POSTGRES_ADMIN_PASSWORD`; it is not passed as a container environment
 variable. Identity/DSH/WLT currently consume limited database credentials
