@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
 )
 
@@ -101,15 +102,14 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		actor, err := identity.ResolveCurrentSession(ctx, token)
-		if err != nil {
-			if errors.Is(err, ErrIdentityUnavailable) {
-				writeFailure(w, ErrIdentityUnavailable)
-			} else {
-				writeFailure(w, ErrUnauthorized)
-			}
+		switch {
+		case errors.Is(err, ErrIdentityUnavailable):
+			writeFailure(w, ErrIdentityUnavailable)
 			return
-		}
-		if actor.Role != MerchantRole || actor.Subject == "" || strings.TrimSpace(actor.Subject) != actor.Subject {
+		case err != nil || !identityaccess.ValidActorID(actor.Subject):
+			writeFailure(w, ErrUnauthorized)
+			return
+		case actor.Role != MerchantRole:
 			writeFailure(w, ErrForbidden)
 			return
 		}
@@ -291,6 +291,14 @@ type MerchantInventorySummary struct {
 }
 
 func requireMerchantCatalogStore(ctx context.Context, tx *sql.Tx, schema, actorID, storeID string) error {
+	// All private catalog reads and writes use the same authoritative actor
+	// domain and the same transaction-bound Store ownership predicate.
+	if !identityaccess.ValidActorID(actorID) {
+		return ErrUnauthorized
+	}
+	if !registrationPublicID.MatchString(storeID) {
+		return ErrInvalidChange
+	}
 	var owner string
 	if err := tx.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+pq.QuoteIdentifier(schema)+".stores WHERE id=$1 FOR SHARE", storeID).Scan(&owner); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
