@@ -805,3 +805,45 @@ test("Captain projection rejects nonrecords and every malformed version represen
     assert.throws(() => captainStandingFrom(value, actor), CaptainStandingError);
   }
 });
+
+
+test("DSH bounded JSON preserves exact integer wire values and rejects duplicate members without losing legitimate decimal evidence", async () => {
+  const read = raw => readBoundedOwnerJSON(new Response(raw), 4096, 4096);
+  for (const [raw, expected] of [
+    ['{"version":2}', { version: 2 }],
+    ['{"version":2.00e0,"priceYer":9.007199254740991e15}', { version: 2, priceYer: Number.MAX_SAFE_INTEGER }],
+    ['{"version":200e-2,"items":[{"version":3}],"text":"\\"version\\":2.00000000000000001"}', { version: 2, items: [{ version: 3 }], text: '"version":2.00000000000000001' }],
+    ['{"latitude":15.3694,"longitude":44.191,"version":2,"evidence":{"distanceMetres":125.625},"distanceFeeEstimate":{"distanceMetres":126}}', { latitude: 15.3694, longitude: 44.191, version: 2, evidence: { distanceMetres: 125.625 }, distanceFeeEstimate: { distanceMetres: 126 } }],
+    ['{"version":0e-999999,"other":-0}', { version: 0, other: -0 }],
+  ]) assert.deepEqual(await read(raw), expected, raw);
+  for (const raw of [
+    '{"version":2.00000000000000001}',
+    '{"version":1e-999999}',
+    '{"version":9007199254740992}',
+    '{"version":1.5}',
+    '{"version":1e999999}',
+    '{"distanceFeeEstimate":{"distanceMetres":126.00000000000000001}}',
+    '{"distanceMetres":126.00000000000000001}',
+    '{"evidence":{"distanceMetres":1e999999}}',
+    '{"version":1,"version":2}',
+    '{"version":1,"\\u0076ersion":2}',
+    '{"items":[{"version":1,"version":2}]}',
+  ]) await assert.rejects(read(raw), undefined, raw);
+});
+
+test("DSH actual private HTTP wire admission preserves read rejection and unknown mutation outcomes", async t => {
+  const { createServer } = await import("node:http");
+  const { privateOwnerRequest } = await import("./private-owner-request.ts");
+  let raw = '{"version":2.00000000000000001}';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(raw);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  raw = '{"version":200e-2,"evidence":{"distanceMetres":125.625}}';
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
+});

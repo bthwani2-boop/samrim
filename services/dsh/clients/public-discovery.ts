@@ -96,6 +96,8 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
   return amount !== null && amount > maxSafePriceYer;
 }
 
+const publicResponseByteLimit = 65536;
+
 async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false): Promise<unknown> {
   assertCurrent(signal);
   let response: Response;
@@ -120,15 +122,13 @@ async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false)
       throw new DshPublicError(response.status, code);
     }
     const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
-    const length = response.headers.get("Content-Length");
     if (response.status !== 200 || mediaType !== "application/json" ||
-      (requireCurrent && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store") ||
-      (length !== null && Number(length) > 65536)) {
+      (requireCurrent && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
       throw invalidReceipt();
     }
     let value: unknown;
     try {
-      value = await readBoundedOwnerJSON(response, 65536, undefined, signal);
+      value = await readBoundedOwnerJSON(response, publicResponseByteLimit, publicResponseByteLimit, signal);
     } catch {
       assertCurrent(signal);
       throw invalidReceipt();

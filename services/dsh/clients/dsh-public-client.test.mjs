@@ -579,3 +579,45 @@ test("DSH entrypoint retains one canonical error class without re-exporting inte
     assert.equal(Object.hasOwn(sdk, name), false, name);
   }
 });
+
+
+test("Public DSH native HTTP applies one 64 KiB success byte limit to declared and chunked replies", async t => {
+  const { createServer } = await import("node:http");
+  const expected = { ...store, name: "\u{1f600}".repeat(120) };
+  const jsonText = JSON.stringify(expected);
+  const exact = jsonText + " ".repeat(65536 - Buffer.byteLength(jsonText));
+  let raw = exact;
+  let declared = true;
+  const server = createServer((_req, res) => {
+    const headers = { "Content-Type": "application/json" };
+    if (declared) headers["Content-Length"] = Buffer.byteLength(raw);
+    res.writeHead(200, headers);
+    res.write(raw.slice(0, 512));
+    res.end(raw.slice(512));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  for (const framing of [true, false]) {
+    declared = framing;
+    raw = exact;
+    assert.deepEqual(await getPublicStore(url, store.id), expected);
+    raw = exact + " ";
+    await rejectsAs(() => getPublicStore(url, store.id), 502, "OWNER_RESPONSE_INVALID");
+  }
+});
+
+test("Public DSH refuses rounded wire revisions, counts, price and quantity", async () => {
+  const good = JSON.stringify({ items: [offer], revision: 2 });
+  for (const raw of [
+    good.replace('"revision":2', '"revision":2.00000000000000001'),
+    good.replace('"priceYer":1200', '"priceYer":1200.00000000000000001'),
+    good.replace('"revision":2', '"revision":1,"revision":2'),
+  ]) await withFetch(async () => new Response(raw, { headers: { "Content-Type": "application/json" } }),
+    () => rejectsAs(() => listPublicOffers(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => new Response('{"items":[{"id":"grocery","storeCount":2.00000000000000001}],"revision":1}', { headers: { "Content-Type": "application/json" } }),
+    () => rejectsAs(() => listPublicVerticals(base, "sanaa"), 502, "OWNER_RESPONSE_INVALID"));
+  const estimate = JSON.stringify({ storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity: 2, unitYer: "1200", subtotalYer: "2400" });
+  await withFetch(async () => new Response(estimate.replace('"quantity":2', '"quantity":2.00000000000000001'), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
+    () => rejectsAs(() => estimatePublicOffer(base, store.id, offer.id, 2), 502, "OWNER_RESPONSE_INVALID"));
+});

@@ -142,6 +142,52 @@ export async function consumeOwnerResponse<T>(
   }
 }
 
+// Native parsing establishes grammar. Examine the original numeric tokens
+// before rounded binary64 values can pass integer validation; reject duplicate
+// members (including escaped aliases) before native last-member-wins semantics
+// can hide them. The bounded response has only three decimal field contracts.
+function exactWireInteger(lexeme: string): boolean {
+  if (!Number.isSafeInteger(Number(lexeme))) return false;
+  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
+  const [whole = "", fraction = ""] = coefficient.split(".");
+  const digits = whole.replace(/^-/, "") + fraction;
+  if (!/[1-9]/.test(digits)) return true;
+  const scale = Number(exponent) - fraction.length;
+  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
+}
+
+function admitOwnerDocument(text: string): unknown {
+  const document: unknown = JSON.parse(text);
+  type ObjectFrame = { names: Set<string>; name?: string; parentName: string | undefined };
+  const stack: (ObjectFrame | null)[] = [];
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const token of text.matchAll(tokens)) {
+    const lexeme = token[0];
+    const frame = stack.at(-1);
+    if (lexeme === "{") {
+      stack.push({ names: new Set(), parentName: frame?.name });
+    } else if (lexeme === "[") {
+      stack.push(null);
+    } else if (lexeme === "}" || lexeme === "]") {
+      stack.pop();
+    } else if (lexeme.startsWith('"')) {
+      let next = token.index + lexeme.length;
+      while (/[ \t\r\n]/.test(text.charAt(next))) next++;
+      if (text.charAt(next) !== ":") continue;
+      const name = JSON.parse(lexeme) as string;
+      if (!frame || frame.names.has(name)) throw new Error("Duplicate DSH owner member");
+      frame.names.add(name);
+      frame.name = name;
+    } else {
+      const decimal = frame?.name === "latitude" || frame?.name === "longitude" ||
+        (frame?.name === "distanceMetres" && frame.parentName === "evidence");
+      if (decimal ? !Number.isFinite(Number(lexeme)) : !exactWireInteger(lexeme)) {
+        throw new Error("Invalid DSH owner number");
+      }
+    }
+  }
+  return document;
+}
 // Pinned Expo and browser fetch expose streams. A text-only bridge cannot
 // establish a byte bound before allocating the complete reply. Reject it.
 export async function readBoundedOwnerJSON(
@@ -199,7 +245,7 @@ export async function readBoundedOwnerJSON(
         }
         const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
         if (decoded.length > maxTextLength) throw new Error("Oversized DSH owner reply");
-        return JSON.parse(decoded) as unknown;
+        return admitOwnerDocument(decoded);
       })(),
     ]);
     assertCurrent();
