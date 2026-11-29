@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  captainInterestFilterQuery,
   listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
   submitCaptainInterest,
@@ -226,4 +227,16 @@ test("interest read requires an actual page object and array", async t => {
     await assert.rejects(listOperatorCaptainInterest(origin, bearer), { code: "OWNER_RESPONSE_INVALID" });
     network.mock.restore();
   }
+});
+
+test("shared interest filter query preserves scalar and encoded byte admission", () => {
+  assert.equal(captainInterestFilterQuery().toString(), "limit=20");
+  assert.equal(captainInterestFilterQuery({ city: "😀" }), null);
+  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(41) }).toString().length, 506);
+  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(42) }), null);
+  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(41), before: 13 }), null);
+  assert.equal(captainInterestFilterQuery({ city: "\ufeffSanaa" }), null);
+  assert.equal(captainInterestFilterQuery({ city: "A\ud800" }), null);
+  assert.deepEqual(Object.fromEntries(captainInterestFilterQuery({ city: "Sanaa", contacted: false, before: 13 })),
+    { limit: "20", before: "13", city: "Sanaa", contacted: "false" });
 });

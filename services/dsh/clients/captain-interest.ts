@@ -148,25 +148,31 @@ export async function submitCaptainInterest(
   });
 }
 
-export async function listOperatorCaptainInterest(
-  baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
-): Promise<OperatorCaptainInterestPage> {
-  const { before, city, vehicle, contacted, signal } = options;
+/** Canonical owner query admission, shared by transport and direct UI consumers. */
+export function captainInterestFilterQuery(options: OperatorCaptainInterestFilter = {}): URLSearchParams | null {
+  const { before, city, vehicle, contacted } = options;
   const limit = options.limit ?? 20;
   if (!positiveId(limit) || limit > 50 ||
       (before !== undefined && !positiveId(before)) ||
       (city !== undefined && !validText(city, 2, 80)) ||
       (vehicle !== undefined && !validVehicle(vehicle)) ||
-      (contacted !== undefined && typeof contacted !== "boolean")) {
-    throw new DshPublicError(400, "INVALID_REQUEST");
-  }
+      (contacted !== undefined && typeof contacted !== "boolean")) return null;
   const query = new URLSearchParams({ limit: String(limit) });
   if (before !== undefined) query.set("before", String(before));
   if (city !== undefined) query.set("city", city);
   if (vehicle !== undefined) query.set("vehicle", vehicle);
   if (contacted !== undefined) query.set("contacted", String(contacted));
+  return query.toString().length <= filterBytes ? query : null;
+}
+
+export async function listOperatorCaptainInterest(
+  baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
+): Promise<OperatorCaptainInterestPage> {
+  const { before, city, vehicle, contacted, signal } = options;
+  const limit = options.limit ?? 20;
+  const query = captainInterestFilterQuery(options);
+  if (!query) throw new DshPublicError(400, "INVALID_REQUEST");
   const wire = query.toString();
-  if (wire.length > filterBytes) throw new DshPublicError(400, "INVALID_REQUEST");
 
   const document = await privateOwnerRequest(baseUrl,
     dshOperations.listOperatorCaptainInterest.path + "?" + wire,

@@ -31,11 +31,13 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
   const ownerCalls = [];
   const dshCalls = [];
   const interestCalls = [];
+  let corruptInterest = false;
   const interest = {
     id: 13, name: "Synthetic Captain Interest", phone: "771234567", city: "Sanaa",
     district: "Synthetic District", vehicleType: "MOTORCYCLE", plateRegistered: true,
     phoneType: "SMART", experienced: false, contacted: false, createdAt: "2026-11-23T00:00:00Z",
   };
+  const unicodeInterest = { ...interest, id: 12, name: "Synthetic Unicode Candidate", city: "😀".repeat(41) };
   const identity = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     ownerCalls.push(url.pathname);
@@ -68,7 +70,16 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
         return send(403, { error: "FORBIDDEN" });
       }
       if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
-      return send(200, { items: [interest], nextCursor: "13" });
+      const before = Number(url.searchParams.get("before") ?? Number.MAX_SAFE_INTEGER);
+      const limit = Number(url.searchParams.get("limit") ?? 20);
+      const filtered = [interest, unicodeInterest].filter(row =>
+        row.id < before &&
+        (!url.searchParams.has("city") || row.city === url.searchParams.get("city")) &&
+        (!url.searchParams.has("vehicle") || row.vehicleType === url.searchParams.get("vehicle")) &&
+        (!url.searchParams.has("contacted") || String(row.contacted) === url.searchParams.get("contacted")));
+      const items = filtered.slice(0, limit);
+      return send(200, { items, ...(corruptInterest ? { nextCursor: "13" }
+        : filtered.length > limit ? { nextCursor: String(items.at(-1).id) } : {}) });
     }
     dshCalls.push({ method: request.method, route: url.pathname });
     if (![token, replacementToken].some(bearer => request.headers.authorization === `Bearer ${bearer}`) || !allowed) {
@@ -223,8 +234,16 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     html = await document("?before=14&city=Sanaa");
     assert.match(html, /Synthetic Captain Interest/);
     assert.deepEqual(interestCalls.at(-1).query, { limit: "20", before: "14", city: "Sanaa" });
+    html = await document("?city=" + encodeURIComponent(unicodeInterest.city));
+    assert.match(html, /Synthetic Unicode Candidate/);
+    assert.doesNotMatch(html, /Synthetic Captain Interest/);
+    assert.equal(interestCalls.at(-1).query.city, unicodeInterest.city);
+    corruptInterest = true;
+    html = await document("?city=Sanaa");
+    assert.doesNotMatch(html, /Synthetic Captain Interest/);
+    corruptInterest = false;
     const interestCount = interestCalls.length;
-    for (const query of ["?before=0", "?before=1&before=2", "?actorId=forged", "?contacted=1"]) {
+    for (const query of ["?before=0", "?before=1&before=2", "?actorId=forged", "?contacted=1", "?city=" + encodeURIComponent("😀"), "?city=" + encodeURIComponent("😀".repeat(42))]) {
       html = await document(query);
       assert.doesNotMatch(html, /Synthetic Captain Interest/);
     }

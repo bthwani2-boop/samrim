@@ -1,12 +1,13 @@
 "use client";
 
-import type { CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
+import type { OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
 import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { captainInterestSearch, captainInterestHref as href } from "./captain-interest-query";
 
 type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";
-const route = "/captains/registrations";
+
 const vehicleLabels: Record<string, string> = {
   MOTORCYCLE: "دراجة نارية", ELECTRIC: "دراجة كهربائية",
   BICYCLE: "دراجة هوائية", NONE: "بدون دراجة",
@@ -15,15 +16,6 @@ const phoneLabels: Record<string, string> = {
   SMART: "هاتف ذكي", BASIC: "هاتف عادي", NONE: "بدون هاتف",
 };
 const vehicleOptions = Object.entries(vehicleLabels).map(([value, label]) => ({ value, label }));
-
-function href(filter: OperatorCaptainInterestFilter, before?: number): string {
-  const params = new URLSearchParams();
-  if (filter.city) params.set("city", filter.city);
-  if (filter.vehicle) params.set("vehicle", filter.vehicle);
-  if (filter.contacted !== undefined) params.set("contacted", String(filter.contacted));
-  if (before !== undefined) params.set("before", String(before));
-  return params.size ? `${route}?${params}` : route;
-}
 
 export default function CaptainInterestWorkspace({ filter, page, contact, error }: Readonly<{
   filter: OperatorCaptainInterestFilter;
@@ -43,11 +35,12 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
   const busy = useRef(false);
   const first = href(filter);
   const current = href(filter, filter.before);
-  const unavailable = pending || concealed || updating !== null;
+  const unavailable = !first || !current || pending || concealed || updating !== null;
 
   // Full document on return avoids restored RSC/browser caches carrying
   // candidate data or pagination from a previous verified actor.
   useEffect(() => {
+    if (!first) return;
     let returned = false;
     const refresh = () => {
       if (returned || document.visibilityState !== "visible") return;
@@ -70,8 +63,12 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
     };
   }, [first]);
 
-  function navigate(target: string, nextHistory: number[]) {
+  function navigate(target: string | null, nextHistory: number[]) {
     if (unavailable || busy.current) return;
+    if (!target) {
+      setMessage("معاملات البحث تتجاوز حدود الطلب. اختصر اسم المدينة.");
+      return;
+    }
     setHistory(nextHistory);
     setMessage("");
     startTransition(() => {
@@ -81,20 +78,16 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
   }
 
   function search(nextCity: string, nextVehicle: string, nextContacted: string) {
-    const chosen = nextCity.trim();
-    if (chosen && chosen.length < 2) {
-      setMessage("أدخل حرفين على الأقل لاسم المدينة.");
+    const target = captainInterestSearch(nextCity, nextVehicle, nextContacted);
+    if (!target) {
+      setMessage("معاملات البحث غير صالحة. استخدم اسم مدينة صالحًا ضمن حدود الطلب.");
       return;
     }
-    navigate(href({
-      ...(chosen ? { city: chosen } : {}),
-      ...(nextVehicle ? { vehicle: nextVehicle as CaptainVehicleType } : {}),
-      ...(nextContacted ? { contacted: nextContacted === "true" } : {}),
-    }), []);
+    navigate(target, []);
   }
 
   async function markContacted(id: number) {
-    if (unavailable || busy.current || !page?.items.some(item => item.id === id && !item.contacted)) return;
+    if (!first || unavailable || busy.current || !page?.items.some(item => item.id === id && !item.contacted)) return;
     busy.current = true;
     setUpdating(id);
     setMessage("");
@@ -127,7 +120,7 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
       </Typography.Paragraph>
       <Space wrap style={{ marginBottom: 16 }}>
         <Input aria-label="المدينة" placeholder="ابحث بالمدينة" value={city} disabled={unavailable}
-          onChange={event => setCity(event.target.value)} maxLength={80} style={{ width: 175 }}
+          onChange={event => setCity(event.target.value)} style={{ width: 175 }}
           onPressEnter={() => search(city, vehicle, contacted)} />
         <Select aria-label="نوع الدراجة" style={{ minWidth: 170 }} value={vehicle} disabled={unavailable}
           options={[{ value: "", label: "كل الدراجات" }, ...vehicleOptions]}
@@ -140,10 +133,10 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
         <a href="/captains">الكباتن المعتمدون</a>
       </Space>
       {(error || message) && <Alert type="error" showIcon message={message || error} style={{ marginBottom: 16 }}
-        action={<Button disabled={pending || updating !== null} onClick={() => window.location.replace(first)}>إعادة المحاولة</Button>} />}
+        action={<Button disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</Button>} />}
       {pending && <p role="status">جارٍ تحميل التسجيلات…</p>}
       {updating !== null && <p role="status">جارٍ تأكيد تحديث التسجيل…</p>}
-      {!concealed && !pending && updating === null && page && <Card title="استمارات التسجيل">
+      {!unavailable && page && <Card title="استمارات التسجيل">
         <Table<OperatorCaptainInterest> rowKey="id" dataSource={page.items} pagination={false} size="middle"
           locale={{ emptyText: "لا توجد تسجيلات مطابقة." }} scroll={{ x: 960 }}
           columns={[

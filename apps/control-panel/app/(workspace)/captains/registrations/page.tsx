@@ -1,8 +1,9 @@
 import {
-  type CaptainVehicleType, captainVehicleTypes, DshPublicError, listOperatorCaptainInterest,
-  markOperatorCaptainInterestContacted, type OperatorCaptainInterestFilter,
+  DshPublicError, listOperatorCaptainInterest,
+  markOperatorCaptainInterestContacted,
 } from "@bthwani/dsh";
 import { cookies, headers } from "next/headers";
+import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
@@ -10,7 +11,7 @@ import { isolatedOperatorOrigin, OPERATOR_COOKIE, resolveIsolatedOperatorConfig 
 
 type Query = Record<string, string | string[] | undefined>;
 type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";
-const route = "/captains/registrations";
+const route = captainInterestRoute;
 
 async function connection(mutation: boolean) {
   const config = resolveIsolatedOperatorConfig(process.env);
@@ -37,24 +38,6 @@ async function connection(mutation: boolean) {
   if (state.status === "unavailable") return { status: "unavailable" } as const;
   if (state.status !== "verified" || !state.access.grants.includes("operations")) return { status: "denied" } as const;
   return { status: "available", origin, bearer, actorId: state.access.actorId } as const;
-}
-
-function filterFrom(query: Query): OperatorCaptainInterestFilter | null {
-  if (Object.keys(query).some(key => !["city", "vehicle", "contacted", "before"].includes(key))) return null;
-  const { city, vehicle, contacted, before } = query;
-  if ((city !== undefined && (typeof city !== "string" || city.trim() !== city || city.length < 2 || city.length > 80)) ||
-      (vehicle !== undefined && (typeof vehicle !== "string" || !captainVehicleTypes.includes(vehicle as CaptainVehicleType))) ||
-      (contacted !== undefined && contacted !== "true" && contacted !== "false") ||
-      (before !== undefined && (typeof before !== "string" || !/^[1-9][0-9]*$/.test(before) || !Number.isSafeInteger(Number(before))))) return null;
-  const filter: OperatorCaptainInterestFilter = {
-    limit: 20,
-    ...(typeof city === "string" ? { city } : {}),
-    ...(typeof vehicle === "string" ? { vehicle: vehicle as CaptainVehicleType } : {}),
-    ...(typeof contacted === "string" ? { contacted: contacted === "true" } : {}),
-    ...(typeof before === "string" ? { before: Number(before) } : {}),
-  };
-  const wire = new URLSearchParams(Object.entries(filter).map(([key, value]) => [key, String(value)]));
-  return wire.toString().length <= 512 ? filter : null;
 }
 
 async function contactCandidate(expectedActor: string, id: number): Promise<ContactResult> {
@@ -84,13 +67,11 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
       ? "تتطلب مراجعة التسجيلات جلسة تشغيل وصلاحية العمليات لدى Identity."
       : "الاتصال بخدمة التسجيلات غير متاح حاليًا."} owner={owner.status === "denied" ? "Identity" : "DSH"} />;
   }
-  const filter = filterFrom(await searchParams);
+  const filter = parseCaptainInterestQuery(await searchParams);
   if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><a href={route}>الصفحة الأولى</a></main>;
   const action = contactCandidate.bind(null, owner.actorId);
   try {
     const page = await listOperatorCaptainInterest(owner.origin, owner.bearer, { ...filter, signal: AbortSignal.timeout(5000) });
-    if (page.nextCursor !== undefined && (!Number.isSafeInteger(Number(page.nextCursor)) ||
-        (filter.before !== undefined && Number(page.nextCursor) >= filter.before))) throw new Error("Invalid owner cursor");
     return <CaptainInterestWorkspace key={owner.actorId} filter={filter} page={page} contact={action} />;
   } catch (error) {
     const denied = error instanceof DshPublicError && (error.status === 401 || error.status === 403);
