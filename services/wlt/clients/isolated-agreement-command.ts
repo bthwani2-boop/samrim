@@ -6,8 +6,9 @@ import {
   agreementStoreValid,
   type FulfillmentMode,
 } from "./commercial-agreement.ts";
+import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitOwnerConnection, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -162,10 +163,10 @@ function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
 }
 
 function admitConnection(origin: string, bearer: string, storeId: string, ErrorType: CommandError): void {
-  const address = typeof origin === "string" && /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(origin);
-  if (!address || Number(address[1]) > 65535) throw new ErrorType("NOT_SENT", 503);
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
-    throw new ErrorType("NOT_SENT", 401);
+  try {
+    admitOwnerConnection(origin, bearer, "command");
+  } catch (error) {
+    throw new ErrorType("NOT_SENT", error instanceof WltReadError ? error.status : 503);
   }
   if (!agreementStoreValid(storeId)) throw new ErrorType("NOT_SENT", 400);
 }

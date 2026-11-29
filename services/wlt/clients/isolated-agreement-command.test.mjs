@@ -191,3 +191,27 @@ test("cancelling a dispatched decision is unconfirmed and a detached reply never
   assert.equal(cancelled,true);
   assert.equal(globalThis.fetch.mock.callCount(),1);
 });
+
+
+test("isolated commands share primitive connection admission and preserve NOT_SENT", async t => {
+  const signal = AbortSignal.timeout(2000);
+  const request = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid connection dispatched"));
+  let coercions = 0;
+  const changing = { toString() { coercions++; return origin; } };
+  const credential = { toString() { coercions++; return token; } };
+  const commands = [
+    (base, bearer) => sdk.recordIsolatedFinanceAgreementProposal(base, bearer, store, proposal, signal),
+    (base, bearer) => sdk.recordIsolatedMerchantAgreementDecision(base, bearer, store, input, signal),
+    (base, bearer) => sdk.recordIsolatedFinanceAgreementDecision(base, bearer, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
+  ];
+  for (const invoke of commands) {
+    for (const base of [null, [origin], new String(origin), changing, "http://10.0.2.2:3203"]) {
+      await assert.rejects(() => invoke(base, token), { outcome: "NOT_SENT", status: 503 });
+    }
+    for (const bearer of [null, [token], new String(token), credential, token + "\n"]) {
+      await assert.rejects(() => invoke(origin, bearer), { outcome: "NOT_SENT", status: 401 });
+    }
+  }
+  assert.equal(coercions, 0);
+  assert.equal(request.mock.callCount(), 0);
+});

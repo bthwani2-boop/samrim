@@ -5,30 +5,61 @@ import { fundingIdValid } from "./validation.ts";
 const readBudgetMs = 12_000;
 type Frame = { limit: number; declared: number | null };
 
-function admitRequest(origin: string, method: "GET", path: string, cursor?: string) {
-  const address = /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!address || Number(address[1]) > 65535 || method !== "GET") throw new WltReadError(503);
+type OwnerMode = "read" | "command";
 
-  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path;
-  const parts = path.split("/");
-  const checkout = parts.at(-1);
-  const store = parts.at(-2);
-  const allocation = fundingIdValid(checkout) &&
-    path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
-  const agreement = typeof store === "string" && /^[a-z0-9-]{1,64}$/.test(store) &&
-    (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", store) ||
-      path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", store));
-  if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path && !allocation && !agreement) {
+// The shared connection admission is evaluated on primitive values only.
+// Construct the URL once from the admitted origin; no caller-supplied object
+// can be coerced again after validation or while serializing Authorization.
+export function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
+  const address = typeof origin === "string" &&
+    /^http:\/\/(127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
+  if (typeof origin !== "string" || !address || address[0] !== origin ||
+    Number(address[2]) > 65535 || (mode === "command" && address[1] !== "127.0.0.1")) {
     throw new WltReadError(503);
   }
-  const url = new URL(path, origin);
+  if (typeof bearer !== "string" || bearer.length !== 43 ||
+    !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) throw new WltReadError(401);
+  return { root: new URL(origin), token: bearer };
+}
+
+function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
+  cursor?: string, body?: string) {
+  if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
+  const { root, token } = admitOwnerConnection(origin, bearer, method === "POST" ? "command" : "read");
+  const parts = path.split("/");
+  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path;
+  const checkout = parts.at(-1);
+  const readStore = parts.at(-2);
+  const commandStore = parts[4];
+  const storeId = (value: unknown): value is string =>
+    typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
+  if (method === "GET") {
+    const allocation = fundingIdValid(checkout) &&
+      path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
+    const agreement = storeId(readStore) &&
+      (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
+       path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
+    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path && !allocation && !agreement) {
+      throw new WltReadError(503);
+    }
+  } else {
+    if (!storeId(commandStore) ||
+      (path !== wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", commandStore) &&
+       path !== wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", commandStore) &&
+       path !== wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", commandStore))) {
+      throw new WltReadError(503);
+    }
+    if (typeof body !== "string" || body.length === 0) throw new WltReadError(400);
+  }
+  const url = new URL(path, root);
+  if (url.origin !== root.origin) throw new WltReadError(503);
   if (cursor !== undefined) {
-    if (!history || typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) {
+    if (method !== "GET" || !history || typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) {
       throw new WltReadError(400);
     }
     url.searchParams.set("cursor", cursor);
   }
-  return { url, maxBytes: history ? 8192 : 4096 };
+  return { url, token, maxBytes: method === "GET" && history ? 8192 : 4096 };
 }
 
 // Cleanup must not replace the admitted error or delay cancellation.
@@ -183,28 +214,21 @@ async function consumeResponse(response: Response, limit: number, signal: AbortS
 
 export async function readOwner(origin: string, bearer: string, method: "GET", path: string,
   signal: AbortSignal, cursor?: string): Promise<unknown> {
-  const { url, maxBytes } = admitRequest(origin, method, path, cursor);
-  return (await exchangeOwner(url, bearer, method, signal, maxBytes, [200])).value;
+  if (method !== "GET") throw new WltReadError(503);
+  const { url, token, maxBytes } = admitRequest(origin, bearer, "GET", path, cursor);
+  return (await exchangeOwner(url, token, method, signal, maxBytes, [200])).value;
 }
 
 // Only generated disposable integration commands are admitted here. The
 // serving reader remains GET-only; no command is retried by the transport.
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
   body: string, signal: AbortSignal): Promise<{ status: number; value: unknown }> {
-  const address = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(origin);
-  const store = path.split("/")[4];
-  if (!address || Number(address[1]) > 65535 || !store || !/^[a-z0-9-]{1,64}$/.test(store) ||
-      (path !== wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store) &&
-       path !== wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store) &&
-       path !== wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store))) {
-    throw new WltReadError(503);
-  }
-  return exchangeOwner(new URL(path, origin), bearer, "POST", signal, 4096, [200, 400, 401, 403, 409], body);
+  const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body);
+  return exchangeOwner(url, token, "POST", signal, maxBytes, [200, 400, 401, 403, 409], body);
 }
 
 async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
   maxBytes: number, statuses: readonly number[], body?: string): Promise<{ status: number; value: unknown }> {
-  if (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) throw new WltReadError(401);
   if (signal.aborted) throw new WltReadError(503);
 
   const controller = new AbortController();

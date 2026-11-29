@@ -394,3 +394,41 @@ test("actual loopback WLT read rejects contradictory financial evidence and reco
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+
+test("all WLT reads require primitive connection fields without coercion or dispatch", async t => {
+  const sdk = await import("./index.ts");
+  const { readOwner, requestIsolatedAgreementCommand } = await import("./transport.ts");
+  const signal = AbortSignal.timeout(2000);
+  let coercions = 0;
+  const object = { toString() { coercions++; return origin; } };
+  const credential = { toString() { coercions++; return token; } };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
+  const reads = [
+    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, "wallet-one", "checkout-0001", signal),
+    (base, bearer) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal),
+    (base, bearer) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal),
+  ];
+  for (const read of reads) {
+    for (const invalid of [null, [], [origin], new String(origin), object, "http://127.0.0.1:3203\n"]) {
+      await assert.rejects(() => read(invalid, token), { status: 503 });
+    }
+    for (const invalid of [null, [], [token], new String(token), credential, token + "\n", 5]) {
+      await assert.rejects(() => read(origin, invalid), { status: 401 });
+    }
+  }
+  for (const path of [null, ["/v1/wallets/me"], new String("/v1/wallets/me")]) {
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 503 });
+  }
+  const { wltOperations } = await import("./generated/wlt-operations.ts");
+  const command = wltOperations.recordIsolatedFinanceAgreementProposal.path;
+  const target = command.replace("{storeID}", "store-a");
+  await assert.rejects(() => readOwner(origin, token, "POST", target, signal), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal), { status: 401 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal), { status: 400 });
+  assert.equal(coercions, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
