@@ -171,6 +171,26 @@ func TestDedicatedDevelopmentRuntimePostgres(t *testing.T) {
 	if err := VerifyDevelopmentRuntime(ctx, db, schema); err != nil {
 		t.Fatal(err)
 	}
+	for _, tc := range []struct {
+		name    string
+		setup   string
+		cleanup string
+	}{
+		{"owned table", "CREATE TABLE dsh_test_agent01.runtime_ownership_probe(id int); ALTER TABLE dsh_test_agent01.runtime_ownership_probe OWNER TO bthwani_dsh_runtime", "DROP TABLE dsh_test_agent01.runtime_ownership_probe"},
+		{"owned sequence", "CREATE SEQUENCE dsh_test_agent01.runtime_ownership_probe; ALTER SEQUENCE dsh_test_agent01.runtime_ownership_probe OWNER TO bthwani_dsh_runtime", "DROP SEQUENCE dsh_test_agent01.runtime_ownership_probe"},
+		{"foreign schema CREATE", "CREATE SCHEMA dsh_test_runtime_admission_probe AUTHORIZATION bthwani_dsh_owner; GRANT CREATE ON SCHEMA dsh_test_runtime_admission_probe TO bthwani_dsh_runtime", "DROP SCHEMA dsh_test_runtime_admission_probe"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			execSQL(t, ctx, admin, tc.setup)
+			t.Cleanup(func() { execSQL(t, ctx, admin, tc.cleanup) })
+			if err := VerifyDevelopmentRuntime(ctx, db, schema); err == nil {
+				t.Fatal("administrative DDL authority admitted")
+			}
+		})
+		if err := VerifyDevelopmentRuntime(ctx, db, schema); err != nil {
+			t.Fatalf("restored principal rejected after %s: %v", tc.name, err)
+		}
+	}
 	wrong, _ := fixtureDatabase(t, DevelopmentRuntimeRole, "bthwani_agent01_synthetic")
 	if err := VerifyDevelopmentRuntime(ctx, wrong, schema); err == nil {
 		t.Fatal("wrong database admitted")

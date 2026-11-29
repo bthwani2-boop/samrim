@@ -2,19 +2,14 @@
 // Native Node test execution and one atomic, non-overwriting LCOV publisher.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { linkSync, lstatSync, mkdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 import { captureSourceSnapshot } from "./source-snapshot.mjs";
 import { discoverNodeSourceTests, discoverWindowsPlatformTests, discoverWorkspaceTestSuites } from "./source-test-discovery.mjs";
 
-const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const coverage = join(root, "coverage");
-const report = join(coverage, "lcov.info");
-const reservation = join(coverage, ".lcov-running");
-const ownerFile = join(reservation, "owner.json");
-const pendingReport = join(reservation, "lcov.info");
+const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const maxReportBytes = 128 * 1024 * 1024;
 const nodeOptions = ["--experimental-transform-types", "--import", "./packages/design-system/tools/ts-resolver.mjs"];
 const requiredSources = [
@@ -71,7 +66,7 @@ export default async function* requireExecutedTests(source) {
   yield "NATIVE_NODE_TEST_SUMMARY files=" + executed.size + " tests=" + passed + "\n";
 }
 
-function nativeTests(files, concurrency, measure = false) {
+function nativeTests(root, files, concurrency, measure = false) {
   assert.ok(files.length, "No admitted source tests");
   const reporter = import.meta.url;
   const destination = measure ? "stderr" : "stdout";
@@ -94,11 +89,11 @@ function nativeTests(files, concurrency, measure = false) {
   return measure ? result.stdout.toString("utf8") : undefined;
 }
 
-function sourceFiles() {
+function sourceFiles(root) {
   return discoverWorkspaceTestSuites(root).source;
 }
 
-function candidate(files) {
+function candidate(root, files) {
   assert.ok(files.length, "No admitted source tests");
   const snapshot = captureSourceSnapshot(root);
   assert.ok(!snapshot.unsafeTracked && !snapshot.unsafeUntracked, "TEST_SOURCE_ADMISSION_FAILED");
@@ -107,27 +102,27 @@ function candidate(files) {
   return snapshot;
 }
 
-function checkCandidate(before, inventory) {
-  assert.deepEqual(candidate(inventory()), before, "TEST_SOURCE_CHANGED_DURING_EXECUTION");
+function checkCandidate(root, before, inventory) {
+  assert.deepEqual(candidate(root, inventory()), before, "TEST_SOURCE_CHANGED_DURING_EXECUTION");
 }
 
-function testSuite(inventory, concurrency) {
+function testSuite(root, inventory, concurrency) {
   const files = inventory();
-  const before = candidate(files);
-  nativeTests(files, concurrency);
-  checkCandidate(before, inventory);
+  const before = candidate(root, files);
+  nativeTests(root, files, concurrency);
+  checkCandidate(root, before, inventory);
   console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + files.length);
   return files.length;
 }
 
-function projectInventory() {
-  const folder = resolve(process.cwd());
+function projectInventory(root, cwd) {
+  const folder = resolve(cwd);
   const project = relative(root, folder).replaceAll("\\", "/");
   assert.match(project, /^(apps|packages|services)\/[a-zA-Z0-9_-]+$/, "Run --project from a workspace project root");
   return discoverNodeSourceTests(root, folder);
 }
 
-function directoryIdentity(directory) {
+function directoryIdentity(root, directory) {
   const entry = lstatSync(directory, { bigint: true });
   const expected = join(realpathSync.native(root), relative(root, directory));
   assert.ok(entry.isDirectory() && !entry.isSymbolicLink() &&
@@ -135,70 +130,107 @@ function directoryIdentity(directory) {
   return { dev: entry.dev, ino: entry.ino };
 }
 
-function unlinkIfPresent(file) {
-  try {
-    unlinkSync(file);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
+function removeOwned(file, original) {
+  const current = lstatSync(file, { bigint: true });
+  assert.ok(current.isFile() && !current.isSymbolicLink() &&
+    current.dev === original.dev && current.ino === original.ino,
+  "COVERAGE_ENTRY_CHANGED " + file);
+  unlinkSync(file);
 }
 
-function withPublication(operation) {
+function withPublication(root, operation) {
+  const coverage = join(root, "coverage");
+  const report = join(coverage, "lcov.info");
+  const reservation = join(coverage, ".lcov-running");
+  const ownerFile = join(reservation, "owner.json");
+  const pendingReport = join(reservation, "lcov.info");
   mkdirSync(coverage, { recursive: true });
-  const parent = directoryIdentity(coverage);
+  const parent = directoryIdentity(root, coverage);
   try {
     mkdirSync(reservation);
   } catch (error) {
     if (error.code === "EEXIST") throw new Error("COVERAGE_WRITER_BUSY: existing reservation " + reservation);
     throw error;
   }
-  const identity = directoryIdentity(reservation);
+  const identity = directoryIdentity(root, reservation);
   const checkDirectories = () => {
-    assert.deepEqual(directoryIdentity(coverage), parent, "COVERAGE_DIRECTORY_CHANGED");
-    assert.deepEqual(directoryIdentity(reservation), identity, "COVERAGE_RESERVATION_CHANGED");
+    assert.deepEqual(directoryIdentity(root, coverage), parent, "COVERAGE_DIRECTORY_CHANGED");
+    assert.deepEqual(directoryIdentity(root, reservation), identity, "COVERAGE_RESERVATION_CHANGED");
   };
-  let ownsMarker = false;
-  let ownsPending = false;
+  let marker;
+  let pending;
+  let published;
+  const withdraw = error => {
+    // Withdraw once while the reservation is still held, and only if the
+    // destination is still the file this invocation created.
+    const original = published;
+    published = undefined;
+    if (!original) return error;
+    try {
+      checkDirectories();
+      removeOwned(report, original);
+    } catch (rollbackError) {
+      return new AggregateError([error, rollbackError], "COVERAGE_PUBLICATION_ROLLBACK_FAILED");
+    }
+    return error;
+  };
+  let outcome;
   try {
     writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + "\n", { flag: "wx" });
-    ownsMarker = true;
-    // Unlink only the old report entry; never truncate or follow a leaf link.
-    // Refuse a redirected or unsupported entry rather than remove unknown work.
+    marker = lstatSync(ownerFile, { bigint: true });
     checkDirectories();
-    const previous = lstatSync(report, { throwIfNoEntry: false });
+    const previous = lstatSync(report, { bigint: true, throwIfNoEntry: false });
     if (previous) {
-      assert.ok(previous.isFile() && !previous.isSymbolicLink() && previous.nlink === 1, "COVERAGE_REPORT_UNSAFE " + report);
-      unlinkIfPresent(report);
+      assert.ok(previous.isFile() && !previous.isSymbolicLink() && previous.nlink === 1n, "COVERAGE_REPORT_UNSAFE " + report);
+      removeOwned(report, previous);
     }
-    return operation((bytes, verify) => {
-      checkDirectories();
-      verify();
-      writeFileSync(pendingReport, bytes, { flag: "wx" });
-      ownsPending = true;
-      checkDirectories();
-      assert.ok(readVerifiedFile(pendingReport, maxReportBytes).bytes.equals(bytes), "COVERAGE_PENDING_CHANGED");
-      // Atomic create-if-absent on the same filesystem. Never replace another
-      // writer's destination even if it appears after earlier checks.
-      try {
-        linkSync(pendingReport, report);
-      } catch (error) {
-        if (error.code === "EEXIST") throw new Error("COVERAGE_REPORT_CONFLICT: unexpected publication");
-        throw error;
-      }
-      unlinkSync(pendingReport);
-      ownsPending = false;
-      assert.ok(readVerifiedFile(report, maxReportBytes).bytes.equals(bytes), "COVERAGE_REPORT_CHANGED");
-    });
-  } finally {
-    // No recursive deletion of unknown files or replacement directories.
+
+    const { bytes, verify, result } = operation();
     checkDirectories();
-    if (ownsPending) unlinkIfPresent(pendingReport);
-    if (ownsMarker) unlinkIfPresent(ownerFile);
-    rmdirSync(reservation);
+    verify();
+    assert.deepEqual(readdirSync(reservation), ["owner.json"], "COVERAGE_RESERVATION_CONTENT_CHANGED");
+    writeFileSync(pendingReport, bytes, { flag: "wx" });
+    pending = lstatSync(pendingReport, { bigint: true });
+    checkDirectories();
+    const prepared = readVerifiedFile(pendingReport, maxReportBytes);
+    assert.ok(prepared.stat.dev === pending.dev && prepared.stat.ino === pending.ino &&
+      prepared.bytes.equals(bytes), "COVERAGE_PENDING_CHANGED");
+    // Atomic create-if-absent on the same filesystem, never replace another writer.
+    try {
+      linkSync(pendingReport, report);
+    } catch (error) {
+      if (error.code === "EEXIST") throw new Error("COVERAGE_REPORT_CONFLICT: unexpected publication");
+      throw error;
+    }
+    published = pending;
+    removeOwned(pendingReport, pending);
+    pending = undefined;
+    const readback = readVerifiedFile(report, maxReportBytes);
+    assert.ok(readback.stat.dev === published.dev && readback.stat.ino === published.ino &&
+      readback.bytes.equals(bytes), "COVERAGE_REPORT_CHANGED");
+    outcome = { result };
+  } catch (error) {
+    outcome = { error: withdraw(error) };
   }
+  // Release the reservation only after the outcome is known and any failed
+  // publication has been withdrawn. Never recursively delete unknown entries.
+  try {
+    checkDirectories();
+    if (pending) removeOwned(pendingReport, pending);
+    if (marker) removeOwned(ownerFile, marker);
+    rmdirSync(reservation);
+  } catch (error) {
+    const cleanupError = withdraw(error);
+    if ("error" in outcome) {
+      throw new AggregateError([outcome.error, cleanupError], "COVERAGE_PUBLICATION_AND_CLEANUP_FAILED");
+    }
+    throw cleanupError;
+  }
+  if ("error" in outcome) throw outcome.error;
+  return outcome.result;
 }
 
-function sonarScope() {
+function sonarScope(root) {
   const source = readVerifiedFile(join(root, "sonar-project.properties"), 1024 * 1024).bytes.toString("utf8");
   const list = key => {
     const matches = source.split(/\r?\n/).filter(line => line.startsWith(key + "="));
@@ -224,7 +256,7 @@ function counter(lines, source, prefix) {
   return count;
 }
 
-function normalizeLCOV(raw, scope, admitted) {
+function normalizeLCOV(root, raw, scope, admitted) {
   assert.ok(raw.trimEnd().endsWith("end_of_record"), "Incomplete LCOV report");
   const records = [];
   const measured = new Set();
@@ -261,17 +293,17 @@ function normalizeLCOV(raw, scope, admitted) {
   return { bytes: Buffer.from(records.join("")), count: measured.size, records: records.length, external, outsideScope, hit, found };
 }
 
-function publishCoverage() {
-  const { count, result } = withPublication(publish => {
-    const files = sourceFiles();
-    const before = candidate(files);
-    const scope = sonarScope();
-    const raw = nativeTests(files, 4, true);
-    checkCandidate(before, sourceFiles);
-    const result = normalizeLCOV(raw, scope, new Set(before.files));
+function publishCoverage(root) {
+  const inventory = () => sourceFiles(root);
+  const { count, result } = withPublication(root, () => {
+    const files = inventory();
+    const before = candidate(root, files);
+    const scope = sonarScope(root);
+    const raw = nativeTests(root, files, 4, true);
+    checkCandidate(root, before, inventory);
+    const result = normalizeLCOV(root, raw, scope, new Set(before.files));
     assert.ok(result.bytes.length <= maxReportBytes, "Normalized LCOV exceeds bounded report size");
-    publish(result.bytes, () => checkCandidate(before, sourceFiles));
-    return { count: files.length, result };
+    return { bytes: result.bytes, verify: () => checkCandidate(root, before, inventory), result: { count: files.length, result } };
   });
   console.log("NATIVE_NODE_TEST_EXECUTION_PASS files=" + count);
   console.log("LCOV_EXTERNAL_RECORDS_EXCLUDED count=" + result.external);
@@ -281,35 +313,38 @@ function publishCoverage() {
     " unique_line_percentage=NOT_COMPUTED scanner_owns_aggregation=true other_sources_not_assumed_covered=true");
 }
 
-function main(args) {
+// The CLI always uses its own checkout. The explicit root is the native
+// integration seam for isolated repositories, not a CLI override.
+export function runCoverage(args, checkout = repositoryRoot, cwd = process.cwd()) {
+  const root = resolve(checkout);
   assert.ok(args.length === 0 || (args.length === 1 && ["--check-discovery", "--project", "--operator-runtime", "--windows-platform"].includes(args[0])),
     "Usage: node tools/dev/run-coverage.mjs [--check-discovery | --project (from project root) | --operator-runtime | --windows-platform]");
   switch (args[0]) {
     case "--check-discovery": {
       const suites = discoverWorkspaceTestSuites(root);
-      candidate([...suites.source, ...suites.operatorRuntime, ...suites.localDeveloper]);
+      candidate(root, [...suites.source, ...suites.operatorRuntime, ...suites.localDeveloper]);
       assert.ok(suites.source.length, "No admitted source tests");
       console.log("SOURCE_TEST_DISCOVERY_PASS count=" + (suites.source.length + suites.operatorRuntime.length + suites.localDeveloper.length) +
         " source=" + suites.source.length + " operator_runtime=" + suites.operatorRuntime.length + " local_developer=" + suites.localDeveloper.length);
       break;
     }
     case "--project":
-      testSuite(projectInventory, 2);
+      testSuite(root, () => projectInventory(root, cwd), 2);
       break;
     case "--operator-runtime": {
-      const count = testSuite(() => discoverWorkspaceTestSuites(root).operatorRuntime, 1);
+      const count = testSuite(root, () => discoverWorkspaceTestSuites(root).operatorRuntime, 1);
       console.log("OPERATOR_RUNTIME_TESTS_PASS files=" + count);
       break;
     }
     case "--windows-platform": {
       assert.equal(process.platform, "win32", "Windows platform tests require Windows");
-      const count = testSuite(() => discoverWindowsPlatformTests(root), 2);
+      const count = testSuite(root, () => discoverWindowsPlatformTests(root), 2);
       console.log("WINDOWS_PLATFORM_TESTS_PASS files=" + count + " powershell_coverage=NOT_MEASURED");
       break;
     }
     default:
-      publishCoverage();
+      publishCoverage(root);
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main(process.argv.slice(2));
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) runCoverage(process.argv.slice(2));

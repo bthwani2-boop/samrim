@@ -171,7 +171,7 @@ function coverageFixture(callback) {
       copyFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), target);
     }
     add("tools/security/verify-secrets.mjs",readFileSync(new URL("../security/verify-secrets.mjs",import.meta.url),"utf8"));
-    add(".gitignore", "coverage/\n.fixture-v8/\ntools/dev/ignored.test.mjs\n");
+    add(".gitignore", "coverage/\ntools/dev/ignored.test.mjs\n");
     add("packages/design-system/tools/ts-resolver.mjs", "export {};\n");
     add("sonar-project.properties", readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8"));
     add("tools/mobile/verify-app-identity.mjs", "export const measured = 1;\n");
@@ -186,16 +186,21 @@ function coverageFixture(callback) {
     const report = add("coverage/lcov.info", "STALE_REPORT");
     const git = (...args) => { const result=spawnSync("git",args,{cwd:root,encoding:"utf8",timeout:10000}); assert.equal(result.status,0,result.stderr); };
     git("init","-q","-b","fixture"); git("config","user.name","Source Fixture"); git("config","user.email","source-fixture@example.invalid"); git("config","commit.gpgsign","false"); git("add","--",".gitignore","tools","packages","sonar-project.properties"); git("commit","-qm","fixture baseline");
-    const run = (...args) => {
+    const runFrom = (cwd, args = [], preload) => {
       const env = { ...process.env };
       delete env.NODE_TEST_CONTEXT;
-      // An absent variable is automatically propagated by Node child_process.
-      env.NODE_V8_COVERAGE = join(root, ".fixture-v8");
-      return spawnSync(process.execPath, ["tools/dev/run-coverage.mjs", ...args], {
-        cwd: root, env, encoding: "utf8", timeout: 30000,
-      });
+      // Invoke the original source on the isolated repository. Native V8
+      // coverage follows the actual executing module, not a remapped copy.
+      const source = new URL("./run-coverage.mjs", import.meta.url).href;
+      const invocation = 'import { runCoverage } from ' + JSON.stringify(source) +
+        '; runCoverage(process.argv.slice(1), ' + JSON.stringify(root) + ');';
+      return spawnSync(process.execPath, [
+        ...(preload ? ["--import", pathToFileURL(preload).href] : []),
+        "--input-type=module", "--eval", invocation, "--", ...args,
+      ], { cwd, env, encoding: "utf8", timeout: 30000 });
     };
-    return callback({ root, add, report, run });
+    const run = (...args) => runFrom(root, args);
+    return callback({ root, add, report, run, runFrom });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -329,12 +334,10 @@ test("missing or ambiguous scanner scope cannot publish stale or partial evidenc
   assert.equal(existsSync(report), false);
 }));
 
-test("project feedback executes only the admitted project tests and never replaces full coverage", () => coverageFixture(({ root, add, report }) => {
+test("project feedback executes only the admitted project tests and never replaces full coverage", () => coverageFixture(({ root, add, report, runFrom }) => {
   add("apps/customer/src/selected.test.mjs", 'import test from "node:test"; test("selected customer test", () => {});');
   add("apps/merchant/src/rejected.test.mjs", 'import test from "node:test"; test("unrelated merchant test", () => { throw new Error("unrelated"); });');
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const run = cwd => spawnSync(process.execPath, [join(root, "tools/dev/run-coverage.mjs"), "--project"], { cwd, env, encoding: "utf8", timeout: 30000 });
+  const run = cwd => runFrom(cwd, ["--project"]);
   const selected = run(join(root, "apps/customer"));
   assert.equal(selected.status, 0, selected.stdout + selected.stderr);
   assert.match(selected.stdout, /selected customer test/);
@@ -505,7 +508,7 @@ test("operator runtime cannot accept an all-skipped or empty suite", () => cover
   }
 }));
 
-test("Windows native source and SSR safety require every owner and exclude local Graphify", () => fixture(({ root }) => {
+test("Windows native source and SSR safety require every owner and exclude local Graphify", () => coverageFixture(({ root, add, report, run }) => {
   const expected = [
     "apps/customer/tests/customer-cart-docker-web.test.mjs",
     "tools/dev/git-hooks.test.mjs",
@@ -514,11 +517,8 @@ test("Windows native source and SSR safety require every owner and exclude local
     "tools/security/verify-secrets.test.mjs",
   ];
   const local = "tools/dev/graphify-local.test.mjs";
-  for (const file of [...expected, local]) {
-    const target = join(root, file);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, "");
-  }
+  for (const file of expected) add(file, 'import test from "node:test"; test("required Windows owner", () => {});');
+  add(local, 'throw new Error("GRAPHIFY_MUST_NOT_RUN");');
   assert.deepEqual(discoverWindowsPlatformTests(root), expected);
   rmSync(join(root, local));
   assert.deepEqual(discoverWindowsPlatformTests(root), expected);
@@ -526,9 +526,18 @@ test("Windows native source and SSR safety require every owner and exclude local
     const target = join(root, file);
     rmSync(target);
     assert.throws(() => discoverWindowsPlatformTests(root), { message: `WINDOWS_PLATFORM_TEST_MISSING ${file}` });
-    writeFileSync(target, "");
+    add(file, 'import test from "node:test"; test("required Windows owner", () => {});');
     assert.deepEqual(discoverWindowsPlatformTests(root), expected);
   }
+  const result = run("--windows-platform");
+  if (process.platform === "win32") {
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /WINDOWS_PLATFORM_TESTS_PASS files=5 powershell_coverage=NOT_MEASURED/);
+  } else {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Windows platform tests require Windows/);
+  }
+  assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
 }));
 
 test("native outcome never reports PASS for mixed success and failure", () => coverageFixture(({ add, report, run }) => {
@@ -549,7 +558,7 @@ test("native outcome never reports PASS for mixed success and failure", () => co
   }
 }));
 
-test("publication cleanup failure never reports success or removes unknown work", () => coverageFixture(({ root, add, run }) => {
+test("publication cleanup failure never publishes evidence or removes unknown work", () => coverageFixture(({ root, add, report, run }) => {
   add("tools/dev/cleanup.test.mjs", [
     'import test from "node:test";',
     'import { writeFileSync } from "node:fs";',
@@ -559,5 +568,132 @@ test("publication cleanup failure never reports success or removes unknown work"
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /ENOTEMPTY/);
   assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
+  assert.equal(existsSync(report), false, "failed publication must not leave a report");
   assert.equal(readFileSync(join(root, "coverage/.lcov-running/unknown"), "utf8"), "preserve");
+}));
+
+test("late cleanup failure withdraws only the report created by this invocation", () => coverageFixture(({ root, add, report, runFrom }) => {
+  const preload = add("tools/dev/late-publication.mjs", [
+    'import fs from "node:fs";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'import { join } from "node:path";',
+    'const link = fs.linkSync;',
+    'fs.linkSync = (source, target) => {',
+    '  link(source, target);',
+    '  if (target === join(process.cwd(), "coverage", "lcov.info")) {',
+    '    fs.writeFileSync(join(process.cwd(), "coverage", ".lcov-running", "late"), "preserve", { flag: "wx" });',
+    '  }',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = runFrom(root, [], preload);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /ENOTEMPTY/);
+  assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
+  assert.equal(existsSync(report), false);
+  assert.equal(readFileSync(join(root, "coverage/.lcov-running/late"), "utf8"), "preserve");
+}));
+
+test("a report created by another writer during native execution is preserved", () => coverageFixture(({ root, add, report, run }) => {
+  add("tools/dev/conflict.test.mjs", [
+    'import test from "node:test";',
+    'import { writeFileSync } from "node:fs";',
+    'test("independent report publication", () => writeFileSync("coverage/lcov.info", "foreign", { flag: "wx" }));',
+  ].join("\n"));
+  const result = run();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /COVERAGE_REPORT_CONFLICT/);
+  assert.doesNotMatch(result.stdout, /^REAL_SOURCE_LCOV_PASS/m);
+  assert.equal(readFileSync(report, "utf8"), "foreign");
+  assert.deepEqual(readdirSync(join(root, "coverage")), ["lcov.info"]);
+}));
+
+test("native reporter admits only a complete and consistent native TestsStream", () => fixture(({ folder, add }) => {
+  const passing = add("native-pass.test.mjs", 'import test, { describe } from "node:test"; describe("suite", () => { test("first", () => {}); test("second", () => {}); });');
+  const failing = add("native-fail.test.mjs", [
+    'import test from "node:test";',
+    'test("failed", () => { throw new Error("intentional"); });',
+    'test.todo("todo");',
+    'test.skip("skipped", () => {});',
+  ].join("\n"));
+  const script = [
+    'import assert from "node:assert/strict";',
+    'import { run } from "node:test";',
+    'import reporter from ' + JSON.stringify(new URL("./run-coverage.mjs", import.meta.url).href) + ';',
+    'const [file, scenario] = process.argv.slice(2);',
+    'const events = [];',
+    'for await (const event of run({ files: [file], isolation: "process", execArgv: [] })) events.push(event);',
+    'process.env.BTHWANI_NATIVE_TEST_FILES = JSON.stringify([file]);',
+    'const collect = async source => { let output = ""; for await (const chunk of reporter(source)) output += chunk; return output; };',
+    'if (scenario === "failed") {',
+    '  await assert.rejects(collect(events), /NATIVE_NODE_TEST_FAILED failed/);',
+    '} else {',
+    '  assert.equal(events.filter(event => event.type === "test:fail").length, 0, JSON.stringify(events.filter(event => event.type === "test:fail")));',
+    '  const final = events.find(event => event.type === "test:summary" && event.data.file === undefined);',
+    '  assert.ok(final, "native cumulative summary");',
+    '  assert.match(await collect(events), /NATIVE_NODE_TEST_SUMMARY files=1 tests=2/);',
+    '  await assert.rejects(collect(events.filter(event => event !== final)), /NATIVE_NODE_TEST_SUMMARY_MISSING/);',
+    '  await assert.rejects(collect([...events, final]), /NATIVE_NODE_TEST_DUPLICATE_SUMMARY/);',
+    '  await assert.rejects(collect(events.map(event => event === final ? { ...event, data: { ...event.data, success: false } } : event)), /NATIVE_NODE_TEST_SUMMARY_FAILED/);',
+    '  await assert.rejects(collect(events.filter(event => !(event.type === "test:pass" && event.data.name === "first"))), /NATIVE_NODE_TEST_EXECUTION_INCOMPLETE/);',
+    '  process.env.BTHWANI_NATIVE_TEST_FILES = JSON.stringify([file + ".other"]);',
+    '  await assert.rejects(collect(events), /NATIVE_NODE_TEST_UNEXPECTED_FILE/);',
+    '}',
+  ].join("\n");
+  const probe = add("native-stream-probe.mjs", script);
+  for (const [file, scenario] of [[passing, "passed"], [failing, "failed"]]) {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, [probe, file, scenario],
+      { cwd: folder, env, encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+}));
+
+test("a failed final readback withdraws its own report before releasing the reservation", () => coverageFixture(({ root, add, report, runFrom }) => {
+  const preload = add("tools/dev/readback-failure.mjs", [
+    'import fs from "node:fs";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'import { join } from "node:path";',
+    'const target = join(process.cwd(), "coverage", "lcov.info");',
+    'const link = fs.linkSync, open = fs.openSync;',
+    'let linked = false;',
+    'fs.linkSync = (source, destination) => { link(source, destination); if (destination === target) linked = true; };',
+    'fs.openSync = (file, ...args) => {',
+    '  if (linked && file === target) throw Object.assign(new Error("injected final readback failure"), { code: "EIO" });',
+    '  return open(file, ...args);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = runFrom(root, [], preload);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /injected final readback failure/);
+  assert.doesNotMatch(result.stdout + result.stderr, /^(?:NATIVE_NODE_TEST_EXECUTION_PASS|REAL_SOURCE_LCOV_PASS)(?:\s|$)/m);
+  assert.equal(existsSync(report), false, "withdraw own failed publication while the reservation is held");
+  assert.deepEqual(readdirSync(join(root, "coverage")), []);
+}));
+
+test("a replaced report is preserved when ownership cannot be proven", () => coverageFixture(({ root, add, report, runFrom }) => {
+  const preload = add("tools/dev/report-replacement.mjs", [
+    'import fs from "node:fs";',
+    'import { syncBuiltinESMExports } from "node:module";',
+    'import { join } from "node:path";',
+    'const link = fs.linkSync;',
+    'fs.linkSync = (source, target) => {',
+    '  link(source, target);',
+    '  if (target === join(process.cwd(), "coverage", "lcov.info")) {',
+    '    fs.renameSync(target, target + ".displaced");',
+    '    fs.writeFileSync(target, "foreign", { flag: "wx" });',
+    '  }',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = runFrom(root, [], preload);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /COVERAGE_PUBLICATION_ROLLBACK_FAILED/);
+  assert.match(result.stderr, /COVERAGE_ENTRY_CHANGED/);
+  assert.doesNotMatch(result.stdout, /^REAL_SOURCE_LCOV_PASS/m);
+  assert.equal(readFileSync(report, "utf8"), "foreign");
+  assert.match(readFileSync(report + ".displaced", "utf8"), /SF:tools\/mobile\/verify-app-identity\.mjs/);
+  assert.equal(existsSync(join(root, "coverage/.lcov-running")), false);
 }));

@@ -99,24 +99,33 @@ func IsCartPrincipal(database, role string) bool {
 	}
 }
 
-// VerifyDevelopmentRuntime requires the actual dedicated database and limited
-// serving role. The role may use the owner's schema but cannot create objects,
-// obtain administrative privileges or inherit another principal's authority.
+// VerifyDevelopmentRuntime admits only the dedicated, non-owning serving
+// principal. Object ownership confers DDL authority even without CREATE or
+// ordinary ACL grants. PostgreSQL records ownership cluster-wide in pg_shdepend;
+// namespace CREATE must also be absent across the connected database.
 func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) error {
 	if db == nil || !isDevelopmentSchema(schema) {
 		return errors.New("DSH development database scope invalid")
 	}
 	var admitted bool
-	err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2
+	err := db.QueryRowContext(ctx, `SELECT current_database()=$1
+		AND session_user=current_user AND current_user=$2 AND r.rolcanlogin
 		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
 		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
-		AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE')
-		AND NOT pg_catalog.has_database_privilege(current_database(),'TEMP')
-		AND NOT pg_catalog.has_schema_privilege('public','CREATE')
-		AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname=$3
-			AND n.nspowner<>r.oid
-			AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
-			AND NOT pg_catalog.has_schema_privilege(n.oid,'CREATE'))
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_shdepend d
+			WHERE d.refclassid=pg_catalog.to_regclass('pg_catalog.pg_authid')
+				AND d.refobjid=r.oid AND d.deptype='o'
+		)
+		AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP')
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_namespace n
+			WHERE pg_catalog.has_schema_privilege(n.oid,'CREATE')
+		)
+		AND EXISTS (
+			SELECT 1 FROM pg_catalog.pg_namespace n
+			WHERE n.nspname=$3 AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+		)
 		FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, DevelopmentDatabase, DevelopmentRuntimeRole, schema).Scan(&admitted)
 	if err != nil || !admitted {
 		return errors.New("DSH development runtime requires its dedicated database and limited role")

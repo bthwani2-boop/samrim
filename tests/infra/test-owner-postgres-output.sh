@@ -203,22 +203,34 @@ coverage_enabled=no
 echo 'OWNER_COVERAGE_ADMISSION_GATE_PASS positive=1 negative=9'
 echo 'OWNER_COVERAGE_SEAL_PASS positive=1 negative=6'
 
-# Compare the reviewed inventory with the complete native package, not with
-# a potentially incomplete runner filter. Every top-level test must execute in
-# the disposable stage; a new test cannot disappear through an arbitrary name.
+# Both disposable proof runners must reconcile the same strict inventory
+# admission with the complete native package (not a self-filtered list).
+declare -f accept_owner_inventory >/dev/null || {
+  echo 'Missing shared complete owner inventory admission' >&2; exit 1;
+}
+accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestSecond\nTestFirst'
+accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestFirst\nTestSecond\nok\tgithub.com/example/owner\t0.01s'
+reject_inventory() {
+  if accept_owner_inventory "$1" <<< "$2" >/dev/null 2>&1; then
+    echo "OWNER_TEST_INVENTORY admitted $3" >&2; exit 1
+  fi
+}
+reject_inventory 'TestFirst,TestSecond' 'TestFirst' missing
+reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestThird' unexpected
+reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestSecond' duplicate
+reject_inventory 'TestFirst,TestFirst' 'TestFirst' duplicate_declaration
+reject_inventory 'TestFirst,TestSecond' '' empty
+reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nFAIL' failed_listing
+reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestThird extra' malformed_listing
+echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=7'
 listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
-actual="$(printf '%s\n' "$listed" | awk '/^Test[^[:space:]]+$/ {print}' | LC_ALL=C sort)"
-declared="$(printf '%s\n' "$discovery_expected" | tr ',' '\n' | LC_ALL=C sort)"
-if [[ -z "$actual" || "$actual" != "$declared" ]]; then
-  echo "Discovery owner inventory differs from the complete native Go package" >&2
-  diff -u <(printf '%s\n' "$declared") <(printf '%s\n' "$actual") >&2 || true
-  exit 1
-fi
-if [[ "$discovery_pattern" != '^Test' ]]; then
-  echo "Discovery owner runner must select the complete native test package" >&2
-  exit 1
-fi
+accept_owner_inventory "$discovery_expected" <<< "$listed"
+[[ "$discovery_pattern" == '^Test' ]]
 echo 'DISCOVERY_OWNER_TEST_INVENTORY_PASS'
+listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/dbscope -list '^Test')"
+accept_owner_inventory "$dbscope_expected" <<< "$listed"
+echo 'DBSCOPE_OWNER_TEST_INVENTORY_PASS'
+case_output unexpected_after_complete fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\n=== RUN   TestThird\n--- PASS: TestThird (0.01s)\nPASS'
 
 
 # Exact snapshot admission is separate from actual PostgreSQL proof.
