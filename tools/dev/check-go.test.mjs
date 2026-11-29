@@ -322,7 +322,24 @@ test("native owner CLI admits measured coverage and rejects incomplete or failed
     writeFileSync(join(nested, "hidden_test.go"), 'package hidden\n\nimport "testing"\n\nfunc TestHidden(t *testing.T) {\n\tt.Fatal("omitted test")\n}\n');
     assert.throws(() => main(["--quick", "--module=dsh"], root), /Go owner verification failed: dsh/);
     rmSync(nested, { recursive: true });
+    const moduleFile = join(dsh, "go.mod");
+    const moduleSource = readFileSync(moduleFile, "utf8");
+    writeFileSync(moduleFile, moduleSource + "ignore ./ignored\n");
+    const candidates = ["_hidden_test.go", ".hidden_test.go", "testdata/hidden_test.go", "_hidden/hidden_test.go", "ignored/hidden_test.go", "vendor/hidden_test.go"];
+    for (const name of candidates) {
+      const file = join(dsh, name);
+      const parent = name.split("/").slice(0, -1);
+      if (parent.length) mkdirSync(join(dsh, ...parent), { recursive: true });
+      writeFileSync(file, tests.replace("Value() != 7", "true"));
+    }
+    assert.throws(() => main(["--quick", "--module=dsh"], root), /Go owner verification failed: dsh/);
+    for (const name of candidates) rmSync(join(dsh, name));
+    for (const name of ["testdata", "_hidden", "ignored", "vendor"]) rmSync(join(dsh, name), { recursive: true });
+    writeFileSync(moduleFile, moduleSource);
+    const external = join(dsh, "external_test.go");
+    writeFileSync(external, 'package fixture_test\n\nimport "testing"\n\nfunc TestExternal(t *testing.T) {}\n');
     main(["--coverage", "--sonar-report"], root);
+    rmSync(external);
     assert.deepEqual(readdirSync(coverage).sort(), services.map(name => name + "-go.out").sort());
     for (const name of services) assert.match(readFileSync(join(coverage, name + "-go.out"), "utf8"), /^mode: atomic\n/);
     assert.throws(() => main(["--coverage", "--sonar-report"], root), /Refusing existing Sonar Go coverage output/);

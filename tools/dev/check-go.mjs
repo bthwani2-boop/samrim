@@ -103,15 +103,15 @@ export function discoverModules(root, moduleName) {
   return selected;
 }
 
-// One owner module is the source boundary for native ./... operations.
-// A nested go.mod silently removes its packages from those operations.
+// Physical owner inventory, including Go files omitted by native wildcard selection.
+// A nested module is never a second owner.
 export function listGoFiles(directory) {
   const root = resolve(directory);
   const files = [];
   function walk(folder) {
     requireDirectory(folder);
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      if (["vendor", ".git"].includes(entry.name)) continue;
+      if (entry.name === ".git") continue;
       const file = join(folder, entry.name);
       if (entry.isSymbolicLink()) throw new Error("Linked Go owner source: " + file);
       if (folder !== root && entry.name.toLowerCase() === "go.mod") {
@@ -274,6 +274,20 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env) {
   }
 }
 
+// Native Go decides which files actually enter build and test. Reconcile that
+// inventory with the physical owner source, not a duplicate exclusion list.
+function verifyNativeSourceSelection(directory, files, mode, executable, env) {
+  const template = ["GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"]
+    .map(field => "{{range ." + field + "}}{{$.Dir}}/{{.}}{{println}}{{end}}").join("");
+  const flags = mode === "ci" ? ["-race"] : [];
+  const output = run(executable, ["list", ...flags, "-f", template, "./..."], directory, env);
+  const selected = new Set(output.split(/\r?\n/).filter(Boolean).map(file => relative(directory, resolve(file))));
+  const missing = files.map(file => relative(directory, file)).filter(file => !selected.delete(file));
+  if (missing.length || selected.size) {
+    throw new Error("Incomplete native Go source selection: omitted=" + missing.join(", ") + "; unexpected=" + [...selected].join(", "));
+  }
+}
+
 function checkOwner(root, name, mode, sonarReport, executable, formatter, env) {
   discoverModules(root, name);
   const directory = join(root, "services", name, "backend");
@@ -284,7 +298,10 @@ function checkOwner(root, name, mode, sonarReport, executable, formatter, env) {
       const unformatted = run(formatter, ["-l", ...files], directory, env, 30000).trim();
       if (unformatted) throw new Error("gofmt failed for " + name + ": " + unformatted);
     },
-    dependencies: () => run(executable, ["mod", "verify"], directory, env),
+    dependencies() {
+      run(executable, ["mod", "verify"], directory, env);
+      verifyNativeSourceSelection(directory, files, mode, executable, env);
+    },
     vet: () => run(executable, ["vet", "./..."], directory, env),
     test: () => nativeOwnerTests(directory, mode, sonarReport, executable, env),
   });
