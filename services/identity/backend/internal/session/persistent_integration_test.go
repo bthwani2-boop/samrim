@@ -1,11 +1,9 @@
 package session
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"sync"
 	"testing"
@@ -13,26 +11,7 @@ import (
 )
 
 func TestPersistentIdentityPostgres(t *testing.T) {
-	db, ctx := openDisposableIdentityFixture(t)
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	schema := "identity_test_refresh_" + hex.EncodeToString(b)
-	var exists int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM pg_namespace WHERE nspname=$1", schema).Scan(&exists); err != nil || exists != 0 {
-		t.Fatal("namespace not absent")
-	}
-	// Register cleanup before any migration. Defer runs before the earlier
-	// db.Close, unlike t.Cleanup, so the test-owned schema can actually be dropped.
-	defer func() {
-		cleanupCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		if _, e := db.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); e != nil {
-			t.Errorf("cannot clean up disposable Identity test schema: %v", e)
-		}
-	}()
-	initializeFreshIdentityFixture(t, ctx, db, schema)
+	db, ctx, schema, _ := freshIdentityFixture(t, identityRefreshFixture)
 	owner, e := NewPostgresReader(db, schema)
 	if e != nil {
 		t.Fatal(e)

@@ -2,9 +2,10 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,17 +15,44 @@ import (
 	_ "github.com/lib/pq"
 )
 
-// A test flag alone or a database name containing "refoundation" cannot
-// authorize a destructive fixture. Admit only the existing isolated CI
-// database, role, TCP endpoint and exact connection options.
-func disposableIdentityURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/bthwani_refoundation" || u.RawPath != "" || u.Fragment != "" || u.User == nil ||
-		u.User.Username() != "bthwani_ci" || u.RawQuery != "sslmode=disable" {
+type identityFixtureTarget uint8
+
+const (
+	identityReadbackFixture identityFixtureTarget = iota + 1
+	identityRefreshFixture
+	identityCaptainFixture
+)
+
+type identityFixtureProfile struct {
+	database, role, urlEnv, schemaPrefix string
+	containerEnv, containerName          string
+}
+
+func identityProfile(target identityFixtureTarget) (identityFixtureProfile, bool) {
+	switch target {
+	case identityReadbackFixture:
+		return identityFixtureProfile{"bthwani_refoundation", "bthwani_ci", "IDENTITY_TEST_DATABASE_URL", "identity_test_agent03_", "", ""}, true
+	case identityRefreshFixture:
+		return identityFixtureProfile{"bthwani_refoundation", "bthwani_ci", "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
+	case identityCaptainFixture:
+		return identityFixtureProfile{"refoundation_captain_agent02", "bt_cap_s02", "BTHWANI_CAPTAIN_TEST_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
+	default:
+		return identityFixtureProfile{}, false
+	}
+}
+
+// Admit only the exact fixture connection for the selected native CI stage.
+// No query override, alternate host, database alias, or fallback credentials.
+func disposableIdentityURL(raw string, target identityFixtureTarget) bool {
+	p, ok := identityProfile(target)
+	if !ok {
 		return false
 	}
-	password, ok := u.User.Password()
+	password, ok := strings.CutPrefix(raw, "postgres://"+p.role+":")
+	if !ok {
+		return false
+	}
+	password, ok = strings.CutSuffix(password, "@127.0.0.1:5432/"+p.database+"?sslmode=disable")
 	return ok && len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
 		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
 	}) == -1
@@ -32,25 +60,41 @@ func disposableIdentityURL(raw string) bool {
 
 func TestDisposableIdentityURLAdmission(t *testing.T) {
 	pw := strings.Repeat("a", 64)
-	valid := "postgres://bthwani_ci:" + pw + "@127.0.0.1:5432/bthwani_refoundation?sslmode=disable"
-	if !disposableIdentityURL(valid) {
-		t.Fatal("canonical disposable connection refused")
-	}
-	for _, raw := range []string{
-		"", "postgres://localhost", strings.Replace(valid, "127.0.0.1", "postgres", 1),
-		strings.Replace(valid, "bthwani_refoundation", "bthwani_refoundation_live", 1),
-		strings.Replace(valid, "bthwani_ci", "postgres", 1),
-		strings.Replace(valid, pw, "short", 1), valid + "&host=external",
-		valid + "&sslmode=require", valid + "#fragment",
-	} {
-		if disposableIdentityURL(raw) {
-			t.Fatal("non-disposable connection admitted")
+	for _, target := range []identityFixtureTarget{identityReadbackFixture, identityRefreshFixture, identityCaptainFixture} {
+		p, _ := identityProfile(target)
+		valid := "postgres://" + p.role + ":" + pw + "@127.0.0.1:5432/" + p.database + "?sslmode=disable"
+		if !disposableIdentityURL(valid, target) {
+			t.Fatal("canonical disposable connection refused")
+		}
+		for _, raw := range []string{
+			"", "postgres://localhost", strings.Replace(valid, "127.0.0.1", "postgres", 1),
+			strings.Replace(valid, p.database, p.database+"_live", 1),
+			strings.Replace(valid, p.role, "postgres", 1),
+			strings.Replace(valid, pw, "short", 1), valid + "&host=external",
+			valid + "&sslmode=require", valid + "#fragment", valid + "&sslmode=disable",
+			strings.Replace(valid, pw, strings.ToUpper(pw), 1),
+		} {
+			if disposableIdentityURL(raw, target) {
+				t.Fatal("non-disposable connection admitted")
+			}
+		}
+		if target == identityCaptainFixture && disposableIdentityURL(valid, identityReadbackFixture) {
+			t.Fatal("cross-stage connection admitted")
+		}
+		if disposableIdentityURL(valid, 0) {
+			t.Fatal("unknown fixture admitted")
 		}
 	}
 }
 
-func openDisposableIdentityFixture(t *testing.T) (*sql.DB, context.Context) {
+// Own the complete fixture lifecycle: isolation, exact principal admission,
+// new random namespace, atomic application of the complete baseline, and cleanup.
+func freshIdentityFixture(t *testing.T, target identityFixtureTarget) (*sql.DB, context.Context, string, string) {
 	t.Helper()
+	p, ok := identityProfile(target)
+	if !ok {
+		t.Fatal("unknown Identity fixture")
+	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 		t.Skip("NOT_RUN: requires network-disabled disposable PostgreSQL")
 	}
@@ -74,9 +118,9 @@ func openDisposableIdentityFixture(t *testing.T) (*sql.DB, context.Context) {
 	if !loopback {
 		t.Fatal("fixture loopback unavailable")
 	}
-	raw := os.Getenv("IDENTITY_TEST_DATABASE_URL")
-	if !disposableIdentityURL(raw) {
-		t.Fatal("disposable Identity connection not admitted")
+	raw := os.Getenv(p.urlEnv)
+	if !disposableIdentityURL(raw, target) || (p.containerEnv != "" && os.Getenv(p.containerEnv) != p.containerName) {
+		t.Fatal("disposable Identity stage not admitted")
 	}
 	db, err := sql.Open("postgres", raw)
 	if err != nil {
@@ -89,20 +133,13 @@ func openDisposableIdentityFixture(t *testing.T) (*sql.DB, context.Context) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	t.Cleanup(cancel)
-	var admitted bool
-	err = db.QueryRowContext(ctx, "SELECT current_database()='bthwani_refoundation' AND current_user='bthwani_ci' AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname=current_user").Scan(&admitted)
-	if err != nil || !admitted {
-		t.Fatal("disposable Identity database principal not admitted")
+	var random [8]byte
+	if _, err = rand.Read(random[:]); err != nil {
+		t.Fatal(err)
 	}
-	return db, ctx
-}
-
-// Apply the actual complete baseline atomically to a new test-owned schema.
-// Never overlay an existing namespace or read arbitrary linked SQL.
-func initializeFreshIdentityFixture(t testing.TB, ctx context.Context, db *sql.DB, schema string) {
-	t.Helper()
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || !schemaRule.MatchString(schema) || !strings.HasPrefix(schema, "identity_test_") {
-		t.Fatal("isolated Identity fixture required")
+	schema := p.schemaPrefix + hex.EncodeToString(random[:])
+	if !schemaRule.MatchString(schema) {
+		t.Fatal("invalid synthetic schema name")
 	}
 	dir := filepath.Join("..", "..", "..", "database", "schema")
 	names := []string{"00_identity.sql", "10_verification.sql", "20_sessions.sql", "30_operator_permissions.sql", "40_operator_passkeys.sql"}
@@ -112,26 +149,40 @@ func initializeFreshIdentityFixture(t testing.TB, ctx context.Context, db *sql.D
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("cannot start fixture transaction")
 	}
 	defer tx.Rollback()
 	var admitted bool
-	if err = tx.QueryRowContext(ctx, "SELECT current_database()='bthwani_refoundation' AND current_user='bthwani_ci' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", schema).Scan(&admitted); err != nil || !admitted {
-		t.Fatal("Identity fixture requires exact database and new schema")
+	err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3) FROM pg_catalog.pg_roles r WHERE r.rolname=current_user", p.database, p.role, schema).Scan(&admitted)
+	if err != nil || !admitted {
+		t.Fatal("fixture requires exact unprivileged principal and new schema")
 	}
 	for i, entry := range entries {
 		if !entry.Type().IsRegular() || entry.Name() != names[i] {
 			t.Fatal("unexpected Identity baseline source")
 		}
-		raw, e := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if e != nil || !strings.Contains(string(raw), "__SCHEMA__") {
+		sqlBytes, e := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if e != nil || !strings.Contains(string(sqlBytes), "__SCHEMA__") {
 			t.Fatalf("invalid Identity baseline %s", entry.Name())
 		}
-		if _, e = tx.ExecContext(ctx, strings.ReplaceAll(string(raw), "__SCHEMA__", schema)); e != nil {
+		if _, e = tx.ExecContext(ctx, strings.ReplaceAll(string(sqlBytes), "__SCHEMA__", schema)); e != nil {
 			t.Fatalf("Identity baseline %s: %v", entry.Name(), e)
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanupCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
+		if _, e := db.ExecContext(cleanupCtx, "DROP SCHEMA "+schema+" CASCADE"); e != nil {
+			t.Error("disposable Identity schema cleanup failed")
+			return
+		}
+		var exists bool
+		if e := db.QueryRowContext(cleanupCtx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", schema).Scan(&exists); e != nil || exists {
+			t.Error("disposable Identity schema absence unproven")
+		}
+	})
+	return db, ctx, schema, raw
 }

@@ -1,12 +1,10 @@
 package session
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,29 +24,7 @@ import (
 // selected by the operator. No protected users, balances, or existing schemas
 // are modified or dropped.
 func TestPostgresIdentitySessionReadback(t *testing.T) {
-	db, ctx := openDisposableIdentityFixture(t)
-	connectionURL := os.Getenv("IDENTITY_TEST_DATABASE_URL")
-	var err error
-	randomName := make([]byte, 8)
-	if _, err = rand.Read(randomName); err != nil {
-		t.Fatal(err)
-	}
-	schema := "identity_test_agent03_" + hex.EncodeToString(randomName)
-	if !schemaRule.MatchString(schema) {
-		t.Fatal("invalid synthetic schema name")
-	}
-	var preexisting int
-	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&preexisting); err != nil || preexisting != 0 {
-		t.Fatal("synthetic namespace collides with preexisting schema")
-	}
-	initializeFreshIdentityFixture(t, ctx, db, schema)
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, e := db.ExecContext(cleanupCtx, "DROP SCHEMA "+schema+" CASCADE"); e != nil {
-			t.Error("disposable readback schema cleanup failed")
-		}
-	})
+	db, ctx, schema, connectionURL := freshIdentityFixture(t, identityReadbackFixture)
 	// Keep test scope explicit. Only SQL identifiers derived from local random
 	// bytes are interpolated; all actor IDs, digests and values use binds.
 	exec := func(query string, args ...any) {
