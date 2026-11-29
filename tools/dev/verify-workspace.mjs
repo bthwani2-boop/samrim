@@ -161,10 +161,11 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.ok(pnpm, "Exact pnpm pin required");
   assert.equal(manifest.engines.pnpm, pnpm);
   assert.equal(manifest.engines.node, ">=24.17.0 <25");
-  const nativeTs = /^npm:typescript@(7\.\d+\.\d+)$/.exec(manifest.devDependencies["@typescript/native"] ?? "")?.[1];
-  assert.ok(nativeTs && /^npm:@typescript\/typescript6@6\.\d+\.\d+$/.test(manifest.devDependencies.typescript), "Native compiler/API boundary");
-  for (const version of Object.values(manifest.devDependencies))
-    assert.ok(stable.test(version) || /^npm:(?:typescript|@typescript\/typescript6)@\d+\.\d+\.\d+$/.test(version), "Unpinned root tool");
+  // Root tooling needs the TypeScript 6 JavaScript compiler API; actual
+  // workspace projects own their exact native compiler declarations.
+  assert.match(manifest.devDependencies.typescript, /^npm:@typescript\/typescript6@6\.\d+\.\d+$/, "Root compiler API boundary");
+  for (const [name, version] of Object.entries(manifest.devDependencies))
+    assert.ok(name === "typescript" || stable.test(version), "Unpinned root tool: " + name);
   assert.equal(manifest.scripts["knip:report"], "knip --no-progress", "Full native Knip inventory required");
   assert.ok(!manifest.dependencies?.nx, "Nx is a development tool");
   for (const name of ["knip.jsonc", ".editorconfig", ".gitattributes", "tools/mobile/define-bthwani-expo-app.cjs",
@@ -189,6 +190,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
 
   verifyServicePlacement(base);
   const expected = new Map([["", manifest.name]]);
+  const compilerPins = new Set();
   for (const [scope, required] of [["apps", apps], ["services", owners], ["packages", packages]]) {
     requireDirectory(join(base, scope));
     for (const name of required) requireDirectory(join(base, scope, name));
@@ -199,12 +201,14 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
       const pkg = source.json(project + "/package.json");
       assert.equal(pkg.private, true);
       assert.equal(pkg.name, "@bthwani/" + entry.name);
-      assert.equal(pkg.devDependencies.typescript, nativeTs, "Native compiler pin: " + project);
+      assert.match(pkg.devDependencies.typescript, /^7\.\d+\.\d+$/, "Native compiler pin: " + project);
+      compilerPins.add(pkg.devDependencies.typescript);
       expected.set(project, pkg.name);
     }
     if (scope !== "packages")
       assert.deepEqual(readdirSync(join(base, scope)).sort(), [...required].sort(), "Actor/service inventory");
   }
+  assert.equal(compilerPins.size, 1, "Native compiler pins differ");
   for (const owner of owners) {
     const project = "services/" + owner;
     const pkg = source.json(project + "/package.json");

@@ -197,9 +197,6 @@ importers:
       '@redocly/cli':
         specifier: 2.84.0
         version: 2.84.0
-      '@typescript/native':
-        specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
       knip:
         specifier: 6.34.0
         version: 6.34.0

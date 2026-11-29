@@ -135,3 +135,17 @@ test("native frozen resolution rejects actual manifest and lock divergence", t =
   assert.throws(() => verifyWorkspace(base), /Pinned pnpm failed: install --lockfile-only --frozen-lockfile --ignore-scripts/);
   assert.ok(originalLock.equals(readFileSync(join(base, "pnpm-lock.yaml"))));
 });
+
+test("compiler admission rejects obsolete root compiler aliases and mismatched project pins", t => {
+  const base = workspaceFixture(t);
+  const rootManifest = JSON.parse(readFileSync(join(base, "package.json"), "utf8"));
+  const merchant = JSON.parse(readFileSync(join(base, "apps/merchant/package.json"), "utf8"));
+  put(base, "package.json", JSON.stringify({
+    ...rootManifest, devDependencies: { ...rootManifest.devDependencies, "@typescript/native": "npm:typescript@7.0.2" },
+  }));
+  assert.throws(() => verifyWorkspace(base), /Unpinned root tool/);
+  put(base, "package.json", JSON.stringify(rootManifest));
+  merchant.devDependencies.typescript = "7.0.3";
+  put(base, "apps/merchant/package.json", JSON.stringify(merchant));
+  assert.throws(() => verifyWorkspace(base), /Native compiler pins differ/);
+});

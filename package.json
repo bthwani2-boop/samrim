@@ -27,7 +27,6 @@
     "@babel/parser": "7.29.8",
     "@biomejs/biome": "2.5.12",
     "@redocly/cli": "2.84.0",
-    "@typescript/native": "npm:typescript@7.0.2",
     "knip": "6.34.0",
     "nx": "24.0.7",
     "parse5": "8.1.1",
