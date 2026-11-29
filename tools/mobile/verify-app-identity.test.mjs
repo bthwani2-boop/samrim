@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { easBuildIssues, resolvedConfigIssues, verifyApplicationIdentities } from "./verify-app-identity.mjs";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const app = "apps/customer/";
+const inputs = [
+  "governance/platform.md",
+  "packages/design-system/package.json",
+  "packages/tamagui-config/package.json",
+  "apps/control-panel/package.json",
+  ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "index.js", "app/_layout.tsx",
+    "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
+];
+
+// Real source admission against isolated source-only copies. Each invalid
+// case must reject for its own reason before native configuration resolution.
+function rejects(change, expected) {
+  const base = mkdtempSync(join(tmpdir(), "bthwani-mobile-admission-"));
+  try {
+    for (const path of inputs) {
+      const target = join(base, path);
+      mkdirSync(dirname(target), { recursive: true });
+      copyFileSync(join(root, path), target);
+    }
+    change(base);
+    assert.throws(() => verifyApplicationIdentities(["customer"], base), expected);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+function replace(old, next) {
+  return text => {
+    assert.ok(text.includes(old), "Missing regression fixture input: " + old);
+    return text.replace(old, next);
+  };
+}
+function mutate(path, change, expected) {
+  rejects(base => {
+    const target = join(base, path);
+    writeFileSync(target, change(readFileSync(target, "utf8")));
+  }, expected);
+}
+function json(path, change, expected) {
+  mutate(path, text => {
+    const value = JSON.parse(text);
+    change(value);
+    return JSON.stringify(value);
+  }, expected);
+}
+test("native guard rejects invalid selections and CLI arguments", () => {
+  for (const selected of [[], ["unknown"], ["customer", "customer"]])
+    assert.throws(() => verifyApplicationIdentities(selected), /Unknown or duplicate mobile surface/);
+  for (const args of [["--app"], ["--wrong", "customer"], ["--app", "unknown"]]) {
+    const result = spawnSync(process.execPath, ["tools/mobile/verify-app-identity.mjs", ...args],
+      { cwd: root, encoding: "utf8", timeout: 30000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Usage: node tools\/mobile\/verify-app-identity/);
+  }
+});
+test("Expo Router cannot be satisfied by comments, data or another import", () => {
+  for (const invalid of ['// import "expo-router/entry";', 'const entry = "expo-router/entry";',
+    'import other from "expo-router/entry";', 'import "another-entry";'])
+    mutate(app + "index.js", () => invalid, /must use Expo Router/);
+});
+test("app config must use the registered imported factory and exact SSR options", () => {
+  for (const [change, expected] of [
+    [text => "/*\n" + text + "\n*/\nexport default {};", /app config must contain only its owner import and default export/],
+    [text => text + "\nconst unexpected = true;", /app config must contain only its owner import and default export/],
+    [replace('...defineBthwaniExpoApp("customer", { locationMode: "foreground", maps: true, web: true })', '...defineBthwaniExpoApp("customer")'), /native config must use its registered owner/],
+    [replace('web: { bundler: "metro" as const, output: "server" as const },', ""), /native config must use its registered owner and explicit Web renderer/],
+    [replace("../../tools/mobile/define-bthwani-expo-app.cjs", "./foreign-config"), /native config must/],
+    [replace("import { defineBthwaniExpoApp }", "import type { defineBthwaniExpoApp }"), /native config must/],
+    [replace("import { defineBthwaniExpoApp }", "import { type defineBthwaniExpoApp }"), /native config must/],
+    [replace("import { defineBthwaniExpoApp }", "import { unrelated as defineBthwaniExpoApp }"), /native config must/],
+    [replace('...defineBthwaniExpoApp("customer"', '...defineBthwaniExpoApp("merchant"'), /native config must/],
+    [replace('{ locationMode: "foreground", maps: true, web: true }', "null"), /native config must/],
+    [replace("...defineBthwaniExpoApp", "...otherFactory"), /native config must/],
+    [replace("web: { bundler:", '["web"]: { bundler:'), /native config must/],
+    [replace('web: { bundler: "metro" as const, output: "server" as const }', "web: null"), /native config must/],
+    [replace('output: "server" as const', 'output: "server", extra: true'), /renderer keys drift/],
+    [replace('bundler: "metro"', 'bundler: "webpack"'), /lost Expo Web SSR/],
+    [replace('output: "server"', 'output: "static"'), /lost Expo Web SSR/],
+    [replace('output: "server"', 'bundler: "server"'), /lost Expo Web SSR/],
+    [replace('bundler: "metro" as const', "...other"), /lost Expo Web SSR/],
+    [replace('locationMode: "foreground"', 'locationMode: "background"'), /protected native configuration options changed/],
+    [replace("maps: true", "maps: false"), /protected native configuration options changed/],
+    [replace("maps: true", "maps: true, maps: true"), /unadmitted app option/],
+  ]) mutate(app + "app.config.ts", change, expected);
+});
+test("Metro must use the actual Expo CJS loader and default assignment", () => {
+  const valid = 'const { getDefaultConfig } = require("expo/metro-config");\nmodule.exports = getDefaultConfig(__dirname);';
+  for (const invalid of [
+    "", "module.exports = {};", valid.replace("module.exports =", "// module.exports ="),
+    valid.replace("const ", "let "),
+    valid.replace("{ getDefaultConfig }", "{ getDefaultConfig, other }"),
+    valid.replace("{ getDefaultConfig }", "getDefaultConfig"),
+    valid.replace("{ getDefaultConfig }", "{ other: getDefaultConfig }"),
+    valid.replace('require("expo/metro-config")', 'load("expo/metro-config")'),
+    valid.replace('require("expo/metro-config")', 'require("other")'),
+    valid.replace('require("expo/metro-config")', 'require("expo/metro-config", other)'),
+    valid.replace("module.exports =", "module.exports +="),
+    valid.replace("module.exports", 'module["exports"]'),
+    valid.replace("module.exports", "other.exports"),
+    valid.replace("module.exports", "module.other"),
+    valid.replace("getDefaultConfig(__dirname)", "other(__dirname)"),
+    valid.replace("getDefaultConfig(__dirname)", "getDefaultConfig()"),
+    valid.replace("__dirname", "otherDir"),
+    valid.replace("getDefaultConfig(__dirname)", 'getDefaultConfig("dir")'),
+    valid.replace('const { getDefaultConfig } = require("expo/metro-config");', 'const { getDefaultConfig } = require("expo/metro-config"), other = 1;'),
+  ]) mutate(app + "metro.config.cjs", () => invalid, /must use native Expo Metro defaults/);
+});
+test("appearance requires the shared factory, persistent key and native storage", () => {
+  for (const [change, expected] of [
+    [text => "/*\n" + text + "\n*/\nexport default null;", /shared appearance owner/],
+    [replace('from "@bthwani/tamagui-config/appearance"', 'from "./other"'), /shared appearance owner/],
+    [replace("export default createMobileAppearanceRoot(", "export default other("), /shared appearance owner/],
+    [replace('"bthwani.stage4.customer.theme"', '"other"'), /preference key changed/],
+    [replace('from "expo-secure-store"', 'from "./other"'), /persistent native appearance storage/],
+    [replace("SecureStore.getItemAsync,", "other.getItemAsync,"), /persistent native appearance storage/],
+    [replace("SecureStore.setItemAsync,", "SecureStore.getItemAsync,"), /persistent native appearance storage/],
+    [replace("SecureStore.getItemAsync,", 'SecureStore["getItemAsync"],'), /persistent native appearance storage/],
+    [replace("SecureStore.getItemAsync,", "null,"), /persistent native appearance storage/],
+    [replace("SecureStore.setItemAsync,", ""), /shared appearance owner/],
+  ]) mutate(app + "app/_layout.tsx", change, expected);
+});
+test("archive admission rejects missing, commented, indented or re-included credential rules", () => {
+  const pattern = "**/credentials.json";
+  for (const change of [text => text + "\n!" + pattern + "\n", replace(pattern, " " + pattern),
+    replace(pattern, "# " + pattern), replace(pattern, "")])
+    mutate(app + ".easignore", change, /EAS archive must exclude/);
+});
+test("package and route admission rejects missing or duplicated owners", () => {
+  for (const [change, expected] of [
+    [pkg => { pkg.name = "other"; }, /Expected values/],
+    [pkg => { pkg.private = false; }, /Expected values/],
+    [pkg => { pkg.type = "module"; }, /CommonJS package semantics/],
+    [pkg => { pkg.dependencies.expo = null; }, /missing native renderer/],
+    [pkg => { pkg.dependencies["react-native"] = null; }, /missing native renderer/],
+    [pkg => { pkg.dependencies["expo-router"] = null; }, /missing native renderer/],
+    [pkg => { pkg.dependencies["@bthwani/tamagui-config"] = "other"; }, /Expected values/],
+  ]) json(app + "package.json", change, expected);
+  for (const [path, action, expected] of [
+    ["app/(tabs)/index.tsx", "delete", /Missing app entry/],
+    ["app/(tabs)/_layout.tsx", "delete", /Customer Tabs missing/],
+    ["app/index.tsx", "add", /Duplicated Customer/],
+    ["app/foundation.tsx", "add", /Retired demo route/],
+    ["metro.config.cjs", "directory", /non-regular source/],
+    ["mobile.config.json", "delete", /non-regular source/],
+  ]) rejects(base => {
+    const target = join(base, app, path);
+    if (action === "add") writeFileSync(target, "export default null;");
+    else {
+      rmSync(target);
+      if (action === "directory") mkdirSync(target);
+    }
+  }, expected);
+});
+test("native assets must have a valid square PNG header of at least 512 pixels", () => {
+  for (const [change, expected] of [
+    [() => Buffer.alloc(10), /Empty native PNG/],
+    [png => { png[0] = 0; return png; }, /Invalid PNG:/],
+    [png => { png.writeUInt32BE(12, 8); return png; }, /Invalid PNG header length/],
+    [png => { png.write("FAKE", 12); return png; }, /Missing PNG header/],
+    [png => { png.writeUInt32BE(513, 20); return png; }, /square and at least 512px/],
+    [png => { png.writeUInt32BE(511, 16); png.writeUInt32BE(511, 20); return png; }, /square and at least 512px/],
+  ]) rejects(base => {
+    const target = join(base, app, "assets/icon.png");
+    writeFileSync(target, change(readFileSync(target)));
+  }, expected);
+});
+test("shared presentation and Operator owners reject retired exports and paths", () => {
+  for (const [path, change, expected] of [
+    ["packages/design-system/package.json", pkg => { pkg.exports["./theme"] = "other"; }, /Expected values/],
+    ["packages/design-system/package.json", pkg => { pkg.exports["./web/css-projection"] = "other"; }, /Expected values/],
+    ["packages/tamagui-config/package.json", pkg => { pkg.exports["./appearance"] = "other"; }, /Expected values/],
+    ["packages/tamagui-config/package.json", pkg => { pkg.exports["./preview"] = "other"; }, /Retired presentation probe/],
+    ["packages/tamagui-config/package.json", pkg => { pkg.dependencies["@bthwani/design-system"] = "other"; }, /Expected values/],
+    ["apps/control-panel/package.json", pkg => { pkg.name = "other"; }, /Expected values/],
+    ["apps/control-panel/package.json", pkg => { pkg.private = false; }, /Expected values/],
+    ["apps/control-panel/package.json", pkg => { delete pkg.dependencies.antd; }, /Operator renderer dependencies missing/],
+    ["apps/control-panel/package.json", pkg => { delete pkg.dependencies.next; }, /Operator renderer dependencies missing/],
+  ]) json(path, change, expected);
+  rejects(base => mkdirSync(join(base, "packages/design-system/src/tokens"), { recursive: true }), /Retired presentation path/);
+});
+test("source admission rejects hard links, redirected parents and invalid UTF-8", () => {
+  rejects(base => linkSync(join(base, app, "index.js"), join(base, "synthetic-link.js")), /Missing or non-regular source/);
+  rejects(base => {
+    const original = join(base, app, "assets");
+    const target = join(base, "synthetic-assets");
+    renameSync(original, target);
+    symlinkSync(target, original, "junction");
+  }, /Missing or non-regular source/);
+  for (const path of ["index.js", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"]) {
+    rejects(base => {
+      const target = join(base, app, path);
+      writeFileSync(target, Buffer.concat([readFileSync(target), Buffer.from("\n// "), Buffer.from([255]), Buffer.from("\n")]));
+    }, /encoded data was not valid|invalid utf-8/i);
+  }
+});
+test("canonical source and native evaluated Expo configurations admit all registered apps", () => {
+  assert.equal(verifyApplicationIdentities(), 3);
+});
+function resolvedFixture(name) {
+  const manifest = JSON.parse(readFileSync(join(root, "apps", name, "mobile.config.json"), "utf8"));
+  return { manifest, config: {
+    slug: manifest.slug, scheme: manifest.scheme, owner: manifest.owner, name: manifest.name, version: manifest.version,
+    android: { package: manifest.androidPackage }, ios: { bundleIdentifier: manifest.iosBundleIdentifier },
+    extra: { eas: { projectId: manifest.projectId }, appKey: manifest.slug, sourceRepo: "samrim" },
+    updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
+    platforms: name === "captain" ? ["ios", "android"] : ["ios", "android", "web"],
+    ...(name === "captain" ? {} : { web: { bundler: "metro", output: "server" } }),
+    plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
+      forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
+  } };
+}
+test("resolved identity rejects contract drift and malformed configuration", () => {
+  for (const name of ["customer", "merchant", "captain"]) {
+    const { manifest, config } = resolvedFixture(name);
+    assert.deepEqual(resolvedConfigIssues(name, manifest, config), []);
+  }
+  const { manifest, config } = resolvedFixture("customer");
+  assert.match(resolvedConfigIssues("unknown", manifest, config).join("; "), /unknown surface/);
+  assert.match(resolvedConfigIssues("customer", null, config).join("; "), /invalid resolved configuration/);
+  assert.match(resolvedConfigIssues("customer", manifest, null).join("; "), /invalid resolved configuration/);
+  assert.match(resolvedConfigIssues("customer", { ...manifest, slug: "other" }, config).join("; "), /registered manifest identity drift/);
+  for (const [change, expected] of [
+    [c => { c.android = null; }, /Android identity drift/],
+    [c => { c.ios = null; }, /iOS identity drift/],
+    [c => { c.extra = null; }, /EAS project drift/],
+    [c => { c.extra.eas = null; }, /EAS project drift/],
+    [c => { c.updates = null; }, /EAS update project drift/],
+    [c => { c.runtimeVersion = { policy: "nativeVersion" }; }, /runtime policy drift/],
+    [c => { c.platforms = null; }, /unapproved presentation platform/],
+    [c => { c.platforms = ["ios", "android", "android"]; }, /unapproved presentation platform/],
+    [c => { c.web = null; }, /approved server renderer/],
+    [c => { c.web.output = "static"; }, /approved server renderer/],
+    [c => { c.plugins = null; }, /invalid plugins list/],
+    [c => { c.plugins = []; }, /exactly one canonical/],
+    [c => { c.plugins.push(c.plugins[0]); }, /exactly one canonical/],
+    [c => { c.plugins = ["expo-localization"]; }, /invalid localization plugin tuple/],
+    [c => { c.plugins[0][1].supportedLocales = null; }, /unapproved localization options/],
+    [c => { c.plugins[0][1].supportedLocales.ios = ["en"]; }, /iOS Arabic locale missing/],
+    [c => { c.plugins[0][1].supportedLocales.android = []; }, /Android Arabic locale missing/],
+    [c => { c.plugins[0][1].forcesRTL = false; }, /native RTL must be forced/],
+    [c => { c.plugins[0][1].allowDynamicLocaleChangesAndroid = true; }, /unexpected Android runtime locale switching/],
+  ]) {
+    const value = structuredClone(config);
+    change(value);
+    assert.match(resolvedConfigIssues("customer", manifest, value).join("; "), expected);
+  }
+  const captain = resolvedFixture("captain");
+  captain.config.web = { output: "server" };
+  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /Captain must not start/);
+});
+test("EAS profile validation rejects malformed and unapproved build overrides", () => {
+  const config = JSON.parse(readFileSync(join(root, "apps/customer/eas.json"), "utf8"));
+  assert.deepEqual(easBuildIssues("customer", config), []);
+  assert.match(easBuildIssues("unknown", config).join("; "), /invalid EAS configuration/);
+  assert.match(easBuildIssues("customer", null).join("; "), /invalid EAS configuration/);
+  for (const [change, expected] of [
+    [c => { c.extra = true; }, /unapproved EAS top-level/],
+    [c => { c.build = {}; }, /unapproved EAS build profile/],
+    [c => { c.build.base = null; }, /remote toolchain mismatch/],
+    [c => { c.build.base.pnpm = "0.0.0"; }, /remote toolchain mismatch/],
+    [c => { c.build.base.env = {}; }, /base environment override/],
+    [c => { c.build.development = null; }, /development profile override/],
+    [c => { c.build.development.extends = "other"; }, /must inherit the pinned base/],
+    [c => { c.build.development.channel = "other"; }, /development EAS environment/],
+    [c => { c.build.development.developmentClient = false; }, /enable the Expo development client/],
+    [c => { c.build.development.android = null; }, /internally installable APK/],
+    [c => { c.build["ios-simulator"].env = {}; }, /iOS simulator must inherit/],
+  ]) {
+    const value = structuredClone(config);
+    change(value);
+    assert.match(easBuildIssues("customer", value).join("; "), expected);
+  }
+  const base = mkdtempSync(join(tmpdir(), "bthwani-eas-pin-"));
+  try {
+    writeFileSync(join(base, ".node-version"), "latest");
+    writeFileSync(join(base, "package.json"), "{}");
+    assert.throws(() => easBuildIssues("customer", config, base), /Missing exact Node pin/);
+    writeFileSync(join(base, ".node-version"), "24.0.0");
+    assert.throws(() => easBuildIssues("customer", config, base), /Missing exact pnpm pin/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
