@@ -259,3 +259,32 @@ func TestEmployeeAllFailureCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestEmployeeRegistrationUnicodeOwnerDomain(t *testing.T) {
+	const prefix = `{"operationId":"00000000-0000-4000-8000-000000000001","displayName":"`
+	const suffix = `","department":"Ops","jobTitle":"Role","startDate":"2026-11-20"}`
+	for _, tc := range []struct {
+		name, value, want string
+		valid             bool
+	}{
+		{"NEL edges", "\u0085Name\u0085", "Name", true},
+		{"NBSP edges", "\u00a0Name\u202f", "Name", true},
+		{"BOM is not whitespace", "\ufeff", "\ufeff", true},
+		{"BOM edges preserved", "\ufeffName\ufeff", "\ufeffName\ufeff", true},
+		{"scalar boundary", strings.Repeat("\U0001F600", 120), strings.Repeat("\U0001F600", 120), true},
+		{"scalar overflow", strings.Repeat("\U0001F600", 121), "", false},
+		{"space only", "\u0085", "", false},
+		{"control inside", "Name\u0085X", "", false},
+		{"replacement", "\ufffd", "", false},
+		{"post trim limit", " " + strings.Repeat("a", 120) + " ", strings.Repeat("a", 120), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/v1/operators/employees", strings.NewReader(prefix+tc.value+suffix))
+			r.Header.Set("Content-Type", "application/json")
+			got, ok := registrationInput(httptest.NewRecorder(), r)
+			if ok != tc.valid || (ok && got.DisplayName != tc.want) {
+				t.Fatalf("admission=%t name=%q want=%t %q", ok, got.DisplayName, tc.valid, tc.want)
+			}
+		})
+	}
+}

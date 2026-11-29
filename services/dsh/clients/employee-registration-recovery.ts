@@ -1,8 +1,7 @@
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
-import { type EmployeeRegistration, validEmployeeRegistration } from "./employees.ts";
+import { type EmployeeRegistration, type EmployeeRegistrationDraft, normalizeEmployeeRegistrationDraft, validEmployeeRegistration } from "./employees.ts";
 import { parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 
-export type EmployeeRegistrationDraft = Omit<EmployeeRegistration, "operationId">;
 export type EmployeeRegistrationOutcome = "confirmed" | "invalid" | "denied" | "conflict" | "unknown";
 export type EmployeeRegistrationRecovery = Readonly<{ key: string; attempt: RegistrationAttempt | null }>;
 export interface EmployeeRegistrationRecoveryPort {
@@ -11,15 +10,6 @@ export interface EmployeeRegistrationRecoveryPort {
   lock<T>(key: string, action: () => Promise<T>): Promise<T>;
   digest(value: string): Promise<string>;
   randomUUID(): string;
-}
-
-export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDraft): EmployeeRegistrationDraft {
-  return {
-    displayName: draft.displayName.trim(),
-    department: draft.department.trim(),
-    jobTitle: draft.jobTitle.trim(),
-    startDate: draft.startDate.trim(),
-  };
 }
 
 /** Only the DSH client owns the DSH outcome vocabulary. Other owners and
@@ -63,13 +53,17 @@ export async function openEmployeeRegistrationRecovery(
 type Claim = { status: "claimed"; recovery: EmployeeRegistrationRecovery; input: EmployeeRegistration; replay: boolean }
   | { status: "changed" | "mismatch" | "invalid" };
 
+function fingerprintFields(port: EmployeeRegistrationRecoveryPort, fields: EmployeeRegistrationDraft) {
+  return recoveryDigest(port, JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
+}
+
 export async function claimEmployeeRegistration(
   port: EmployeeRegistrationRecoveryPort, recovery: EmployeeRegistrationRecovery,
   draft: EmployeeRegistrationDraft, signal?: AbortSignal,
 ): Promise<Claim> {
   signal?.throwIfAborted();
-  const fields = normalizeEmployeeRegistrationDraft(draft);
-  const fingerprint = await recoveryDigest(port, JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
+  const canonical = normalizeEmployeeRegistrationDraft(draft);
+  const fingerprint = await fingerprintFields(port, canonical);
   return port.lock(recovery.key, async () => {
     signal?.throwIfAborted();
     const current = parseRegistrationAttempt(await port.read(recovery.key));
@@ -77,7 +71,19 @@ export async function claimEmployeeRegistration(
     if (!sameRegistrationGeneration(current, recovery.attempt)) return { status: "changed" };
 
     const pending = current && !current.settled ? current : null;
-    if (pending && pending.fingerprint !== fingerprint) return { status: "mismatch" };
+    let fields = canonical;
+    if (pending && pending.fingerprint !== fingerprint) {
+      // Pre-existing attempts used ECMAScript trim. Reconstruct their exact
+      // original fields only when their immutable fingerprint proves a match.
+      // Never apply legacy normalization to a new operation.
+      const legacy = {
+        displayName: draft.displayName.trim(), department: draft.department.trim(),
+        jobTitle: draft.jobTitle.trim(), startDate: draft.startDate.trim(),
+      };
+      if (pending.fingerprint !== await fingerprintFields(port, legacy)) return { status: "mismatch" };
+      signal?.throwIfAborted();
+      fields = legacy;
+    }
     const attempt = pending ?? { fingerprint, operationId: port.randomUUID() };
     const input = { ...fields, operationId: attempt.operationId };
     if (!validEmployeeRegistration(input)) return { status: "invalid" };

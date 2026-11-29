@@ -22,7 +22,7 @@ const recoveryPort: EmployeeRegistrationRecoveryPort = {
   randomUUID,
 };
 const filters = [[undefined, "كل السجلات"], ["NO_END_DATE", "دون تاريخ انتهاء"], ["HAS_END_DATE", "بتاريخ انتهاء"]] as const;
-const labels = [["displayName", "اسم الموظف", 120], ["department", "القسم", 80], ["jobTitle", "المسمى الوظيفي", 80], ["startDate", "بداية العمل (YYYY-MM-DD)", 10]] as const;
+const labels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"], ["startDate", "بداية العمل (YYYY-MM-DD)"]] as const;
 
 function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
@@ -88,9 +88,9 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
       </Pressable> : null}
       <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>تسجيل موظف</Text>
       {recovery?.attempt && !recovery.attempt.settled ? <Text style={{ color: theme.warningText }}>توجد محاولة سابقة. أدخل بياناتها الأصلية لإعادة التأكيد.</Text> : null}
-      {labels.map(([name, label, maxLength]) => <View key={name} style={{ gap: 4 }}>
+      {labels.map(([name, label]) => <View key={name} style={{ gap: 4 }}>
         <Text style={{ color: theme.color }}>{label}</Text>
-        <TextInput accessibilityLabel={label} value={draft[name]} maxLength={maxLength}
+        <TextInput accessibilityLabel={label} value={draft[name]} maxLength={name === "startDate" ? 10 : undefined}
           editable={!busy && !locked && !!recovery} onChangeText={value => controller.edit(view, name, value)} style={input} />
       </View>)}
       <Pressable accessibilityRole="button" disabled={!controller.canSave(view)}

@@ -48,16 +48,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [operationId, displayName, department, jobTitle, startDate]
-              properties:
-                operationId: { $ref: '#/components/schemas/EmployeeId' }
-                displayName: { type: string, minLength: 1, maxLength: 120 }
-                department: { type: string, minLength: 1, maxLength: 80 }
-                jobTitle: { type: string, minLength: 1, maxLength: 80 }
-                startDate: { type: string, format: date }
+            schema: { $ref: '#/components/schemas/EmployeeRegistration' }
       responses:
         '200':
           description: Durable employee registration or confirmed replay
@@ -191,16 +182,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [operationId, displayName, department, jobTitle, startDate]
-              properties:
-                operationId: { $ref: '#/components/schemas/EmployeeId' }
-                displayName: { type: string, minLength: 1, maxLength: 120 }
-                department: { type: string, minLength: 1, maxLength: 80 }
-                jobTitle: { type: string, minLength: 1, maxLength: 80 }
-                startDate: { type: string, format: date }
+            schema: { $ref: '#/components/schemas/EmployeeRegistration' }
       responses:
         '200':
           description: Durable employee registration or confirmed replay
@@ -290,10 +272,22 @@ components:
       type: string
       format: uuid
       pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+    EmployeeRegistration:
+      type: object
+      additionalProperties: false
+      required: [operationId, displayName, department, jobTitle, startDate]
+      description: Both employer routes use the same normalization. Trim Unicode White_Space from both ends of employment text (not U+FEFF). After trimming, require Unicode scalar values, no control characters or U+FFFD, and the field-specific scalar length. The entire raw UTF-8 JSON body is limited to 4096 bytes. The normalized fields, not padding, define replay identity.
+      properties:
+        operationId: { $ref: '#/components/schemas/EmployeeId' }
+        displayName: { type: string, minLength: 1, maxLength: 4096, description: "1 to 120 Unicode scalar values after trimming." }
+        department: { type: string, minLength: 1, maxLength: 4096, description: "1 to 80 Unicode scalar values after trimming." }
+        jobTitle: { type: string, minLength: 1, maxLength: 4096, description: "1 to 80 Unicode scalar values after trimming." }
+        startDate: { type: string, format: date, description: "Exact YYYY-MM-DD, year 0001 to 9999." }
     Employee:
       type: object
       additionalProperties: false
       required: [id, displayName, department, jobTitle, startDate, endDate]
+      description: Employment text is returned in canonical owner form, without surrounding Unicode White_Space, control characters, or U+FFFD.
       properties:
         id: { $ref: '#/components/schemas/EmployeeId' }
         displayName: { type: string, minLength: 1, maxLength: 120 }

@@ -14,9 +14,9 @@ import styles from "./employees.module.css";
 import type { EmployeeRegistrationResult } from "./register-employee-action";
 
 const fields = [
-  { name: "displayName", label: "الاسم الكامل", maxLength: 120 },
-  { name: "department", label: "القسم", maxLength: 80 },
-  { name: "jobTitle", label: "المسمى الوظيفي", maxLength: 80 },
+  { name: "displayName", label: "الاسم الكامل" },
+  { name: "department", label: "القسم" },
+  { name: "jobTitle", label: "المسمى الوظيفي" },
   { name: "startDate", label: "تاريخ بداية العمل", type: "date" },
 ] as const;
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
@@ -185,7 +185,6 @@ export default function EmployeeRegistration({
               {field.label}
               <input name={field.name} required
                 type={"type" in field ? field.type : "text"}
-                maxLength={"maxLength" in field ? field.maxLength : undefined}
                 readOnly={locked} value={draft[field.name]}
                 onChange={event => {
                   const session = currentSession();

@@ -47,11 +47,27 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-// JSON can encode an unpaired UTF-16 surrogate even though it cannot denote
-// a Unicode scalar in the Go/PostgreSQL owner. Never admit that representation.
+/** The Go owner uses strings.TrimSpace (Unicode White_Space), not ECMAScript
+ * trim, which treats U+FEFF and U+0085 differently. Stored rows are canonical.
+ */
+function ownerText(value: string): string {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+export type EmployeeRegistrationDraft = Omit<EmployeeRegistration, "operationId">;
+
+export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDraft): EmployeeRegistrationDraft {
+  return {
+    displayName: ownerText(draft.displayName),
+    department: ownerText(draft.department),
+    jobTitle: ownerText(draft.jobTitle),
+    startDate: draft.startDate.trim(),
+  };
+}
+
 function validText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.trim().length > 0 &&
-    !/\p{Cs}/u.test(value) && [...value].length <= max;
+  return typeof value === "string" && value.length > 0 && value === ownerText(value) &&
+    !/[\p{Cc}\p{Cs}\uFFFD]/u.test(value) && [...value].length <= max;
 }
 
 function validDate(value: unknown): value is string {
@@ -126,11 +142,12 @@ export function parseEmployeeRegistrationAudit(result: unknown, id: string): Com
 }
 
 export function validEmployeeRegistration(input: unknown): input is CompanyEmployeeRegistration {
-  return object(input) &&
-    onlyKeys(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]) &&
-    isCompanyEmployeeId(input.operationId) && validEmploymentFields(input) &&
-    [input.displayName, input.department, input.jobTitle].every(value =>
-      typeof value === "string" && !/[\p{Cc}\uFFFD]/u.test(value));
+  if (!object(input) || !onlyKeys(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]) ||
+    !isCompanyEmployeeId(input.operationId) || typeof input.displayName !== "string" ||
+    typeof input.department !== "string" || typeof input.jobTitle !== "string" || !validDate(input.startDate)) return false;
+  return validEmploymentFields(normalizeEmployeeRegistrationDraft({
+    displayName: input.displayName, department: input.department, jobTitle: input.jobTitle, startDate: input.startDate,
+  }));
 }
 
 async function listEmployees(
@@ -170,7 +187,9 @@ async function registerEmployee(
   if (!validEmployeeRegistration(input)) {
     throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID");
   }
-  const result = await privateOwnerRequest(owner, path, bearer, "POST", input, signal);
+  const result = await privateOwnerRequest(owner, path, bearer, "POST", {
+    operationId: input.operationId, ...normalizeEmployeeRegistrationDraft(input),
+  }, signal);
   if (!object(result) || !onlyKeys(result, ["id"]) || !isCompanyEmployeeId(result.id)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
