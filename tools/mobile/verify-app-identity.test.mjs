@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -18,21 +18,25 @@ const inputs = [
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
 
-// Real source admission against isolated source-only copies. Each invalid
-// case must reject for its own reason before native configuration resolution.
-function rejects(change, expected) {
+// Exercise the original source guard with isolated copies of admitted inputs.
+function withFixture(run, extra = []) {
   const base = mkdtempSync(join(tmpdir(), "bthwani-mobile-admission-"));
   try {
-    for (const path of inputs) {
+    for (const path of [...inputs, ...extra]) {
       const target = join(base, path);
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(join(root, path), target);
     }
-    change(base);
-    assert.throws(() => verifyApplicationIdentities(["customer"], base), expected);
+    return run(base);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+}
+function rejects(change, expected) {
+  withFixture(base => {
+    change(base);
+    assert.throws(() => verifyApplicationIdentities(["customer"], base), expected);
+  });
 }
 function replace(old, next) {
   return text => {
@@ -291,4 +295,34 @@ test("EAS profile validation rejects malformed and unapproved build overrides", 
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+test("native Expo evaluation fails closed and recovers when its required source is restored", () => {
+  const theme = "packages/design-system/theme.css";
+  withFixture(base => {
+    const appFolder = join(base, app);
+    const packageJson = JSON.parse(readFileSync(join(appFolder, "package.json"), "utf8"));
+    const dependencies = Object.keys({ ...packageJson.dependencies, ...packageJson.devDependencies });
+    const links = [];
+    try {
+      // Use the existing locked, installed packages, never install or modify them.
+      // Link their resolved directories individually: pnpm's relative links
+      // cannot be copied across filesystem roots.
+      for (const name of dependencies) {
+        const target = join(appFolder, "node_modules", name);
+        mkdirSync(dirname(target), { recursive: true });
+        symlinkSync(realpathSync(join(root, app, "node_modules", name)), target, "junction");
+        links.push(target);
+      }
+      assert.equal(verifyApplicationIdentities(["customer"], base), 1);
+      rmSync(join(base, theme));
+      assert.throws(() => verifyApplicationIdentities(["customer"], base),
+        /customer: native Expo public configuration resolution failed/);
+      copyFileSync(join(root, theme), join(base, theme));
+      assert.equal(verifyApplicationIdentities(["customer"], base), 1);
+    } finally {
+      // Explicitly unlink only the fixture's links before recursive cleanup.
+      for (const path of links.reverse()) unlinkSync(path);
+    }
+  }, ["pnpm-lock.yaml", "package.json", ".node-version",
+    "tools/mobile/define-bthwani-expo-app.cjs", theme, app + "eas.json"]);
 });
