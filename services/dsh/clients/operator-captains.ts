@@ -1,4 +1,4 @@
-import { DshPublicError, onlyKeys } from "./client-core.ts";
+import { DshPublicError, onlyKeys, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -22,9 +22,7 @@ export interface OperatorCaptainStandingChange {
 }
 
 export function isCaptainStandingActorId(value: unknown): value is string {
-  return typeof value === "string" && value !== "" && value !== "." && value !== ".." &&
-    value.trim() === value && !/[\r\n\t/\\]/.test(value) && !value.includes(String.fromCharCode(0)) &&
-    !/[\uD800-\uDFFF]/u.test(value) && new TextEncoder().encode(value).byteLength <= 128;
+  return validOwnerActorId(value) && value !== "." && value !== ".." && !/[/\\]/.test(value);
 }
 export function isOperatorCaptainCursor(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(value);

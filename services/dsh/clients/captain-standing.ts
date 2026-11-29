@@ -1,5 +1,5 @@
 /** DSH current standing is separate from the Identity Captain role. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 export interface CaptainStanding {
@@ -28,13 +28,9 @@ export class CaptainStandingError extends Error {
   }
 }
 
-function hasActorContext(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
-}
-
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
-  if (!hasActorContext(actorId) || !value || typeof value !== "object" || Array.isArray(value)) throw invalid();
+  if (!validOwnerActorId(actorId) || !value || typeof value !== "object" || Array.isArray(value)) throw invalid();
   const record = value as Record<string, unknown>;
   if (Object.keys(record).length !== 3 ||
     !["actorId", "status", "version"].every(key => Object.hasOwn(record, key))) throw invalid();
@@ -54,7 +50,7 @@ async function currentStanding(
   origin: string, bearer: string, operation: CurrentOperation, actorId: string, signal?: AbortSignal,
 ): Promise<unknown> {
   // Actor context binds the reply, not authority. Only the owner authorizes the bearer.
-  if (!hasActorContext(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
+  if (!validOwnerActorId(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
   if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
     throw new CaptainStandingError(401, "UNAUTHORIZED");
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {test} from "node:test";
 import {merchantCatalogImport,parseMerchantCatalogImportResult,validMerchantCatalogImportChange} from "./catalog-import.ts";
 
@@ -6,6 +7,29 @@ const actor="merchant-a",store="store-a",run="run-0001",sourceSha256="a".repeat(
 const change={sourceSha256,rows:[{row:2,name:"Milk",priceYer:"9223372036854775807",stockUnits:"0",offerId:"of-draft",expectedVersion:4},{row:3,name:"Other",priceYer:"",stockUnits:"0"}]};
 const initial={actorId:actor,storeId:store,runId:run,sourceSha256,total:2,processed:0,offset:0,outcomes:[]};
 const complete={...initial,processed:2,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-draft",resultVersion:5},{row:3,status:"HELD",reason:"INVALID_VALUES"}]};
+test("cold SDK import and catalog UTF-8 admission need no global TextEncoder", () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    globalThis.TextEncoder = undefined;
+    const sdk = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+    const manifest = ${JSON.stringify(change)};
+    const row = manifest.rows[0];
+    for (const [name, valid] of [
+      ['a'.repeat(4096), true], ['a'.repeat(4097), false],
+      [String.fromCodePoint(0x639).repeat(2048), true],
+      [String.fromCodePoint(0x639).repeat(2049), false],
+      [String.fromCodePoint(0x1f600).repeat(1024), true],
+      [String.fromCodePoint(0x1f600).repeat(1025), false],
+      [String.fromCharCode(0xd800), false],
+      [String.fromCharCode(0), false],
+    ]) {
+      assert.equal(sdk.validMerchantCatalogImportChange({...manifest, rows:[{...row,name}]}), valid);
+    }
+  `;
+  const result = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+});
+
 test("manifest and result validation reject ambiguous or foreign owner facts",()=>{
   assert.ok(validMerchantCatalogImportChange(change));
   assert.ok(validMerchantCatalogImportChange({...change,rows:[change.rows[0],{...change.rows[1],sourceIssue:"INVALID_ROW"}]}));

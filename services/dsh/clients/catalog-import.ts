@@ -1,4 +1,4 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, utf8Within, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -15,8 +15,6 @@ const maxRows = 5000;
 const pageSize = 25;
 const byteLimit = 8 * 1024 * 1024;
 const heldReasons = new Set(["UNSELECTED", "DUPLICATE", "INVALID_VALUES", "AMBIGUOUS_OR_CHANGED", "INELIGIBLE", "STALE_VERSION_OR_NAME"]);
-const encoder = new TextEncoder();
-
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -27,8 +25,7 @@ function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 function boundedText(value: unknown, max: number): value is string {
-  return typeof value === "string" && !value.includes(String.fromCharCode(0)) &&
-    !/[\uD800-\uDFFF]/u.test(value) && encoder.encode(value).length <= max;
+  return typeof value === "string" && !value.includes(String.fromCharCode(0)) && utf8Within(value, max);
 }
 function dense(value: unknown, min: number, max: number): value is unknown[] {
   if (!Array.isArray(value) || value.length < min || value.length > max || Object.keys(value).length !== value.length) return false;
@@ -65,7 +62,7 @@ function manifestFrom(value: unknown): MerchantCatalogImportChange | undefined {
     captured.push(row);
   }
   const result = Object.freeze({ sourceSha256, rows: Object.freeze(captured) });
-  return encoder.encode(JSON.stringify(result)).length <= byteLimit ? result : undefined;
+  return utf8Within(JSON.stringify(result), byteLimit) ? result : undefined;
 }
 export function validMerchantCatalogImportChange(input: unknown): input is MerchantCatalogImportChange {
   return manifestFrom(input) !== undefined;

@@ -48,6 +48,23 @@ export function endpoint(baseUrl: string, path: string): URL {
   return target;
 }
 
+/** Bound the UTF-8 representation without allocating an encoded copy or
+ * requiring browser-only globals in native clients. Lone surrogates have
+ * no valid UTF-8 representation and must not be silently replaced.
+ */
+export function utf8Within(value: string, maxBytes: number): boolean {
+  if (value.length > maxBytes) return false;
+  let bytes = 0;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (character.length === 2) bytes += 4;
+    else if (code >= 0xd800 && code <= 0xdfff) return false;
+    else bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (bytes > maxBytes) return false;
+  }
+  return true;
+}
+
 /** Reference to an Identity actor, matching the existing DSH Go owner:
  * nonempty valid UTF-8, at most 128 bytes, no edge whitespace or controls.
  * An actor reference binds a response; it does not confer authorization.
@@ -55,7 +72,7 @@ export function endpoint(baseUrl: string, path: string): URL {
 export function validOwnerActorId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 &&
     !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
-    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).byteLength <= 128;
+    !/\p{Cc}/u.test(value) && utf8Within(value, 128);
 }
 
 export function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {

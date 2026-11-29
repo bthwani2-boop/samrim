@@ -751,6 +751,65 @@ test("Captain never coerces credentials or dispatches without primitive actor co
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test("UTF-8 wire bounds equal native byte length across Unicode encoding boundaries", async () => {
+  const { utf8Within } = await import("./client-core.ts");
+  for (const value of ["", "\u0000", "\u007f", "\u0080", "\u07ff", "\u0800", "\ufffd", "\u{10000}", "\u{10ffff}", "a\u0639\u0800\u{1f600}".repeat(128)]) {
+    const bytes = Buffer.byteLength(value, "utf8");
+    assert.equal(utf8Within(value, bytes), true);
+    if (bytes > 0) assert.equal(utf8Within(value, bytes - 1), false);
+  }
+  for (const value of ["\ud800", "\udfff", "a\ud800b"]) assert.equal(utf8Within(value, 128), false);
+});
+
+test("Captain actor representations match the DSH owner without TextEncoder", async t => {
+  const { validOwnerActorId } = await import("./client-core.ts");
+  const { isCaptainStandingActorId } = await import("./operator-captains.ts");
+  const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
+  const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
+  let dispatched = 0;
+  t.mock.method(globalThis, "fetch", async () => { dispatched++; return ownerResponse(); });
+  const saved = globalThis.TextEncoder;
+  try {
+    globalThis.TextEncoder = undefined;
+    for (const id of rejected) {
+      assert.equal(validOwnerActorId(id), false, "shared actor");
+      assert.equal(isCaptainStandingActorId(id), false, "operator actor");
+      assert.throws(() => captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id), CaptainStandingError);
+      for (const call of [
+        () => readApprovedCaptainStanding(origin,bearer,"captain",id),
+        () => readApprovedCaptainStanding(origin,bearer,"customer",id),
+        () => readCaptainApplication(origin,bearer,id),
+        () => requestCaptainApplication(origin,bearer,id),
+      ]) await expectCode(call,"INVALID_REQUEST",400);
+    }
+    for (const id of admitted) {
+      assert.equal(validOwnerActorId(id), true, "shared actor");
+      assert.equal(isCaptainStandingActorId(id), true, "operator actor");
+      assert.equal(captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id).actorId,id);
+    }
+    for (const id of [".","..","a/b","a\\b"]) assert.equal(isCaptainStandingActorId(id),false);
+    assert.equal(dispatched,0);
+  } finally {
+    globalThis.TextEncoder = saved;
+  }
+});
+
+test("Operator Captain reads honor caller cancellation before dispatch and preserve a live scoped read", async t => {
+  const { getOperatorCaptainStanding, listOperatorCaptainStandings } = await import("./operator-captains.ts");
+  const item = { actorId: actor, status: "PENDING", version: 1 };
+  const fetch = t.mock.method(globalThis, "fetch", async url => ownerResponse(
+    new URL(url).pathname.endsWith("/standing") ? item : { items: [item] },
+  ));
+  const cancelled = AbortSignal.abort();
+  await assert.rejects(listOperatorCaptainStandings(origin, bearer, { signal: cancelled }), { status: 0, code: "OWNER_RESPONSE_STALE" });
+  await assert.rejects(getOperatorCaptainStanding(origin, actor, bearer, cancelled), { status: 0, code: "OWNER_RESPONSE_STALE" });
+  assert.equal(fetch.mock.callCount(), 0);
+  const live = new AbortController().signal;
+  assert.deepEqual(await getOperatorCaptainStanding(origin, actor, bearer, live), item);
+  assert.deepEqual(await listOperatorCaptainStandings(origin, bearer, { signal: live }), { items: [item] });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test("Captain selects exact generated owner operations for valid primitive context", async t => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
