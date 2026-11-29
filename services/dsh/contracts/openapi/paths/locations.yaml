@@ -13,18 +13,16 @@ paths:
       responses:
         '200':
           description: Current Customer address page
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddressPage' }
-        '400':
-          description: Invalid address or selector
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
   /v1/addresses/{addressID}:
     get:
       operationId: getCurrentCustomerAddress
@@ -41,8 +39,8 @@ paths:
         '200':
           description: Current private address and verified Customer identity
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema:
@@ -52,18 +50,11 @@ paths:
                 properties:
                   actorId: { type: string, minLength: 1, maxLength: 128 }
                   address: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
-        '400':
-          description: Invalid address selector
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '404':
-          description: Address not found in the current Customer scope
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerAddressNotFound' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
     put:
       operationId: saveCurrentCustomerAddress
       summary: Create or replace a single private address with exact-version protection
@@ -89,20 +80,15 @@ paths:
       responses:
         '200':
           description: Committed address or exact retry readback
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddressResult' }
-        '400':
-          description: Invalid address or selector
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '404':
-          description: Selected service city unavailable
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '409':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartConflict'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCityUnavailable' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerAddressConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }

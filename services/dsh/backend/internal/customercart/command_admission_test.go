@@ -195,3 +195,86 @@ func TestCustomerActorAdmissionMatchesIdentityDomain(t *testing.T) {
 		t.Fatal("changed actor admitted")
 	}
 }
+
+func TestCustomerPrivateResponseContract(t *testing.T) {
+	handler, err := NewHandler(&sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := commandAdmissionAddressID
+	for _, route := range []struct{ method, path, body string }{
+		{"GET", "/v1/carts", ""},
+		{"GET", "/v1/carts/store-a", ""},
+		{"GET", "/v1/carts/store-a/merchandise-estimate?expectedVersion=0", ""},
+		{"GET", "/v1/carts/store-a/serviceability?addressId=" + address, ""},
+		{"POST", "/v1/carts/store-a/checkout-review", "{\"expectedCartVersion\":1,\"salesChannel\":\"DIRECT\",\"recipientPurpose\":\"SELF\",\"fulfillmentMode\":\"CUSTOMER_PICKUP\"}"},
+		{"PUT", "/v1/carts/store-a", "{\"operationId\":\"cart-op-0001\",\"expectedVersion\":0,\"lines\":[]}"},
+		{"GET", "/v1/customers/me/favorite-stores", ""},
+		{"GET", "/v1/customers/me/favorite-stores/store-a", ""},
+		{"PUT", "/v1/customers/me/favorite-stores/store-a", "{\"favorite\":false}"},
+		{"GET", "/v1/addresses", ""},
+		{"GET", "/v1/addresses/" + address, ""},
+		{"PUT", "/v1/addresses/" + address, "{\"cityId\":\"sanaa\",\"label\":\"home\",\"details\":\"address\",\"latitude\":15.3,\"longitude\":44.2,\"expectedVersion\":0}"},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+			if route.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != 401 || w.Header().Get("WWW-Authenticate") != "Bearer realm=\"dsh\"" ||
+				w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				w.Header().Get("Content-Type") != "application/json" ||
+				w.Body.String() != "{\"error\":\"UNAUTHORIZED_OR_OWNER_UNAVAILABLE\"}\n" {
+				t.Fatalf("private denial=%d %v %s", w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	reply(w, make(chan int))
+	if w.Code != 503 || w.Body.String() != "{\"error\":\"OWNER_UNAVAILABLE\"}\n" ||
+		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("encoding failure=%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{400, "INVALID_REQUEST"},
+		{401, "UNAUTHORIZED"},
+		{403, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"},
+		{403, "UNAUTHORIZED"},
+		{404, "ADDRESS_NOT_FOUND"},
+		{404, "CITY_UNAVAILABLE"},
+		{404, "STORE_OR_OFFER_NOT_AVAILABLE"},
+		{404, "STORE_UNAVAILABLE"},
+		{409, "CART_VERSION_OR_OPERATION_CONFLICT"},
+		{409, "ADDRESS_VERSION_CONFLICT"},
+		{503, "OWNER_UNAVAILABLE"},
+		{503, "OPERATION_RESULT_UNKNOWN"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			fail(w, tc.status, tc.code)
+			challenge := ""
+			if tc.status == 401 {
+				challenge = "Bearer realm=\"dsh\""
+			}
+			if w.Code != tc.status || w.Body.String() != "{\"error\":\""+tc.code+"\"}\n" ||
+				w.Header().Get("WWW-Authenticate") != challenge ||
+				w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("response=%d %v %s", w.Code, w.Header(), w.Body)
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	reply(w, Snapshot{ActorID: "customer-a", StoreID: "store-a", Lines: []Line{}})
+	if w.Code != 200 || w.Body.String() != "{\"actorId\":\"customer-a\",\"storeId\":\"store-a\",\"version\":0,\"lines\":[]}\n" ||
+		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("success=%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}

@@ -571,14 +571,6 @@ components:
       properties:
         cart: { $ref: '#/components/schemas/CustomerCart' }
         replay: { type: boolean }
-    CartError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error:
-          type: string
-          enum: [INVALID_REQUEST, UNAUTHORIZED_OR_OWNER_UNAVAILABLE, STORE_OR_OFFER_NOT_AVAILABLE, CART_VERSION_OR_OPERATION_CONFLICT, OPERATION_RESULT_UNKNOWN, OWNER_UNAVAILABLE, CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE]
     PublicOfferEstimate:
       type: object
       additionalProperties: false
@@ -1097,21 +1089,203 @@ components:
           enum: [UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, INVALID_REQUEST, CAPTAIN_NOT_ELIGIBLE, CAPTAIN_STANDING_VERSION_CONFLICT, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN]
 
   responses:
-    CartUnauthorized:
-      description: Invalid, expired or revoked Customer session
-      content: { application/json: { schema: { $ref: '#/components/schemas/CartError' } } }
-    CartForbidden:
-      description: Current session is not a Customer
-      content: { application/json: { schema: { $ref: '#/components/schemas/CartError' } } }
-    CartUnavailableOffer:
-      description: DSH Store or Offer is not eligible for a draft Cart change
-      content: { application/json: { schema: { $ref: '#/components/schemas/CartError' } } }
-    CartConflict:
-      description: Stale draft version or operation identity used for another payload
-      content: { application/json: { schema: { $ref: '#/components/schemas/CartError' } } }
-    CartUnavailable:
-      description: Identity/DSH owner cannot confirm the draft or mutation outcome
-      content: { application/json: { schema: { $ref: '#/components/schemas/CartError' } } }
+    CustomerInvalidRequest:
+      description: Invalid Customer request or selector
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [INVALID_REQUEST] }
+    CustomerUnauthorized:
+      description: No current verified Customer session
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+        WWW-Authenticate: { required: true, schema: { type: string, const: 'Bearer realm="dsh"' } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE] }
+    CustomerForbidden:
+      description: Session does not authorize Customer role
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE] }
+    CustomerWriteUnauthorized:
+      description: No current session before or during mutation
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+        WWW-Authenticate: { required: true, schema: { type: string, const: 'Bearer realm="dsh"' } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED] }
+    CustomerWriteForbidden:
+      description: Role not authorized before or during mutation
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED] }
+    CustomerReadUnavailable:
+      description: Identity or DSH cannot confirm current representation
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE] }
+    CustomerWriteUnavailable:
+      description: Mutation outcome unconfirmed; reconcile with owner
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN] }
+    CustomerCartOfferUnavailable:
+      description: Store or Offer unavailable for draft
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [STORE_OR_OFFER_NOT_AVAILABLE] }
+    CustomerCartChangeConflict:
+      description: Cart version or operation identity conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CART_VERSION_OR_OPERATION_CONFLICT] }
+    CustomerMerchandiseConflict:
+      description: Cart or merchandise estimate not admissible
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE] }
+    CustomerCheckoutConflict:
+      description: Cart, merchandise, channel or delivery evidence conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerAddressNotFound:
+      description: Address absent in verified Customer scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [ADDRESS_NOT_FOUND] }
+    CustomerCityUnavailable:
+      description: Selected service city unavailable
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CITY_UNAVAILABLE] }
+    CustomerAddressConflict:
+      description: Address version or replay conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [ADDRESS_VERSION_CONFLICT] }
+    CustomerFavoriteStoreUnavailable:
+      description: Store not publicly eligible for addition
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [STORE_UNAVAILABLE] }
     BadRequest:
       description: Invalid city, page, path or cursor
       content:

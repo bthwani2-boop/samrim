@@ -82,18 +82,31 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 	return mux, nil
 }
 func fail(w http.ResponseWriter, status int, code string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	writeResponse(w, status, map[string]string{"error": code})
 }
+
 func reply(w http.ResponseWriter, value any) {
+	writeResponse(w, http.StatusOK, value)
+}
+
+// Every private Customer representation is fully encoded before committing
+// its HTTP status. An encoding failure never becomes an empty success.
+func writeResponse(w http.ResponseWriter, status int, value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		status = http.StatusServiceUnavailable
+		data = []byte("{\"error\":\"OWNER_UNAVAILABLE\"}")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = json.NewEncoder(w).Encode(value)
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(append(data, '\n'))
 }
+
 func tokenOf(r *http.Request) string {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {

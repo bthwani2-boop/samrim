@@ -23,15 +23,13 @@ paths:
       responses:
         '200':
           description: Owner evaluation
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerDeliveryServiceability' }
-        '400':
-          description: Invalid selector
-          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CartError' } } }
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
