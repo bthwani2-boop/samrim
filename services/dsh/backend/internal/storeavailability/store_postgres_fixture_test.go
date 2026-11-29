@@ -15,23 +15,47 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
-// The existing testfixture owner verifies the real database identity, grants
-// and fresh baseline before any mutation. This boundary only admits the CI
-// container endpoint, never a forwarded host database or retained schema.
+type storeFixtureStage struct {
+	dsnEnv, containerEnv, container, database, role string
+}
+
 func orderabilityFixture(t *testing.T, prefix string, timeout time.Duration) (*sql.DB, context.Context, string, string) {
 	t.Helper()
-	dsn := os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL")
+	return storePostgresFixture(t, storeFixtureStage{
+		"BTHWANI_DSH_TEST_DATABASE_URL", "BTHWANI_DSH_TEST_CONTAINER",
+		"bthwani-session02-orderability-pg", "orderability_agent02", "bthwani_agent02",
+	}, prefix, timeout)
+}
+
+func merchantFixture(t *testing.T, prefix string, timeout time.Duration) (*sql.DB, context.Context, string, string) {
+	t.Helper()
+	return storePostgresFixture(t, storeFixtureStage{
+		"BTHWANI_MERCHANT_TEST_DATABASE_URL", "BTHWANI_MERCHANT_TEST_CONTAINER",
+		"bthwani-session01-merchant-pg", "merchant_agent01", "bthwani_session01",
+	}, prefix, timeout)
+}
+
+// One admission and lifecycle for the two exact native CI stages. The
+// testfixture owner independently verifies the actual database and role,
+// reads the canonical baseline, and refuses any existing namespace.
+func storePostgresFixture(t *testing.T, stage storeFixtureStage, prefix string, timeout time.Duration) (*sql.DB, context.Context, string, string) {
+	t.Helper()
+	dsn := os.Getenv(stage.dsnEnv)
 	if dsn == "" {
-		t.Skip("NOT_RUN: dedicated disposable orderability PostgreSQL not configured")
+		if os.Getenv(stage.containerEnv) != "" {
+			t.Fatal("incomplete disposable PostgreSQL fixture")
+		}
+		t.Skip("NOT_RUN: dedicated disposable PostgreSQL not configured")
 	}
 	u, err := url.Parse(dsn)
 	if err != nil || u == nil || u.User == nil || u.Scheme != "postgres" ||
-		u.Host != "127.0.0.1:5432" || u.Path != "/orderability_agent02" ||
-		u.User.Username() != "bthwani_agent02" || u.RawQuery != "sslmode=disable" ||
+		u.Host != "127.0.0.1:5432" || u.Path != "/"+stage.database ||
+		u.User.Username() != stage.role || u.RawQuery != "sslmode=disable" ||
 		u.Fragment != "" || u.RawPath != "" || u.Opaque != "" ||
+		os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" ||
 		os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_DSH_TEST_CONTAINER") != "bthwani-session02-orderability-pg" {
-		t.Fatal("refusing non-disposable orderability database")
+		os.Getenv(stage.containerEnv) != stage.container {
+		t.Fatal("refusing non-disposable Store fixture database")
 	}
 	if _, err := os.Stat("/.dockerenv"); err != nil {
 		t.Fatal("fixture requires Docker")
