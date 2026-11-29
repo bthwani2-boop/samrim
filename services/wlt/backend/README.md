@@ -1,108 +1,151 @@
-# WLT - isolated Go runtime
+# WLT — isolated Go runtime
 
-The serving binary `cmd/wlt` exposes the read-only
-[owner contract](../contracts/openapi/README.md). The current owner
-database is `bthwani_wlt_test`; the serving principal is
-`bthwani_wlt_reader`. Startup checks the complete required baseline,
-ownership, effective grants and denial of financial commands, including
-unexpected owner objects. It permits retained isolated journal data.
-Fresh provisioning separately verifies empty state and no-login owner roles.
-When present, the isolated `bthwani_wlt_command` principal is dormant
-(NOLOGIN, NOINHERIT, no database CONNECT and no role memberships). Its ACL is
-limited to the latest agreement review projection and the two explicit
-proposal/decision functions. The owner functions require the isolated
-database, an admitted session principal and READ COMMITTED.
+WLT owns financial facts. The [owner HTTP contract](../contracts/openapi/README.md)
+describes the current read-only serving routes and separately isolated
+agreement command routes. The serving binary in [cmd/wlt](cmd/wlt/) exposes
+only reads and development health; it does not activate agreements,
+authorize checkout, capture payments, settle balances or transfer money.
 
-The current HTTP runtime remains read-only. If the command role is absent,
-the guarded owner-baseline transaction creates it atomically with that exact
-dormant ACL. An existing active, privileged, connected or membership-linked
-command role is rejected before WLT is stopped. This does not activate command credentials or any serving HTTP write route.
-The disposable owner integration fixture hosts the isolated agreement command
-handler. Finance can record proposed terms, the Merchant can record consent or
-refusal, and Finance can approve or reject the same proposal. The read-only
-serving binary excludes these routes. Activation and application write consumers
-require separate acceptance.
+## Runtime configuration and admission
 
-WLT compares bounded Identity and DSH observations around each Store-locked
-transaction. A drift it observes rolls the command back. DSH and WLT commit
-independently, so a proposal records the Store relation observed by the command.
-Subsequent decision commands compare that relation to current DSH standing.
-
-## Runtime configuration
-
-Use the exact repository Go pin. Both modes require
-`BTHWANI_ISOLATED_TEST_MODE=true`.
+Use the repository Go pin. Both modes require
+BTHWANI_ISOLATED_TEST_MODE=true. The database is bthwani_wlt_test and the
+serving principal is bthwani_wlt_reader.
 
 | Setting | Local preview | Canonical Compose |
 | --- | --- | --- |
-| `BTHWANI_ISOLATED_CONTAINER_MODE` | Not enabled | `true` |
-| `WLT_DEV_LISTEN_ADDR` | `127.0.0.1:<port>` | `0.0.0.0:8080` inside the container |
-| `WLT_TEST_DATABASE_URL` | PostgreSQL loopback URL | `postgres:5432` in the isolated network |
-| `WLT_TEST_IDENTITY_ORIGIN` | Explicit HTTP loopback origin | `http://identity:3302` |
-| `WLT_TEST_DSH_ORIGIN` | HTTP loopback origin when Merchant agreement reads are needed | `http://dsh:8080` |
+| BTHWANI_ISOLATED_CONTAINER_MODE | Unset or false | true |
+| WLT_DEV_LISTEN_ADDR | 127.0.0.1 with an explicit nonzero port | 0.0.0.0:8080 |
+| WLT_TEST_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
+| WLT_TEST_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
+| WLT_TEST_DSH_ORIGIN | Admitted HTTP loopback origin for Merchant reads | http://dsh:8080 |
 
-In either mode the database URL requires the exact isolated database and
-reader role, with `sslmode=disable`. Credentials are private, never
-committed. A missing DSH peer origin leaves Merchant Store agreement reads
-unavailable; an invalid origin is rejected. Compose publishes WLT on Lenovo
-loopback port 3203, runs as UID 65532 with the owner-owned pinned image,
-and does not grant a financial command or migration authority.
-The [environment owner](../../../infra/README.md) describes provisioning,
-native image build and guarded reconciliation. WLT is a default serving
-service, not a separate application profile. Its development health check
-uses the shared bounded direct owner HTTP transport and requires Identity's
-exact uncached JSON readiness document in container mode. It does not attest
-sessions, permissions or financial readiness. Never restart or replace an
-existing service outside the authorized lifecycle.
+The database URL must use the postgres scheme, the exact reader role and
+database, and the query sslmode=disable. This is an isolated network
+contract, not production TLS admission. Credentials remain private.
+Absent DSH configuration leaves Merchant agreement reads unavailable.
+Invalid peer origins are rejected before database access.
 
-Customer Web uses the configured same-origin preview adapter and existing
-HttpOnly session. Android preview admission and the shared client boundary
-are described in [clients/README.md](../clients/README.md). There is no
-production or physical-device finance admission from these preview modes.
+The [environment owner](../../../infra/README.md) owns native Compose,
+image provenance and fresh provisioning. Compose publishes WLT only on
+Lenovo loopback port 3203. The current definitions do not establish an
+accepted retained environment or automatic reconciliation workflow.
 
-## Protected data and explicit synthetic commands
+The serving startup gate in [main.go](cmd/wlt/main.go) checks the effective
+reader principal and owner database/schema, required tables, projections,
+functions, journal triggers and reversal constraint. It rejects excessive
+database, schema, object and command privileges and role memberships.
+It is not a complete fresh-provisioning, schema-content or retained-data
+acceptance check. It can admit existing isolated journal rows. Sandbox
+functions are optional for serving; required core journal integrity is not.
 
-Provision only a verified new empty isolated database using the existing
-`tools/dev/provision-wlt-test-db.ps1` workflow. It stages private credentials,
-applies ordered owner schema and sandbox functions, proves roles/grants and
-empty state, then publishes credentials atomically after durable readback.
-Never replay this baseline over an existing database. Historical experimental
-migrations remain in Git at `6db78a588760e21bab1d895eceab13cb8763590e`,
-not in the active source. On an interrupted or ambiguous result inspect
-durable state before recovery; never reset or rerun blindly.
+Development health checks PostgreSQL reachability and, in container mode,
+Identity's bounded uncached readiness response. It is not session, grant,
+ledger or journey readiness. Serving drains active requests on shutdown
+within its configured bound. Never restart, replace or migrate a retained
+owner outside the authorized lifecycle.
 
-The serving reader cannot run the commands below. For an explicitly
-authorized synthetic funding exercise, the separate CLI requires
-`BTHWANI_ISOLATED_TEST_MODE=true`, `WLT_SANDBOX_DATABASE_URL` with the
-dedicated `bthwani_wlt_sandbox` role on loopback, and the isolated
-`WLT_TEST_IDENTITY_ORIGIN`. Supply the current synthetic Customer bearer on
-standard input, never in arguments or logs.
+## Database ownership and preparation
 
-- `wlt post-sandbox-funding <reference> <whole-yemeni-riyals>` records
-  synthetic funding through the immutable journal.
-- `wlt verify-sandbox-provider-funding <reference> <whole-yemeni-riyals>`
-  additionally requires the loopback `WLT_SANDBOX_PROVIDER_ORIGIN`.
-  It verifies the fixed synthetic provider's
-  `GET /sandbox/v1/funding/{reference}` before posting the same owner
-  journal. Unknown, pending, failed, mismatched, redirected, malformed,
-  oversized or unreachable evidence is rejected. It is not a production
-  provider verification or external money transfer.
-- `wlt reverse-sandbox-funding <original-reference>` appends an offsetting
-  journal entry without deleting the original.
+Follow [SQL-01](../../../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades),
+the [safety owner](../../../governance/safety.md#sql-finance-and-migration-protection)
+and the environment owner's fresh provisioning instructions. The owner
+schema source is [database/schema](../database/schema/); the native
+disposable integration fixture applies the following baseline in order:
+
+| File | Responsibility |
+| --- | --- |
+| 00_ledger.sql | Immutable Customer funding journal and reversal integrity |
+| 10_projections.sql | Ledger, balance and history projections |
+| 20_permissions.sql | Restricted reader access |
+| 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
+| 40_order_wallet_reservations.sql | Allocation, release, availability and reservation-aware reversal |
+
+The baseline requires the bthwani_wlt_owner identity on the isolated
+bthwani_wlt_test database. Its grants require pre-existing reader and
+command roles. Keep administrative/owner authority separate from runtime
+credentials. PostgreSQL roles are cluster-scoped; proof must include their
+effective privileges and membership, not merely their names. The command
+role receives only the agreement review projection and explicit agreement
+proposal/decision functions from the baseline. In a serving environment
+the command role must remain dormant (NOLOGIN, NOINHERIT, no database
+CONNECT and no role memberships) until separately admitted. The
+disposable test deliberately uses synthetic login principals to exercise
+commands; it is not a persistent provisioning procedure.
+
+No current guarded retained provisioning or command-role activation
+procedure has been accepted. Do not infer one from historical documentation.
+Do not replay the fresh baseline over a retained database. Protect applied
+history, data, credentials and recovery obligations; reconcile an uncertain
+result at the actual owner before retry. Historical experimental migrations
+remain provenance in Git, including 6db78a588760e21bab1d895eceab13cb8763590e,
+not an active migration path.
+
+## Explicit synthetic commands
+
+Only a separately authorized synthetic exercise may use the optional
+[database/sandbox](../database/sandbox/) SQL and [sandbox CLI](cmd/wlt/sandbox.go).
+These are not serving write routes. The CLI requires isolated test mode,
+WLT_SANDBOX_DATABASE_URL with the dedicated bthwani_wlt_sandbox role on
+loopback, and the admitted WLT_TEST_IDENTITY_ORIGIN. Supply the synthetic
+Customer bearer through standard input, never arguments or logs.
+
+| Command | Scope |
+| --- | --- |
+| post-sandbox-funding | Reference and positive whole-YER amount; synthetic journal posting |
+| verify-sandbox-provider-funding | Same arguments; fixed synthetic provider evidence before posting |
+| reverse-sandbox-funding | Original reference; offsetting entry without deleting the original |
+
+Provider verification requires an explicit admitted loopback
+WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
+Unknown, pending, failed, mismatched, redirected, malformed, oversized
+or unreachable evidence is rejected. This is not real-provider admission.
 
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
-After an uncertain outcome repeat only the same authorized reference,
-actor and amount (original reference and actor for reversal). Changed actor
-or amount is denied; session validity is rechecked before commit. Verify
-posted balance and linked history through the owner reads. The isolated
-SQL agreement and allocation commands are not serving HTTP write routes.
+After uncertainty, reconcile with the original owner and preserve the same
+authorized operation identity, actor and amount (original reference and
+actor for reversal). A changed actor or amount is denied. Session validity
+is rechecked before commit. Verify the durable balance and linked history
+through owner reads.
 
-## Evidence
+The disposable agreement fixture mounts the explicit Finance proposal,
+Merchant consent/refusal and Finance review commands. WLT compares bounded
+Identity and DSH observations around the Store-locked transaction and
+rolls back observed scope drift. DSH and WLT commit independently.
+A proposal records the observed Store relation; decision commands check
+current standing. Approval remains pending activation. The isolated
+allocation/release SQL likewise does not establish a confirmed Order,
+captured charge or serving financial command.
 
-Use the existing disposable PostgreSQL owner tests, which exercise the
-baseline, read and write denial, actor and Store isolation, concurrency,
-replay, conservation, recovery and durable readback. Verify generated
-operations against OpenAPI and compare the actual image/source/configuration
-with the selected candidate. Health, unauthenticated rejection and read-only
-method rejection alone do not establish any financial journey or production
-readiness.
+## Consumer boundary and verification
+
+Consumers use the [public SDK](../clients/README.md), not SQL or an alternate
+financial writer. Web and admitted native reads must preserve the current
+Identity binding before and after owner readback. Native/physical-device
+admission, Web adapter availability and complete application journeys
+require separate proof; the presence of SDK operations is insufficient.
+
+Use the existing repository commands from the root:
+
+- node tools/dev/check-go.mjs --quick --module=wlt
+- pnpm --dir services/wlt test
+- pnpm --dir services/wlt typecheck
+- pnpm check:contracts
+
+The native Go quick check does not replace the disposable PostgreSQL owner
+stage. [TestWalletOwnerPostgresAndIdentity](cmd/wlt/wallet_integration_test.go)
+is the existing real integration entry; the
+[owner PostgreSQL CI workflow script](../../../tests/infra/verify-owner-postgres-ci.sh)
+owns its fixture lifecycle and restoration assertions. The fixture applies
+the baseline, tests core integrity without sandbox, and exercises grants,
+Identity/DSH scope, isolated commands, concurrency, replay, conservation
+and durable readback. Restoration compares all required owner relations,
+checks source preservation and re-proves financial and permission
+invariants. Native schema-specific archive restoration does not itself
+establish cluster-role or retained-production recovery.
+
+Check the exact source/image/effective configuration against the candidate.
+A passing test, health endpoint, isolated restore or HTTP denial alone
+does not establish durable environment provisioning, full application
+journeys, hosted CI acceptance or production readiness. Record evidence
+and remaining WLT work in the existing private owner issue #20.
