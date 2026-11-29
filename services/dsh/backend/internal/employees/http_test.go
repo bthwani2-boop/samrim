@@ -20,62 +20,39 @@ type employeeRecheckIdentity struct {
 func (fake employeeRecheckIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
 	return fake.actor, fake.readErr
 }
-
 func (fake employeeRecheckIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
 	return fake.grantErr
 }
 
 func TestEmployeeReadRequiresCurrentSameActorAndHRGrant(t *testing.T) {
 	operator := identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}
-	tests := []struct {
-		name   string
-		state  employeeRecheckIdentity
-		want   int
-		permit bool
+	for _, tc := range []struct {
+		name, actor string
+		state       employeeRecheckIdentity
+		want        int
 	}{
-		{"current authorized operator", employeeRecheckIdentity{actor: operator}, 200, true},
-		{"session revoked while reading", employeeRecheckIdentity{readErr: identityaccess.ErrUnauthorized}, 401, false},
-		{"identity owner unavailable", employeeRecheckIdentity{readErr: identityaccess.ErrIdentityUnavailable}, 503, false},
-		{"token changed actor", employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-b", Role: identityaccess.OperatorRole}}, 401, false},
-		{"operator role revoked", employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.MerchantRole}}, 403, false},
-		{"HR grant revoked", employeeRecheckIdentity{actor: operator, grantErr: identityaccess.ErrForbidden}, 403, false},
-	}
-	for _, tc := range tests {
+		{"current authorized operator", operator.Subject, employeeRecheckIdentity{actor: operator}, 200},
+		{"session revoked while reading", operator.Subject, employeeRecheckIdentity{readErr: identityaccess.ErrUnauthorized}, 401},
+		{"identity owner unavailable", operator.Subject, employeeRecheckIdentity{readErr: identityaccess.ErrIdentityUnavailable}, 503},
+		{"token changed actor", operator.Subject, employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-b", Role: identityaccess.OperatorRole}}, 401},
+		{"operator role revoked", operator.Subject, employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: operator.Subject, Role: identityaccess.MerchantRole}}, 403},
+		{"HR grant revoked", operator.Subject, employeeRecheckIdentity{actor: operator, grantErr: identityaccess.ErrForbidden}, 403},
+		{"missing initial Identity actor fails closed", "", employeeRecheckIdentity{actor: operator}, 503},
+		{"unexpected Identity failure does not disclose records", operator.Subject, employeeRecheckIdentity{readErr: errors.New("internal failure")}, 503},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/v1/operators/employees", nil)
-			request.Header.Set("Authorization", "Bearer "+employeeTestBearer("source-token"))
-			request = request.WithContext(context.WithValue(request.Context(), employeeReadActorKey{}, operator.Subject))
-			recorder := httptest.NewRecorder()
-			got := verifyEmployeeReadAuthorization(recorder, request, tc.state)
-			if got != tc.permit {
-				t.Fatalf("authorized=%t, want %t", got, tc.permit)
-			}
-			if !got && (recorder.Code != tc.want || strings.Contains(recorder.Body.String(), "operator-a")) {
-				t.Fatalf("read rejection: status=%d body=%s", recorder.Code, recorder.Body.String())
+			a := employeeAccess{identity: tc.state, actor: tc.actor, token: employeeTestBearer("source-token")}
+			r := httptest.NewRequest(http.MethodGet, "/v1/operators/employees", nil)
+			w := httptest.NewRecorder()
+			got := a.confirmHTTP(w, r)
+			if got != (tc.want == 200) || w.Code != tc.want || strings.Contains(w.Body.String(), operator.Subject) {
+				t.Fatalf("authorized=%t status=%d want=%d body=%s", got, w.Code, tc.want, w.Body)
 			}
 		})
 	}
-	t.Run("missing initial Identity actor fails closed", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		if verifyEmployeeReadAuthorization(recorder,
-			httptest.NewRequest(http.MethodGet, "/v1/operators/employees", nil),
-			employeeRecheckIdentity{actor: operator}) || recorder.Code != http.StatusServiceUnavailable {
-			t.Fatal("read without an initial verified actor was not rejected")
-		}
-	})
-	t.Run("unexpected Identity failure does not disclose records", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/v1/operators/employees", nil)
-		request = request.WithContext(context.WithValue(request.Context(), employeeReadActorKey{}, operator.Subject))
-		if verifyEmployeeReadAuthorization(recorder, request, employeeRecheckIdentity{readErr: errors.New("internal failure")}) ||
-			recorder.Code != http.StatusServiceUnavailable {
-			t.Fatal("unexpected Identity read failure did not fail closed")
-		}
-	})
 }
 
 func TestMerchantEmployeeReadAuthorization(t *testing.T) {
-	const merchantRoot = "/v1/stores/store-a/employees"
 	for _, tc := range []struct {
 		name  string
 		actor identityaccess.VerifiedActor
@@ -88,15 +65,130 @@ func TestMerchantEmployeeReadAuthorization(t *testing.T) {
 		{"revoked", identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized, 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, merchantRoot, nil)
-			request.SetPathValue("storeID", "store-a")
-			request.Header.Set("Authorization", "Bearer "+employeeTestBearer("source-token"))
-			request = request.WithContext(context.WithValue(request.Context(), employeeReadActorKey{}, "merchant-a"))
-			response := httptest.NewRecorder()
-			permitted := verifyEmployeeReadAuthorization(response, request, employeeRecheckIdentity{actor: tc.actor, readErr: tc.err})
-			if response.Code != tc.want || permitted != (tc.want == 200) {
-				t.Fatalf("merchant authorization permitted=%t status=%d want=%d", permitted, response.Code, tc.want)
+			a := employeeAccess{identity: employeeRecheckIdentity{actor: tc.actor, readErr: tc.err}, actor: "merchant-a", merchant: true, token: employeeTestBearer("source-token")}
+			r := httptest.NewRequest(http.MethodGet, "/v1/stores/store-a/employees", nil)
+			w := httptest.NewRecorder()
+			got := a.confirmHTTP(w, r)
+			if w.Code != tc.want || got != (tc.want == 200) {
+				t.Fatalf("merchant authorization permitted=%t status=%d want=%d", got, w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestEmployeeActorRepresentation(t *testing.T) {
+	for _, value := range []string{"", " trailing", "trailing ", "x\x00y", strings.Repeat("\u0639", 65), string([]byte{0xff})} {
+		for _, merchant := range []bool{false, true} {
+			a := employeeAccess{identity: employeeRecheckIdentity{}, actor: value, merchant: merchant}
+			role := identityaccess.OperatorRole
+			if merchant {
+				role = identityaccess.MerchantRole
+			}
+			if err := a.verifyActor(t.Context(), identityaccess.VerifiedActor{Subject: value, Role: role}); !errors.Is(err, identityaccess.ErrUnauthorized) {
+				t.Fatalf("noncanonical actor admitted: %q: %v", value, err)
+			}
+		}
+	}
+}
+
+func TestEmployeeRegistrationWireAdmission(t *testing.T) {
+	const valid = `{"operationId":"00000000-0000-0000-0000-000000000001","displayName":"Employee","department":"Operations","jobTitle":"Coordinator","startDate":"2026-11-22"}`
+	for _, tc := range []struct {
+		name, body, suffix string
+		contentTypes       []string
+		encoding           string
+		want               int
+	}{
+		{"valid reaches authorization", valid, "", []string{"application/json"}, "", 401},
+		{"UTF8 charset reaches authorization", valid, "", []string{"application/json; charset=UTF-8"}, "", 401},
+		{"duplicate", strings.Replace(valid, "{", `{"displayName":"Other",`, 1), "", []string{"application/json"}, "", 400},
+		{"escaped duplicate", strings.Replace(valid, "{", `{"display\u004eame":"Other",`, 1), "", []string{"application/json"}, "", 400},
+		{"case variant", strings.Replace(valid, "displayName", "DisplayName", 1), "", []string{"application/json"}, "", 400},
+		{"unknown", strings.Replace(valid, "{", `{"extra":true,`, 1), "", []string{"application/json"}, "", 400},
+		{"malformed Unicode", strings.Replace(valid, "Employee", `\ud800`, 1), "", []string{"application/json"}, "", 400},
+		{"invalid UTF8", strings.Replace(valid, "Employee", string([]byte{0xff}), 1), "", []string{"application/json"}, "", 400},
+		{"trailing JSON", valid + " {}", "", []string{"application/json"}, "", 400},
+		{"null required", strings.Replace(valid, `"Employee"`, "null", 1), "", []string{"application/json"}, "", 400},
+		{"duplicate media", valid, "", []string{"application/json", "application/json"}, "", 400},
+		{"unsupported charset", valid, "", []string{"application/json; charset=iso-8859-1"}, "", 400},
+		{"unknown media parameter", valid, "", []string{"application/json; custom=x"}, "", 400},
+		{"content encoding", valid, "", []string{"application/json"}, "gzip", 400},
+		{"empty query marker", valid, "?", []string{"application/json"}, "", 400},
+		{"nonempty query", valid, "?cursor=x", []string{"application/json"}, "", 400},
+		{"missing media", valid, "", nil, "", 400},
+		{"wrong media", valid, "", []string{"text/plain"}, "", 400},
+		{"oversized", valid + strings.Repeat(" ", 4096), "", []string{"application/json"}, "", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/v1/operators/employees"+tc.suffix, strings.NewReader(tc.body))
+			r.Header["Content-Type"] = tc.contentTypes
+			if tc.encoding != "" {
+				r.Header.Set("Content-Encoding", tc.encoding)
+			}
+			w := httptest.NewRecorder()
+			a := employeeAccess{identity: employeeRecheckIdentity{readErr: identityaccess.ErrUnauthorized}, actor: "operator-a", token: employeeTestBearer("source-token")}
+			a.register(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", w.Code, tc.want, w.Body)
+			}
+		})
+	}
+}
+
+func TestEmployeeReadWireAdmission(t *testing.T) {
+	const id = "00000000-0000-0000-0000-000000000001"
+	for _, tc := range []struct {
+		name, query, body, encoding string
+		chunked                     bool
+	}{
+		{"content", "", "x", "", false},
+		{"chunked", "", "", "", true},
+		{"content encoding", "", "", "gzip", false},
+		{"bare query", "?", "", "", false},
+		{"unknown query", "?employerId=other", "", "", false},
+		{"duplicate cursor", "?cursor=" + id + "&cursor=" + id, "", "", false},
+		{"empty cursor", "?cursor=", "", "", false},
+		{"invalid endState", "?endState=ACTIVE", "", "", false},
+		{"malformed percent", "?cursor=%ZZ", "", "", false},
+		{"empty query segment", "?cursor=" + id + "&", "", "", false},
+	} {
+		for _, op := range []struct {
+			name   string
+			handle func(employeeAccess, http.ResponseWriter, *http.Request)
+		}{
+			{"list", employeeAccess.list}, {"detail", employeeAccess.detail}, {"audit", employeeAccess.audit},
+		} {
+			t.Run(tc.name+"/"+op.name, func(t *testing.T) {
+				r := httptest.NewRequest(http.MethodGet, "/v1/operators/employees"+tc.query, strings.NewReader(tc.body))
+				r.SetPathValue("id", id)
+				if tc.encoding != "" {
+					r.Header.Set("Content-Encoding", tc.encoding)
+				}
+				if tc.chunked {
+					r.TransferEncoding = []string{"chunked"}
+					r.ContentLength = -1
+				}
+				w := httptest.NewRecorder()
+				op.handle(employeeAccess{}, w, r)
+				if w.Code != 400 {
+					t.Fatalf("status=%d body=%s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+	for _, query := range []string{"", "?cursor=" + id, "?endState=NO_END_DATE", "?cursor=" + id + "&endState=HAS_END_DATE"} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/operators/employees"+query, nil)
+		if _, _, ok := listSelectors(r); !ok {
+			t.Fatalf("valid selector rejected: %s", query)
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/v1/operators/employees/"+id, nil)
+	r.SetPathValue("id", id)
+	if got, ok := recordSelector(r); !ok || got != id {
+		t.Fatal("valid detail rejected")
+	}
+	r.SetPathValue("id", "invalid")
+	if _, ok := recordSelector(r); ok {
+		t.Fatal("invalid record ID admitted")
 	}
 }

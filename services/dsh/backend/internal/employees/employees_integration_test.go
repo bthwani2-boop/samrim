@@ -129,6 +129,10 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("GET", root+"?employerId=merchant-a", "hr-current", "", 400)
 	expect("POST", root, "hr-current", strings.Replace(data, "2026-11-22", "2026-02-30", 1), 400)
 	expect("POST", root, "hr-current", strings.Replace(data, "{", `{"employerId":"merchant-a",`, 1), 400)
+	expect("POST", root, "hr-current", strings.Replace(data, "{", "{\"displayName\":\"Other\",", 1), 400)
+	expect("POST", root, "hr-current", strings.Replace(data, "displayName", "DisplayName", 1), 400)
+	expect("GET", root, "hr-current", "unexpected body", 400)
+	expect("GET", root+"?", "hr-current", "", 400)
 	empty := expect("GET", root, "hr-current", "", 200)
 	if strings.TrimSpace(empty.Body.String()) != `{"items":[],"nextCursor":null}` {
 		t.Fatalf("expected the persisted empty state: %s", empty.Body)
@@ -205,6 +209,8 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("GET", root+"/00000000-0000-0000-0000-000000000003/registration-audit", "hr-current", "", 404)
 	expect("GET", root+"/"+merchantID, "hr-current", "", 404)
 	expect("GET", root+"/00000000-0000-0000-0000-000000000003", "hr-current", "", 404)
+	expect("GET", root+"/"+id, "hr-current", "unexpected body", 400)
+	expect("GET", root+"/"+id+"?", "hr-current", "", 400)
 	detail := expect("GET", root+"/"+id, "hr-current", "", 200)
 	var record employee
 	if json.Unmarshal(detail.Body.Bytes(), &record) != nil || record.ID != id || record.JobTitle != "منسق" {
@@ -280,6 +286,11 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 
 	// The same operation ID remains scoped by employer and actor, even when
 	// the proprietor reopens the directory using a second owned Store.
+	expect("POST", aRoot, "merchant-a", strings.Replace(data, "{", "{\"displayName\":\"Other\",", 1), 400)
+	expect("POST", aRoot, "merchant-a", strings.Replace(data, "displayName", "DisplayName", 1), 400)
+	expect("GET", aRoot, "merchant-a", "unexpected body", 400)
+	expect("GET", aRoot+"/"+merchantID, "merchant-a", "unexpected body", 400)
+	expect("GET", aRoot+"/"+merchantID+"/registration-audit", "merchant-a", "unexpected body", 400)
 	merchantPost := strings.Replace(data, "موظف تجريبي", "موظف المتجر", 1)
 	var firstID map[string]string
 	if err = json.Unmarshal(expect("POST", aRoot, "merchant-a", merchantPost, 200).Body.Bytes(), &firstID); err != nil {

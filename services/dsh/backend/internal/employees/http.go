@@ -3,7 +3,7 @@ package employees
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"mime"
@@ -24,46 +24,25 @@ type identitySessions interface {
 	RequireOperatorPermission(context.Context, string, string, string) error
 }
 
-type employeeReadActorKey struct{}
-type employeeDirectoryKey struct{}
-
 var storeIDRule = regexp.MustCompile("^[a-z0-9-]{1,64}$")
 
-func directoryFailure(w http.ResponseWriter, err error, code string) {
-	if errors.Is(err, errScope) {
-		failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
-		return
-	}
-	failure(w, http.StatusServiceUnavailable, code)
+const registrationBodyLimit = 4096
+
+// The verified actor and employer are bound to a single request, never
+// supplied by its query or registration body.
+type employeeAccess struct {
+	identity identitySessions
+	token    string
+	actor    string
+	merchant bool
+	owner    directory
 }
 
-func verifyReadScope(w http.ResponseWriter, r *http.Request, identity identitySessions, owner directory) bool {
-	if !verifyEmployeeReadAuthorization(w, r, identity) {
-		return false
-	}
-	if err := owner.verifyScope(r.Context()); err != nil {
-		directoryFailure(w, err, "EMPLOYEE_OWNER_UNAVAILABLE")
-		return false
-	}
-	return true
-}
-
-// A successful database read is not authority to disclose the result after
-// Identity revokes the session or its HR grant while the query is in flight.
-func confirmEmployeeActor(ctx context.Context, r *http.Request, identity identitySessions) error {
-	originalActor, ok := r.Context().Value(employeeReadActorKey{}).(string)
-	if !ok || originalActor == "" {
-		return identityaccess.ErrIdentityUnavailable
-	}
-	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	current, err := identity.ResolveCurrentSession(ctx, token)
-	if err != nil {
-		return err
-	}
-	if current.Subject != originalActor {
+func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.VerifiedActor) error {
+	if !identityaccess.ValidActorID(current.Subject) || current.Subject != a.actor {
 		return identityaccess.ErrUnauthorized
 	}
-	if r.PathValue("storeID") != "" {
+	if a.merchant {
 		if current.Role != identityaccess.MerchantRole {
 			return identityaccess.ErrForbidden
 		}
@@ -72,11 +51,24 @@ func confirmEmployeeActor(ctx context.Context, r *http.Request, identity identit
 	if current.Role != identityaccess.OperatorRole {
 		return identityaccess.ErrForbidden
 	}
-	return identity.RequireOperatorPermission(ctx, token, originalActor, "hr")
+	return a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
 }
 
-func verifyEmployeeReadAuthorization(w http.ResponseWriter, r *http.Request, identity identitySessions) bool {
-	if err := confirmEmployeeActor(r.Context(), r, identity); err != nil {
+// Recheck the same actor and current grant before disclosure or transaction
+// completion. A completed database read is not authority.
+func (a employeeAccess) confirm(ctx context.Context) error {
+	if !identityaccess.ValidActorID(a.actor) {
+		return identityaccess.ErrIdentityUnavailable
+	}
+	current, err := a.identity.ResolveCurrentSession(ctx, a.token)
+	if err != nil {
+		return err
+	}
+	return a.verifyActor(ctx, current)
+}
+
+func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool {
+	if err := a.confirm(r.Context()); err != nil {
 		identityFailure(w, err)
 		return false
 	}
@@ -95,120 +87,35 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		return nil, errors.New("isolated employee directory migration unavailable")
 	}
 	mux := http.NewServeMux()
-	list := func(w http.ResponseWriter, r *http.Request) {
-		owner := r.Context().Value(employeeDirectoryKey{}).(directory)
-		q, queryErr := url.ParseQuery(r.URL.RawQuery)
-		cursor, endState := q.Get("cursor"), q.Get("endState")
-		valid := queryErr == nil && (r.URL.RawQuery == "" || strings.Count(r.URL.RawQuery, "&")+1 == len(q))
-		for key, values := range q {
-			if len(values) != 1 || (key != "cursor" && key != "endState") ||
-				(key == "cursor" && !recordID.MatchString(cursor)) ||
-				(key == "endState" && endState != "NO_END_DATE" && endState != "HAS_END_DATE") {
-				valid = false
-			}
-		}
-		if !valid {
-			failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
-			return
-		}
-		result, err := owner.list(r.Context(), cursor, endState)
-		if err != nil {
-			directoryFailure(w, err, "EMPLOYEE_OWNER_UNAVAILABLE")
-			return
-		}
-		if !verifyReadScope(w, r, identity, owner) {
-			return
-		}
-		reply(w, http.StatusOK, result)
-	}
-	detail := func(w http.ResponseWriter, r *http.Request) {
-		owner := r.Context().Value(employeeDirectoryKey{}).(directory)
-		id := r.PathValue("id")
-		if !recordID.MatchString(id) || r.URL.RawQuery != "" {
-			failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
-			return
-		}
-		record, err := owner.get(r.Context(), id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			directoryFailure(w, err, "EMPLOYEE_OWNER_UNAVAILABLE")
-			return
-		}
-		if !verifyReadScope(w, r, identity, owner) {
-			return
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			failure(w, http.StatusNotFound, "EMPLOYEE_NOT_FOUND")
-			return
-		}
-		reply(w, http.StatusOK, record)
-	}
-	audit := func(w http.ResponseWriter, r *http.Request) {
-		owner := r.Context().Value(employeeDirectoryKey{}).(directory)
-		id := r.PathValue("id")
-		if !recordID.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-			r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-			failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
-			return
-		}
-		event, err := owner.registrationAudit(r.Context(), id)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			directoryFailure(w, err, "EMPLOYEE_OWNER_UNAVAILABLE")
-			return
-		}
-		if !verifyReadScope(w, r, identity, owner) {
-			return
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			failure(w, http.StatusNotFound, "EMPLOYEE_NOT_FOUND")
-			return
-		}
-		reply(w, http.StatusOK, event)
-	}
-	// Route matching establishes the Store identifier before authentication.
-	// Company and merchant paths share the same directory implementation.
-	authorize := func(merchant bool, next http.HandlerFunc) http.HandlerFunc {
+	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			header := r.Header.Values("Authorization")
-			if len(header) != 1 || !strings.HasPrefix(header[0], "Bearer ") {
+			headers := r.Header.Values("Authorization")
+			if len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
 				failure(w, http.StatusUnauthorized, "UNAUTHENTICATED")
 				return
 			}
-			token := strings.TrimPrefix(header[0], "Bearer ")
+			token := strings.TrimPrefix(headers[0], "Bearer ")
 			actor, err := identity.ResolveCurrentSession(r.Context(), token)
 			if err != nil {
 				identityFailure(w, err)
 				return
 			}
-			if strings.TrimSpace(actor.Subject) == "" || len(actor.Subject) > 128 {
-				failure(w, http.StatusUnauthorized, "UNAUTHENTICATED")
+			access := employeeAccess{identity: identity, token: token, actor: actor.Subject, merchant: merchant}
+			if err := access.verifyActor(r.Context(), actor); err != nil {
+				identityFailure(w, err)
 				return
 			}
 			scope := employerScope{kind: "COMPANY", id: "bthwani"}
 			if merchant {
 				storeID := r.PathValue("storeID")
-				if actor.Role != identityaccess.MerchantRole {
-					failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
-					return
-				}
 				if !storeIDRule.MatchString(storeID) {
 					failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
 					return
 				}
 				scope = employerScope{kind: "MERCHANT", id: actor.Subject, storeID: storeID}
-			} else {
-				if actor.Role != identityaccess.OperatorRole {
-					failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
-					return
-				}
-				if err = identity.RequireOperatorPermission(r.Context(), token, actor.Subject, "hr"); err != nil {
-					identityFailure(w, err)
-					return
-				}
 			}
-			owner := directory{db: db, schema: schema, scope: scope}
-			ctx := context.WithValue(r.Context(), employeeReadActorKey{}, actor.Subject)
-			ctx = context.WithValue(ctx, employeeDirectoryKey{}, owner)
-			next(w, r.WithContext(ctx))
+			access.owner = directory{db: db, schema: schema, scope: scope}
+			handle(access, w, r)
 		}
 	}
 	for _, route := range []struct {
@@ -218,14 +125,10 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		{"/v1/operators/employees", false},
 		{"/v1/stores/{storeID}/employees", true},
 	} {
-		mux.HandleFunc("GET "+route.root, authorize(route.merchant, list))
-		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, detail))
-		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, audit))
-		mux.HandleFunc("POST "+route.root, authorize(route.merchant, func(w http.ResponseWriter, r *http.Request) {
-			owner := r.Context().Value(employeeDirectoryKey{}).(directory)
-			actor := r.Context().Value(employeeReadActorKey{}).(string)
-			register(w, r, owner, actor, identity)
-		}))
+		mux.HandleFunc("GET "+route.root, authorize(route.merchant, employeeAccess.list))
+		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, employeeAccess.detail))
+		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, employeeAccess.audit))
+		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -234,30 +137,134 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 	}), nil
 }
 
-func register(w http.ResponseWriter, r *http.Request, owner directory, actorID string, identity identitySessions) {
+// All directory reads reject content. Only list admits query selectors.
+func bodylessRead(r *http.Request) bool {
+	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
+		len(r.Header.Values("Content-Encoding")) == 0 && !r.URL.ForceQuery
+}
+
+func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
+	if !bodylessRead(r) {
+		return "", "", false
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || (r.URL.RawQuery != "" && strings.Count(r.URL.RawQuery, "&")+1 != len(q)) {
+		return "", "", false
+	}
+	for key, values := range q {
+		if len(values) != 1 {
+			return "", "", false
+		}
+		switch key {
+		case "cursor":
+			cursor = values[0]
+			if !recordID.MatchString(cursor) {
+				return "", "", false
+			}
+		case "endState":
+			endState = values[0]
+			if endState != "NO_END_DATE" && endState != "HAS_END_DATE" {
+				return "", "", false
+			}
+		default:
+			return "", "", false
+		}
+	}
+	return cursor, endState, true
+}
+
+func recordSelector(r *http.Request) (string, bool) {
+	id := r.PathValue("id")
+	return id, bodylessRead(r) && r.URL.RawQuery == "" && recordID.MatchString(id)
+}
+
+func (a employeeAccess) list(w http.ResponseWriter, r *http.Request) {
+	cursor, endState, valid := listSelectors(r)
+	if !valid {
+		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		return
+	}
+	result, err := a.owner.list(r.Context(), cursor, endState)
+	a.completeRead(w, r, result, err)
+}
+
+func (a employeeAccess) detail(w http.ResponseWriter, r *http.Request) {
+	id, valid := recordSelector(r)
+	if !valid {
+		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		return
+	}
+	result, err := a.owner.get(r.Context(), id)
+	a.completeRead(w, r, result, err)
+}
+
+func (a employeeAccess) audit(w http.ResponseWriter, r *http.Request) {
+	id, valid := recordSelector(r)
+	if !valid {
+		failure(w, http.StatusBadRequest, "EMPLOYEE_QUERY_INVALID")
+		return
+	}
+	result, err := a.owner.registrationAudit(r.Context(), id)
+	a.completeRead(w, r, result, err)
+}
+
+// Successful and not-found reads both require current Identity and employer
+// authority, so scope revocation cannot disclose even record existence.
+func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, result any, err error) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		directoryFailure(w, err)
+		return
+	}
+	if !a.confirmHTTP(w, r) {
+		return
+	}
+	if scopeErr := a.owner.verifyScope(r.Context()); scopeErr != nil {
+		directoryFailure(w, scopeErr)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "EMPLOYEE_NOT_FOUND")
+		return
+	}
+	reply(w, http.StatusOK, result)
+}
+
+// Native JSON v2 rejects duplicate and case-variant names, unknown members,
+// malformed Unicode and trailing values. Keep historical field normalization
+// and the separate persisted request hash representation unchanged.
+func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bool) {
 	var input registration
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" || r.URL.RawQuery != "" {
+	media := r.Header.Values("Content-Type")
+	if len(media) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil || r.ContentLength > registrationBodyLimit {
+		return input, false
+	}
+	kind, params, err := mime.ParseMediaType(media[0])
+	if err != nil || kind != "application/json" {
+		return input, false
+	}
+	for key, value := range params {
+		if key != "charset" || !strings.EqualFold(value, "utf-8") {
+			return input, false
+		}
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, registrationBodyLimit))
+	if err != nil || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+		return registration{}, false
+	}
+	return input, true
+}
+
+func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
+	input, valid := registrationInput(w, r)
+	if !valid {
 		failure(w, http.StatusBadRequest, "EMPLOYEE_REGISTRATION_INVALID")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil || !utf8.Valid(body) {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_REGISTRATION_INVALID")
+	if !a.confirmHTTP(w, r) {
 		return
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF || !input.valid() {
-		failure(w, http.StatusBadRequest, "EMPLOYEE_REGISTRATION_INVALID")
-		return
-	}
-	if !verifyEmployeeReadAuthorization(w, r, identity) {
-		return
-	}
-	id, err := owner.register(r.Context(), actorID, input, func(ctx context.Context) error {
-		return confirmEmployeeActor(ctx, r, identity)
-	})
+	id, err := a.owner.register(r.Context(), a.actor, input, a.confirm)
 	switch {
 	case errors.Is(err, identityaccess.ErrUnauthorized), errors.Is(err, identityaccess.ErrForbidden), errors.Is(err, identityaccess.ErrIdentityUnavailable):
 		identityFailure(w, err)
@@ -285,6 +292,14 @@ func normalizeText(value *string, limit int) bool {
 		strings.IndexFunc(*value, func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError }) == -1
 }
 
+func directoryFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, errScope) {
+		failure(w, http.StatusForbidden, "EMPLOYEE_SCOPE_FORBIDDEN")
+		return
+	}
+	failure(w, http.StatusServiceUnavailable, "EMPLOYEE_OWNER_UNAVAILABLE")
+}
+
 func identityFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, identityaccess.ErrUnauthorized):
@@ -301,7 +316,12 @@ func failure(w http.ResponseWriter, status int, code string) {
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		status = http.StatusServiceUnavailable
+		data = []byte(`{"code":"EMPLOYEE_OWNER_UNAVAILABLE"}`)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(data)
 }
