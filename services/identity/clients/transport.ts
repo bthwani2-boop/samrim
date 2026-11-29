@@ -18,7 +18,10 @@ type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
 type RequestScope = Readonly<{ signal: AbortSignal; caller: AbortSignal | undefined; mutation: boolean }>;
 
-export const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export function isIdentityCredential(value: unknown): value is string {
+  return typeof value === "string" && value.length === 43 && credential.test(value);
+}
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
 /** A definitive refusal must match the owner operation, status and exact Error envelope. */
@@ -117,7 +120,7 @@ export function validSessionExpiry(value: unknown): value is string {
   return expiry !== null && expiry > Date.now();
 }
 
-function validActorId(value: unknown): value is string {
+export function isIdentityActorId(value: unknown): value is string {
   // The owner uses Go strings.TrimSpace, unicode.IsControl and valid UTF-8.
   return typeof value === "string" && value.length > 0 &&
     !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
@@ -127,7 +130,7 @@ function validActorId(value: unknown): value is string {
 export function sessionFrom(value: unknown): VerifiedIdentitySession {
   const session = record(value);
   if (!session || !exactKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
-      !validActorId(session.actorId) || typeof session.role !== "string" ||
+      !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
       !["customer", "merchant", "captain", "operator"].includes(session.role) ||
       !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   return session as unknown as VerifiedIdentitySession;
@@ -136,7 +139,7 @@ export function sessionFrom(value: unknown): VerifiedIdentitySession {
 export function issuedSessionFrom(value: unknown): IssuedRoleSession {
   const session = record(value);
   if (!session || !exactKeys(session, ["accessToken", "sessionExpiresAt"]) ||
-      typeof session.accessToken !== "string" || !credential.test(session.accessToken) ||
+      !isIdentityCredential(session.accessToken) ||
       !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   return session as unknown as IssuedRoleSession;
 }
@@ -385,7 +388,7 @@ export async function ownerRequest(
   method: Method, expectedStatus: number, caller?: AbortSignal,
   payload?: Payload, cleanup = false,
 ): Promise<unknown> {
-  if (bearer !== null && (typeof bearer !== "string" || !credential.test(bearer))) {
+  if (bearer !== null && !isIdentityCredential(bearer)) {
     throw new IdentityClientError(401, "UNAUTHORIZED");
   }
   const target = endpoint(baseUrl, path);

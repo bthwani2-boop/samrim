@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { identityOperations as ops } from "@bthwani/identity";
+import { isIdentityActorId, isIdentityCredential, identityOperations as ops } from "@bthwani/identity";
 import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
 import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session.ts";
 import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
@@ -38,6 +38,7 @@ async function fixture(t) {
   let rotatedActor = actor;
   let revokeFailure = false;
   let enrollFailure = false;
+  let issuedRole = "customer";
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -54,7 +55,7 @@ async function fixture(t) {
       case ops.issueCustomerPhoneChallenge.path:
         return json(201, { ticket });
       case ops.verifyCustomerPhoneChallenge.path:
-        live = access; verified = session();
+        live = access; verified = session(600, actor, issuedRole);
         return json(200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
       case ops.establishPersistentIdentitySession.path:
         if (enrollFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
@@ -93,13 +94,14 @@ async function fixture(t) {
     outage: value => { outage = value; }, actor: value => { rotatedActor = value; },
     wrongRole: () => { verified = session(600, actor, "merchant"); },
     revokeFailure: value => { revokeFailure = value; }, enrollFailure: value => { enrollFailure = value; },
+    issuedRole: value => { issuedRole = value; }, retire: () => { live = null; family = null; },
     current: () => live, family: () => family };
 }
 
 test("cookie admission rejects ambiguity and noncanonical credentials", () => {
   assert.deepEqual(readCustomerCookies(request()), { access: null, refresh: null });
   assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair())), { access, refresh });
-  for (const value of [customerCookieName + "=invalid", customerCookieName + "=" + token(1).slice(0, -1) + "B",
+  for (const value of [customerCookieName, customerCookieName + "=invalid", customerCookieName + "=" + token(1).slice(0, -1) + "B",
     cookiePair() + "; " + customerCookieName + "=" + access, cookiePair() + "; " + customerRefreshCookieName + "=" + refresh,
     customerCookieName + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
     assert.equal(readCustomerCookies(request("GET", undefined, value)), null);
@@ -302,4 +304,203 @@ test("Customer context request boundary accepts only the configured origin and p
     assert.equal(customerWebConfig(), null);
   }
   assert.equal(f.calls.length, 0);
+});
+
+test("native rejects malformed stored bindings and unknown recovery markers without dispatch or deletion", async t => {
+  const f = await fixture(t);
+  const base = { [accessKey]: access, [refreshKey]: refresh, [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) };
+  for (const change of [
+    { [bindingKey]: JSON.stringify({origin:f.origin, actorId:"\u0634".repeat(65)}) },
+    { [bindingKey]: JSON.stringify({origin:f.origin, actorId:"a\u0000b"}) },
+    { [accessKey]: "" }, { [accessKey]: access.slice(0,-1)+"B" },
+    { [pendingKey]: "unknown-marker" },
+  ]) {
+    const local = storage({ ...base, ...change });
+    const before = [...local.values];
+    const native = createCustomerNativeSession(local.store, f.origin);
+    await assert.rejects(native.read(signal()), /OWNER_UNAVAILABLE|SIGN_OUT_REQUIRED/);
+    await assert.rejects(native.signOut(signal()), /OWNER_UNAVAILABLE|SIGN_OUT_REQUIRED/);
+    assert.deepEqual([...local.values], before);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test("native requires acknowledged quarantine before a credential command", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const put = local.store.put;
+  local.store.put = async (key, value) => { if (key !== pendingKey) await put(key, value); };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).verify(ticket, "123456", signal()));
+  assert.equal(f.calls.length, 0);
+  assert.equal(local.values.size, 0);
+});
+
+test("native rejects a received session until its exact storage handoff is acknowledged", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const remove = local.store.remove;
+  local.store.remove = async key => { if (key !== pendingKey) await remove(key); };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).verify(ticket, "123456", signal()));
+  assert.equal(f.family(), null);
+  assert.equal(f.current(), null);
+  assert.equal(local.values.get(pendingKey), "issuing");
+});
+
+test("native rejects malformed expected context before Identity or DSH reads", async t => {
+  const f = await fixture(t);
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh, [bindingKey]: JSON.stringify({origin:f.origin, actorId:actor}) });
+  const native = createCustomerNativeSession(local.store, f.origin);
+  for (const invalid of ["", "a\u0000b", "\u0634".repeat(65), "a ", "\ud800"]) {
+    assert.deepEqual(await native.withRead(signal(), () => assert.fail("unexpected dispatch"), invalid), {kind:"signed-out"});
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("native cannot confirm logout when a credential removal is unacknowledged", async t => {
+  const f = await fixture(t);
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh, [bindingKey]: JSON.stringify({origin:f.origin, actorId:actor}) });
+  const remove = local.store.remove;
+  local.store.remove = async key => { if (key !== refreshKey) await remove(key); };
+  const native = createCustomerNativeSession(local.store, f.origin);
+  await assert.rejects(native.signOut(signal()));
+  assert.equal(f.family(), null);
+  assert.equal(local.values.get(refreshKey), refresh);
+  assert.equal(local.values.get(pendingKey), "sign-out");
+  assert.equal(JSON.parse(local.values.get(bindingKey)).actorId, actor);
+  local.store.remove = remove;
+  assert.equal((await native.read(signal())).session, null);
+  assert.equal(local.values.size, 0);
+});
+
+test("Identity public predicates admit exactly owner opaque credentials and UTF-8 actors", () => {
+  assert.equal(isIdentityCredential(access), true);
+  for (const value of [null, 123, "", access + "\n", access.slice(0,-1) + "B", access.slice(1)]) assert.equal(isIdentityCredential(value), false);
+  for (const value of ["\ufeff", "\u0634".repeat(64), "a%b"]) assert.equal(isIdentityActorId(value), true);
+  for (const value of [null, "", "\u0634".repeat(65), "\u0085a", "\ud800", "a "]) assert.equal(isIdentityActorId(value), false);
+});
+
+test("native disabled, incomplete and foreign storage snapshots never dispatch", async t => {
+  const f = await fixture(t);
+  for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedCustomerNativeOrigin(origin), null);
+  assert.equal(isolatedCustomerNativeOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
+  const disabled = createCustomerNativeSession(storage().store, null);
+  assert.deepEqual(await disabled.read(signal()), {enabled:false,session:null});
+  assert.deepEqual(await disabled.withRead(signal(), () => assert.fail("disabled")), {kind:"unavailable"});
+  await assert.rejects(disabled.requestCode("+967770000001", signal()), /OWNER_UNAVAILABLE/);
+  await assert.rejects(disabled.signOut(signal()), /OWNER_UNAVAILABLE/);
+  const binding = JSON.stringify({origin:f.origin,actorId:actor});
+  for (const raw of ["{", "null", "{}", JSON.stringify({origin:123,actorId:actor}), JSON.stringify({origin:browser,actorId:actor})]) {
+    const local = storage({[bindingKey]:raw});
+    await assert.rejects(createCustomerNativeSession(local.store, f.origin).read(signal()), /OWNER_UNAVAILABLE/);
+    assert.equal(local.values.get(bindingKey), raw);
+  }
+  for (const initial of [{[accessKey]:access,[bindingKey]:binding}, {[refreshKey]:refresh,[bindingKey]:binding}]) {
+    await assert.rejects(createCustomerNativeSession(storage(initial).store, f.origin).read(signal()), /SIGN_OUT_REQUIRED/);
+  }
+  const active = createCustomerNativeSession(storage({[accessKey]:access,[refreshKey]:refresh,[bindingKey]:binding}).store,f.origin);
+  await assert.rejects(active.requestCode("+967770000001",signal()), /SIGN_OUT_REQUIRED/);
+  await assert.rejects(active.verify(ticket,"123456",signal()), /SIGN_OUT_REQUIRED/);
+  assert.equal(f.calls.length,0);
+});
+
+test("native verified read returns an exact current result and withholds it after rotation", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store,f.origin);
+  assert.deepEqual(await native.withRead(signal(), () => assert.fail("signed out")), {kind:"signed-out"});
+  await native.verify(ticket,"123456",signal());
+  assert.deepEqual(await native.withRead(signal(), () => assert.fail("foreign actor"),"foreign"), {kind:"signed-out"});
+  const result = await native.withRead(signal(), async bearer => {assert.equal(bearer,access);return {actorId:actor};},actor);
+  assert.equal(result.kind,"ready");
+  assert.deepEqual(result.value,{actorId:actor});
+  assert.ok(result.expiresAt > Date.now());
+  const rotated = await native.withRead(signal(), async () => {f.short();return {actorId:actor};},actor);
+  assert.deepEqual(rotated,{kind:"signed-out"});
+  assert.equal(local.values.get(accessKey),nextAccess);
+  f.retire();
+  assert.equal((await native.read(signal())).session,null);
+  assert.equal(local.values.size,0);
+  await native.signOut(signal());
+});
+
+test("native refresh must acknowledge its marker before any rotation and preserve the exact family", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store,f.origin);
+  await native.verify(ticket,"123456",signal());
+  const put = local.store.put;
+  local.store.put = async (key,value) => {if(key !== pendingKey) await put(key,value);};
+  f.short();
+  await assert.rejects(native.read(signal()), /OPERATION_RESULT_UNKNOWN/);
+  assert.equal(f.calls.filter(c => c.path === ops.rotatePersistentIdentitySession.path && c.method === "POST").length,0);
+  assert.equal(local.values.get(refreshKey),refresh);
+  assert.equal(f.family(),refresh);
+});
+
+test("native handoff with a lost credential write rejects the receipt and compensates", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const put = local.store.put;
+  local.store.put = async (key,value) => {if(key !== refreshKey) await put(key,value);};
+  await assert.rejects(createCustomerNativeSession(local.store,f.origin).verify(ticket,"123456",signal()), /OPERATION_RESULT_UNKNOWN/);
+  assert.equal(f.family(),null);
+  assert.equal(local.values.size,0);
+});
+
+test("native uncertain compensation retains exact received family until confirmed recovery", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const put = local.store.put;
+  let first = true;
+  local.store.put = async (key,value) => {
+    if(key === refreshKey && first){first=false;throw Error("synthetic storage failure");}
+    await put(key,value);
+  };
+  f.revokeFailure(true);
+  const native = createCustomerNativeSession(local.store,f.origin);
+  await assert.rejects(native.verify(ticket,"123456",signal()), /storage failure/);
+  assert.equal(local.values.get(accessKey),access);
+  assert.equal(local.values.get(refreshKey),refresh);
+  assert.equal(local.values.get(pendingKey),"issuing");
+  assert.equal(f.family(),refresh);
+  f.revokeFailure(false);
+  assert.equal((await native.read(signal())).session,null);
+  assert.equal(local.values.size,0);
+});
+
+test("native rejects wrong-role issued receipt and cancellation before dispatch", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store,f.origin);
+  await assert.rejects(native.verify(ticket,"123456",AbortSignal.abort()));
+  assert.equal(f.calls.length,0);
+  f.issuedRole("merchant");
+  await assert.rejects(native.verify(ticket,"123456",signal()), /OWNER_RESPONSE_INVALID/);
+  assert.equal(local.values.size,0);
+  assert.equal(f.current(),null);
+});
+
+test("native storage acknowledgements resolve reported failures only by exact readback", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const put = local.store.put;
+  const remove = local.store.remove;
+  local.store.put = async (key,value) => {
+    await put(key,value);
+    if (key === pendingKey) throw Error("synthetic lost write acknowledgement");
+  };
+  local.store.remove = async key => {
+    await remove(key);
+    if (key === pendingKey) throw Error("synthetic lost removal acknowledgement");
+  };
+  const native = createCustomerNativeSession(local.store,f.origin);
+  assert.equal((await native.verify(ticket,"123456",signal())).actorId,actor);
+  assert.equal(local.values.has(pendingKey),false);
+  await put(bindingKey,JSON.stringify({origin:f.origin,actorId:"different-actor"}));
+  await assert.rejects(native.read(signal()), /OWNER_RESPONSE_STALE/);
+  assert.equal(local.values.get(accessKey),access);
+  await put(bindingKey,JSON.stringify({origin:f.origin,actorId:actor}));
+  await native.signOut(signal());
+  assert.equal(local.values.size,0);
+  assert.equal(f.family(),null);
 });

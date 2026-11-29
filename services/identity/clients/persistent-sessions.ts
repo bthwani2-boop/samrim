@@ -1,7 +1,7 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import { readVerifiedIdentitySession } from "./sessions.ts";
 import {
-  credential, exactKeys, IdentityClientError, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
+  exactKeys, IdentityClientError, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
 } from "./transport.ts";
 import type {
   IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
@@ -25,7 +25,7 @@ function receipt(value: unknown, keys: readonly string[]): Record<string, unknow
 
 function grantFrom(value: unknown): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
-  if (typeof grant.refreshToken !== "string" || !credential.test(grant.refreshToken) ||
+  if (!isIdentityCredential(grant.refreshToken) ||
       !validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
   return { refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt };
 }

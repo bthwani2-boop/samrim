@@ -1,5 +1,5 @@
 import {
-  establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -18,6 +18,7 @@ const bindingKey = accessKey + ".binding.v1";
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 const denied = (cause: unknown) => cause instanceof IdentityClientError && cause.status === 401;
 
 export function isolatedCustomerNativeOrigin(raw: string | undefined): string | null {
@@ -52,22 +53,42 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       try {
         const value = JSON.parse(raw) as Partial<Binding> | null;
         if (value && Object.keys(value).length === 2 && typeof value.origin === "string" &&
-          value.origin === configuredOrigin && typeof value.actorId === "string" && value.actorId.length > 0) {
+          value.origin === configuredOrigin && isIdentityActorId(value.actorId)) {
           binding = { origin: value.origin, actorId: value.actorId };
         }
       } catch { /* Preserve unrecognized stored state; never send it to another owner. */ }
     }
-    if ((access || refresh) && !binding) throw unavailable();
+    if (raw !== null && !binding) throw unavailable();
+    if ((access !== null || refresh !== null) && (!binding ||
+      (access !== null && !isIdentityCredential(access)) || (refresh !== null && !isIdentityCredential(refresh)))) {
+      throw unavailable();
+    }
+    if (pending !== null && !["issuing", "refreshing", "sign-out", "owner-denied"].includes(pending)) throw signOutRequired();
     return { access, refresh, pending, binding };
   }
   async function confirm(action: () => Promise<void>) {
     try { await action(); } catch (cause) { if (!denied(cause)) throw cause; }
   }
+  async function mark(marker: "issuing" | "refreshing" | "sign-out" | "owner-denied") {
+    await store.put(pendingKey, marker).catch(() => undefined);
+    if (await store.get(pendingKey) !== marker) throw unknown();
+  }
+  async function removeConfirmed(key: string) {
+    await store.remove(key).catch(() => undefined);
+    if (await store.get(key) !== null) throw unknown();
+  }
   async function clear() {
-    await store.remove(refreshKey);
-    await store.remove(accessKey);
-    await store.remove(bindingKey);
-    await store.remove(pendingKey);
+    // Keep the owner binding and recovery marker until credentials are gone.
+    await removeConfirmed(refreshKey);
+    await removeConfirmed(accessKey);
+    await removeConfirmed(bindingKey);
+    await removeConfirmed(pendingKey);
+  }
+  async function release(access: string, refresh: string, actor: string, marker: "issuing" | "refreshing") {
+    const saved = await snapshot();
+    if (saved.pending !== marker || saved.access !== access || saved.refresh !== refresh ||
+        saved.binding?.actorId !== actor) throw unknown();
+    await removeConfirmed(pendingKey);
   }
   async function recover(signal: AbortSignal) {
     const saved = await snapshot();
@@ -90,7 +111,10 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       const result = await readPersistentIdentityRole(owner(), saved.access, saved.refresh, "customer", signal,
         async () => {
           signal.throwIfAborted();
-          await store.put(pendingKey, "refreshing");
+          const before = await snapshot();
+          if (before.pending || before.access !== saved.access || before.refresh !== saved.refresh ||
+              before.binding?.actorId !== actor) throw stale();
+          await mark("refreshing");
         },
         async (issued, previous, rotated) => {
           const now = await snapshot();
@@ -102,7 +126,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
           await store.put(refreshKey, issued.refreshToken);
           if (rotated) {
             await store.put(accessKey, issued.accessToken);
-            await store.remove(pendingKey);
+            await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
           return true;
         });
@@ -113,7 +137,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       return result;
     } catch (cause) {
       if (!denied(cause) || signal.aborted) throw cause;
-      await store.put(pendingKey, "owner-denied");
+      await mark("owner-denied");
       await recover(signal);
       return null;
     }
@@ -139,7 +163,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       const saved = await snapshot();
       if (saved.access || saved.refresh) throw signOutRequired();
       signal.throwIfAborted();
-      await store.put(pendingKey, "issuing");
+      await mark("issuing");
       let bearer: string | undefined;
       let refresh: string | undefined;
       let binding: Binding | undefined;
@@ -157,7 +181,8 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         await store.put(refreshKey, refresh);
         signal.throwIfAborted();
         if (Date.parse(verified.sessionExpiresAt) <= Date.now()) throw stale();
-        await store.remove(pendingKey);
+        await release(bearer, refresh, verified.actorId, "issuing");
+        signal.throwIfAborted();
         return verified;
       } catch (cause) {
         // Preserve quarantine and any received family when cleanup is uncertain.
@@ -171,7 +196,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         } catch { confirmed = false; }
         if (confirmed && receivedAccess) await clear();
         else if (binding && receivedAccess) {
-          await store.put(pendingKey, "issuing");
+          await mark("issuing");
           await store.put(bindingKey, JSON.stringify(binding));
           await store.put(accessKey, receivedAccess);
           if (receivedRefresh) await store.put(refreshKey, receivedRefresh);
@@ -184,8 +209,8 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     return serial(async () => {
       owner();
       const saved = await snapshot();
-      if (saved.access || saved.refresh || saved.pending) {
-        await store.put(pendingKey, "sign-out");
+      if (saved.access || saved.refresh || saved.pending || saved.binding) {
+        await mark("sign-out");
         await recover(signal);
       }
     });
@@ -194,6 +219,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     signal: AbortSignal, readOwner: (bearer: string) => Promise<T>, expectedActorId?: string,
   ): Promise<{ kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" }> {
     if (!configuredOrigin) return { kind: "unavailable" };
+    if (expectedActorId !== undefined && !isIdentityActorId(expectedActorId)) return { kind: "signed-out" };
     const before = await serial(() => readCurrent(signal));
     if (!before || (expectedActorId !== undefined && before.session.actorId !== expectedActorId)) return { kind: "signed-out" };
     signal.throwIfAborted();
