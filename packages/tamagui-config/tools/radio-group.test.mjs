@@ -42,7 +42,7 @@ test("all Web arrow directions wrap, focus and deliver the owner selection", () 
     assert.equal(f.key(f.options[from], name), true);
     assert.equal(f.focused(), f.hosts[to]);
     assert.deepEqual(f.calls.at(-1), [["a", "b", "c"][to], {
-      target: f.hosts[to], previous: f.hosts[1],
+      target: f.hosts[to],
     }]);
   }
   for (const name of ["Tab", " ", "Enter", "Escape"]) {
@@ -57,7 +57,7 @@ test("unanswered and absent selections have a first tab stop without a checked o
     assert.deepEqual(f.options.map(p => p.tabIndex), [0, -1]);
     assert.ok(f.options.every(p => !p["aria-checked"] && !p.accessibilityState.checked));
     f.key(f.options[0], "ArrowRight");
-    assert.deepEqual(f.calls, [["b", { target: f.hosts[1], previous: undefined }]]);
+    assert.deepEqual(f.calls, [["b", { target: f.hosts[1] }]]);
   }
 });
 
@@ -130,4 +130,55 @@ test("rendered groups retain independent host and selection state", () => {
   assert.equal(first.focused(), first.hosts[1]);
   assert.equal(second.focused(), undefined);
   assert.deepEqual(second.calls, []);
+});
+
+test("failure recovery uses the current rendered selection and never the previous render", () => {
+  const values = ["system", "light", "dark"];
+  const doc = { activeElement: null };
+  const hosts = values.map(() => ({ ownerDocument: doc, focus() { doc.activeElement = this; } }));
+  const intents = [];
+  function render(selected, disabled = false, canSelect = () => true, web = true) {
+    const radio = createRadioGroup({ values, selected, disabled, canSelect, web,
+      onSelect: (_, keyboard) => intents.push(keyboard) });
+    const options = values.map((value, i) => {
+      const props = radio(value);
+      props.ref?.(hosts[i]);
+      return props;
+    });
+    return { radio, options };
+  }
+  const initial = render("system");
+  initial.options[0].onKeyDown({ nativeEvent: { key: "ArrowDown" }, preventDefault() {} });
+  const target = intents[0].target;
+  assert.equal(doc.activeElement, hosts[1]);
+  for (const option of initial.options) option.ref(null);
+  const recovered = render("dark");
+  recovered.radio.restoreFocus(target);
+  assert.equal(doc.activeElement, hosts[2]);
+
+  // External focus, detached targets, disabled/revoked and native groups must not steal focus.
+  const outside = {};
+  doc.activeElement = outside;
+  recovered.radio.restoreFocus(target);
+  assert.equal(doc.activeElement, outside);
+  doc.activeElement = target;
+  recovered.options[1].ref(null);
+  recovered.radio.restoreFocus(target);
+  assert.equal(doc.activeElement, target);
+  for (const group of [render("dark", true), render("dark", false, () => false), render("dark", false, () => true, false)]) {
+    group.radio.restoreFocus(target);
+    assert.equal(doc.activeElement, target);
+  }
+  const missing = render("dark");
+  missing.options[2].ref(null);
+  missing.radio.restoreFocus(target);
+  assert.equal(doc.activeElement, target);
+  const unanswered = render(null);
+  unanswered.radio.restoreFocus(target);
+  assert.equal(doc.activeElement, hosts[0]);
+  const noDocument = { focus() { throw new Error("unexpected focus"); } };
+  recovered.options[1].ref(noDocument);
+  recovered.radio.restoreFocus(noDocument);
+  recovered.options[1].ref({ ownerDocument: {}, focus() { throw new Error("unexpected focus"); } });
+  recovered.radio.restoreFocus({ ownerDocument: {} });
 });

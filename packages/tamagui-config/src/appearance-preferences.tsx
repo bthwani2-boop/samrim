@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { useMobileAppearance } from "./appearance";
 import { createRadioGroup, type RadioKeyboardSelection } from "./radio-group";
@@ -14,20 +15,29 @@ export default function AppearancePreferences() {
   const pending = saveState === "saving";
   const disabled = !ready || pending;
 
+  const keyboardIntent = useRef<RadioKeyboardSelection | undefined>(undefined);
+
   async function change(next: typeof preference, keyboard?: RadioKeyboardSelection) {
-    if (!canSelectPreference() || next === preference) return;
+    if (!canSelectPreference()) return;
+    keyboardIntent.current = keyboard;
     try {
+      // Only the storage owner knows whether an equal-looking choice is durable.
       await setPreference(next);
+      if (keyboardIntent.current === keyboard) keyboardIntent.current = undefined;
     } catch {
-      const document = keyboard?.target.ownerDocument;
-      if (document && "activeElement" in document && document.activeElement === keyboard?.target) {
-        keyboard.previous?.focus();
-      }
+      // The owner's failed snapshot drives the alert and committed focus recovery.
     }
   }
 
   const radio = createRadioGroup({ values: choices.map(([value]) => value), selected: preference, disabled,
     web: Platform.OS === "web", canSelect: canSelectPreference, onSelect: change });
+
+  useLayoutEffect(() => {
+    if (pending) return;
+    const keyboard = keyboardIntent.current;
+    keyboardIntent.current = undefined;
+    if (saveState === "failed" && keyboard) radio.restoreFocus(keyboard.target);
+  }, [pending, radio, saveState]);
 
   return (
     <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor,

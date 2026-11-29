@@ -4,10 +4,10 @@ import type { Pressable } from "react-native";
 type Value = string | boolean | undefined;
 type RadioHost = ComponentRef<typeof Pressable>;
 type RadioKeyEvent = { nativeEvent: { key: string }; preventDefault(): void };
-export type RadioKeyboardSelection = Readonly<{ target: RadioHost; previous: RadioHost | undefined }>;
+export type RadioKeyboardSelection = Readonly<{ target: RadioHost }>;
 
-// Presentation only: a fresh group belongs to one rendered option set.
-// Owner callbacks still decide whether a choice may change business state.
+// Each rendered group owns its current host registry and presentation only.
+// Selection admission and asynchronous outcomes belong to the consumer's owner.
 export function createRadioGroup<T extends Value>({ values, selected, disabled = false, web, onSelect, canSelect = () => true }: Readonly<{
   values: readonly T[];
   selected: NoInfer<T> | null;
@@ -20,7 +20,17 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
   const selectedIndex = values.findIndex(value => value === selected);
   const tabStop = selectedIndex < 0 ? 0 : selectedIndex;
   const allowed = () => !disabled && canSelect();
-  return (value: T) => {
+
+  function restoreFocus(target: RadioHost) {
+    // Use the committed group's selection, not the superseded pre-intent host.
+    // Do not take focus from another surface or a detached/replaced target.
+    if (!web || !allowed() || !Array.from(hosts.values()).includes(target)) return;
+    const document = target.ownerDocument;
+    if (!document || !("activeElement" in document) || document.activeElement !== target) return;
+    hosts.get(values[tabStop] as T)?.focus();
+  }
+
+  function option(value: T) {
     const index = values.indexOf(value);
     const checked = index >= 0 && index === selectedIndex;
     const webProps = web ? {
@@ -40,13 +50,14 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
         const next = values[nextIndex] as T;
         const target = hosts.get(next);
         if (!target) return;
-        const previous = selectedIndex < 0 ? undefined : hosts.get(values[selectedIndex] as T);
         target.focus();
-        onSelect(next, { target, previous });
+        onSelect(next, { target });
       },
     } : {};
     return { accessibilityRole: "radio" as const, "aria-checked": checked,
       accessibilityState: { checked, disabled }, disabled,
       onPress: () => { if (index >= 0 && allowed()) return onSelect(value); }, ...webProps };
-  };
+  }
+
+  return Object.assign(option, { restoreFocus });
 }
