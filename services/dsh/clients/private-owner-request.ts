@@ -5,7 +5,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
 type Operation = keyof typeof dshOperations;
-type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>> }>;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number }>;
 
 const storeCommon = {
   401: ["UNAUTHENTICATED"],
@@ -25,10 +25,18 @@ const employeeDetail: FailurePolicy = { field: "code", statuses: { ...employeeRe
 const employeeWrite: FailurePolicy = { field: "code", statuses: {
   ...employeeRead.statuses, 400: ["EMPLOYEE_REGISTRATION_INVALID"], 409: ["EMPLOYEE_OPERATION_REUSED"],
 } };
-const customerRead: FailurePolicy = { field: "error", statuses: {
+const customerRead = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
   503: ["OWNER_UNAVAILABLE", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
-} };
+} } satisfies FailurePolicy;
+const customerWrite = { field: "error", statuses: {
+  ...customerRead.statuses,
+  401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"],
+  403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"],
+  503: ["OWNER_UNAVAILABLE", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "OPERATION_RESULT_UNKNOWN"],
+} } satisfies FailurePolicy;
+const merchandiseConflict = ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE"] as const;
+const cartRead: FailurePolicy = { ...customerRead, failureByteLimit: 4096 };
 const captainRead: FailurePolicy = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 503: ["OWNER_UNAVAILABLE"],
 } };
@@ -71,13 +79,16 @@ const failurePolicies = {
   registerMerchantEmployee: employeeWrite,
   listCurrentCustomerAddresses: customerRead,
   getCurrentCustomerAddress: { field: "error", statuses: { ...customerRead.statuses, 404: ["ADDRESS_NOT_FOUND"] } },
-  saveCurrentCustomerAddress: { field: "error", statuses: { ...customerRead.statuses, 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"], 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
+  saveCurrentCustomerAddress: { ...customerWrite, statuses: { ...customerWrite.statuses, 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
   evaluateCurrentCustomerDeliveryAddress: customerRead,
   listCurrentCustomerCarts: customerRead,
-  reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE", "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
+  getCurrentCustomerCart: cartRead,
+  replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
+  estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },
+  reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
   listCurrentCustomerFavoriteStores: customerRead,
   getCurrentCustomerFavoriteStore: customerRead,
-  setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"] } },
+  setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"], 503: customerWrite.statuses[503] } },
   listOperatorCaptainStandings: captainRead,
   getOperatorCaptainStanding: captainDetail,
   changeCaptainStandingByAuthorizedOperator: { field: "error", statuses: { ...captainDetail.statuses, 409: ["CAPTAIN_STANDING_VERSION_CONFLICT"] } },
@@ -100,7 +111,7 @@ function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined
 async function readFailure(response: Response, policy: FailurePolicy | undefined, signal?: AbortSignal): Promise<string | undefined> {
   if (!policy) return undefined;
   try {
-    const body = await readBoundedOwnerJSON(response, defaultTextLimit, undefined, signal, "private-json");
+    const body = await readBoundedOwnerJSON(response, policy.failureByteLimit ?? defaultTextLimit, policy.failureByteLimit, signal, "private-json");
     if (!body || typeof body !== "object" || Array.isArray(body) ||
       Object.keys(body).length !== 1 || !Object.hasOwn(body, policy.field)) return undefined;
     const code = (body as Record<string, unknown>)[policy.field];

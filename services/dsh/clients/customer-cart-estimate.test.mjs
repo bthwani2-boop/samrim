@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import test from "node:test";
 import {
   DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate,
@@ -86,7 +87,8 @@ test("estimate validates exact nonpayable totals, scope, quantity and overflow",
 });
 
 test("GET, PUT and estimate use exact generated routes with explicit owner credentials",async t=>{
-  const calls=t.mock.method(globalThis,"fetch",async(url,init)=>{
+  const calls=t.mock.method(globalThis,"fetch",async(input,init)=>{
+    const url = new URL(input);
     assert.equal(url.origin,origin);
     assert.equal(init.credentials,"omit");
     assert.equal(init.redirect,"error");
@@ -205,4 +207,69 @@ test("cart actor and Store context are exact canonical references on every bound
   }
   await assert.rejects(readCurrentCustomerCart(origin,[bearer],store,actor,signal()),{code:"UNAUTHORIZED"});
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test("cart HTTP rejection belongs to the exact dispatched operation", async t => {
+  const read = () => readCurrentCustomerCart(origin,bearer,store,actor,signal());
+  const estimateRead = () => readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal());
+  const write = () => replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal());
+  let status, code;
+  const fetch = t.mock.method(globalThis,"fetch",async()=>owner({error:code},status));
+  for (const [s,c] of [[404,"STORE_OR_OFFER_NOT_AVAILABLE"],[409,"CART_VERSION_OR_OPERATION_CONFLICT"]]) {
+    status=s; code=c;
+    await assert.rejects(read(),invalid);
+    await assert.rejects(estimateRead(),invalid);
+    await assert.rejects(write(),{status:s,code:c});
+  }
+  for (const c of ["CART_VERSION_CONFLICT","CART_EMPTY_OR_TOO_LARGE","CART_LINE_UNAVAILABLE","MERCHANDISE_AMOUNT_OUT_OF_RANGE"]) {
+    status=409; code=c;
+    await assert.rejects(read(),invalid);
+    await assert.rejects(write(),{code:"OPERATION_RESULT_UNKNOWN"});
+    await assert.rejects(estimateRead(),{status:409,code:"ESTIMATE_NOT_AVAILABLE"});
+  }
+  status=401; code="UNAUTHORIZED";
+  await assert.rejects(read(),invalid);
+  await assert.rejects(estimateRead(),invalid);
+  await assert.rejects(write(),{status:401,code:"UNAUTHORIZED"});
+  status=403; code="UNAUTHORIZED";
+  await assert.rejects(read(),invalid);
+  await assert.rejects(estimateRead(),invalid);
+  await assert.rejects(write(),{status:403,code:"UNAUTHORIZED"});
+  assert.equal(fetch.mock.callCount(),24);
+});
+
+test("cart retains the bounded rejection representation on real HTTP without retry", async t => {
+  const requests = [];
+  let padding = 4096;
+  const server = createServer((req,res) => {
+    requests.push([req.method,req.url]);
+    const conflict = req.method === "PUT" ? "CART_VERSION_OR_OPERATION_CONFLICT"
+      : req.url.endsWith("merchandise-estimate?expectedVersion=4") ? "CART_VERSION_CONFLICT" : "INVALID_REQUEST";
+    const json = JSON.stringify({error:conflict});
+    const body = json.padEnd(padding," ");
+    res.writeHead(conflict === "INVALID_REQUEST" ? 400 : 409, {
+      "Content-Type":"application/json","Cache-Control":"no-store","Content-Length":Buffer.byteLength(body),
+    });
+    res.end(body);
+    req.resume();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  const local = "http://127.0.0.1:"+server.address().port;
+  const operations = [
+    [()=>readCurrentCustomerCart(local,bearer,store,actor,signal()),"INVALID_REQUEST","OWNER_RESPONSE_INVALID"],
+    [()=>readCurrentCustomerCartMerchandiseEstimate(local,bearer,store,actor,4,signal()),"ESTIMATE_NOT_AVAILABLE","OWNER_RESPONSE_INVALID"],
+    [()=>replaceCurrentCustomerCart(local,bearer,store,actor,change,signal()),"CART_VERSION_OR_OPERATION_CONFLICT","OPERATION_RESULT_UNKNOWN"],
+  ];
+  for (const [send,allowed,rejected] of operations) {
+    padding=4096;
+    await assert.rejects(send(),{code:allowed});
+    padding=4097;
+    await assert.rejects(send(),{status:502,code:rejected});
+  }
+  assert.deepEqual(requests,[
+    ["GET","/v1/carts/store-a"],["GET","/v1/carts/store-a"],
+    ["GET","/v1/carts/store-a/merchandise-estimate?expectedVersion=4"],["GET","/v1/carts/store-a/merchandise-estimate?expectedVersion=4"],
+    ["PUT","/v1/carts/store-a"],["PUT","/v1/carts/store-a"],
+  ]);
 });

@@ -1,6 +1,7 @@
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { consumeOwnerResponse, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CustomerCartLine {
   offerId: string;
@@ -179,106 +180,64 @@ function receiptFrom(value: unknown, storeId: string, actorId: string,
   return { cart, replay: envelope.replay };
 }
 
-function urlForCart(origin: string, storeId: string, method: "GET" | "PUT" | "ESTIMATE",
-  expectedVersion?: number): URL {
-  // Cart remains explicitly isolated: no HTTPS/remote host, default port,
-  // implicit local alias or trailing slash is an admitted development origin.
+function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "ESTIMATE",
+  expectedVersion?: number): string {
+  // The current Cart capability is explicitly limited to the admitted local
+  // owner, including the Android development bridge. Keep that boundary.
   const safe = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
   if (!safe || Number(safe[1]) > 65535 || !isCustomerCartStoreId(storeId)) {
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
   }
-  const path = method === "GET" ? dshOperations.getCurrentCustomerCart.path
-    : method === "PUT" ? dshOperations.replaceCurrentCustomerCart.path
-      : dshOperations.estimateCurrentCustomerCartMerchandise.path;
-  let url: URL;
-  try {
-    url = endpoint(origin, path.replace("{storeID}", storeId));
-  } catch {
-    throw new DshCartError(503, "OWNER_UNAVAILABLE");
+  const operation = method === "GET" ? dshOperations.getCurrentCustomerCart
+    : method === "PUT" ? dshOperations.replaceCurrentCustomerCart
+      : dshOperations.estimateCurrentCustomerCartMerchandise;
+  const path = operation.path.replace("{storeID}", storeId);
+  if (method !== "ESTIMATE") return path;
+  if (expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
+    throw new DshCartError(400, "INVALID_REQUEST");
   }
-  if (method === "ESTIMATE") {
-    if (!Number.isSafeInteger(expectedVersion) || expectedVersion === undefined || expectedVersion < 0) {
-      throw new DshCartError(400, "INVALID_REQUEST");
-    }
-    url.searchParams.set("expectedVersion", String(expectedVersion));
-  }
-  return url;
+  return path + "?expectedVersion=" + expectedVersion;
 }
 
 async function cartRequest(origin: string, bearer: string, storeId: string, expectedActor: string,
   method: "GET" | "PUT" | "ESTIMATE", signal: AbortSignal, change?: CustomerCartChange,
   expectedVersion?: number): Promise<CustomerCart | CustomerCartResult | CustomerCartMerchandiseEstimate> {
-  const url = urlForCart(origin, storeId, method, expectedVersion);
+  const path = pathForCart(origin, storeId, method, expectedVersion);
   if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(expectedActor)) {
     throw new DshCartError(401, "UNAUTHORIZED");
   }
   const command = method === "PUT" ? prepareCustomerCartChange(change) : undefined;
-  const dispatched = method === "PUT";
-  let response: Response;
+  let body: unknown;
   try {
-    response = await fetchOwnerHeaders(url, {
-      method: method === "ESTIMATE" ? "GET" : method, cache: "no-store", credentials: "omit", redirect: "error", signal,
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${bearer}`,
-        ...(dispatched ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(command ? { body: JSON.stringify(command) } : {}),
-    });
-  } catch {
-    throw new DshCartError(0, dispatched ? "OPERATION_RESULT_UNKNOWN" : signal.aborted ? "OWNER_RESPONSE_STALE" : "OWNER_NETWORK_UNAVAILABLE");
+    // One private transport owns framing, deadlines, exact route-specific
+    // rejection admission and stream cleanup. Cart keeps its larger success
+    // representation budget and its existing error type for app consumers.
+    body = await privateOwnerRequest(origin, path, bearer, method === "PUT" ? "PUT" : "GET",
+      command, signal, [200], 65536);
+  } catch (error) {
+    if (!(error instanceof DshPublicError)) {
+      throw new DshCartError(502, command ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
+    }
+    if (error.code.startsWith("DSH_ENDPOINT_")) throw new DshCartError(503, "OWNER_UNAVAILABLE");
+    if ((error.status === 401 || error.status === 403) &&
+      (error.code === "UNAUTHORIZED" || error.code === "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")) {
+      throw new DshCartError(error.status, "UNAUTHORIZED");
+    }
+    if (method === "ESTIMATE" && error.status === 409) {
+      // Only a declared estimate conflict can reach this branch.
+      throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE");
+    }
+    if (!command && error.status === 503) throw new DshCartError(503, "OWNER_UNAVAILABLE");
+    throw new DshCartError(error.status, error.code);
   }
-  return consumeOwnerResponse(response, async () => {
-    if (signal.aborted) throw new DshCartError(0,
-      dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-    if (response.status !== 200) {
-      const unknownFailure = () => new DshCartError(502,
-        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
-      if (response.status === 503) throw new DshCartError(503,
-        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE");
-      let failure: unknown;
-      try {
-        failure = await readBoundedOwnerJSON(response, 4096, 4096, signal, "private-json");
-      } catch {
-        if (signal.aborted) throw new DshCartError(0,
-          dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-        throw unknownFailure();
-      }
-      if (signal.aborted) throw new DshCartError(0,
-        dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-      if (!failure || typeof failure !== "object" || Array.isArray(failure) ||
-        Object.keys(failure).length !== 1 || !("error" in failure) || typeof failure.error !== "string") {
-        throw unknownFailure();
-      }
-      const error = new DshCartError(response.status, failure.error);
-      if (isDefinitiveCustomerCartRejection(error)) throw error;
-      if ([401, 403].includes(error.status) &&
-        ["UNAUTHORIZED", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"].includes(error.code)) {
-        throw new DshCartError(error.status, "UNAUTHORIZED");
-      }
-      if (method === "ESTIMATE" && error.status === 409 &&
-        ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE"].includes(error.code)) {
-        throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE");
-      }
-      throw unknownFailure();
-    }
-    let body: unknown;
-    try {
-      body = await readBoundedOwnerJSON(response, 65536, 65536, signal, "private-json");
-    } catch {
-      throw new DshCartError(signal.aborted ? 0 : 502, dispatched ? "OPERATION_RESULT_UNKNOWN" : signal.aborted ? "OWNER_RESPONSE_STALE" : "OWNER_RESPONSE_INVALID");
-    }
-    if (signal.aborted) throw new DshCartError(0,
-      dispatched ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-    if (method === "ESTIMATE") return estimateFrom(body, storeId, expectedActor, expectedVersion as number);
-    if (!dispatched) return cartFrom(body, storeId, expectedActor);
-    try {
-      if (!command) throw ownerError();
-      return receiptFrom(body, storeId, expectedActor, command);
-    } catch {
-      throw new DshCartError(502, "OPERATION_RESULT_UNKNOWN");
-    }
-  });
+  if (signal.aborted) throw new DshCartError(0, command ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
+  if (method === "ESTIMATE") return estimateFrom(body, storeId, expectedActor, expectedVersion as number);
+  if (!command) return cartFrom(body, storeId, expectedActor);
+  try {
+    return receiptFrom(body, storeId, expectedActor, command);
+  } catch {
+    throw new DshCartError(502, "OPERATION_RESULT_UNKNOWN");
+  }
 }
 
 export function parseCustomerCart(value: unknown, storeId: string, actorId: string): CustomerCart {
