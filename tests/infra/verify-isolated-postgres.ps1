@@ -243,22 +243,20 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
     $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
-    $testNames = @('TestOwnerScopeAdmission','TestDedicatedDevelopmentDatabaseAndCartPrincipal',
-        'TestDedicatedDevelopmentRuntimePostgres','TestOwnerScopedTransactionSearchPathResetsOnPooledConnection',
-        'TestTransactionAdmissionFailureAndRecovery')
-    $pattern = '^(' + ($testNames -join '|') + ')$'
+    # Use the existing native shell gate for both complete inventory and
+    # actual execution. No second PowerShell lifecycle parser or filtered list.
+    $bash = if ($IsWindows) { Join-Path $env:ProgramFiles 'Git/bin/bash.exe' } else { 'bash' }
+    $listed = Invoke-Docker @('exec',$container,'/tmp/dsh-db-proof','-test.list','^Test')
+    $listed | & $bash --noprofile --norc -c 'source tests/infra/verify-owner-postgres-ci.sh; accept_owner_inventory "$dbscope_expected"'
+    if ($LASTEXITCODE -ne 0) { throw 'Native DSH test inventory changed' }
     $result = Invoke-Docker @('exec','-e','BTHWANI_DSH_DEV_DB_PROOF=network-none-disposable',$container,
-        '/tmp/dsh-db-proof','-test.v','-test.run',$pattern,'-test.count=1','-test.timeout=120s')
+        '/tmp/dsh-db-proof','-test.v','-test.run','^Test','-test.count=1','-test.timeout=120s')
     $result | Write-Output
-    if ($result -match '(?m)^\s*--- (FAIL|SKIP):' -or $result -notmatch '(?m)^PASS\r?$') { throw 'DSH tests did not pass' }
-    foreach ($test in $testNames) {
-        if ($result -notmatch "(?m)^=== RUN\s+$test\r?$" -or $result -notmatch "(?m)^--- PASS: $test \(") {
-            throw "Native DSH proof incomplete: $test"
-        }
-    }
+    $result | & $bash --noprofile --norc -c 'source tests/infra/verify-owner-postgres-ci.sh; accept_owner_output "$dbscope_expected"'
+    if ($LASTEXITCODE -ne 0) { throw 'Native DSH proof incomplete or unsuccessful' }
     Assert-DshReadback $dshDb
     if ($original -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
-    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes native_dbscope_tests=5'
+    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes native_dbscope_tests=complete'
 
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.

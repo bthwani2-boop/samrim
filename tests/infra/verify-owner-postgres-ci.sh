@@ -8,6 +8,39 @@
 readonly discovery_pattern='^Test'
 readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestOwnerScopedTransactionSearchPathResetsOnPooledConnection,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
 
+
+readonly dbscope_expected='TestOwnerScopeAdmission,TestDedicatedDevelopmentDatabaseAndCartPrincipal,TestDedicatedDevelopmentRuntimePostgres,TestOwnerScopedTransactionSearchPathResetsOnPooledConnection,TestTransactionAdmissionFailureAndRecovery'
+
+# Reconcile the reviewed set with the complete native test listing.
+# Accept the optional go test package summary, not arbitrary output.
+accept_owner_inventory() {
+  LC_ALL=C awk -v expected="$1" '
+    BEGIN {
+      total=split(expected,names,",")
+      if (total<1) bad=1
+      for (i=1; i<=total; i++) {
+        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        wanted[names[i]]=1
+      }
+    }
+    {sub(/\r$/, "")}
+    /^Test[^[:space:],\/]+$/ {
+      if (summary || !($0 in wanted) || $0 in seen) bad=1
+      seen[$0]=1
+      next
+    }
+    /^ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+(\.[0-9]+)?s|\(cached\))$/ {
+      if (summary) bad=1
+      summary=1
+      next
+    }
+    {bad=1}
+    END {
+      for (name in wanted) if (!(name in seen)) bad=1
+      exit bad ? 1 : 0
+    }'
+}
+
 start_stage() {
   local name="$1" role="$2" db="$3"
   [[ -z "$current" ]] || { echo "Previous disposable DB still active" >&2; exit 1; }
@@ -97,6 +130,7 @@ accept_owner_output() {
         wanted[names[i]]=1
       }
     }
+    {sub(/\r$/, "")}
     /--- (FAIL|SKIP):/ || /^FAIL$/ {bad=1}
     /^=== (RUN|PAUSE|CONT)[[:space:]]/ {
       name=$3
