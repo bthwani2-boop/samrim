@@ -198,7 +198,7 @@ try {
     }
     if (!$ready) { throw 'Disposable PostgreSQL final TCP listener unavailable' }
     Assert-Pg 'postgres' $admin "SELECT current_setting('server_version_num')::int / 10000;" '18'
-    Assert-Pg 'postgres' $admin "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%')::text;" 'true'
+    Assert-Pg 'postgres' $admin "SELECT (EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%'))::text;" 'true'
     Assert-Pg 'postgres' $admin "SELECT (count(*)>0 AND bool_and(auth_method='scram-sha-256' AND error IS NULL))::text FROM pg_hba_file_rules WHERE type LIKE 'host%';" 'true'
     Assert-Pg 'postgres' $admin "SELECT current_setting('password_encryption');" 'scram-sha-256'
     Assert-WrongPassword 'postgres' $admin
@@ -207,7 +207,7 @@ try {
     # integration tests own session behavior, permissions and actual restore.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword';"
     New-Database $identityDb 'bthwani_identity_owner' @('bthwani_identity_runtime')
-    Assert-Pg $identityDb $admin "SELECT NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%')::text;" 'true'
+    Assert-Pg $identityDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $identityDb 'identity' 'bthwani_identity_owner' $identitySchema
     $null = Invoke-Pg $identityDb $admin "SET ROLE bthwani_identity_owner; GRANT USAGE ON SCHEMA $identitySchema TO bthwani_identity_runtime; GRANT SELECT ON $identitySchema.actors,$identitySchema.actor_roles TO bthwani_identity_runtime;"
     Assert-Pg $identityDb $admin "SELECT (to_regclass('$identitySchema.auth_refresh_tokens') IS NOT NULL AND to_regclass('$identitySchema.operator_permissions') IS NOT NULL)::text;" 'true'
@@ -222,7 +222,7 @@ try {
     New-Database $dshDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
     foreach ($database in @($sourceDb,$dshDb)) {
         $null = Invoke-Pg $database $admin 'CREATE EXTENSION postgis;'
-        Assert-Pg $database $admin "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%')::text;" 'true'
+        Assert-Pg $database $admin "SELECT (EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%'))::text;" 'true'
         Assert-Pg $database $admin "SELECT (public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false) AND NOT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,100,false))::text;" 'true'
     }
     Install-Baseline $sourceDb 'dsh' 'bthwani_dsh_owner' $dshSchema
@@ -274,7 +274,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     # Existing owner integration tests own posting/decision/restore behavior.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
     New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_reader')
-    Assert-Pg $wltDb $admin "SELECT NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%')::text;" 'true'
+    Assert-Pg $wltDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
     Assert-OwnerAccess $wltDb 'bthwani_wlt_reader' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
     Assert-Denied $wltDb 'bthwani_wlt_reader' 'SELECT * FROM wlt.customer_funding_journal;'
