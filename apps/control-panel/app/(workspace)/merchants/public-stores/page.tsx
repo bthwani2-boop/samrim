@@ -1,7 +1,7 @@
 import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
+import { parsePublicStoreBrowse, publicSearchInputPattern, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
@@ -69,7 +69,7 @@ export default async function PublicStoresMonitor({
         </label>
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 12rem" }}>
           البحث باسم المتجر
-          <input name="q" aria-label="البحث باسم المتجر" maxLength={80}
+          <input name="q" aria-label="البحث باسم المتجر" pattern={publicSearchInputPattern} title={publicSearchInputTitle}
             defaultValue={scope?.query ?? ""} placeholder="اسم المتجر"
             style={{ minHeight: 44, width: "100%" }} />
         </label>

@@ -14,14 +14,14 @@ function admits(params: QueryParams, keys: readonly string[]): boolean {
     && keys.every(key => !(key in params) || Object.hasOwn(params, key));
 }
 
+// HTML pattern and server admission count Unicode scalars, never UTF-16 units.
+export const publicSearchInputPattern = String.raw`[^\u0000-\u001f\u007f\uD800-\uDFFF]{0,80}`;
+export const publicSearchInputTitle = "استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
+const publicSearchPattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
+
 function search(value: unknown): string | null {
   if (value === undefined) return "";
-  if (typeof value !== "string") return null;
-  const points = [...value];
-  if (points.length > 80 || points.some(char => {
-    const code = char.codePointAt(0) ?? 0;
-    return code < 32 || code === 127 || (code >= 0xD800 && code <= 0xDFFF);
-  })) return null;
+  if (typeof value !== "string" || !publicSearchPattern.test(value)) return null;
   // Match the owner's Unicode whitespace normalization, not JS trim (BOM differs).
   return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }

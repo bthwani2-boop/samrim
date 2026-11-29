@@ -2,7 +2,7 @@ import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { listPublicCities, listPublicStores, listPublicVerticals } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
-import { parsePublicStoreBrowse } from "../stores/public-store-query";
+import { parsePublicStoreBrowse, publicSearchInputPattern, publicSearchInputTitle } from "../stores/public-store-query";
 import { parseOperatorHomeCity } from "./operator-home-city";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
@@ -150,7 +150,7 @@ export default async function PublicMarketOverview({ searchParams, canVisitStore
         </label>
         {products && <label style={{ display: "grid", gap: "0.25rem" }}>
           اسم المتجر
-          <input name="storeQ" maxLength={80} defaultValue={productStores?.query ?? ""}
+          <input name="storeQ" pattern={publicSearchInputPattern} title={publicSearchInputTitle} defaultValue={productStores?.query ?? ""}
             style={{ minHeight: 44, paddingInline: "0.75rem" }} />
         </label>}
         <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>

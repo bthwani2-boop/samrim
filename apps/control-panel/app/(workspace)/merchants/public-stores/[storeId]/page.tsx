@@ -3,7 +3,7 @@ import {
 } from "@bthwani/dsh";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
+import { parsePublicStoreDetail, publicSearchInputPattern, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
 
@@ -87,7 +87,7 @@ export default async function PublicStoreOffers({
             {scope.vertical ? <input type="hidden" name="vertical" value={scope.vertical} /> : null}
             <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 12rem" }}>
               اسم العرض
-              <input name="offerQ" type="search" defaultValue={scope.offerQuery ?? ""} maxLength={160}
+              <input name="offerQ" type="search" defaultValue={scope.offerQuery ?? ""} pattern={publicSearchInputPattern} title={publicSearchInputTitle}
                 style={{ minHeight: 44 }} />
             </label>
             <button type="submit" style={{ minHeight: 44, paddingInline: "1rem" }}>البحث في عروض المتجر</button>

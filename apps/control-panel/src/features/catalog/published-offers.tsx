@@ -3,7 +3,7 @@ import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { parsePublishedOfferQuery, publishedOfferHref } from "../stores/public-store-query";
+import { parsePublishedOfferQuery, publicSearchInputPattern, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 
@@ -67,7 +67,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
         </label>
         <label className={catalogStyles.field}>
           البحث في العروض المنشورة
-          <input name="q" aria-label="البحث في العروض" maxLength={80}
+          <input name="q" aria-label="البحث في العروض" pattern={publicSearchInputPattern} title={publicSearchInputTitle}
             defaultValue={scope?.query ?? ""} placeholder="اسم المنتج" />
         </label>
         <button type="submit" className={catalogStyles.submit}>عرض العروض</button>

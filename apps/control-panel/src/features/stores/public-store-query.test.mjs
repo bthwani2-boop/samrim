@@ -86,3 +86,22 @@ test("Store detail preserves directory and offer filters independently", () => {
   assert.deepEqual(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: " " }), { storeId: "store-a", city: "sanaa", query: "" });
   assert.equal(publicStoreDetailHref("store-a", { city: "sanaa", query: "" }), "/merchants/public-stores/store-a?city=sanaa");
 });
+
+test("native HTML and URL admission enforce the same Unicode scalar boundary without truncation", async () => {
+  const { publicSearchInputPattern } = await import("./public-store-query.ts");
+  assert.equal(typeof publicSearchInputPattern, "string", "forms need the shared Unicode pattern");
+  const nativePattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
+  const astral = String.fromCodePoint(0x1f600);
+  for (const q of ["", "x".repeat(80), astral.repeat(80), astral.repeat(79) + "x", " \u0085market\u2003 ", "\uFEFFmarket", "\u2028", "\u2029"]) {
+    assert.equal(nativePattern.test(q), true, JSON.stringify(q));
+    assert.notEqual(parsePublicStoreBrowse({ city: "sanaa", q }), null);
+    assert.notEqual(parsePublishedOfferQuery({ store: "store-a", q }), null);
+    assert.notEqual(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
+  }
+  for (const q of ["x".repeat(81), astral.repeat(81), astral.repeat(80) + " ", "\uD800", "\uDFFF", "\u007f", ...Array.from({ length: 32 }, (_, i) => String.fromCodePoint(i))]) {
+    assert.equal(nativePattern.test(q), false, JSON.stringify(q));
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }), null);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q }), null);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
+  }
+});
