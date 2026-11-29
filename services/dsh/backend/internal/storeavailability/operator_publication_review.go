@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 // These are observed DSH facts, not an approval or an assertion of financial,
@@ -33,16 +36,21 @@ type PublicationReviewPage struct {
 
 const publicationReviewLimit = 20
 
+// The only admitted query is one optional, nonempty Store ID. Empty delimiters
+// and extra query segments must not silently collapse to the first page.
 func publicationReviewCursor(raw string) (string, bool) {
-	q, err := url.ParseQuery(raw)
-	if err != nil {
-		return "", false
-	}
-	if len(q) == 0 {
+	if raw == "" {
 		return "", true
 	}
+	if strings.Contains(raw, "&") {
+		return "", false
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q) != 1 {
+		return "", false
+	}
 	v, ok := q["after"]
-	if !ok || len(q) != 1 || len(v) != 1 || !registrationPublicID.MatchString(v[0]) {
+	if !ok || len(v) != 1 || !registrationPublicID.MatchString(v[0]) {
 		return "", false
 	}
 	return v[0], true
@@ -99,25 +107,31 @@ ORDER BY s.id COLLATE "C" LIMIT $4`, cityID, relation, after, publicationReviewL
 }
 
 func verifyPublicationReviewer(ctx context.Context, identity IdentitySessions, token string) (string, error) {
-	if identity == nil || token == "" {
+	if token == "" {
 		return "", ErrUnauthorized
 	}
-	a, err := identity.ResolveCurrentSession(ctx, token)
+	if identity == nil {
+		return "", ErrIdentityUnavailable
+	}
+	actor, err := identity.ResolveCurrentSession(ctx, token)
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return "", ErrIdentityUnavailable
 	}
-	if err != nil || a.Subject == "" || strings.TrimSpace(a.Subject) != a.Subject {
+	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return "", ErrUnauthorized
 	}
-	if a.Role != OperatorRole {
+	if actor.Role != OperatorRole {
 		return "", ErrForbidden
 	}
-	if err = identity.RequireOperatorPermission(ctx, token, a.Subject, "merchant"); err != nil {
+	if err = identity.RequireOperatorPermission(ctx, token, actor.Subject, "merchant"); err != nil {
 		return "", err
 	}
-	return a.Subject, nil
+	return actor.Subject, nil
 }
 
+// A bounded, read-only projection with current authorization before and
+// after the database snapshot. Never return a page after cancellation or
+// a changed authorization decision.
 func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *PostgresStoreGrants) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -131,28 +145,36 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
+		cityID, relation := r.PathValue("cityID"), r.PathValue("relation")
 		after, ok := publicationReviewCursor(r.URL.RawQuery)
-		if !ok || !registrationPublicID.MatchString(r.PathValue("cityID")) || !validRegistrationRelation(r.PathValue("relation")) {
+		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+			!registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		actor, err := verifyPublicationReviewer(r.Context(), identity, token)
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		actor, err := verifyPublicationReviewer(ctx, identity, token)
 		if err != nil {
 			writeFailure(w, err)
 			return
 		}
-		page, err := grants.readPublicationReview(r.Context(), r.PathValue("cityID"), r.PathValue("relation"), after)
+		page, err := grants.readPublicationReview(ctx, cityID, relation, after)
 		if err != nil {
 			writeFailure(w, err)
 			return
 		}
-		current, err := verifyPublicationReviewer(r.Context(), identity, token)
+		current, err := verifyPublicationReviewer(ctx, identity, token)
 		if err != nil {
 			writeFailure(w, err)
 			return
 		}
 		if current != actor {
 			writeFailure(w, ErrForbidden)
+			return
+		}
+		if ctx.Err() != nil {
+			writeFailure(w, ErrStoreOwnerUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, page)
