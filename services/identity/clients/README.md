@@ -40,14 +40,22 @@ deadline is an outage for reads, not a caller account switch; any interrupted
 mutation has an unknown result and is not automatically retried. A caller
 cancellation is linked to the request without aborting the caller itself.
 
-JSON number admission preserves the exact mathematical safe integer from
-the native JSON.parse primitive source context, before a rounded Number
-can be accepted as an Operator permission revision. Equivalent integer
-decimal/exponent forms are admitted; fractions, unsafe integers, and
-missing numeric source evidence fail closed. Current numeric responses
-belong to the Operator server, whose pinned Node supports this native API;
-nonnumeric session and admission replies do not require the source context.
-The numeric boundary does not change owner command semantics or prove
+JSON receipts require an unambiguous application/json media type with no
+charset parameter or an explicit UTF-8 charset. The transport rejects
+contradictory length/transfer declarations, unsupported content codings,
+invalid UTF-8 and BOM-prefixed documents. An identity-coded stream must
+match its declared byte length exactly. Fetch-decoded gzip, deflate, br
+and zstd responses are bounded by decoded bytes, not by assuming their
+encoded Content-Length is the decoded size. Both the declared encoded size
+(when present) and the decoded bytes remain bounded. Empty revocation
+receipts admit no transfer or nonidentity content coding and no body bytes.
+
+The native JSON parser owns grammar. The same bounded original document
+is checked for duplicate decoded member names and exact mathematical safe
+integers before any permission revision can be accepted. Equivalent integer
+decimal/exponent forms are admitted; fractional and unsafe numeric values
+are rejected without depending on reviver source-context support. The
+numeric boundary does not change owner command semantics or prove
 Go/PostgreSQL version-domain constraints.
 
 ## Credential and command lifecycle
@@ -78,7 +86,8 @@ pnpm check:contracts
 
 Regenerate with `node tools/dev/generate-openapi-operations.mjs identity`
 only after an authorized contract change. Never hand-edit generated metadata.
-Transport tests use synthetic responses; they do not prove real phone/Passkey
-login, persisted device state, deployed owner ACLs or production readiness.
+Transport tests use synthetic responses and disposable loopback HTTP fixtures;
+they do not prove real phone/Passkey login, persisted device state, deployed
+owner ACLs, Android transport compatibility or production readiness.
 Actual owner HTTP, durable PostgreSQL and affected Web/Android evidence belong
 to the existing owner and journey acceptance workflow.

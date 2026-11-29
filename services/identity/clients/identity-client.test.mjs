@@ -1643,3 +1643,75 @@ test("the final exact permission revision is reserved for revocation", async () 
   await withFetch(async () => response({ targetActorId: target, permissions: [{ permission: "finance", state: "REVOKED", version: terminal }] }),
     async () => assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), [{ permission: "finance", state: "REVOKED", version: terminal }]));
 });
+
+test("Identity owner JSON admission preserves byte framing and rejects ambiguous representation", async () => {
+  const json = JSON.stringify(principal());
+  const length = Buffer.byteLength(json);
+  const raw = (body, headers = {}) => new Response(body, {
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json", ...headers },
+  });
+  const invalid = [
+    [json, { "Content-Length": String(length - 1) }],
+    [json, { "Content-Length": String(length + 1) }],
+    [json, { "Content-Length": "0" }],
+    [json, { "Content-Length": String(length), "Transfer-Encoding": "chunked" }],
+    [json, { "Transfer-Encoding": "gzip" }],
+    [json, { "Content-Encoding": "unknown" }],
+    [json, { "Content-Encoding": "gzip, br" }],
+    [json, { "Content-Type": "application/json; charset=iso-8859-1" }],
+    [json, { "Content-Type": "application/json; charset=utf-8; charset=utf-8" }],
+    ["\uFEFF" + json, {}],
+  ];
+  for (const [body, headers] of invalid) {
+    await withFetch(async () => raw(body, headers),
+      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  for (const headers of [
+    {}, { "Content-Length": String(length) }, { "Transfer-Encoding": "chunked" },
+    { "Content-Type": 'application/json; charset="UTF-8"' }, { "Content-Encoding": "identity" },
+  ]) {
+    await withFetch(async () => raw(json, headers), async () => {
+      assert.equal((await readVerifiedIdentitySession(origin, bearer)).actorId, "actor-123");
+    });
+  }
+  // Unknown mutation receipts must never be turned into definitive refusal or success.
+  const change = { state: "ACTIVE", expectedVersion: 0, operationId: "fixture-123", reason: "synthetic audit" };
+  const receipt = JSON.stringify({ targetActorId: "operator-target", permission: "operations", state: "ACTIVE", version: 1 });
+  for (const [body, status] of [[receipt, 200], ['{"error":"INVALID_REQUEST"}', 400]]) {
+    await withFetch(async () => new Response(body, {
+      status, headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "1" },
+    }), () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, "operator-target", "operations", change),
+      502, "OPERATION_RESULT_UNKNOWN"));
+  }
+  await withFetch(async () => new Response(null, {
+    status: 204, headers: { "Cache-Control": "no-store", "Content-Encoding": "gzip" },
+  }), () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+});
+
+test("Identity native HTTP reads bound the decoded gzip representation rather than its wire length", { timeout: 10000 }, async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const { gzipSync } = await import("node:zlib");
+  const valid = JSON.stringify(principal());
+  let document = valid;
+  const server = createServer((_request, reply) => {
+    const wire = gzipSync(document);
+    reply.writeHead(200, {
+      "Cache-Control": "no-store", "Content-Type": "application/json",
+      "Content-Encoding": "gzip", "Content-Length": wire.length,
+    });
+    reply.end(wire);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = "http://127.0.0.1:" + server.address().port;
+    assert.notEqual(gzipSync(valid).length, Buffer.byteLength(valid));
+    assert.equal((await readVerifiedIdentitySession(address, bearer)).actorId, "actor-123");
+    document = valid + " ".repeat(16384);
+    await rejectsAs(() => readVerifiedIdentitySession(address, bearer), 502, "OWNER_RESPONSE_INVALID");
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});

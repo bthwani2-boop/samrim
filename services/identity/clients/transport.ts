@@ -191,16 +191,36 @@ function discardReply(reply: Response): void {
   });
 }
 
-function admitsRepresentation(headers: Headers, representation: Representation): boolean {
-  // Identity OpenAPI and Go owner emit the single no-store directive.
-  // Never treat a comma inside an extension's quoted value as that directive.
-  if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") return false;
-  const declared = headers.get("Content-Length");
+type OwnerFrame = Readonly<{ ceiling: number; expectedBytes: number | null }>;
+
+function ownerFrame(headers: Headers, representation: Representation): OwnerFrame | null {
+  // Identity publishes one exact no-store directive, not a list of hints.
+  if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") return null;
+  const length = headers.get("Content-Length");
+  const transfer = headers.get("Transfer-Encoding");
+  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
+
   if (representation === "empty") {
-    return (declared === null || declared === "0") && !headers.has("Transfer-Encoding");
+    return (length === null || length === "0") && transfer === null && encoding === "identity"
+      ? { ceiling: 0, expectedBytes: 0 } : null;
   }
-  return headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json" &&
-    (declared === null || (/^\d+$/.test(declared) && Number(declared) <= responseByteLimit));
+
+  const media = headers.get("Content-Type");
+  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) {
+    return null;
+  }
+  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
+  const declared = length === null ? null : Number(length);
+  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
+      declared <= 0 || declared > responseByteLimit)) return null;
+
+  if (encoding === "identity") {
+    return { ceiling: declared ?? responseByteLimit, expectedBytes: declared };
+  }
+  // Fetch exposes decoded bytes for supported content codings; the declared
+  // length describes the encoded representation, not the decoded stream.
+  return ["gzip", "deflate", "br", "zstd"].includes(encoding)
+    ? { ceiling: responseByteLimit, expectedBytes: null } : null;
 }
 
 // Identity exposes only exact safe-integer permission revisions as numbers.
@@ -253,7 +273,8 @@ function parseOwnerJSON(text: string): unknown {
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
-  if (!admitsRepresentation(reply.headers, representation)) {
+  const frame = ownerFrame(reply.headers, representation);
+  if (!frame) {
     discardReply(reply);
     throw new Error("Invalid owner representation");
   }
@@ -265,12 +286,11 @@ async function receive(reply: Response, representation: Representation, signal: 
     throw new Error("Missing owner byte stream");
   }
   const reader = body.getReader();
-  let completed = false;
+  let ended = false;
   try {
     const expires = performance.now() + responseBodyBudget;
-    const limit = representation === "empty" ? 0 : responseByteLimit;
-    const data = await within(signal, async () => {
-      const bytes = new Uint8Array(limit);
+    const bytes = await within(signal, async () => {
+      const buffer = new Uint8Array(frame.ceiling);
       let size = 0;
       const assertCurrent = () => {
         if (signal.aborted || performance.now() >= expires) throw new Error("Owner body deadline");
@@ -279,18 +299,26 @@ async function receive(reply: Response, representation: Representation, signal: 
         assertCurrent();
         const chunk = await reader.read();
         assertCurrent();
-        if (chunk.done) break;
-        if (chunk.value.byteLength > limit - size) throw new Error("Owner byte limit");
-        bytes.set(chunk.value, size);
+        if (chunk.done) {
+          ended = true;
+          if (frame.expectedBytes !== null && size !== frame.expectedBytes) {
+            throw new Error("Owner length mismatch");
+          }
+          return buffer.subarray(0, size);
+        }
+        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
+          throw new Error("Owner byte limit");
+        }
+        buffer.set(chunk.value, size);
         size += chunk.value.byteLength;
       }
-      return representation === "empty" ? undefined :
-        parseOwnerJSON(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
     }, responseBodyBudget);
-    completed = true;
-    return data;
+    if (representation === "empty") return undefined;
+    // Keep the BOM visible to the native JSON parser, which rejects it.
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return parseOwnerJSON(text);
   } finally {
-    if (!completed) void discard(() => reader);
+    if (!ended) void discard(() => reader);
     reader.releaseLock();
   }
 }
