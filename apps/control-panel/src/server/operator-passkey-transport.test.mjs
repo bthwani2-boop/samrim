@@ -415,3 +415,45 @@ test("operator permission forms preserve exact audit text and reject ambiguous i
     assert.equal(await boundedOperatorPermissionCommand(request(body)), null, String(body).slice(0, 120));
   }
 });
+
+test("bounded Operator byte lifetime preserves completed outcomes and rejects non-byte chunks", async () => {
+  const headers = new Headers({"content-type":"application/json", "cache-control":"no-store"});
+  function faultyAdapter(body) {
+    const reader = body.getReader();
+    let cancels = 0, releases = 0;
+    return {
+      message: {headers, body:{getReader:()=>({
+        read:()=>reader.read(),
+        cancel(){cancels++; return reader.cancel();},
+        releaseLock(){releases++; reader.releaseLock(); throw new Error("adapter release failure");},
+      })}},
+      verify(expectedCancels) {
+        assert.equal(cancels, expectedCancels);
+        assert.equal(releases, 1);
+        assert.equal(body.locked, false);
+      },
+    };
+  }
+  const stream = (...chunks) => new ReadableStream({
+    start(controller){for(const chunk of chunks) controller.enqueue(chunk); controller.close();},
+  });
+  const bytes = new TextEncoder();
+  const cases = [
+    {read:boundedResponseJSON, body:stream(bytes.encode("{}")), expected:{}, cancels:0},
+    {read:boundedRequestBody, body:stream(bytes.encode("abc")), expected:"abc", cancels:0},
+    {read:isEmptyRequestBody, body:stream(), expected:true, cancels:0},
+    {read:boundedRequestBody, body:stream({0:97, length:1, byteLength:1}), expected:null, cancels:1},
+    {read:boundedRequestBody, body:stream(bytes.encode("abc")), limit:2, expected:null, cancels:1},
+  ];
+  for(const item of cases) {
+    const adapter = faultyAdapter(item.body);
+    assert.deepEqual(await item.read(adapter.message,item.limit),item.expected);
+    adapter.verify(item.cancels);
+  }
+  const malformed = faultyAdapter(stream(bytes.encode("{bad")));
+  await assert.rejects(()=>boundedResponseJSON(malformed.message),SyntaxError);
+  malformed.verify(0);
+  const wrong = stream({0:97,length:1,byteLength:1});
+  assert.equal(await boundedRequestBody({headers,body:wrong}),null);
+  assert.equal(wrong.locked,false);
+});

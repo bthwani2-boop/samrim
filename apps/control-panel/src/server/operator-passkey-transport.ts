@@ -28,22 +28,33 @@ const ownerOperations = new Map<string, number>([
   ...operatorPermissions.map(permission => [operationKey(operatorPermissionOperation(permission)), 200] as const),
 ]);
 
-// Cleanup must never delay the caller or replace the authoritative outcome.
-async function discard(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
+// A rejected stream must never delay the caller. Finalization is best
+// effort even when an adapter throws synchronously or rejects cancellation.
+function cancelStream(stream: { cancel(): Promise<void> }): void {
   try {
-    await acquire()?.cancel();
+    void stream.cancel().catch(() => {});
   } catch {
-    // A noncooperative source is already rejected.
+    // The source cannot change the established outcome.
   }
 }
 
 function discardResponse(response: Response): void {
-  void discard(() => {
+  try {
     const body = response.body;
-    return body && !body.locked ? body : null;
-  });
+    if (body && !body.locked) cancelStream(body);
+  } catch {
+    // The response is not admitted.
+  }
 }
 
+function finalizeReader(reader: ReadableStreamDefaultReader<Uint8Array>, ended: boolean): void {
+  if (!ended) cancelStream(reader);
+  try {
+    reader.releaseLock();
+  } catch {
+    // An adapter cleanup failure cannot replace established byte evidence.
+  }
+}
 function privateReply(headers: Headers): boolean {
   return headers.get("cache-control")?.split(",")
     .some(directive => directive.trim().toLowerCase() === "no-store") ?? false;
@@ -109,52 +120,61 @@ export async function operatorIdentityRequest(
   return response;
 }
 
-// The acquired reader owns cancellation and release on every exit. Never
-// allocate or consume beyond the admitted frame; verify the exact byte count
-// when a length was declared. Both deadlines and declared limits are bounded.
+// A single bounded byte lifetime serves raw requests, empty commands and
+// private owner JSON. A completed stream is distinct from valid content.
 async function admittedBytes(message: Request | Response, policy: BodyPolicy): Promise<Uint8Array> {
-  const reader = message.body?.getReader();
+  let body: ReadableStream<Uint8Array> | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let complete = false;
+  let ended = false;
+  let stopped = false;
   try {
+    body = message.body;
     const frame = bodyFrame(message.headers, policy);
-    if (!reader) {
+    if (!body) {
       if (policy.mode !== "empty") throw new Error("Missing body");
       return new Uint8Array(0);
     }
+    if (body.locked) throw new Error("Body already owned");
+    const acquired = body.getReader();
+    reader = acquired;
     const expires = performance.now() + policy.timeoutMs;
+    const assertCurrent = () => {
+      if (stopped || performance.now() >= expires) throw new Error("Body read deadline exceeded");
+    };
     const consume = async (): Promise<Uint8Array> => {
       const buffer = new Uint8Array(frame.limit);
       let size = 0;
       for (;;) {
-        if (performance.now() >= expires) throw new Error("Body read deadline exceeded");
-        const { done, value } = await reader.read();
+        assertCurrent();
+        const { done, value } = await acquired.read();
+        assertCurrent();
         if (done) {
+          ended = true;
           if (frame.declared !== null && frame.declared !== size) throw new Error("Body length mismatch");
           return buffer.subarray(0, size);
         }
-        if (policy.mode === "empty" || value.byteLength > buffer.length - size) {
-          throw new Error("Unexpected body size");
+        if (!(value instanceof Uint8Array) || policy.mode === "empty" || value.byteLength > buffer.length - size) {
+          throw new Error("Unexpected body size or type");
         }
         buffer.set(value, size);
         size += value.byteLength;
       }
     };
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("Body read deadline exceeded")), policy.timeoutMs);
+      timer = setTimeout(() => {
+        stopped = true;
+        reject(new Error("Body read deadline exceeded"));
+      }, policy.timeoutMs);
     });
-    const bytes = await Promise.race([consume(), deadline]);
-    complete = true;
-    return bytes;
+    return await Promise.race([consume(), deadline]);
   } finally {
+    stopped = true;
     if (timer !== undefined) clearTimeout(timer);
-    if (reader) {
-      if (!complete) void discard(() => reader);
-      reader.releaseLock();
-    }
+    if (reader) finalizeReader(reader, ended);
+    else if (body && !body.locked) cancelStream(body);
   }
 }
-
 function decode(bytes: Uint8Array): string {
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   if (text.startsWith("\uFEFF")) throw new Error("Unexpected byte order mark");
