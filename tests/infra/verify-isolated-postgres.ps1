@@ -1,0 +1,263 @@
+#requires -Version 7.0
+# Fresh, distinct owner databases and native DSH backup/restore.
+# Never provisions or connects to a retained database or service.
+[CmdletBinding()]
+param([Parameter(Mandatory)][ValidateSet('default','bthwani-lenovo')][string]$DockerContext)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$admin = 'bthwani_agent01_admin' # existing dbscope integration fixture contract
+$sourceDb = 'bthwani_agent01_synthetic'
+$dshDb = 'bthwani_dsh_dev'
+$dshSchema = 'dsh_test_agent01'
+$identityDb = 'bthwani_identity_dev'
+$identitySchema = 'identity_test_fresh'
+$wltDb = 'bthwani_wlt_test'
+$nonce = [guid]::NewGuid().ToString('N')
+$name = "bthwani-fresh-pg-$nonce"
+$label = "com.bthwani.fresh-proof=$nonce"
+$container = $null
+$binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
+
+function Invoke-Docker([string[]]$Arguments) {
+    $result = & docker --context $DockerContext @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Native Docker failed: $($Arguments[0])" }
+    return ($result -join [Environment]::NewLine).Trim()
+}
+function Invoke-Pg([string]$Database,[string]$Role,[string]$Sql) {
+    $result = $Sql | & docker --context $DockerContext exec -i $container psql -X -qAt -v ON_ERROR_STOP=1 -U $Role -d $Database --single-transaction -f -
+    if ($LASTEXITCODE -ne 0) { throw "Native PostgreSQL failed: $Database / $Role" }
+    return ($result -join [Environment]::NewLine).Trim()
+}
+function Assert-Pg([string]$Database,[string]$Role,[string]$Sql,[string]$Expected) {
+    if ((Invoke-Pg $Database $Role $Sql) -cne $Expected) { throw "Unexpected readback: $Database / $Role" }
+}
+function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
+    $result = & docker --context $DockerContext exec $container psql -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
+    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch '\b42501\b') {
+        throw "Expected insufficient privilege (42501): $Database / $Role"
+    }
+}
+function Assert-ConnectDenied([string]$Database,[string]$Role) {
+    $result = & docker --context $DockerContext exec $container psql -X -qAt -h 127.0.0.1 -U $Role -d $Database -c 'SELECT 1' 2>&1
+    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch 'permission denied for database') {
+        throw "Expected cross-owner connection denial: $Database / $Role"
+    }
+}
+function New-Database([string]$Database,[string]$Owner,[string[]]$ConnectRoles) {
+    $null = Invoke-Docker @('exec',$container,'createdb','-U',$admin,'-O',$Owner,$Database)
+    $null = Invoke-Pg 'postgres' $admin "REVOKE ALL ON DATABASE $Database FROM PUBLIC; GRANT CONNECT ON DATABASE $Database TO $($ConnectRoles -join ',');"
+    $null = Invoke-Pg $Database $admin 'REVOKE ALL ON SCHEMA public FROM PUBLIC;'
+}
+function Read-Baseline([string]$Owner,[string]$Directory,[string]$Schema) {
+    $relative = "services/$Owner/database/$Directory"
+    $folder = Join-Path $root $relative
+    $files = @(Get-ChildItem -LiteralPath $folder -Force | Sort-Object -Property Name -CaseSensitive)
+    $tracked = @(git -C $root ls-files -- "$relative/*")
+    if ($LASTEXITCODE -ne 0 -or !$files.Count -or $files.Count -ne $tracked.Count) { throw "Incomplete baseline: $relative" }
+    $parts = foreach ($file in $files) {
+        $path = "$relative/$($file.Name)"
+        if ($file.PSIsContainer -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            $file.Name -cnotmatch '^[0-9]{2}_[a-z0-9_]+\.sql$' -or $tracked -cnotcontains $path) {
+            throw "Unadmitted baseline entry: $path"
+        }
+        $blob = git -C $root hash-object -- $path
+        if ($LASTEXITCODE -ne 0 -or $blob -cne (git -C $root rev-parse ($revision + ':' + $path))) {
+            throw "Baseline source differs from candidate: $path"
+        }
+        [IO.File]::ReadAllText($file.FullName,[Text.UTF8Encoding]::new($false,$true)).Replace('__SCHEMA__',$Schema)
+    }
+    return ($parts -join [Environment]::NewLine)
+}
+function Install-Baseline([string]$Database,[string]$Owner,[string]$Role,[string]$Schema,[bool]$Sandbox=$false) {
+    $sql = Read-Baseline $Owner 'schema' $Schema
+    if ($Sandbox) { $sql += [Environment]::NewLine + (Read-Baseline $Owner 'sandbox' $Schema) }
+    $null = Invoke-Pg $Database $admin ("SET ROLE $Role;" + [Environment]::NewLine + $sql)
+}
+function Read-DshSnapshot([string]$Database) {
+    # PostgreSQL's precedence-aware deparser canonicalizes CHECK expressions;
+    # compare actual catalog semantics, ownership and ACLs, plus native data dump.
+    $sql = @"
+WITH ns AS (SELECT * FROM pg_namespace WHERE nspname='$dshSchema'),
+rels AS (SELECT c.* FROM pg_class c JOIN ns ON c.relnamespace=ns.oid)
+SELECT jsonb_build_object(
+ 'namespace',(SELECT jsonb_build_array(nspname,pg_get_userbyid(nspowner),nspacl::text) FROM ns),
+ 'relations',(SELECT jsonb_agg(jsonb_build_array(relname,relkind,pg_get_userbyid(relowner),relacl::text,relrowsecurity,relforcerowsecurity,reloptions,relreplident,CASE WHEN relkind IN ('v','m') THEN pg_get_viewdef(oid,true) END) ORDER BY relname) FROM rels),
+ 'columns',(SELECT jsonb_agg(jsonb_build_array(c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.attidentity,a.attgenerated,a.attacl::text,pg_get_expr(d.adbin,d.adrelid,true),a.attcollation::regcollation::text) ORDER BY c.relname,a.attnum)
+ FROM rels c JOIN pg_attribute a ON a.attrelid=c.oid LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE a.attnum>0 AND NOT a.attisdropped),
+ 'constraints',(SELECT jsonb_agg(jsonb_build_array(c.relname,k.conname,k.contype,pg_get_constraintdef(k.oid,true),k.convalidated,k.condeferrable,k.condeferred,k.conenforced) ORDER BY c.relname,k.conname)
+ FROM rels c JOIN pg_constraint k ON k.conrelid=c.oid),
+ 'indexes',(SELECT jsonb_agg(jsonb_build_array(c.relname,pg_get_indexdef(i.indexrelid,0,true),i.indisunique,i.indisvalid,i.indisready,i.indisprimary) ORDER BY c.relname) FROM pg_index i JOIN rels c ON c.oid=i.indexrelid),
+ 'triggers',(SELECT jsonb_agg(jsonb_build_array(c.relname,t.tgname,pg_get_triggerdef(t.oid,true),t.tgenabled) ORDER BY c.relname,t.tgname) FROM rels c JOIN pg_trigger t ON t.tgrelid=c.oid WHERE NOT t.tgisinternal),
+ 'routines',(SELECT jsonb_agg(jsonb_build_array(p.proname,pg_get_function_identity_arguments(p.oid),pg_get_functiondef(p.oid),pg_get_userbyid(p.proowner),p.proacl::text) ORDER BY p.proname,pg_get_function_identity_arguments(p.oid)) FROM pg_proc p JOIN ns ON p.pronamespace=ns.oid WHERE p.prokind IN ('f','p','w')),
+ 'policies',(SELECT jsonb_agg(to_jsonb(p) ORDER BY tablename,policyname) FROM pg_policies p WHERE schemaname='$dshSchema'),
+ 'sequences',(SELECT jsonb_agg(jsonb_build_array(c.relname,s.seqtypid::regtype::text,s.seqstart,s.seqincrement,s.seqmax,s.seqmin,s.seqcache,s.seqcycle) ORDER BY c.relname) FROM pg_sequence s JOIN rels c ON c.oid=s.seqrelid)
+)::text;
+"@
+    $catalog = Invoke-Pg $Database $admin $sql
+    $data = Invoke-Docker @('exec',$container,'pg_dump','--data-only','--format=plain','--restrict-key=bthwaniFreshProof',
+        "--schema=$dshSchema",'-U',$admin,'-d',$Database)
+    if (!$catalog -or !$data) { throw 'Incomplete DSH catalog or data proof' }
+    return "$catalog$([Environment]::NewLine)$data"
+}
+function Assert-OwnerAccess([string]$Database,[string]$Role,[string]$Schema,[string]$Query,[string]$Expected) {
+    Assert-Pg $Database $Role $Query $Expected
+    Assert-Denied $Database $Role "CREATE TABLE $Schema.unauthorized_ddl(id integer)"
+    Assert-Denied $Database $Role 'CREATE TEMP TABLE unauthorized_temp(id integer)'
+}
+function Assert-DshReadback([string]$Database) {
+    Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision WHERE singleton;" '7'
+    Assert-Pg $Database $admin "SELECT count(*) FROM $dshSchema.service_cities WHERE id='preserved-city' AND active AND timezone_name='Asia/Aden';" '1'
+    Assert-OwnerAccess $Database 'bthwani_dsh_reader' $dshSchema "SELECT revision FROM $dshSchema.public_revision;" '7'
+    Assert-Denied $Database 'bthwani_dsh_reader' "UPDATE $dshSchema.public_revision SET revision=8;"
+    Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
+}
+
+Push-Location $root
+try {
+    if ($DockerContext -eq 'default') {
+        if (!$IsLinux -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+            $env:GITHUB_RUN_ID -notmatch '^[0-9]+$' -or $env:DOCKER_HOST -or
+            (Invoke-Docker @('context','show')) -ne 'default') { throw 'Default context requires GitHub-hosted Linux' }
+    } elseif (!$IsWindows -or (Invoke-Docker @('context','inspect',$DockerContext,'--format','{{.Endpoints.docker.Host}}')) -notmatch '^ssh://') {
+        throw 'Local proof requires the approved Surface-to-Lenovo SSH context'
+    }
+    $revision = git rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
+    $inputs = @('infra/compose.yaml','infra/.env.example','services/identity/database/schema',
+        'services/dsh/database/schema','services/wlt/database/schema','services/wlt/database/sandbox',
+        'services/dsh/backend/internal/dbscope','services/dsh/backend/go.mod','services/dsh/backend/go.sum',
+        '.go-version','tools/dev/check-go.mjs')
+    if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
+    $oldRevision = $env:BTHWANI_BUILD_SHA
+    try {
+        $env:BTHWANI_BUILD_SHA = $revision
+        $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
+            '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
+    } finally { $env:BTHWANI_BUILD_SHA = $oldRevision }
+    $image = $model.services.postgres.image
+    if ($image -cnotmatch '^postgres:18@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL image is not pinned' }
+    if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
+
+    # Compile the original native dbscope tests using the pinned Go resolver.
+    $goExecutable = & node --input-type=module -e 'import {readFileSync} from "node:fs"; import {resolvePinnedGo} from "./tools/dev/check-go.mjs"; process.stdout.write(resolvePinnedGo(readFileSync(".go-version","utf8").trim()));'
+    if ($LASTEXITCODE -ne 0 -or @($goExecutable).Count -ne 1 -or !$goExecutable) { throw 'Pinned Go unavailable' }
+    $previous = @{}
+    foreach ($key in @('GOOS','GOARCH','CGO_ENABLED','GOTOOLCHAIN','GOWORK','GOFLAGS')) { $previous[$key]=[Environment]::GetEnvironmentVariable($key,'Process') }
+    try {
+        $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; $env:GOTOOLCHAIN='local'; $env:GOWORK='off'; $env:GOFLAGS=''
+        Push-Location services/dsh/backend
+        try {
+            & $goExecutable test -mod=readonly -c -o $binary ./internal/dbscope
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
+        } finally { Pop-Location }
+    } finally { foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') } }
+
+    $pullPolicy = if ($DockerContext -eq 'default') { 'missing' } else { 'never' }
+    $container = Invoke-Docker @('run','--detach','--rm','--name',$name,'--network','none',
+        '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
+        '--env','POSTGRES_HOST_AUTH_METHOD=trust','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
+    if ($container -cnotmatch '^[a-f0-9]{64}$') { throw 'Unknown disposable container identity' }
+    $details = (Invoke-Docker @('inspect',$container)) | ConvertFrom-Json
+    if ($details.Id -cne $container -or $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
+        $details.HostConfig.NetworkMode -ne 'none' -or @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
+        $details.HostConfig.Binds -or !$details.HostConfig.Tmpfs.'/var/lib/postgresql' -or
+        @($details.Mounts | Where-Object Type -ne 'tmpfs').Count -ne 0) { throw 'Disposable isolation not proven' }
+    if ($details.Image -cne (Invoke-Docker @('image','inspect',$image,'--format','{{.Id}}'))) { throw 'Image identity mismatch' }
+    $ready = $false
+    for ($attempt=0;$attempt -lt 45;$attempt++) {
+        $observed = & docker --context $DockerContext exec $container psql -X -qAt -h 127.0.0.1 -U $admin -d postgres -c 'SELECT current_database()' 2>$null
+        if ($LASTEXITCODE -eq 0 -and $observed -ceq 'postgres') { $ready=$true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (!$ready) { throw 'Disposable PostgreSQL final TCP listener unavailable' }
+    Assert-Pg 'postgres' $admin "SELECT current_setting('server_version_num')::int / 10000;" '18'
+
+    # Fresh Identity baseline, restricted synthetic reader. Existing owner
+    # integration tests own session behavior, permissions and actual restore.
+    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT;'
+    New-Database $identityDb 'bthwani_identity_owner' @('bthwani_identity_runtime')
+    Install-Baseline $identityDb 'identity' 'bthwani_identity_owner' $identitySchema
+    $null = Invoke-Pg $identityDb $admin "SET ROLE bthwani_identity_owner; GRANT USAGE ON SCHEMA $identitySchema TO bthwani_identity_runtime; GRANT SELECT ON $identitySchema.actors,$identitySchema.actor_roles TO bthwani_identity_runtime;"
+    Assert-Pg $identityDb $admin "SELECT (to_regclass('$identitySchema.auth_refresh_tokens') IS NOT NULL AND to_regclass('$identitySchema.operator_permissions') IS NOT NULL)::text;" 'true'
+    Assert-OwnerAccess $identityDb 'bthwani_identity_runtime' $identitySchema "SELECT count(*) FROM $identitySchema.actors;" '0'
+    Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.auth_refresh_tokens;"
+    Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes restricted_fixture_role=yes'
+
+    # Fresh DSH, nonempty native dump, restore to dedicated runtime database.
+    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT;'
+    New-Database $sourceDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
+    New-Database $dshDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
+    Install-Baseline $sourceDb 'dsh' 'bthwani_dsh_owner' $dshSchema
+    $null = Invoke-Pg $sourceDb $admin @"
+SET ROLE bthwani_dsh_owner;
+INSERT INTO $dshSchema.service_cities(id,active,timezone_name) VALUES ('preserved-city',true,'Asia/Aden');
+UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
+GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_runtime,bthwani_dsh_reader;
+GRANT SELECT,INSERT,UPDATE,DELETE ON $dshSchema.service_cities,$dshSchema.public_revision TO bthwani_dsh_runtime;
+GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_dsh_reader;
+"@
+    Assert-DshReadback $sourceDb
+    $original = Read-DshSnapshot $sourceDb
+    if (!$original -or $original -notmatch 'preserved-city') { throw 'Native DSH backup missing nonempty data' }
+    Assert-Pg $dshDb $admin "SELECT (to_regnamespace('$dshSchema') IS NULL)::text;" 'true'
+    $archive = '/tmp/dsh-owner.dump'
+    $null = Invoke-Docker @('exec',$container,'pg_dump','--format=custom',"--schema=$dshSchema",'-U',$admin,'-d',$sourceDb,'-f',$archive)
+    $null = Invoke-Docker @('exec',$container,'pg_restore','--exit-on-error','--single-transaction','-U',$admin,'-d',$dshDb,$archive)
+    $restored = Read-DshSnapshot $dshDb
+    $sourceAfter = Read-DshSnapshot $sourceDb
+    if ($original -cne $sourceAfter) { throw 'Native DSH source dump changed' }
+    if ($original -cne $restored) {
+        Compare-Object ($original -split '\r?\n') ($restored -split '\r?\n') -CaseSensitive | Select-Object -First 30 | Format-Table -AutoSize | Out-Host
+        throw 'Native DSH restore catalog/data mismatch'
+    }
+    Assert-DshReadback $dshDb
+    Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
+    $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
+    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
+    $testNames = @('TestOwnerScopeAdmission','TestDedicatedDevelopmentDatabaseAndCartPrincipal',
+        'TestDedicatedDevelopmentRuntimePostgres','TestOwnerScopedTransactionSearchPathResetsOnPooledConnection',
+        'TestTransactionAdmissionFailureAndRecovery')
+    $pattern = '^(' + ($testNames -join '|') + ')$'
+    $result = Invoke-Docker @('exec','-e','BTHWANI_DSH_DEV_DB_PROOF=network-none-disposable',$container,
+        '/tmp/dsh-db-proof','-test.v','-test.run',$pattern,'-test.count=1','-test.timeout=120s')
+    $result | Write-Output
+    if ($result -match '(?m)^\s*--- (FAIL|SKIP):' -or $result -notmatch '(?m)^PASS\r?$') { throw 'DSH tests did not pass' }
+    foreach ($test in $testNames) {
+        if ($result -notmatch "(?m)^=== RUN\s+$test\r?$" -or $result -notmatch "(?m)^--- PASS: $test \(") {
+            throw "Native DSH proof incomplete: $test"
+        }
+    }
+    Assert-DshReadback $dshDb
+    if ($original -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
+    Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes native_dbscope_tests=5'
+
+    # Fresh WLT baseline; command and sandbox roles remain dormant.
+    # Existing owner integration tests own posting/decision/restore behavior.
+    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;'
+    New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_reader')
+    Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
+    Assert-OwnerAccess $wltDb 'bthwani_wlt_reader' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
+    Assert-Denied $wltDb 'bthwani_wlt_reader' 'SELECT * FROM wlt.customer_funding_journal;'
+    Assert-Denied $wltDb 'bthwani_wlt_reader' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
+    Assert-Pg $wltDb $admin "SELECT (count(*)=2 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname IN ('bthwani_wlt_command','bthwani_wlt_sandbox');" 'true'
+    Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
+    if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
+    if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }
+    Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes reader_only=yes sandbox_command_dormant=yes'
+} finally {
+    try {
+        if ($container -cmatch '^[a-f0-9]{64}$') {
+            if ((Invoke-Docker @('inspect',$container,'--format','{{index .Config.Labels "com.bthwani.fresh-proof"}}')) -cne $nonce) {
+                throw 'Disposable ownership not proven; no cleanup attempted'
+            }
+            $null = Invoke-Docker @('stop','--time','10',$container)
+        }
+        if ($container -and (Invoke-Docker @('ps','-aq','--filter',"label=$label"))) { throw "Disposable cleanup incomplete: $name" }
+    } finally {
+        if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
+        Pop-Location
+    }
+}
+Write-Output 'PG_FRESH_BASELINE_RESTORE_PASS all_three_fresh=yes dsh_restore=yes disposable_cleanup=verified retained_data=untouched'
