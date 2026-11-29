@@ -1,0 +1,131 @@
+package identityaccess
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestCurrentGrantLifecycle(t *testing.T) {
+	tokenA := fixtureBearer()
+	raw := make([]byte, 32)
+	raw[0] = 1
+	tokenB := base64.RawURLEncoding.EncodeToString(raw)
+	var stage atomic.Int32
+	var calls atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" ||
+			r.Header.Get("Accept") != "application/json" || r.Header.Get("Cache-Control") != "no-store" {
+			t.Error("incorrect owner request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		actor := ""
+		switch r.Header.Get("Authorization") {
+		case "Bearer " + tokenA:
+			actor = "operator-a"
+		case "Bearer " + tokenB:
+			actor = "operator-b"
+		default:
+			t.Error("unexpected credential")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		state := stage.Load()
+		switch r.URL.Path {
+		case "/v1/operators/me/permissions/platform_policies":
+			if actor == "operator-b" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if actor == "operator-a" {
+				switch state {
+				case 1:
+					w.WriteHeader(http.StatusForbidden)
+					return
+				case 2:
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 3:
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+		case "/v1/operators/me/permissions/operations":
+			if actor == "operator-a" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		default:
+			t.Error("unexpected permission endpoint")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		scope := "platform_policies"
+		if r.URL.Path == "/v1/operators/me/permissions/operations" {
+			scope = "operations"
+		}
+		fmt.Fprintf(w, "{\"actorId\":%q,\"permission\":%q}", actor, scope)
+	}))
+	defer owner.Close()
+
+	client, err := NewIdentitySessionHTTP(owner.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(token, actor, scope string, want error) {
+		t.Helper()
+		before := calls.Load()
+		if got := client.RequireOperatorPermission(t.Context(), token, actor, scope); got != want {
+			t.Fatalf("%s/%s stage=%d: got %v want %v", actor, scope, stage.Load(), got, want)
+		}
+		if calls.Load() != before+1 {
+			t.Fatal("each admitted read must consult the current owner exactly once")
+		}
+	}
+	check(tokenA, "operator-a", "platform_policies", nil)
+	check(tokenA, "operator-a", "operations", ErrForbidden)
+	check(tokenB, "operator-b", "operations", nil)
+	check(tokenB, "operator-b", "platform_policies", ErrForbidden)
+	check(tokenA, "operator-b", "platform_policies", ErrForbidden)
+	for _, step := range []struct {
+		state int32
+		want  error
+	}{{1, ErrForbidden}, {2, ErrUnauthorized}, {3, ErrIdentityUnavailable}, {4, nil}} {
+		stage.Store(step.state)
+		check(tokenA, "operator-a", "platform_policies", step.want)
+		check(tokenB, "operator-b", "operations", nil)
+	}
+}
+
+func TestUnadmittedDSHGrantNeverDispatched(t *testing.T) {
+	var calls atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer owner.Close()
+	client, err := NewIdentitySessionHTTP(owner.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"", "financial_execution", "partners", "catalog", "marketing", "PLATFORM_POLICIES", "platform_policies/operations", "platform_policies?admin=true", "operations/../platform_policies"} {
+		if got := client.RequireOperatorPermission(t.Context(), fixtureBearer(), "operator-a", scope); got != ErrForbidden {
+			t.Errorf("scope %q: got %v", scope, got)
+		}
+	}
+	for _, actor := range []string{"operator-a\x00other", "operator-a\x7fother", "operator-a\u0085other", "operator-a\xffother"} {
+		if got := client.RequireOperatorPermission(t.Context(), fixtureBearer(), actor, "hr"); got != ErrForbidden {
+			t.Errorf("malformed actor %q: got %v", actor, got)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid local input crossed the owner boundary %d times", calls.Load())
+	}
+}
