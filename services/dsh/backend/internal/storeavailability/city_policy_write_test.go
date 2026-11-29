@@ -140,6 +140,7 @@ type fulfillmentTransportOwner struct {
 	modes                                    []string
 	readErr, writeErr                        error
 	replay                                   bool
+	projection                               *CityFulfillmentPolicy
 }
 
 func (o *fulfillmentTransportOwner) ReadCityFulfillmentPolicy(_ context.Context, city, relation string) (CityFulfillmentPolicy, error) {
@@ -148,7 +149,11 @@ func (o *fulfillmentTransportOwner) ReadCityFulfillmentPolicy(_ context.Context,
 	if o.readErr != nil {
 		return CityFulfillmentPolicy{}, o.readErr
 	}
-	return CityFulfillmentPolicy{CityID: city, Relation: relation, Version: 2, AllowedModes: []string{"CUSTOMER_PICKUP"}}, nil
+	if o.projection != nil {
+		return *o.projection, nil
+	}
+	at := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	return CityFulfillmentPolicy{CityID: city, Relation: relation, Version: 2, AllowedModes: []string{"CUSTOMER_PICKUP"}, ChangedByActor: "operator-a", Reason: "Reviewed limits", UpdatedAt: &at}, nil
 }
 
 func (o *fulfillmentTransportOwner) ApplyCityFulfillmentPolicy(_ context.Context, actor, city, relation, operation string, expected int64, modes []string, reason string) (CityFulfillmentPolicy, bool, error) {
@@ -157,7 +162,11 @@ func (o *fulfillmentTransportOwner) ApplyCityFulfillmentPolicy(_ context.Context
 	if o.writeErr != nil {
 		return CityFulfillmentPolicy{}, false, o.writeErr
 	}
-	return CityFulfillmentPolicy{CityID: city, Relation: relation, Version: expected + 1, AllowedModes: modes}, o.replay, nil
+	if o.projection != nil {
+		return *o.projection, o.replay, nil
+	}
+	at := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	return CityFulfillmentPolicy{CityID: city, Relation: relation, Version: expected + 1, AllowedModes: modes, ChangedByActor: actor, Reason: reason, UpdatedAt: &at}, o.replay, nil
 }
 
 // These tests exercise the HTTP contract without a database. The existing
@@ -246,6 +255,70 @@ func TestFulfillmentPolicyTransportContract(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFulfillmentPolicyExactProjection(t *testing.T) {
+	const path = "/v1/operators/cities/city-a/fulfillment-policy/DIRECT"
+	const command = `{"operationId":"mode-policy-001","expectedVersion":2,"allowedModes":["CUSTOMER_PICKUP"],"reason":"Reviewed limits"}`
+	at := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	valid := CityFulfillmentPolicy{CityID: "city-a", Relation: "DIRECT", Version: 2, AllowedModes: []string{"CUSTOMER_PICKUP"}, ChangedByActor: "operator-a", Reason: "Reviewed limits", UpdatedAt: &at}
+	request := func(t *testing.T, p CityFulfillmentPolicy, method, body string, want int) {
+		t.Helper()
+		identity := &fulfillmentTransportIdentity{}
+		owner := &fulfillmentTransportOwner{projection: &p}
+		handler, err := NewCityPolicyHandler(identity, owner, &recordingPolicyWriter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer verified")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s status=%d want=%d body=%s", method, rec.Code, want, rec.Body.String())
+		}
+		if want != 200 && bytes.Contains(rec.Body.Bytes(), []byte("allowedModes")) {
+			t.Error("invalid policy leaked")
+		}
+	}
+	request(t, valid, "GET", "", 200)
+	committed := valid
+	committed.Version = 3
+	request(t, committed, "PATCH", command, 200)
+	absent := CityFulfillmentPolicy{CityID: "city-a", Relation: "DIRECT", AllowedModes: []string{}}
+	request(t, absent, "GET", "", 200)
+	denied := valid
+	denied.AllowedModes = []string{}
+	request(t, denied, "GET", "", 200)
+	for name, alter := range map[string]func(*CityFulfillmentPolicy){
+		"foreign city":         func(p *CityFulfillmentPolicy) { p.CityID = "city-b" },
+		"foreign relation":     func(p *CityFulfillmentPolicy) { p.Relation = "MARKETPLACE" },
+		"negative version":     func(p *CityFulfillmentPolicy) { p.Version = -1 },
+		"unsafe version":       func(p *CityFulfillmentPolicy) { p.Version = 9007199254740992 },
+		"absent with metadata": func(p *CityFulfillmentPolicy) { p.Version = 0 },
+		"null modes":           func(p *CityFulfillmentPolicy) { p.AllowedModes = nil },
+		"duplicate modes":      func(p *CityFulfillmentPolicy) { p.AllowedModes = []string{"CUSTOMER_PICKUP", "CUSTOMER_PICKUP"} },
+		"unknown mode":         func(p *CityFulfillmentPolicy) { p.AllowedModes = []string{"UNKNOWN"} },
+		"noncanonical order":   func(p *CityFulfillmentPolicy) { p.AllowedModes = []string{"CUSTOMER_PICKUP", "BTHWANI_CAPTAIN"} },
+		"missing actor":        func(p *CityFulfillmentPolicy) { p.ChangedByActor = "" },
+		"invalid actor":        func(p *CityFulfillmentPolicy) { p.ChangedByActor = "operator\u0001" },
+		"blank reason":         func(p *CityFulfillmentPolicy) { p.Reason = " " },
+		"untrimmed reason":     func(p *CityFulfillmentPolicy) { p.Reason = " Reviewed limits" },
+		"control reason":       func(p *CityFulfillmentPolicy) { p.Reason = "review\u0001" },
+		"missing timestamp":    func(p *CityFulfillmentPolicy) { p.UpdatedAt = nil },
+		"zero timestamp":       func(p *CityFulfillmentPolicy) { v := time.Time{}; p.UpdatedAt = &v },
+	} {
+		t.Run(name, func(t *testing.T) { bad := valid; alter(&bad); request(t, bad, "GET", "", 503) })
+	}
+	for name, alter := range map[string]func(*CityFulfillmentPolicy){
+		"wrong version": func(p *CityFulfillmentPolicy) { p.Version = 4 },
+		"wrong actor":   func(p *CityFulfillmentPolicy) { p.ChangedByActor = "operator-b" },
+		"wrong reason":  func(p *CityFulfillmentPolicy) { p.Reason = "Other" },
+		"wrong modes":   func(p *CityFulfillmentPolicy) { p.AllowedModes = []string{} },
+	} {
+		t.Run(name, func(t *testing.T) { bad := committed; alter(&bad); request(t, bad, "PATCH", command, 503) })
 	}
 }
 

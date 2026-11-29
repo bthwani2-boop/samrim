@@ -65,24 +65,62 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 	return tx, nil
 }
 
-func scanFulfillmentPolicy(row *sql.Row, city, relation string) (CityFulfillmentPolicy, error) {
-	policy := CityFulfillmentPolicy{CityID: city, Relation: relation, AllowedModes: []string{}}
-	var recorded time.Time
-	if err := row.Scan(&policy.Version, pq.Array(&policy.AllowedModes), &policy.ChangedByActor, &policy.Reason, &recorded); err != nil {
-		return CityFulfillmentPolicy{}, err
+func validFulfillmentReason(reason string) bool {
+	return utf8.ValidString(reason) && reason != "" && strings.TrimSpace(reason) == reason &&
+		utf8.RuneCountInString(reason) <= 300 && !strings.ContainsFunc(reason, unicode.IsControl)
+}
+
+// One owner projection contract for SQL reads, checkout evidence and HTTP.
+func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation string) bool {
+	if !cityPolicyIDRule.MatchString(city) || !validRegistrationRelation(relation) ||
+		policy.CityID != city || policy.Relation != relation {
+		return false
 	}
 	modes, valid := canonicalFulfillmentModes(policy.AllowedModes)
-	if !valid || !slices.Equal(modes, policy.AllowedModes) || policy.Version < 1 ||
-		policy.Version > 9007199254740991 || !identityaccess.ValidActorID(policy.ChangedByActor) || recorded.IsZero() {
-		return CityFulfillmentPolicy{}, ErrPolicyUnavailable
+	if !valid || !slices.Equal(modes, policy.AllowedModes) {
+		return false
+	}
+	if policy.Version == 0 {
+		return len(modes) == 0 && policy.ChangedByActor == "" && policy.Reason == "" && policy.UpdatedAt == nil
+	}
+	if policy.Version < 1 || policy.Version > maxCityPolicyVersion ||
+		!identityaccess.ValidActorID(policy.ChangedByActor) || !validFulfillmentReason(policy.Reason) ||
+		policy.UpdatedAt == nil || policy.UpdatedAt.IsZero() {
+		return false
+	}
+	_, err := policy.UpdatedAt.MarshalJSON()
+	return err == nil
+}
+
+func validFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, reason string) bool {
+	_, valid := canonicalFulfillmentModes(modes)
+	return valid && identityaccess.ValidActorID(actor) && cityPolicyIDRule.MatchString(city) &&
+		validRegistrationRelation(relation) && operationIDRule.MatchString(operation) &&
+		expected >= 0 && expected < maxCityPolicyVersion && validFulfillmentReason(reason)
+}
+
+func matchesFulfillmentChange(policy CityFulfillmentPolicy, actor, city, relation string, expected int64, modes []string, reason string) bool {
+	return expected >= 0 && expected < maxCityPolicyVersion &&
+		validFulfillmentProjection(policy, city, relation) && policy.Version == expected+1 &&
+		policy.ChangedByActor == actor && policy.Reason == reason && slices.Equal(policy.AllowedModes, modes)
+}
+
+func scanFulfillmentPolicy(row *sql.Row, city, relation string) (CityFulfillmentPolicy, error) {
+	var policy CityFulfillmentPolicy
+	var recorded time.Time
+	if err := row.Scan(&policy.CityID, &policy.Relation, &policy.Version, pq.Array(&policy.AllowedModes), &policy.ChangedByActor, &policy.Reason, &recorded); err != nil {
+		return CityFulfillmentPolicy{}, err
 	}
 	recorded = recorded.UTC()
 	policy.UpdatedAt = &recorded
+	if policy.Version == 0 || !validFulfillmentProjection(policy, city, relation) {
+		return CityFulfillmentPolicy{}, ErrPolicyUnavailable
+	}
 	return policy, nil
 }
 
 func currentFulfillmentPolicy(ctx context.Context, tx *sql.Tx, schema, city, relation string) (CityFulfillmentPolicy, error) {
-	row := tx.QueryRowContext(ctx, `SELECT version,allowed_modes,acting_actor_id,reason,recorded_at
+	row := tx.QueryRowContext(ctx, `SELECT city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at
 		FROM `+pq.QuoteIdentifier(schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 ORDER BY version DESC LIMIT 1`, city, relation)
 	policy, err := scanFulfillmentPolicy(row, city, relation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -137,15 +175,11 @@ func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Contex
 // The City lock serializes competing writes. The immutable version is also
 // the operation receipt, so retries never need a second table or new key.
 func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Context, actor, city, relation, operation string, expected int64, modes []string, reason string) (CityFulfillmentPolicy, bool, error) {
-	normalized, valid := canonicalFulfillmentModes(modes)
 	reason = strings.TrimSpace(reason)
-	if !valid || !identityaccess.ValidActorID(actor) || !cityPolicyIDRule.MatchString(city) ||
-		!validRegistrationRelation(relation) || !operationIDRule.MatchString(operation) ||
-		expected < 0 || expected >= 9007199254740991 ||
-		!utf8.ValidString(reason) || utf8.RuneCountInString(reason) < 1 ||
-		utf8.RuneCountInString(reason) > 300 || strings.ContainsFunc(reason, unicode.IsControl) {
+	if !validFulfillmentChange(actor, city, relation, operation, expected, modes, reason) {
 		return CityFulfillmentPolicy{}, false, ErrInvalidChange
 	}
+	normalized, _ := canonicalFulfillmentModes(modes)
 	tx, err := source.beginFulfillmentPolicy(ctx, true)
 	if err != nil {
 		return CityFulfillmentPolicy{}, false, err
@@ -156,13 +190,12 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 	if err := tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(source.schema)+".service_cities WHERE id=$1 FOR UPDATE", city).Scan(&active); err != nil || !active {
 		return CityFulfillmentPolicy{}, false, ErrPolicyUnavailable
 	}
-	prior, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `SELECT version,allowed_modes,acting_actor_id,reason,recorded_at
+	prior, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `SELECT city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at
 		FROM `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 AND operation_id=$3`,
 		city, relation, operation), city, relation)
 	switch {
 	case err == nil:
-		if prior.Version != expected+1 || prior.ChangedByActor != actor || prior.Reason != reason ||
-			!slices.Equal(prior.AllowedModes, normalized) {
+		if !matchesFulfillmentChange(prior, actor, city, relation, expected, normalized, reason) {
 			return CityFulfillmentPolicy{}, false, ErrOperationConflict
 		}
 		if tx.Commit() != nil {
@@ -183,10 +216,13 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 	policy, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions
 		(city_id,relation,version,operation_id,allowed_modes,acting_actor_id,reason)
 		VALUES($1,$2,$3,$4,$5,$6,$7)
-		RETURNING version,allowed_modes,acting_actor_id,reason,recorded_at`,
+		RETURNING city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at`,
 		city, relation, expected+1, operation, pq.Array(normalized), actor, reason), city, relation)
 	if err != nil {
 		return CityFulfillmentPolicy{}, false, ErrPolicyUnavailable
+	}
+	if !matchesFulfillmentChange(policy, actor, city, relation, expected, normalized, reason) {
+		return CityFulfillmentPolicy{}, false, ErrUnknownResult
 	}
 	if tx.Commit() != nil {
 		return CityFulfillmentPolicy{}, false, ErrUnknownResult
@@ -236,6 +272,10 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 				writeFailure(w, err)
 				return
 			}
+			if !validFulfillmentProjection(policy, city, relation) {
+				writeFailure(w, ErrPolicyUnavailable)
+				return
+			}
 			if stillAuthorized() {
 				writeJSON(w, http.StatusOK, policy)
 			}
@@ -252,12 +292,22 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
+		reason := strings.TrimSpace(input.Reason)
+		if !validFulfillmentChange(actor, city, relation, input.OperationID, *input.ExpectedVersion, *input.AllowedModes, reason) {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
+		normalized, _ := canonicalFulfillmentModes(*input.AllowedModes)
 		if !stillAuthorized() {
 			return
 		}
-		policy, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, city, relation, input.OperationID, *input.ExpectedVersion, *input.AllowedModes, input.Reason)
+		policy, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, city, relation, input.OperationID, *input.ExpectedVersion, normalized, reason)
 		if err != nil {
 			writeFailure(w, err)
+			return
+		}
+		if !matchesFulfillmentChange(policy, actor, city, relation, *input.ExpectedVersion, normalized, reason) {
+			writeFailure(w, ErrUnknownResult)
 			return
 		}
 		writeJSON(w, http.StatusOK, struct {
