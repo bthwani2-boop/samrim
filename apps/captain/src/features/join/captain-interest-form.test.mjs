@@ -164,3 +164,24 @@ test("invalid environment never dispatches or invents an uncertain receipt", asy
   assert.equal(form.getSnapshot().draft.phone, "");
   assert.equal(network.mock.callCount(), 0);
 });
+
+test("complete owner scalar domain remains submittable through the form", async t => {
+  const form = filled();
+  form.setField("name", "😀".repeat(100));
+  form.setField("city", "😀".repeat(80));
+  form.setField("district", "😀".repeat(100));
+  form.setField("experienced", true);
+  form.setField("details", "😀".repeat(200));
+  assert.equal(form.getSnapshot().canSubmit, true);
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.name, "😀".repeat(100));
+    assert.equal(body.city, "😀".repeat(80));
+    assert.equal(body.district, "😀".repeat(100));
+    assert.equal(body.experienceDetails, "😀".repeat(200));
+    return receipt({ received: true }, 202);
+  });
+  await form.submit();
+  assert.equal(form.getSnapshot().kind, "received");
+  assert.equal(network.mock.callCount(), 1);
+});

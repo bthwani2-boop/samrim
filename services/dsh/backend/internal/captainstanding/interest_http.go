@@ -62,6 +62,11 @@ func NewInterestHTTPHandler(service *InterestService) http.Handler {
 	return &interestHTTPHandler{service: service}
 }
 
+// A legal submission contains at most 480 free-text Unicode scalars.
+// Even twelve-byte JSON surrogate-pair escapes (5760 bytes), fully escaped
+// fixed field names and bounded values fit in this transport envelope.
+const maxInterestSubmissionBytes = 8192
+
 // A legal city may occupy 80 four-byte scalars (960 percent-encoded bytes).
 // All five names and bounded values, even fully escaped, fit within 1170
 // bytes including separators. Bound the raw request before decoding without
@@ -176,7 +181,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var in InterestSubmission
-		if err := decodeCaptainCommand(w, r, 2048, &in,
+		if err := decodeCaptainCommand(w, r, maxInterestSubmissionBytes, &in,
 			"name", "phone", "city", "district", "vehicleType", "phoneType", "experienced"); err != nil {
 			errorReply(w, err)
 			return

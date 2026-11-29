@@ -42,7 +42,6 @@ const submissionRequired = ["name", "phone", "city", "district", "vehicleType", 
 const submissionFields = [...submissionRequired, "plateRegistered", "experienceDetails"];
 const ownerRequired = [...submissionRequired, "id", "contacted", "createdAt"];
 const ownerFields = [...submissionFields, "id", "contacted", "createdAt"];
-const commandBytes = 2048;
 // Each bounded text scalar may occupy six wire bytes in Go's JSON encoder
 // (HTML escaping). Reserve 512 additional bytes per row for fixed keys,
 // enum values, identifiers, booleans, timestamp and punctuation.
@@ -91,13 +90,12 @@ function validInterestFields(value: Record<string, unknown>, owner: boolean): bo
 }
 function commandBody(input: unknown): string | null {
   const value = object(input);
-  if (!value || !exactFields(value, submissionRequired, submissionFields) ||
-      !validInterestFields(value, false)) return null;
-  // Serialize only the admitted contract fields, not arbitrary object hooks.
-  const body = JSON.stringify(Object.fromEntries(submissionFields
+  if (!value || !exactFields(value, submissionRequired, submissionFields)) return null;
+  // Validate and serialize one field snapshot, without reading caller fields twice.
+  const command = Object.fromEntries(submissionFields
     .filter(key => Object.hasOwn(value, key))
-    .map(key => [key, value[key]])));
-  return utf8Within(body, commandBytes) ? body : null;
+    .map(key => [key, value[key]]));
+  return validInterestFields(command, false) ? JSON.stringify(command) : null;
 }
 
 export function validCaptainInterest(input: unknown): input is CaptainInterestInput {

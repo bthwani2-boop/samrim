@@ -181,3 +181,42 @@ func TestCaptainInterestFilterAdmitsCompleteContractDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicCaptainInterestAdmitsCompleteContractDomain(t *testing.T) {
+	yes := true
+	input := InterestSubmission{
+		Name: strings.Repeat("\U0001f600", 100), Phone: "+967771234567",
+		City: strings.Repeat("\U0001f600", 80), District: strings.Repeat("\U0001f600", 100),
+		VehicleType: "MOTORCYCLE", PlateRegistered: &yes, PhoneType: "SMART",
+		Experienced: true, ExperienceDetails: strings.Repeat("\U0001f600", 200),
+	}
+	raw, err := json.Marshal(input)
+	if err != nil || len(raw) <= 2048 {
+		t.Fatalf("invalid fixture: %d %v", len(raw), err)
+	}
+	escaped := strings.ReplaceAll(string(raw), "\U0001f600", "\\ud83d\\ude00")
+	if len(escaped) <= 5760 {
+		t.Fatal("escaped fixture does not exercise the complete domain")
+	}
+	repo := &memoryInterestRepo{}
+	h := NewInterestHTTPHandler(NewInterestService(nil, repo))
+	for _, body := range []string{string(raw), escaped, escaped + strings.Repeat(" ", 8192-len(escaped))} {
+		got := interestCall(h, http.MethodPost, CaptainInterestPath, body, "")
+		if got.Code != http.StatusAccepted {
+			t.Errorf("valid representation of %d bytes: got %d", len(body), got.Code)
+		}
+	}
+	oversized := escaped + strings.Repeat(" ", 8193-len(escaped))
+	if got := interestCall(h, http.MethodPost, CaptainInterestPath, oversized, ""); got.Code != http.StatusBadRequest {
+		t.Errorf("oversized representation: got %d", got.Code)
+	}
+	if len(repo.inserts) != 3 {
+		t.Fatalf("expected three admitted representations, got %d", len(repo.inserts))
+	}
+	for _, got := range repo.inserts {
+		if got.Name != input.Name || got.City != input.City || got.District != input.District ||
+			got.ExperienceDetails != input.ExperienceDetails || got.Phone != "771234567" {
+			t.Fatal("owner fields changed during decoding")
+		}
+	}
+}

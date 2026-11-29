@@ -127,12 +127,12 @@ test("owner authorization failure stays a failure, not an empty list or contact 
 });
 
 
-test("interest input rejects malformed Unicode and over-budget owner commands", async t => {
+test("interest input rejects malformed Unicode and out-of-domain fields", async t => {
   const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid input sent"));
   for (const invalid of [
     { ...candidate, name: "Test\ud800 Captain" },
     { ...candidate, phone: candidate.phone + "\n" },
-    { ...candidate, name: "😀".repeat(100), city: "😀".repeat(80), district: "😀".repeat(100), experienced: true, experienceDetails: "😀".repeat(200) },
+    { ...candidate, name: "😀".repeat(100), city: "😀".repeat(80), district: "😀".repeat(100), experienced: true, experienceDetails: "😀".repeat(201) },
   ]) {
     assert.equal(validCaptainInterest(invalid), false);
     await assert.rejects(submitCaptainInterest(origin, invalid), { code: "INVALID_REQUEST" });
@@ -243,4 +243,31 @@ test("shared interest filter query preserves scalar and encoded byte admission",
   assert.equal(captainInterestFilterQuery({ city: "A\ud800" }), null);
   assert.deepEqual(Object.fromEntries(captainInterestFilterQuery({ city: "Sanaa", contacted: false, before: 13 })),
     { limit: "20", before: "13", city: "Sanaa", contacted: "false" });
+});
+
+test("public intake admits the simultaneous maximum scalar domain", async t => {
+  const input = {
+    ...candidate, name: "😀".repeat(100), city: "😀".repeat(80),
+    district: "😀".repeat(100), experienced: true, experienceDetails: "😀".repeat(200),
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) > 2048);
+  assert.equal(validCaptainInterest(input), true);
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), input);
+    return reply({ received: true }, 202);
+  });
+  await submitCaptainInterest(origin, input);
+  assert.equal(network.mock.callCount(), 1);
+});
+
+test("public intake serializes the same field snapshot it validates", async t => {
+  let reads = 0;
+  const input = { ...candidate, get name() { return ++reads === 1 ? candidate.name : "x".repeat(9000); } };
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), candidate);
+    return reply({ received: true }, 202);
+  });
+  await submitCaptainInterest(origin, input);
+  assert.equal(reads, 1);
+  assert.equal(network.mock.callCount(), 1);
 });
