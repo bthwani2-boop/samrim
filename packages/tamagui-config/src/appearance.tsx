@@ -1,7 +1,7 @@
 import { resolveTheme, type ThemePreference } from "@bthwani/design-system/theme";
 import * as React from "react";
 import { Appearance, Platform } from "react-native";
-import { TamaguiProvider, Theme } from "tamagui";
+import { TamaguiProvider } from "tamagui";
 import {
   type AppearanceStorage,
   createMobileAppearanceController,
@@ -19,18 +19,6 @@ const webStorage: AppearanceStorage = {
   },
 };
 
-function useAppearanceController(
-  key: string,
-  nativeGetItem: AppearanceStorage["getItem"],
-  nativeSetItem: AppearanceStorage["setItem"],
-): MobileAppearanceController {
-  const storage = React.useMemo<AppearanceStorage>(
-    () => Platform.OS === "web" ? webStorage : { getItem: nativeGetItem, setItem: nativeSetItem },
-    [nativeGetItem, nativeSetItem],
-  );
-  return React.useMemo(() => createMobileAppearanceController({ storage, key, appearance: Appearance }), [key, storage]);
-}
-
 const AppearanceContext = React.createContext<MobileAppearanceController | null>(null);
 
 // SSR and initial hydration use the same immutable, not-yet-restored snapshot.
@@ -42,6 +30,18 @@ const serverAppearance: MobileAppearanceSnapshot = {
   saveState: "idle",
 };
 const getServerAppearance = () => serverAppearance;
+
+function useAppearanceController(
+  key: string,
+  nativeGetItem: AppearanceStorage["getItem"],
+  nativeSetItem: AppearanceStorage["setItem"],
+): MobileAppearanceController {
+  const storage = React.useMemo<AppearanceStorage>(
+    () => Platform.OS === "web" ? webStorage : { getItem: nativeGetItem, setItem: nativeSetItem },
+    [nativeGetItem, nativeSetItem],
+  );
+  return React.useMemo(() => createMobileAppearanceController({ storage, key, appearance: Appearance }), [key, storage]);
+}
 
 export function AppearanceProvider({ controller, children }: { controller: MobileAppearanceController; children: React.ReactNode }) {
   React.useEffect(() => {
@@ -65,15 +65,6 @@ export function useMobileAppearance(): MobileAppearanceSnapshot & {
   };
 }
 
-export function MobileThemeProvider({ children }: { children: React.ReactNode }) {
-  const { themeName } = useMobileAppearance();
-  return (
-    <TamaguiProvider config={tamaguiConfig} defaultTheme={themeName}>
-      <Theme name={themeName}>{children}</Theme>
-    </TamaguiProvider>
-  );
-}
-
 export function createMobileAppearanceRoot(
   key: string,
   nativeGetItem: AppearanceStorage["getItem"],
@@ -81,9 +72,16 @@ export function createMobileAppearanceRoot(
   renderRoutes: (background: string) => React.ReactNode,
 ) {
   function Routes() {
-    const { theme } = useMobileAppearance();
-    return <MobileThemeProvider>{renderRoutes(theme.background)}</MobileThemeProvider>;
+    const { themeName, theme } = useMobileAppearance();
+    // The native provider already creates the root Theme. A second full-app
+    // Theme would duplicate its context and interfere with root theme handling.
+    return (
+      <TamaguiProvider config={tamaguiConfig} defaultTheme={themeName}>
+        {renderRoutes(theme.background)}
+      </TamaguiProvider>
+    );
   }
+
   return function RootLayout() {
     const controller = useAppearanceController(key, nativeGetItem, nativeSetItem);
     return (
