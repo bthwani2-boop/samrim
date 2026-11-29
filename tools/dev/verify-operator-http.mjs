@@ -136,29 +136,47 @@ export function operatorInvocation(args) {
     env: isolatedSsrEnvironment(process.env, development ? "development" : "production") };
 }
 
-// The child belongs to this disposable verification run. Observe its close even
-// when spawn fails, and never leave the caller with an unconfirmed shutdown.
+// Own exactly the disposable child started here. A successful verification
+// requires a live host throughout the callback and confirmed graceful closure.
 export async function withOperatorHost(executable, args, { cwd, env, readinessPath = "/" }, base, verify) {
   const server = spawn(executable, args, {
     cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
-  let error;
+  let childError;
   let output = "";
   let closed = false;
+  let exited = false;
   const completion = new Promise(resolve => server.once("close", () => {
     closed = true;
     resolve();
   }));
-  server.on("error", cause => { error = cause; });
+  server.once("exit", () => { exited = true; });
+  server.on("error", cause => { childError = cause; });
   const collect = data => { output = (output + data).slice(-3000); };
   server.stdout.on("data", collect);
   server.stderr.on("data", collect);
+  const stopped = () => closed || exited || server.exitCode !== null || server.signalCode !== null;
+  const diagnostic = () => childError?.message ?? ("exit=" + server.exitCode + " signal=" + server.signalCode + " " + output);
+  const waitForClose = async () => {
+    if (closed) return true;
+    let timer;
+    try {
+      return await Promise.race([
+        completion.then(() => true),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 3000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const failures = [];
   try {
     const expires = Date.now() + 30000;
     let ready = false;
     while (Date.now() < expires) {
-      if (error || closed || server.exitCode !== null) {
-        throw new Error("Operator host exited before readiness: " + (error?.message ?? output));
+      if (childError || stopped()) {
+        throw new Error("Operator host exited before readiness: " + diagnostic());
       }
       try {
         const response = await requestSsr(base + readinessPath, { signal: AbortSignal.timeout(2500) });
@@ -170,14 +188,36 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
       }
       await delay(250);
     }
-    assert.ok(ready && !closed && !error, "Operator host readiness timed out: " + output);
+    assert.ok(ready && !stopped() && !childError, "Operator host readiness timed out: " + diagnostic());
     await verify();
-  } finally {
-    if (!closed) server.kill("SIGTERM");
-    await Promise.race([completion, delay(3000)]);
-    assert.ok(closed, "Operator host did not confirm shutdown");
+    if (stopped() || childError) {
+      throw new Error("Operator host exited during verification: " + diagnostic());
+    }
+  } catch (error) {
+    failures.push(error);
   }
+
+  try {
+    const signalSent = !stopped() && server.kill("SIGTERM");
+    if (!await waitForClose()) {
+      // Forced cleanup belongs only to this owned child and is never a PASS.
+      // A failed graceful shutdown must remain visible even if cleanup works.
+      if (!stopped()) server.kill("SIGKILL");
+      const confirmed = await waitForClose();
+      throw new Error("Operator host did not confirm graceful shutdown; forced cleanup " +
+        (confirmed ? "confirmed" : "unconfirmed") + ": " + diagnostic());
+    }
+    if (failures.length === 0 && (!signalSent || childError ||
+      !(server.exitCode === 0 || server.exitCode === 143 || server.signalCode === "SIGTERM"))) {
+      throw new Error("Operator host did not complete normal shutdown: " + diagnostic());
+    }
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Operator verification and cleanup failed");
 }
+
 
 async function main(args) {
   const { development, app, nextCli, mode, env } = operatorInvocation(args);

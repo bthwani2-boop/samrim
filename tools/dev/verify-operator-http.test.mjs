@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assertOperatorDocument, assertOperatorPolicy, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { isolatedSsrEnvironment, requestSsr } from "./ssr-document.mjs";
+import { assertOperatorDocument, assertOperatorPolicy, freePort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
 
 const nonce = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
 const route = "/";
@@ -130,10 +132,78 @@ test("native invocation rejects unknown arguments and pins development mode", ()
 
 test("real child startup failure is rejected and closed", async () => {
   const base = "http://127.0.0.1:1";
-  const options = { cwd: process.cwd(), env: process.env };
+  const options = { cwd: process.cwd(), env: isolatedSsrEnvironment() };
   const verify = () => assert.fail("failed child must never enter verification");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", "console.error('fixture startup rejected');process.exit(7)"],
     options, base, verify), /fixture startup rejected/);
   await assert.rejects(() => withOperatorHost(process.execPath + ".nonexistent", [],
     options, base, verify), /ENOENT/);
 });
+
+test("an Operator host that exits during verification cannot pass", { timeout: 15000 }, async () => {
+  const port = await freePort();
+  const base = "http://127.0.0.1:" + port;
+  const fixture = [
+    "const http = require('node:http');",
+    "http.createServer((req,res) => {",
+    "  if (req.url === '/exit') process.exit(17);",
+    "  res.end(String(process.pid));",
+    "}).listen(Number(process.argv[1]), '127.0.0.1', () => console.log('Ready in 1ms'));",
+  ].join("\n");
+  await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
+    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => {
+      const pid = Number(await (await requestSsr(base)).text());
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      await assert.rejects(() => requestSsr(base + "/exit"));
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if (error.code !== "ESRCH") throw error;
+          break;
+        }
+        assert.ok(Date.now() < deadline, "Fixture child failed to exit");
+        await delay(20);
+      }
+      await delay(50);
+    }), /exited during verification/);
+});
+
+const healthyHostFixture = "require('node:http').createServer((req,res)=>res.end('healthy')).listen(Number(process.argv[1]),'127.0.0.1',()=>console.log('Ready in 1ms'))";
+
+test("live child verification succeeds only after its owned host closes", { timeout: 15000 }, async () => {
+  const port = await freePort();
+  const base = "http://127.0.0.1:" + port;
+  const fixture = healthyHostFixture;
+  await withOperatorHost(process.execPath, ["-e", fixture, String(port)],
+    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => {
+      assert.equal(await (await requestSsr(base)).text(), "healthy");
+    });
+  await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+});
+
+test("callback failure remains the original failure after clean host closure", { timeout: 15000 }, async () => {
+  const port = await freePort();
+  const base = "http://127.0.0.1:" + port;
+  const fixture = healthyHostFixture;
+  const original = new Error("fixture verification failed");
+  await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
+    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => { throw original; }),
+    error => error === original);
+  await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+});
+
+test("native shutdown retains verification failure and confirms owned child closure",
+  { timeout: 15000 }, async () => {
+    const port = await freePort();
+    const base = "http://127.0.0.1:" + port;
+    const fixture = "process.on('SIGTERM',()=>{});" + healthyHostFixture;
+    const original = new Error("fixture verification failed");
+    await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
+      { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => { throw original; }),
+      error => process.platform === "win32" ? error === original :
+        error instanceof AggregateError && error.errors[0] === original &&
+        /forced cleanup confirmed/.test(error.errors[1].message));
+    await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+  });
