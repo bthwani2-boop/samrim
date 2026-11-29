@@ -4,12 +4,13 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
-import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
 const services = ["identity", "dsh", "wlt"];
 const rendererPackages = ["design-system", "tamagui-config"];
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
+const appSourceRoots = new Set(["app", "src", "tests"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx", "dist", "coverage"]);
 const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
 const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
@@ -106,10 +107,24 @@ export function verifyApplicationBoundaries(checkout) {
   let scanned = 0;
   const label = path => relative(root, path).replaceAll("\\", "/");
   const report = (path, reason) => issues.push(label(path) + ": " + reason);
-  function directory(path, required = true) {
+
+  // Git owns authored app membership, including modules in noncanonical
+  // directories. Preserve physical canonical-root inspection for placement
+  // and links even when a directory contains no tracked or unignored files.
+  const git = openRepositoryReader(root);
+  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps")).split("\0");
+  if (names.pop() !== "") throw new Error("Unterminated app source inventory");
+  const appFiles = new Set(names);
+  const appFolders = new Set();
+  for (const name of appFiles) {
+    const parts = name.split("/");
+    for (let length = 3; length < parts.length; length++) {
+      appFolders.add(parts.slice(0, length).join("/"));
+    }
+  }
+  function directory(path) {
     try {
       const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (!stat && !required) return false;
       if (!stat?.isDirectory() || stat.isSymbolicLink() || !samePath(realpathSync(path), resolve(path))) throw new Error("unsafe or missing directory");
       return true;
     } catch (error) {
@@ -182,7 +197,10 @@ export function verifyApplicationBoundaries(checkout) {
         report(path, "owner requires matching private manifest");
         continue;
       }
-      const owner = { kind, name, path, exports: new Set() };
+      // Use the same canonical source boundary for both scanning and imports.
+      // Developer tools remain independent consumers, never runtime dependencies.
+      const sourceRoot = kind === "apps" ? path : join(path, kind === "services" ? "clients" : "src");
+      const owner = { kind, name, path, sourceRoot, exports: new Set() };
       if (kind !== "apps") owner.exports = exportsOf(owner, pkg.exports);
       owners.set(pkg.name, owner);
       if (kind === "packages" && !rendererPackages.includes(name)) consumers.set(pkg.name, new Set());
@@ -195,7 +213,7 @@ export function verifyApplicationBoundaries(checkout) {
       const config = owner.kind === "apps" && owner.name !== "control-panel" &&
         samePath(path, join(owner.path, "app.config.ts")) &&
         samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
-      if ((!inside(owner.path, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      if ((!inside(owner.sourceRoot, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
       return;
     }
     if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
@@ -222,8 +240,8 @@ export function verifyApplicationBoundaries(checkout) {
       (owner.kind === "services" && (native || web)) ||
       (owner.kind === "packages" && ((native && owner.name !== "tamagui-config") || web))) fail("incompatible renderer");
   }
-  function scan(owner, folder, required = true, recursive = true) {
-    if (!directory(folder, required)) return;
+  function scan(owner, folder) {
+    if (!directory(folder)) return;
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const path = join(folder, entry.name);
       if (generated.has(entry.name)) continue;
@@ -239,11 +257,12 @@ export function verifyApplicationBoundaries(checkout) {
             if (area === "server" && parts.length >= 3 && (parts.length === 3 ? !serverTiers.has(feature) : !kebab.test(entry.name) || generic.has(entry.name))) report(path, "invalid Operator server directory");
           }
         }
-        if (recursive) scan(owner, path);
+        if (owner.kind !== "apps" || appSourceRoots.has(parts[0]) || appFolders.has(label(path))) scan(owner, path);
         continue;
       }
       if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || ["next-env.d.ts", "expo-env.d.ts"].includes(entry.name)) continue;
-      const rel = relative(owner.path, path).replaceAll("\\", "/").split("/");
+      const rel = label(path).split("/").slice(2);
+      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !appFiles.has(label(path))) continue;
       if (owner.kind === "apps" && rel[0] === "src") {
         const [, area, feature, ...rest] = rel;
         if (!["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "misplaced app source");
@@ -265,11 +284,9 @@ export function verifyApplicationBoundaries(checkout) {
   }
   for (const owner of owners.values()) {
     if (owner.kind === "apps") {
-      scan(owner, owner.path, true, false);
-      scan(owner, join(owner.path, "app"));
-      scan(owner, join(owner.path, "src"), false);
-      scan(owner, join(owner.path, "tests"), false);
-    } else scan(owner, join(owner.path, owner.kind === "services" ? "clients" : "src"));
+      directory(join(owner.path, "app"));
+    }
+    scan(owner, owner.sourceRoot);
   }
   for (const [name, set] of consumers) if (set.size < 2) report(owners.get(name).path, "shared package requires two actual source-owner consumers");
   return { scanned, issues };

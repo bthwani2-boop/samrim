@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { canonicalGitEnvironment } from "../security/verify-secrets.mjs";
 import { moduleReferences, verifyApplicationBoundaries } from "./verify-application-boundaries.mjs";
 
 test("Babel extracts actual module references, not comments, strings or JSX text", () => {
@@ -45,6 +47,9 @@ function fixture(t) {
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, content);
   };
+  const git = (...args) => execFileSync("git", args, {cwd:root, env:canonicalGitEnvironment(), stdio:"pipe"});
+  git("init", "--quiet");
+  put(".gitignore", "node_modules/\nignored-output/\n");
   const pkg = (path, name, exports) => put(path + "/package.json", JSON.stringify({ name: "@bthwani/" + name, private: true, ...(exports ? { exports } : {}) }));
   for (const app of ["customer", "merchant", "captain", "control-panel"]) {
     pkg("apps/" + app, app);
@@ -59,7 +64,7 @@ function fixture(t) {
     put("packages/" + name + "/src/index.ts", "export const value = 1;");
   }
   put("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = {};");
-  return { root, put, pkg, check: () => verifyApplicationBoundaries(root) };
+  return { root, put, pkg, git, check: () => verifyApplicationBoundaries(root) };
 }
 
 test("admits exact public exports, native config and legal feature placement", t => {
@@ -163,4 +168,40 @@ test("rejects missing roots, unapproved linked owners and conditional export esc
   const {issues} = check();
   for (const value of ["services", "merchant/package.json", "apps/linked", "design-system/package.json", "auth/legacy"]) assert.ok(issues.some(issue => issue.includes(value)), value);
   assert.ok(!issues.some(issue => issue.includes("hidden.ts")));
+});
+
+test("checks authored modules in every app directory, not just canonical roots", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/app/index.tsx", 'import "../assets/nested/owner";');
+  put("apps/customer/assets/nested/owner.ts", 'import "@bthwani/merchant";');
+  put("apps/merchant/extra/nested/dormant.mts", 'import "next/navigation";');
+  const {issues} = check();
+  assert.ok(issues.some(issue => issue.includes("assets/nested/owner.ts") && issue.includes("@bthwani/merchant")));
+  assert.ok(issues.some(issue => issue.includes("extra/nested/dormant.mts") && issue.includes("next/navigation")));
+});
+test("uses native ignore rules without omitting tracked app modules", t => {
+  const { put, git, check } = fixture(t);
+  const ignored = "apps/customer/ignored-output/generated.ts";
+  const tracked = "apps/customer/ignored-output/retained.ts";
+  put(ignored, 'import "@bthwani/merchant";');
+  put(tracked, 'import "@bthwani/merchant";');
+  git("add", "-f", "--", tracked);
+  const {issues} = check();
+  assert.ok(issues.some(issue => issue.includes(tracked) && issue.includes("@bthwani/merchant")));
+  assert.ok(!issues.some(issue => issue.includes(ignored)));
+});
+
+test("public runtime modules remain within their scanned source roots", t => {
+  const { put, check } = fixture(t);
+  put("services/dsh/clients/index.ts", 'import "./local.ts"; import "../backend/bridge.ts";');
+  put("services/dsh/clients/local.ts", "export {};");
+  put("services/dsh/backend/bridge.ts", 'import "react-native";');
+  put("packages/design-system/src/index.ts", 'import "./local.ts"; import "../tools/bridge.mjs";');
+  put("packages/design-system/src/local.ts", "export {};");
+  put("packages/design-system/tools/bridge.mjs", 'import "@bthwani/identity";');
+  const { issues } = check();
+  assert.deepEqual(issues.sort(), [
+    "packages/design-system/src/index.ts: line 1: relative owner escape [../tools/bridge.mjs]",
+    "services/dsh/clients/index.ts: line 1: relative owner escape [../backend/bridge.ts]",
+  ]);
 });
