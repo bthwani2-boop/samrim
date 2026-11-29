@@ -68,22 +68,43 @@ export default async function* requireExecutedTests(source) {
 
 function nativeTests(root, files, concurrency, measure = false) {
   assert.ok(files.length, "No admitted source tests");
-  const reporter = import.meta.url;
+
+  // Each native runner owns its measurement and test context. Nested
+  // disposable repositories must not contribute source maps to the enclosing
+  // runner. Measured runs create their own native coverage directory.
+  const inheritedRunnerSettings = new Set([
+    "NODE_OPTIONS", "NODE_V8_COVERAGE", "NODE_TEST_CONTEXT",
+    "NODE_TEST_REPORTER", "BTHWANI_NATIVE_TEST_FILES",
+  ]);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !inheritedRunnerSettings.has(key.toUpperCase())));
+  env.BTHWANI_NATIVE_TEST_FILES = JSON.stringify(files);
+
   const destination = measure ? "stderr" : "stdout";
-  const reporters = [
+  const args = [
+    ...nodeOptions, "--test-isolation=process", "--test-concurrency=" + concurrency,
     "--test-reporter=spec", "--test-reporter-destination=" + destination,
-    "--test-reporter=" + reporter, "--test-reporter-destination=" + destination,
+    "--test-reporter=" + import.meta.url, "--test-reporter-destination=" + destination,
   ];
-  if (measure) reporters.push("--experimental-test-coverage", "--test-reporter=lcov", "--test-reporter-destination=stdout");
-  // The subprocess must also exit successfully. Neither the reporter's
-  // execution summary nor a partially produced LCOV stream replaces this gate.
-  const result = spawnSync(process.execPath, [...nodeOptions, "--test-isolation=process", "--test-concurrency=" + concurrency,
-    ...reporters, "--test", ...files], {
-    cwd: root, stdio: measure ? ["ignore", "pipe", "inherit"] : "inherit", maxBuffer: maxReportBytes,
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      !["NODE_OPTIONS", "NODE_V8_COVERAGE", "NODE_TEST_CONTEXT", "NODE_TEST_REPORTER"].includes(key.toUpperCase()))),
-      BTHWANI_NATIVE_TEST_FILES: JSON.stringify(files) },
-  });
+  if (measure) args.push("--experimental-test-coverage", "--test-reporter=lcov", "--test-reporter-destination=stdout");
+  args.push("--test", ...files);
+
+  // Both native exit status and reporter admission are mandatory; partial
+  // LCOV output is never accepted as evidence of a successful execution.
+  // Node auto-copies NODE_V8_COVERAGE from process.env even when omitted
+  // from options.env. An empty value is also invalid for native coverage
+  // setup. Clear only for the synchronous spawn and restore on every exit.
+  const inheritedCoverage = process.env.NODE_V8_COVERAGE;
+  let result;
+  try {
+    delete process.env.NODE_V8_COVERAGE;
+    result = spawnSync(process.execPath, args, {
+      cwd: root, env, stdio: measure ? ["ignore", "pipe", "inherit"] : "inherit",
+      maxBuffer: maxReportBytes,
+    });
+  } finally {
+    if (inheritedCoverage !== undefined) process.env.NODE_V8_COVERAGE = inheritedCoverage;
+  }
   if (result.error) throw result.error;
   assert.equal(result.status, 0, "Actual source test suite must pass");
   return measure ? result.stdout.toString("utf8") : undefined;
