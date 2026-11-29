@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
 import { GET, PUT } from "../../../app/api/customer-auth/addresses+api.ts";
 import { GET as serviceability } from "../../../app/api/customer-auth/serviceability+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
-import { runAddressOperation } from "./address-session.ts";
+import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, writeVerifiedAddress } from "./address-transport.web.ts";
 
 const browser = "http://localhost:18102";
@@ -202,47 +201,33 @@ test("native adapter uses original SDK with isolated emulator admission and reje
   const f = await owners(t);
   const fetch = globalThis.fetch;
   const dsh = new URL(f.dshOrigin), identity = new URL(f.identityOrigin);
-  const keys = ["EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN", "EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN"];
-  const previous = keys.map(key => process.env[key]);
-  process.env[keys[0]] = "http://10.0.2.2:" + identity.port;
-  process.env[keys[1]] = "http://10.0.2.2:" + dsh.port;
-  t.after(() => keys.forEach((key, i) => { if (previous[i] === undefined) delete process.env[key]; else process.env[key] = previous[i]; }));
+  const identityOrigin = "http://10.0.2.2:" + identity.port;
+  const dshOrigin = "http://10.0.2.2:" + dsh.port;
   let current = session();
-  let denyAfter = false, expireAfter = false, physical = false;
-  const fixtureKey = Symbol.for("bthwani.customer.address.native.test");
-  globalThis[fixtureKey] = {
-    readCustomerAdmission: async () => ({ enabled: true, session: current }),
-    async withVerifiedNativeCustomerRead(lifetime, run, expected) {
+  let denyAfter = false, expireAfter = false;
+  const binding = {
+    platform: "android", isDevice: false, identityOrigin, dshOrigin,
+    readAdmission: async () => ({ enabled: true, session: current }),
+    async withRead(lifetime, run, expected) {
       if (current.actorId !== expected) return { kind: "signed-out" };
       const value = await run(token);
       lifetime.throwIfAborted();
       return denyAfter ? { kind: "signed-out" } : { kind: "ready", value, expiresAt: expireAfter ? 0 : Date.parse(current.sessionExpiresAt) };
     },
   };
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL?.includes("address-transport.ts?native-fixture=")) {
-        const sessionSource = "const fixture=globalThis[Symbol.for('bthwani.customer.address.native.test')]; export const readCustomerAdmission=fixture.readCustomerAdmission; export const withVerifiedNativeCustomerRead=fixture.withVerifiedNativeCustomerRead;";
-        const source = specifier === "expo-device" ? "export const isDevice=" + physical + ";"
-          : specifier === "react-native" ? "export const Platform={OS:'android'};"
-            : specifier === "../access/customer-session-transport" ? sessionSource : null;
-        if (source !== null) return { url: "data:text/javascript," + encodeURIComponent(source) + "#" + physical, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  let api, device;
-  try {
-    api = await import("./address-transport.ts?native-fixture=emulator");
-    physical = true;
-    device = await import("./address-transport.ts?native-fixture=device");
-  } finally { hooks.deregister(); delete globalThis[fixtureKey]; }
+  const api = createNativeAddressTransport(binding);
+  const device = createNativeAddressTransport({ ...binding, isDevice: true });
+  const otherPlatform = createNativeAddressTransport({ ...binding, platform: "ios" });
+  const sameOwner = createNativeAddressTransport({ ...binding, dshOrigin: identityOrigin });
+  const missingOwner = createNativeAddressTransport({ ...binding, dshOrigin: undefined });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const parsed = new URL(url);
-    assert.equal(parsed.origin, process.env[keys[1]]);
+    assert.equal(parsed.origin, dshOrigin);
     return fetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
   });
-  await assert.rejects(device.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  for (const denied of [device, otherPlatform, sameOwner, missingOwner]) {
+    await assert.rejects(denied.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
   await assert.rejects(api.readVerifiedAddress(signal(), actor, "invalid"), { code: "INVALID_REQUEST" });
   assert.equal(f.calls.length, 0);
   assert.deepEqual((await api.readVerifiedAddresses(signal())).page.items, []);
@@ -260,8 +245,7 @@ test("native adapter uses original SDK with isolated emulator admission and reje
   current = session("other");
   await assert.rejects(api.readVerifiedAddresses(signal(), actor), { code: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 7);
-  process.env[keys[1]] = process.env[keys[0]];
-  await assert.rejects(api.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(sameOwner.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
   assert.equal(f.calls.length, 7);
 });
 
