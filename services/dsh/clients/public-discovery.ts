@@ -97,8 +97,23 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
 }
 
 const publicResponseByteLimit = 65536;
+type PublicReadKind = "page" | "detail" | "estimate";
 
-async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false): Promise<unknown> {
+function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
+  // Withdrawal is authoritative even when a gateway replaces the error body.
+  if (status === 404) return new DshPublicError(status, "NOT_FOUND");
+  const admitted = typeof code === "string" && (
+    (status === 400 && ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"].includes(code)) ||
+    (status === 403 && code === "ORIGIN_NOT_ALLOWED") ||
+    (status === 405 && code === "METHOD_NOT_ALLOWED") ||
+    (status === 409 && ((kind === "page" && code === "STALE_CURSOR") ||
+      (kind === "estimate" && code === "INSUFFICIENT_AVAILABLE_QUANTITY"))) ||
+    (status === 503 && code === "OWNER_UNAVAILABLE")
+  );
+  return new DshPublicError(status, admitted ? code : "OWNER_READ_FAILED");
+}
+
+async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): Promise<unknown> {
   assertCurrent(signal);
   let response: Response;
   try {
@@ -112,18 +127,20 @@ async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false)
   }
   return consumeOwnerResponse(response, async () => {
     assertCurrent(signal);
-    if (!response.ok) {
-      let code = "OWNER_READ_FAILED";
-      try {
-        const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
-        if (body && typeof body.error === "string") code = body.error;
-      } catch { /* keep the safe generic error */ }
-      assertCurrent(signal);
-      throw new DshPublicError(response.status, code);
-    }
     const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    if (!response.ok) {
+      let code: unknown;
+      if (mediaType === "application/json") {
+        try {
+          const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
+          if (body && onlyKeys(body, ["error"])) code = body.error;
+        } catch { /* No recovery instruction from an invalid error receipt. */ }
+      }
+      assertCurrent(signal);
+      throw publicFailure(response.status, kind, code);
+    }
     if (response.status !== 200 || mediaType !== "application/json" ||
-      (requireCurrent && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
+      (kind === "estimate" && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
       throw invalidReceipt();
     }
     let value: unknown;
@@ -207,45 +224,48 @@ function searchParameter(url: URL, options: SearchPaging): void {
 }
 
 export async function listPublicCities(baseUrl: string, options: Paging = {}): Promise<PublicPage<string>> {
-  validatePublicPaging(options);
+  const request = { ...options };
+  validatePublicPaging(request);
   const url = endpoint(baseUrl, dshOperations.listPublicCities.path);
-  pageParameters(url, options);
-  return readPage(await ownerRead(url, options.signal), options, isPublicId, id => id);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isPublicId, id => id);
 }
 
 export async function listPublicVerticals(
   baseUrl: string, cityId: string, options: Paging = {},
 ): Promise<PublicPage<PublicVertical>> {
+  const request = { ...options };
   validateCityId(cityId);
-  validatePublicPaging(options);
+  validatePublicPaging(request);
   const url = endpoint(baseUrl, dshOperations.listPublicVerticals.path);
   url.searchParams.set("city_id", cityId);
-  pageParameters(url, options);
-  return readPage(await ownerRead(url, options.signal), options, isVertical, item => item.id);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isVertical, item => item.id);
 }
 
 export async function listPublicStores(
   baseUrl: string, cityId: string, options: SearchPaging & { verticalId?: string } = {},
 ): Promise<PublicPage<PublicStore>> {
+  const request = { ...options };
   validateCityId(cityId);
-  validatePublicPaging(options);
-  validatePublicSearch(options.query);
-  if (options.verticalId !== undefined && !isPublicId(options.verticalId)) {
+  validatePublicPaging(request);
+  validatePublicSearch(request.query);
+  if (request.verticalId !== undefined && !isPublicId(request.verticalId)) {
     throw new DshPublicError(400, "INVALID_VERTICAL");
   }
   const url = endpoint(baseUrl, dshOperations.listPublicStores.path);
   url.searchParams.set("city_id", cityId);
-  searchParameter(url, options);
-  if (options.verticalId !== undefined) url.searchParams.set("vertical_id", options.verticalId);
-  pageParameters(url, options);
-  return readPage(await ownerRead(url, options.signal), options, isStore, item => item.id,
-    item => item.cityId === cityId && (options.verticalId === undefined || item.verticalId === options.verticalId));
+  searchParameter(url, request);
+  if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isStore, item => item.id,
+    item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
 
 export async function getPublicStore(baseUrl: string, storeId: string, signal?: AbortSignal): Promise<PublicStore> {
   validateStoreId(storeId);
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
-  const value = await ownerRead(url, signal);
+  const value = await ownerRead(url, "detail", signal);
   if (!isStore(value) || value.id !== storeId) throw invalidReceipt();
   return value;
 }
@@ -253,13 +273,14 @@ export async function getPublicStore(baseUrl: string, storeId: string, signal?: 
 export async function listPublicOffers(
   baseUrl: string, storeId: string, options: SearchPaging = {},
 ): Promise<PublicPage<PublicOffer>> {
+  const request = { ...options };
   validateStoreId(storeId);
-  validatePublicPaging(options);
-  validatePublicSearch(options.query);
+  validatePublicPaging(request);
+  validatePublicSearch(request.query);
   const url = endpoint(baseUrl, dshOperations.listPublicOffers.path.replace("{id}", encodeURIComponent(storeId)));
-  searchParameter(url, options);
-  pageParameters(url, options);
-  return readPage(await ownerRead(url, options.signal), options, isOffer, item => item.id,
+  searchParameter(url, request);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isOffer, item => item.id,
     item => item.storeId === storeId);
 }
 
@@ -279,7 +300,7 @@ export async function estimatePublicOffer(
   const path = dshOperations.estimatePublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
   const url = endpoint(baseUrl, path);
   url.searchParams.set("quantity", String(quantity));
-  const v = record(await ownerRead(url, signal, true));
+  const v = record(await ownerRead(url, "estimate", signal));
   if (!v || !onlyKeys(v, ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]) ||
     v.storeId !== storeId || v.offerId !== offerId || !isPublicId(v.variantId) || v.quantity !== quantity ||
     typeof v.unitYer !== "string" || typeof v.subtotalYer !== "string" ||

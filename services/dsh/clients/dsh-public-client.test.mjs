@@ -621,3 +621,88 @@ test("Public DSH refuses rounded wire revisions, counts, price and quantity", as
   await withFetch(async () => new Response(estimate.replace('"quantity":2', '"quantity":2.00000000000000001'), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
     () => rejectsAs(() => estimatePublicOffer(base, store.id, offer.id, 2), 502, "OWNER_RESPONSE_INVALID"));
 });
+
+test("public HTTP failure admission preserves withdrawal and rejects contradictory recovery signals", async t => {
+  const { createServer } = await import("node:http");
+  let status = 404;
+  let body = JSON.stringify({ error: "OWNER_UNAVAILABLE" });
+  let media = "application/json";
+  const server = createServer((_req, res) => {
+    res.writeHead(status, { "Content-Type": media, "Cache-Control": "no-store" });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const reads = [
+    () => listPublicCities(origin),
+    () => listPublicVerticals(origin, "sanaa"),
+    () => listPublicStores(origin, "sanaa"),
+    () => getPublicStore(origin, store.id),
+    () => listPublicOffers(origin, store.id),
+    () => estimatePublicOffer(origin, store.id, offer.id, 2),
+  ];
+  for (const read of reads) {
+    status = 404;
+    for (const raw of ['{"error":"NOT_FOUND"}', '{"error":"OWNER_UNAVAILABLE"}', "not-json"]) {
+      body = raw;
+      await rejectsAs(read, 404, "NOT_FOUND");
+    }
+    status = 503;
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 503, "OWNER_UNAVAILABLE");
+    for (const raw of ['{"error":"NOT_FOUND"}', '{"error":"OWNER_UNAVAILABLE","extra":true}', '{"error":"OWNER_UNAVAILABLE","error":"OWNER_UNAVAILABLE"}', "not-json"]) {
+      body = raw;
+      await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    }
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    media = "text/plain";
+    await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    media = "application/json";
+    status = 400;
+    body = '{"error":"INVALID_REQUEST"}';
+    await rejectsAs(read, 400, "INVALID_REQUEST");
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 400, "OWNER_READ_FAILED");
+    status = 500;
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 500, "OWNER_READ_FAILED");
+  }
+  status = 409;
+  body = '{"error":"STALE_CURSOR"}';
+  for (const read of [reads[0], reads[1], reads[2], reads[4]]) await rejectsAs(read, 409, "STALE_CURSOR");
+  await rejectsAs(reads[3], 409, "OWNER_READ_FAILED");
+  await rejectsAs(reads[5], 409, "OWNER_READ_FAILED");
+  body = '{"error":"INSUFFICIENT_AVAILABLE_QUANTITY"}';
+  await rejectsAs(reads[5], 409, "INSUFFICIENT_AVAILABLE_QUANTITY");
+  for (const read of reads.slice(0, 5)) await rejectsAs(read, 409, "OWNER_READ_FAILED");
+});
+
+test("public pages validate against the original dispatched scope even if caller options change", async () => {
+  const cases = [
+    [options => listPublicCities(base, options), ["sanaa", "aden"]],
+    [options => listPublicVerticals(base, "sanaa", options), [{ id: "grocery", storeCount: 1 }, { id: "bakery", storeCount: 1 }]],
+    [options => listPublicStores(base, "sanaa", options), [store, { ...store, id: "store-b" }]],
+    [options => listPublicOffers(base, store.id, options), [offer, { ...offer, id: "offer-b" }]],
+  ];
+  for (const [read, items] of cases) {
+    const options = { limit: 1, cursor: "original" };
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("limit"), "1");
+      options.limit = 50;
+      return json({ items, revision: 1 });
+    }, () => rejectsAs(() => read(options), 502, "OWNER_RESPONSE_INVALID"));
+    options.limit = 1;
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("cursor"), "original");
+      options.cursor = "changed";
+      return json({ items: items.slice(0, 1), revision: 1, nextCursor: "original" });
+    }, () => rejectsAs(() => read(options), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  const options = { verticalId: "grocery" };
+  await withFetch(async url => {
+    assert.equal(new URL(url).searchParams.get("vertical_id"), "grocery");
+    options.verticalId = "bakery";
+    return json({ items: [{ ...store, verticalId: "bakery" }], revision: 1 });
+  }, () => rejectsAs(() => listPublicStores(base, "sanaa", options), 502, "OWNER_RESPONSE_INVALID"));
+});
