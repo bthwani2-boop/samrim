@@ -98,7 +98,7 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
         <MerchantPublicLink key={`${actorId}:${selected.id}:public`} actorId={actorId}
           storeId={selected.id} published={selected.published} />
         <StoreProfile key={currentTeamScope} storeId={selected.id} actorId={actorId} onUpdated={onRefresh} />
-        <StoreAvailability key={selected.id} storeId={selected.id} actorId={actorId} />
+        <StoreAvailability key={currentTeamScope} storeId={selected.id} actorId={actorId} />
         <Pressable accessibilityRole="button" accessibilityLabel="إدارة موظفي التاجر" style={button}
           onPress={()=>setTeamScope(current=>current===currentTeamScope?null:currentTeamScope)}>
           <Text style={{color:theme.interactiveText}}>{teamScope===currentTeamScope?"إغلاق سجل الموظفين":"إدارة موظفي التاجر"}</Text>

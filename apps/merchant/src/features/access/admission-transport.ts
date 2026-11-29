@@ -22,7 +22,7 @@ export const submitAdmissionCode = (ticket: string, code: string, signal: AbortS
 export const signOutOfAdmission = (signal: AbortSignal) =>
   Platform.OS === "web" ? signOutBrowserAdmission(signal) : native.signOut(signal);
 export async function withNativeMerchantSession<T>(
-  signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId?: string, isWrite = false,
+  signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
 ): Promise<T> {
   if (Platform.OS === "web") throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   return native.withSession(signal, run, actorId, isWrite);

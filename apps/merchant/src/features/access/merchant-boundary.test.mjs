@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
-import { identityOperations as ids } from "@bthwani/identity";
+import { identityOperations as ids, revokePersistentIdentitySession } from "@bthwani/identity";
 import { DELETE, GET, POST } from "../../../app/api/admission+api.ts";
 import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
@@ -294,4 +294,212 @@ test("failed compensation cannot turn a rejected admission into a delivered sess
   assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [access, customer]);
   assert.equal(f.calls.filter(c => c.path === ids.admitVerifiedCurrentCustomerAsMerchant.path).length, 1);
   assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 0);
+});
+
+test("native owner dispatch rejects absent or malformed expected actor before any owner call", async t => {
+  const f = await fixture(t);
+  const native = createMerchantNativeSession(storage(), f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  const calls = f.calls.length;
+  for (const invalid of [undefined, null, "", " ", false, 123, {}]) {
+    let dispatched = false;
+    await assert.rejects(native.withSession(signal(), async () => {
+      dispatched = true;
+      return "private";
+    }, invalid), { code: "MERCHANT_CONTEXT_CHANGED" });
+    assert.equal(dispatched, false);
+  }
+  assert.equal(f.calls.length, calls);
+  assert.equal(f.commerce.length, 0);
+});
+
+test("native isolated boundary admits only configured origins and starts signed out", async t => {
+  const f = await fixture(t);
+  for (const origin of [undefined, "", "not-an-origin", "http://localhost:1234/path", "http://localhost:1234?x=1"]) {
+    assert.equal(isolatedMerchantNativeOrigin(origin), null);
+    const disabled = createMerchantNativeSession(storage(), origin, f.dsh);
+    assert.deepEqual(await disabled.read(signal()), { enabled: false, session: null });
+    await assert.rejects(disabled.requestCode("+967770000001", signal()), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(disabled.withSession(signal(), () => assert.fail("unconfigured dispatch"), actor), { code: "OWNER_UNAVAILABLE" });
+  }
+  const shared = createMerchantNativeSession(storage(), f.origin, f.origin);
+  await assert.rejects(shared.withSession(signal(), () => assert.fail("same owner dispatch"), actor), { code: "OWNER_UNAVAILABLE" });
+  const native = createMerchantNativeSession(storage(), f.origin, f.dsh);
+  assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
+  await native.signOut(signal());
+  await assert.rejects(native.withSession(signal(), () => assert.fail("signed-out dispatch"), actor), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 0);
+  assert.equal(await native.requestCode("+967770000001", signal()), ticket);
+  assert.deepEqual(f.calls.map(c => [c.method, c.path]), [["POST", ids.issueCustomerPhoneChallenge.path]]);
+  await native.verify(ticket, "123456", signal());
+  const count = f.calls.length;
+  await assert.rejects(native.requestCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
+  await assert.rejects(native.verify(ticket, "123456", signal()), { code: "SIGN_OUT_REQUIRED" });
+  assert.equal(f.calls.length, count);
+});
+
+test("native storage rejects malformed, foreign and incomplete snapshots without modifying them", async t => {
+  const f = await fixture(t);
+  const binding = JSON.stringify({ origin: f.origin, actorId: actor });
+  for (const entries of [
+    [[key + ".binding.v1", "{"], [key, access]],
+    [[key + ".binding.v1", "null"]],
+    [[key + ".binding.v1", JSON.stringify({ origin: f.dsh, actorId: actor })], [key, access]],
+    [[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]],
+    [[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]],
+    [[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]],
+    [[key + ".binding.v1", binding], [key, access]],
+    [[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]],
+    [[key + ".pending.v1", "unrecognized"]],
+  ]) {
+    const saved = storage(entries);
+    const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+    await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+    assert.deepEqual([...saved.values], entries);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("native refresh rotates a single bound family across a restarted client", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const first = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await first.verify(ticket, "123456", signal());
+  f.short();
+  const second = createMerchantNativeSession(saved, f.origin, f.dsh);
+  const reads = await Promise.all([second.read(signal()), second.read(signal())]);
+  assert.ok(reads.every(x => x.enabled && x.session.actorId === actor));
+  assert.equal(saved.values.get(key), nextAccess);
+  assert.equal(saved.values.get(key + ".refresh.v1"), nextRefresh);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.calls.filter(c => c.method === "POST" && c.path === ids.rotatePersistentIdentitySession.path).length, 1);
+  await second.withSession(signal(), (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actor);
+  assert.equal(f.commerce.at(-1).bearer, nextAccess);
+  await second.signOut(signal());
+  assert.equal(f.live(), null);
+  assert.equal(f.family(), null);
+  assert.equal(saved.values.size, 0);
+});
+
+test("native failed sign-out retains quarantine until the original owner confirms revocation", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  f.revokeFailure(true);
+  await assert.rejects(native.signOut(signal()));
+  assert.equal(saved.values.get(key + ".pending.v1"), "sign-out");
+  await assert.rejects(native.withSession(signal(), () => assert.fail("quarantined dispatch"), actor));
+  assert.equal(saved.values.get(key), access);
+  assert.equal(f.commerce.length, 0);
+  f.revokeFailure(false);
+  assert.equal((await native.read(signal())).session, null);
+  assert.equal(saved.values.size, 0);
+  assert.equal(f.family(), null);
+});
+
+test("native handoff storage failure revokes issued family or retains the exact credentials in quarantine", async t => {
+  const f = await fixture(t);
+  for (const deny of [false, true]) {
+    const saved = storage();
+    const put = saved.put;
+    let failed = false;
+    saved.put = async (k, v) => {
+      if (k === key && !failed) {
+        failed = true;
+        throw new Error("fixture storage unavailable");
+      }
+      return put(k, v);
+    };
+    f.revokeFailure(deny);
+    const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+    await assert.rejects(native.verify(ticket, "123456", signal()), { message: "fixture storage unavailable" });
+    assert.equal(failed, true);
+    if (!deny) {
+      assert.equal(saved.values.size, 0);
+      assert.equal(f.family(), null);
+    } else {
+      assert.equal(saved.values.get(key + ".pending.v1"), "issuing");
+      assert.equal(saved.values.get(key), access);
+      assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
+      await assert.rejects(native.read(signal()));
+      f.revokeFailure(false);
+      assert.equal((await native.read(signal())).session, null);
+      assert.equal(saved.values.size, 0);
+      assert.equal(f.family(), null);
+    }
+  }
+});
+
+test("native unacknowledged release cannot expose a session", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const remove = saved.remove;
+  let fail = true;
+  saved.remove = async k => {
+    if (k === key + ".pending.v1" && fail) {
+      fail = false;
+      throw new Error("fixture release failure");
+    }
+    return remove(k);
+  };
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(saved.values.size, 0);
+  assert.equal(f.family(), null);
+});
+
+test("native post-dispatch rejection never returns a private read or confirms an uncertain write", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  const abort = new AbortController();
+  await assert.rejects(native.withSession(abort.signal, async () => {
+    abort.abort();
+    return "unconfirmed";
+  }, actor, true), { code: "OPERATION_RESULT_UNKNOWN" });
+  f.revokeAfter();
+  await assert.rejects(native.withSession(signal(), (bearer, origin) =>
+    readMerchantDSHStanding(origin, bearer, signal()), actor), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(f.commerce.length, 1);
+});
+
+test("native confirmed owner revocation clears the original family and never dispatches commerce", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  await revokePersistentIdentitySession(f.origin, refresh, signal());
+  assert.equal(f.live(), null);
+  assert.equal(f.family(), null);
+  assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
+  assert.equal(saved.values.size, 0);
+  await assert.rejects(native.withSession(signal(), () => assert.fail("revoked dispatch"), actor), { code: "UNAUTHORIZED" });
+  assert.equal(f.commerce.length, 0);
+});
+
+test("native cancellation before admission never contacts the owner or persists a pending command", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  const stopped = AbortSignal.abort();
+  await assert.rejects(native.read(stopped), { name: "AbortError" });
+  await assert.rejects(native.requestCode("+967770000001", stopped), { name: "AbortError" });
+  await assert.rejects(native.verify(ticket, "123456", stopped), { name: "AbortError" });
+  await assert.rejects(native.withSession(stopped, () => assert.fail("aborted dispatch"), actor), { name: "AbortError" });
+  assert.equal(saved.values.size, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.commerce.length, 0);
+});
+
+test("native owner verification rejects a stored binding for a different actor before commerce", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: other })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.withSession(signal(), () => assert.fail("foreign binding dispatch"), other), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(f.commerce.length, 0);
+  assert.equal(saved.values.get(key), access);
+  assert.equal(f.live(), access);
 });

@@ -205,12 +205,13 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     });
   }
   async function withSession<T>(
-    signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId?: string, writing = false,
+    signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
   ): Promise<T> {
+    if (typeof actorId !== "string" || !actorId.trim()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     if (!identity || !dsh || new URL(dsh).port === new URL(identity).port) throw unavailable();
     const before = await serial(() => readCurrent(signal));
     if (!before) throw new IdentityClientError(401, "UNAUTHORIZED");
-    if (actorId !== undefined && before.session.actorId !== actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    if (before.session.actorId !== actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     signal.throwIfAborted();
     const result = await run(before.bearer, dsh);
     try {
