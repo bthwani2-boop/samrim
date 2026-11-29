@@ -6,6 +6,7 @@ import { identityOperations as ids, revokePersistentIdentitySession } from "@bth
 import { DELETE, GET, POST } from "../../../app/api/admission+api.ts";
 import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
+import { readBrowserStanding } from "./merchant-owner-web.ts";
 
 const browser = "http://localhost:18102";
 const token = n => Buffer.alloc(32, n).toString("base64url");
@@ -40,9 +41,9 @@ async function listen(t, handler) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   return "http://127.0.0.1:" + server.address().port;
 }
-async function fixture(t) {
+async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
-  let live = access, family = refresh, customerLive = false, verified = session();
+  let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
   function json(res, status, value) {
@@ -98,7 +99,7 @@ async function fixture(t) {
     commerce.push({ path: req.url, method: req.method, bearer: req.headers.authorization?.slice(7) });
     if (denyCommerce) return json(res, 403, { code: "STORE_ACCESS_DENIED" });
     if (revokeAfter) live = null;
-    if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: actor, stores: [] });
+    if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
     }
@@ -502,4 +503,35 @@ test("native owner verification rejects a stored binding for a different actor b
   assert.equal(f.commerce.length, 0);
   assert.equal(saved.values.get(key), access);
   assert.equal(f.live(), access);
+});
+
+
+test("Merchant Web context preserves the verified Unicode actor across cookies, native Headers and owner dispatch", async t => {
+  const unicode = "تاجر😀%";
+  const f = await fixture(t, unicode);
+  const saved = name + "=" + cookie(f.origin, access, unicode);
+  const encoded = encodeURIComponent(unicode);
+  for (const invalid of ["%", "%FF", "%66ixture-merchant-a", encoded.toLowerCase(), encoded + ",foreign"]) {
+    const reply = await GET(request("GET", "stores=mine", undefined, saved, invalid));
+    assert.equal(reply.status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.commerce.length, 0);
+  const foreign = await GET(request("GET", "stores=mine", undefined, saved, other));
+  assert.equal(foreign.status, 403);
+  assert.equal(f.commerce.length, 0);
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_key, _options, run) => run() } } });
+  t.after(() => { if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator); else delete globalThis.navigator; });
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/admission?stores=mine") {
+      assert.equal(new Headers(init.headers).get("X-Merchant-Context"), encoded);
+      return GET(request("GET", "stores=mine", undefined, saved, init.headers["X-Merchant-Context"]));
+    }
+    return originalFetch(url, init);
+  });
+  assert.deepEqual(await readBrowserStanding(unicode, signal()), { actorId: unicode, stores: [] });
+  assert.equal(f.commerce.length, 1);
+  assert.equal(f.commerce[0].bearer, access);
 });

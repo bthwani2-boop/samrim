@@ -53,6 +53,19 @@ function trusted(request: Request, target: Config, method: Method): boolean {
       !["Forwarded", "Authorization", "X-Actor-Id", "X-Role", "X-Operator-Role"].some(name => request.headers.has(name));
   } catch { return false; }
 }
+// The header and bound cookies carry the same opaque actor representation.
+// The decoded expectation never grants authority: current() checks Identity.
+function decodeMerchantActor(encoded: string): string | null {
+  try {
+    const actor = decodeURIComponent(encoded);
+    if (!actor || [...actor].length > 128 || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(actor) ||
+        encodeURIComponent(actor) !== encoded) return null;
+    return actor;
+  } catch {
+    return null;
+  }
+}
+
 /** One cookie per opaque credential, with its local origin/actor binding.
  * The binding is not authorization: Identity must confirm the same actor.
  * Preserve ambiguous legacy credentials without forwarding or clearing them.
@@ -62,10 +75,9 @@ function boundCredential(value: string, target: Config): { token: string; actorI
   const [token, encodedOrigin, encodedActor] = fields;
   if (fields.length !== 3 || !token || !opaque.test(token) || !encodedOrigin || !encodedActor) return null;
   try {
-    const origin = decodeURIComponent(encodedOrigin), actorId = decodeURIComponent(encodedActor);
-    if (origin !== target.identity || encodeURIComponent(origin) !== encodedOrigin ||
-      !actorId || [...actorId].length > 128 || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(actorId) ||
-      encodeURIComponent(actorId) !== encodedActor) return null;
+    const origin = decodeURIComponent(encodedOrigin);
+    const actorId = decodeMerchantActor(encodedActor);
+    if (origin !== target.identity || encodeURIComponent(origin) !== encodedOrigin || !actorId) return null;
     return { token, actorId };
   } catch { return null; }
 }
@@ -357,9 +369,11 @@ async function serve(request: Request, method: Method): Promise<Response> {
     }
     const op = selection(q, method);
     if (!op) return failure("INVALID_REQUEST", 400);
-    const actor = request.headers.get("X-Merchant-Context");
+    const encodedActor = request.headers.get("X-Merchant-Context");
     if (!saved.access) return failure("UNAUTHORIZED", 401);
-    if (!actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
+    if (!encodedActor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
+    const actor = decodeMerchantActor(encodedActor);
+    if (!actor) return failure("INVALID_REQUEST", 400);
     const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
     if (withoutBody && !noBody(request)) return failure("INVALID_REQUEST", 400);
     const body = withoutBody ? null : record(await readMutationBody(request, op === "import" ? 8 * 1024 * 1024 : 16 * 1024));

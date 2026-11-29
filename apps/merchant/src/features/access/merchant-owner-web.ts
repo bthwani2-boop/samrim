@@ -44,7 +44,7 @@ async function browserLock<T>(signal: AbortSignal, mode: "exclusive" | "shared",
     return run();
   });
 }
-async function request(method: Method, query: string, actor: string | undefined, data: string | undefined,
+async function request(method: Method, query: string, encodedActor: string | undefined, data: string | undefined,
   statuses: readonly number[], byteLimit: number, signal: AbortSignal, auth = false): Promise<{ status: number; document: Document }> {
   const writing = method !== "GET";
   const error = (status: number, code: string) => auth ? new IdentityClientError(status, code) : new DshPublicError(status, code);
@@ -67,7 +67,7 @@ async function request(method: Method, query: string, actor: string | undefined,
     try {
       const pending = fetch("/api/admission" + (query ? "?" + query : ""), {
         method, signal: lifetime, credentials: "same-origin", cache: "no-store", redirect: "error",
-        headers: { ...(actor === undefined ? {} : { "X-Merchant-Context": actor }),
+        headers: { ...(encodedActor === undefined ? {} : { "X-Merchant-Context": encodedActor }),
           ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(data === undefined ? {} : { body: data }),
       }).then(response => {
@@ -109,11 +109,17 @@ export async function requestMerchantOwnerDocument({
   query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
   if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  let encodedActor: string;
+  try {
+    encodedActor = encodeURIComponent(actorId);
+  } catch {
+    throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  }
   // Capture the wire request before waiting for another tab's credential change.
   const selector = query.toString();
   const data = change === undefined ? undefined : JSON.stringify(change);
   const statuses = [...acceptedStatuses];
-  return browserLock(signal, "shared", () => request(method, selector, actorId, data, statuses, byteLimit, signal));
+  return browserLock(signal, "shared", () => request(method, selector, encodedActor, data, statuses, byteLimit, signal));
 }
 export async function readBrowserAdmission(signal: AbortSignal) {
   return browserLock(signal, "exclusive", async () => {
