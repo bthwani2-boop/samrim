@@ -48,12 +48,33 @@ function admitFrame(headers: Headers, options: Options): Frame | null {
   return { ceiling: maxBytes, expected: null };
 }
 
+/** Preserve integral wire meaning before binary64 rounding can disguise a
+ * fraction or underflow as a valid revision, count or quantity. Non-integral
+ * finite values remain binary64 decimals; the domain owner checks their range. */
+function admitsWireNumber(lexeme: string): boolean {
+  const value = Number(lexeme);
+  if (!Number.isFinite(value)) return false;
+  if (!Number.isInteger(value)) return true;
+  if (!Number.isSafeInteger(value)) return false;
+
+  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
+  const [whole = "", fraction = ""] = coefficient.split(".");
+  const digits = whole.replace(/^-/, "") + fraction;
+  if (!/[1-9]/.test(digits)) return true;
+
+  // A nonzero integer in decimal has no nonzero digit below its units place.
+  // Work on the bounded original spelling, not a huge exponent expansion.
+  const scale = Number(exponent) - fraction.length;
+  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
+}
+
 function parseDocument(text: string): unknown {
-  // Native JSON owns grammar. Check decoded member names before allowing
-  // last-member-wins semantics to erase an ambiguous document.
+  // Native JSON owns grammar. Inspect original tokens once for information
+  // native binary64 conversion and last-member-wins semantics would erase.
   const value: unknown = JSON.parse(text);
   const objects: (Set<string> | null)[] = [];
-  for (const token of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/g)) {
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const token of text.matchAll(tokens)) {
     const lexeme = token[0];
     switch (lexeme) {
       case "{": objects.push(new Set<string>()); break;
@@ -61,6 +82,10 @@ function parseDocument(text: string): unknown {
       case "}":
       case "]": objects.pop(); break;
       default: {
+        if (!lexeme.startsWith('"')) {
+          if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
+          break;
+        }
         let next = token.index + lexeme.length;
         while (/[ \t\r\n]/.test(text.charAt(next))) next++;
         if (text.charAt(next) !== ":") break;

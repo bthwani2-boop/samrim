@@ -542,6 +542,15 @@ test("Merchant availability BFF confirms only the exact authorized Store command
   const f = await fixture(t);
   const saved = pair(f.origin);
   const change = { operationId: "fixture-availability-01", expectedVersion: 1, weekly: [{ weekday: 0, opens: 480, closes: 1020 }], pausedUntil: null, preparationMinutes: 10, reason: "schedule" };
+  for (const body of [
+    JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+    JSON.stringify(change).replace('"weekday":0', '"weekday":1e-9999'),
+  ]) {
+    const ambiguous = new Request(request("PATCH", "availability=store-a", change, saved, actor), { body });
+    assert.equal((await PATCH(ambiguous)).status, 400);
+  }
+  assert.equal(f.commerce.length, 0);
+  assert.equal(f.calls.length, 0);
   const availability = { storeId: "store-a", timezone: "Asia/Aden", weekly: change.weekly,
     preparationMinutes: change.preparationMinutes, version: 2, actingActorId: actor, reason: change.reason };
   for (const altered of [{...availability, actingActorId: other}, {...availability, reason: "other"}, {...availability, weekly: []}]) {

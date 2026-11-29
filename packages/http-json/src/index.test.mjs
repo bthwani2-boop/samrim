@@ -313,3 +313,19 @@ test("a streamed request respects declared UTF-8 octets and the caller deadline 
     assert.equal(stalled.locked, false);
   } finally { clearTimeout(keepAlive); }
 });
+
+test("numeric wire admission rejects unsafe and rounded integral values before any domain validator", async () => {
+  const invalid = ["9007199254740992","9007199254740991.1","1e-9999","-1e-9999","1.00000000000000001","-0.0000000000000000000000000000000000001e-999","1e9999","-1e9999","0.99999999999999999"];
+  const valid = ["0","-0","0e9999","1.0","10e-1","1.20e1","9007199254740991","90071992547409910e-1","-9007199254740991","15.3694","44.191","1e-300","-0.125","5e-324"];
+  for (const direction of ["request", "response"]) {
+    for (const number of [...invalid, ...valid]) {
+      const payload = '{"nested":[{"version":'+number+'}],"text":"1e9999"}';
+      const message = direction === "request"
+        ? new Request("http://127.0.0.1", {method:"POST",headers,body:payload})
+        : new Response(payload,{headers});
+      const result = await readBoundedJSON(message,{direction,signal:AbortSignal.timeout(1000),maxBytes:8192,timeoutMs:1000});
+      assert.deepEqual(result,invalid.includes(number) ? null : JSON.parse(payload),number);
+      assert.equal(message.body.locked,false);
+    }
+  }
+});

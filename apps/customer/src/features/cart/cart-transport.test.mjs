@@ -68,6 +68,13 @@ test("cart routes reject foreign context and malformed input, never admit revoke
   const state = await owners(t);
   assert.equal((await getCart(request("GET", undefined, undefined, { "X-Customer-Context": "other" }))).status, 403);
   assert.equal((await putCart(request("PUT", undefined, { ...change, price: 1 }))).status, 400);
+  for (const body of [
+    JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+    JSON.stringify(change).replace('"quantity":2', '"quantity":2.00000000000000001'),
+  ]) {
+    const ambiguous = new Request(request("PUT", undefined, change), { body });
+    assert.equal((await putCart(ambiguous)).status, 400);
+  }
   assert.equal((await getEstimate(request("GET", route + "-estimate?storeId=store-a&expectedVersion=01"))).status, 400);
   assert.equal((await putCart(request("PUT", undefined, change, { Origin: "http://foreign.test" }))).status, 403);
   assert.equal(state.calls.length, 0);
