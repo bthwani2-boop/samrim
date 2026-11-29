@@ -277,7 +277,7 @@ for (const admissionStatus of [201, 409, 503]) {
       assert.equal(stored.get(refreshKey), refreshToken);
       assert.equal(stored.has(pendingKey), false);
       assert.deepEqual(await api.readCaptainAdmission(signal), {
-        enabled: true, standingReady: true, session: principal("captain"), standing,
+        enabled: true, standingReady: true, recoveryRequired: false, session: principal("captain"), standing,
       });
       await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
       assert.equal(stored.get(accessKey), captainToken);
@@ -362,4 +362,59 @@ test("explicit recovery of a refresh-only credential does not require an actor p
   await h.leave();
   assert.equal(h.stored.size, 0);
   assert.equal(h.count("revoke-refresh"), 1);
+});
+
+test("refresh-only and quarantined visits require explicit recovery without passive retirement", async () => {
+  for (const [access, savedRefresh, marker] of [
+    [false, true, null], [true, true, "refreshing"],
+    [false, false, "in-flight"], [false, true, "sign-out"],
+  ]) {
+    const h = fixture();
+    if (access) h.stored.set(accessKey, bearer);
+    if (savedRefresh) h.stored.set(refreshKey, refresh);
+    if (marker) h.stored.set(pendingKey, marker);
+    const before = [...h.stored];
+    const result = await h.read();
+    assert.equal(result.session, null);
+    assert.equal(result.recoveryRequired, true);
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    await assert.rejects(h.verify(), { code: "SIGN_OUT_REQUIRED" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("phone"), 0);
+  }
+});
+
+test("a genuinely empty device is eligible for new admission", async () => {
+  const h = fixture();
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: true, session: null, recoveryRequired: false,
+  });
+});
+
+test("explicit installed-context recovery stays available without a DSH origin", async () => {
+  const h = fixture({ dshOrigin: "" });
+  h.stored.set(refreshKey, refresh);
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: false, session: null, recoveryRequired: true,
+  });
+  await h.leave();
+  assert.equal(h.stored.size, 0);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: false, session: null, recoveryRequired: false,
+  });
+});
+
+test("unconfigured admission cannot authorize recovery or a new login", async () => {
+  for (const options of [{ platform: "web" }, { identityOrigin: "" }]) {
+    const h = fixture(options);
+    h.stored.set(refreshKey, refresh);
+    assert.deepEqual(await h.read(), {
+      enabled: false, standingReady: false, session: null, recoveryRequired: false,
+    });
+    await assert.rejects(h.leave(), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(h.stored.get(refreshKey), refresh);
+    assert.equal(h.count("revoke-refresh"), 0);
+  }
 });

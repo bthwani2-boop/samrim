@@ -30,6 +30,7 @@ type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>
 type CaptainAdmissionState = Readonly<{
   enabled: boolean;
   standingReady: boolean;
+  recoveryRequired: boolean;
   session: VerifiedIdentitySession | null;
   standing?: CaptainStanding;
 }>;
@@ -58,8 +59,8 @@ export function createCaptainAdmission(binding: Binding) {
   const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
   const revoked = (error: unknown) =>
     error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
-  const guest = (enabled = true, standingReady = true): CaptainAdmissionState =>
-    ({ enabled, standingReady, session: null });
+  const guest = (enabled: boolean, standingReady: boolean, recoveryRequired: boolean): CaptainAdmissionState =>
+    ({ enabled, standingReady, recoveryRequired, session: null });
 
   function configured(): boolean {
     return platform !== "web" && Boolean(identityOrigin);
@@ -87,6 +88,16 @@ export function createCaptainAdmission(binding: Binding) {
   const storage = serialQueue();
   const identityReads = serialQueue();
   let admissionBusy = false;
+
+  // The storage queue owns this classification. Any surviving credential or
+  // marker blocks fresh admission until the installed context is retired.
+  async function hasLocalCredentials(): Promise<boolean> {
+    return Boolean(await get(pendingKey) || await get(accessKey) || await get(refreshKey));
+  }
+
+  async function entryGuest(standingReady: boolean): Promise<CaptainAdmissionState> {
+    return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
+  }
 
   async function confirmedRevocation(action: () => Promise<void>): Promise<void> {
     try { await action(); }
@@ -139,7 +150,7 @@ export function createCaptainAdmission(binding: Binding) {
     return identityReads.run(async () => {
       if (signal.aborted || admissionBusy) return null;
       const saved = await storage.run(async () => {
-        if (admissionBusy || await recoverQuarantine(signal)) return null;
+        if (admissionBusy || await get(pendingKey)) return null;
         const bearer = await get(accessKey);
         return bearer ? { bearer, refresh: await get(refreshKey) } : null;
       });
@@ -169,8 +180,9 @@ export function createCaptainAdmission(binding: Binding) {
         if (!revoked(error) || signal.aborted) throw error;
         await storage.run(async () => {
           if (await get(accessKey) !== saved.bearer) return;
+          // A passive read does not authorize unbound retirement of stored
+          // credentials. Present explicit recovery at the entry boundary.
           if (!await get(pendingKey)) await mark("owner-denied");
-          await recoverQuarantine(signal);
         });
         return null;
       }
@@ -178,15 +190,19 @@ export function createCaptainAdmission(binding: Binding) {
   }
 
   async function readCaptainAdmission(signal: AbortSignal): Promise<CaptainAdmissionState> {
-    if (!configured()) return guest(false, false);
-    if (!dshOrigin) return guest(true, false);
+    if (!configured()) return guest(false, false, false);
+    if (!dshOrigin) return entryGuest(false);
     const current = await currentCredential(signal);
-    if (!current || signal.aborted) return guest();
+    if (!current || signal.aborted) return entryGuest(true);
     const session = current.session;
     const standing = await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", session.actorId, signal);
-    const stillCurrent = await storage.run(async () =>
-      !signal.aborted && !admissionBusy && !await get(pendingKey) && await get(accessKey) === current.bearer);
-    return { enabled: true, standingReady: true, session: stillCurrent ? session : null, ...(stillCurrent ? { standing } : {}) };
+    return storage.run(async () => {
+      const stillCurrent = !signal.aborted && !admissionBusy &&
+        !await get(pendingKey) && await get(accessKey) === current.bearer;
+      return stillCurrent
+        ? { enabled: true, standingReady: true, recoveryRequired: false, session, standing }
+        : guest(true, true, await hasLocalCredentials());
+    });
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -280,7 +296,7 @@ export function createCaptainAdmission(binding: Binding) {
     try {
       await identityReads.idle();
       await storage.run(async () => {
-        if (await recoverQuarantine(signal) || await get(accessKey) || await get(refreshKey)) throw signOutRequired();
+        if (await hasLocalCredentials()) throw signOutRequired();
         checkActive(signal);
       });
       const customerIssued = await verifyCustomerPhoneChallenge(identityOrigin, ticket, code, signal);
@@ -322,7 +338,8 @@ export function createCaptainAdmission(binding: Binding) {
   // entry view is explicitly unbound and owns the installed credential state.
   // A marker or a revoked access token alone cannot identify an actor.
   async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string): Promise<void> {
-    requireOwners();
+    // Retiring an installed Identity session must not depend on DSH availability.
+    if (!configured()) throw unavailable();
     if (admissionBusy) throw signOutRequired();
     await storage.run(async () => {
       if (admissionBusy) throw signOutRequired();
