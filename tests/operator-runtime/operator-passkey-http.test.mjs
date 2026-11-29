@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
+
+const proof = "A".repeat(43);
+const ceremonyId = "B".repeat(43);
+const credential = { type: "public-key", id: "synthetic", rawId: "synthetic", response: {} };
+
+test("Passkey BFF preserves authoritative Identity rejection, never sets cookies and fails closed on unknown receipts", {
+  timeout: 60000,
+}, async t => {
+  const { app, nextCli, mode, env } = operatorInvocation([]);
+  const origin = "http://localhost:13000";
+  const calls = [];
+  let ownerStatus = 400;
+  const owner = createServer(async (req, res) => {
+    for await (const _ of req) { /* discard synthetic request */ }
+    calls.push({ method: req.method, path: req.url });
+    res.writeHead(ownerStatus, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ code: "fixture-private-details-must-not-leak" }));
+  });
+  await new Promise((resolve, reject) => {
+    owner.once("error", reject);
+    owner.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => {
+    owner.close(error => error ? reject(error) : resolve());
+    owner.closeAllConnections();
+  }));
+  const cases = [
+    ["options", null, "authentication/options", 200, false],
+    ["authentication", { ceremonyId, credential }, "authentication", 200, true],
+    ["bootstrap/options", { proof }, "bootstrap/options", 200, true],
+    ["bootstrap", { proof, ceremonyId, credential }, "bootstrap", 201, true],
+    ["recovery/options", { proof }, "recovery/options", 200, true],
+    ["recovery", { proof, ceremonyId, credential }, "recovery", 200, true],
+  ];
+  await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", "13000"], {
+    cwd: app, readinessPath: "/health", env: { ...env,
+      BTHWANI_ISOLATED_TEST_MODE: "true",
+      OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
+      OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP_BFF: "true",
+      OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY_BFF: "true",
+      OPERATOR_PASSKEY_BROWSER_ORIGIN: origin,
+      OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:" + owner.address().port,
+    },
+  }, "http://127.0.0.1:13000", async () => {
+    const actual = [];
+    const expected = [];
+    for (const [route, body, upstream, success, unauthorized] of cases) {
+      for (const [status, wantStatus, wantCode] of [
+        [400, 400, "INVALID_REQUEST"],
+        [401, unauthorized ? 401 : 503, unauthorized ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE"],
+        [503, 503, "OWNER_UNAVAILABLE"],
+        [418, 503, "OWNER_UNAVAILABLE"],
+        [success, 503, "OWNER_UNAVAILABLE"],
+      ]) {
+        ownerStatus = status;
+        const before = calls.length;
+        const reply = await fetch(origin + "/api/auth/passkey/" + route, {
+          method: "POST", headers: { origin, ...(body ? { "Content-Type": "application/json" } : {}) },
+          ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(7000),
+        });
+        const payload = await reply.json();
+        assert.equal(calls.length, before + 1, route + " must call owner exactly once");
+        assert.deepEqual(calls.at(-1), { method: "POST", path: "/v1/operators/passkey/" + upstream });
+        assert.equal(reply.headers.get("set-cookie"), null);
+        assert.match(reply.headers.get("cache-control") ?? "", /no-store/);
+        actual.push([route, status, reply.status, payload]);
+        expected.push([route, status, wantStatus, { code: wantCode }]);
+      }
+    }
+    assert.deepEqual(actual, expected);
+  });
+});

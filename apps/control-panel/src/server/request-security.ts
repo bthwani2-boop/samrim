@@ -15,3 +15,15 @@ export function unavailableSessionResponse() {
     { status: 503, headers: privateResponseHeaders },
   );
 }
+
+/** Preserve documented caller rejection; never expose an owner error body or
+ * treat an undocumented status as a confirmed rejection. */
+export function passkeyFailureResponse(status: number, acceptsUnauthorized = false) {
+  if (status === 400) {
+    return NextResponse.json({ code: "INVALID_REQUEST" }, { status: 400, headers: privateResponseHeaders });
+  }
+  if (status === 401 && acceptsUnauthorized) {
+    return NextResponse.json({ code: "UNAUTHORIZED" }, { status: 401, headers: privateResponseHeaders });
+  }
+  return NextResponse.json({ code: "OWNER_UNAVAILABLE" }, { status: 503, headers: privateResponseHeaders });
+}

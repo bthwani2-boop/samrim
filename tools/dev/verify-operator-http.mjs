@@ -138,7 +138,7 @@ export function operatorInvocation(args) {
 
 // The child belongs to this disposable verification run. Observe its close even
 // when spawn fails, and never leave the caller with an unconfirmed shutdown.
-export async function withOperatorHost(executable, args, { cwd, env }, base, verify) {
+export async function withOperatorHost(executable, args, { cwd, env, readinessPath = "/" }, base, verify) {
   const server = spawn(executable, args, {
     cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -161,7 +161,7 @@ export async function withOperatorHost(executable, args, { cwd, env }, base, ver
         throw new Error("Operator host exited before readiness: " + (error?.message ?? output));
       }
       try {
-        const response = await requestSsr(base + "/", { signal: AbortSignal.timeout(2500) });
+        const response = await requestSsr(base + readinessPath, { signal: AbortSignal.timeout(2500) });
         ready = response.status === 200 && /Ready in\b/i.test(output);
         await response.arrayBuffer();
         if (ready) break;
