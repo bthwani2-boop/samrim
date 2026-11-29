@@ -1464,3 +1464,55 @@ test("Identity expiry admission rejects normalized impossible owner timestamps a
     }
   }
 });
+
+test("actual Identity permission HTTP preserves exact mathematical integer receipts before numeric rounding", async t => {
+  const { createServer } = await import("node:http");
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 1, operationId: "permission-op-wire", reason: "Synthetic exact integer test" };
+  let token = "2";
+  let calls = 0;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) { /* synthetic body */ }
+    calls++;
+    const row = '{"permission":"finance","state":"ACTIVE","version":' + token + '}';
+    const body = req.method === "GET"
+      ? '{"targetActorId":"' + target + '","permissions":[' + row + ']}'
+      : '{"targetActorId":"' + target + '",' + row.slice(1);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const read = () => reviewOriginalOperatorPermissions(base, bearer, target);
+  const write = () => changeOriginalOperatorPermission(base, bearer, target, "finance", command);
+  for (const raw of ["2", "2.0", "20e-1", "0.02E+2"]) {
+    token = raw;
+    assert.equal((await read())[0].version, 2, raw);
+    assert.equal((await write()).version, 2, raw);
+  }
+  token = "9007199254740991";
+  assert.equal((await read())[0].version, Number.MAX_SAFE_INTEGER);
+  const outcomes = [];
+  for (const raw of ["2.00000000000000001", "1.99999999999999999", "200000000000000001e-17", "9007199254740990.9", "9007199254740992", "1e400", "2.5", "0", "-1", "1e-400"]) {
+    token = raw;
+    for (const [run, code] of [[read, "OWNER_RESPONSE_INVALID"], [write, "OPERATION_RESULT_UNKNOWN"]]) {
+      try {
+        await run();
+        outcomes.push({ raw, code, accepted: true });
+      } catch (error) {
+        if (!(error instanceof IdentityClientError && error.status === 502 && error.code === code)) {
+          outcomes.push({ raw, code, unexpected: String(error) });
+        }
+      }
+    }
+  }
+  assert.equal(calls, 29, "all cases must reach the actual isolated HTTP owner once");
+  assert.deepEqual(outcomes, [], "rounded wire values cannot become confirmed revisions");
+});

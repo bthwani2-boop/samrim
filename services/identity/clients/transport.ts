@@ -176,6 +176,34 @@ function admitsRepresentation(headers: Headers, representation: Representation):
     (declared === null || (/^\d+$/.test(declared) && Number(declared) <= responseByteLimit));
 }
 
+// Identity currently exposes JSON numbers only as permission revisions.
+// Check the original native JSON token, not the already rounded Number.
+// Other primitives (including opaque credentials and actor IDs) are unchanged.
+function parseOwnerJSON(text: string): unknown {
+  return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value !== "number") return value;
+    if (!Number.isSafeInteger(value) || typeof context?.source !== "string") {
+      throw new Error("Owner number is not an exact safe integer");
+    }
+    // JSON.parse has already validated the JSON grammar. Normalize only
+    // the numeric token's decimal coefficient and exponent; never reparse
+    // the document or allocate an exponent-sized integer.
+    const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(context.source);
+    if (!match) throw new Error("Invalid owner number source");
+    const fraction = match[3] ?? "";
+    const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
+    if (digits.length === 0 && value === 0) return value;
+    const significant = digits.replace(/0+$/, "");
+    const shift = Number(match[4] ?? "0") - fraction.length + digits.length - significant.length;
+    if (!Number.isSafeInteger(shift) || shift < 0 || shift > 15 ||
+        significant.length + shift > 16 ||
+        (match[1] ?? "") + significant + "0".repeat(shift) !== String(value)) {
+      throw new Error("Owner number is not an exact safe integer");
+    }
+    return value;
+  }) as unknown;
+}
+
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
   if (!admitsRepresentation(reply.headers, representation)) {
     discardReply(reply);
@@ -209,7 +237,7 @@ async function receive(reply: Response, representation: Representation, signal: 
         size += chunk.value.byteLength;
       }
       return representation === "empty" ? undefined :
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size))) as unknown;
+        parseOwnerJSON(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
     }, responseBodyBudget);
     completed = true;
     return data;

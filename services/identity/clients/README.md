@@ -40,6 +40,16 @@ deadline is an outage for reads, not a caller account switch; any interrupted
 mutation has an unknown result and is not automatically retried. A caller
 cancellation is linked to the request without aborting the caller itself.
 
+JSON number admission preserves the exact mathematical safe integer from
+the native JSON.parse primitive source context, before a rounded Number
+can be accepted as an Operator permission revision. Equivalent integer
+decimal/exponent forms are admitted; fractions, unsafe integers, and
+missing numeric source evidence fail closed. Current numeric responses
+belong to the Operator server, whose pinned Node supports this native API;
+nonnumeric session and admission replies do not require the source context.
+The numeric boundary does not change owner command semantics or prove
+Go/PostgreSQL version-domain constraints.
+
 ## Credential and command lifecycle
 
 Role admission and re-entry use the canonical owner endpoints; a rendered
