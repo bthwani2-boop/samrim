@@ -675,7 +675,8 @@ run_test "$current" /agent02/services/dsh/backend/internal/discovery \
   -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
 run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test \
   '^TestRealCustomerCartPostgres$' 'TestRealCustomerCartPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_CART_CI_TEST=true
+  -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_CART_CI_TEST=true \
+  -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password"
 run_test "$current" /agent02/services/dsh/backend/internal/employees \
   /agent02/bin/dsh-employees.test '^TestCompanyEmployeeDirectoryPostgres$' 'TestCompanyEmployeeDirectoryPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
