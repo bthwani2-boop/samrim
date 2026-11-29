@@ -1,0 +1,406 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveTheme } from "@bthwani/design-system/theme";
+import { createMobileAppearanceController } from "../src/appearance-controller.ts";
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const noStorage = { getItem: async () => null, setItem: async () => {} };
+
+function fixture({ nativeSetter = true } = {}) {
+  let scheme = "light";
+  const applied = [];
+  const subscriptions = new Set();
+  const appearance = {
+    getColorScheme: () => scheme,
+    addChangeListener(callback) {
+      subscriptions.add(callback);
+      return { remove: () => subscriptions.delete(callback) };
+    },
+    ...(nativeSetter ? { setColorScheme: value => applied.push(value) } : {}),
+  };
+  return {
+    create: options => createMobileAppearanceController({ ...options, appearance }),
+    applied,
+    subscriptions,
+    setSystemTheme(value) {
+      scheme = value;
+      for (const callback of subscriptions) callback({ colorScheme: value });
+    },
+  };
+}
+
+function harness(storage = noStorage, options = {}) {
+  const env = fixture(options);
+  const controller = env.create({ key: "test.theme", storage });
+  const unmount = controller.mount();
+  return { ...env, controller, unmount };
+}
+
+test("restoration reads the original key and initializes the selected theme", async () => {
+  const reads = [];
+  const { controller, applied, unmount } = harness({
+    getItem: async (key) => { reads.push(key); return "dark"; },
+    setItem: async () => {},
+  });
+  await controller.restore();
+  assert.deepEqual(reads, ["test.theme"]);
+  assert.deepEqual(controller.getSnapshot(), {
+    preference: "dark", themeName: "dark", theme: resolveTheme("dark"), ready: true,
+  });
+  assert.deepEqual(applied, ["dark"]);
+  unmount();
+});
+
+test("pending initial restoration cannot overwrite a newer user choice", async () => {
+  for (const [choice, previous] of [["dark", "light"], ["system", "dark"]]) {
+    const read = deferred();
+    let persisted;
+    const { controller, unmount } = harness({
+      getItem: () => read.promise,
+      setItem: async (_, value) => { persisted = value; },
+    });
+    const restoring = controller.restore();
+    await controller.setPreference(choice);
+    read.resolve(previous);
+    await restoring;
+    assert.equal(controller.getSnapshot().preference, choice);
+    assert.equal(controller.getSnapshot().ready, true);
+    assert.equal(persisted, choice);
+    unmount();
+  }
+});
+
+test("concurrent writes persist in user intent order", async () => {
+  const first = deferred();
+  const writes = [];
+  let persisted;
+  const { controller, unmount } = harness({
+    getItem: async () => null,
+    setItem: async (key, value) => {
+      writes.push([key, value]);
+      if (value === "light") await first.promise;
+      persisted = value;
+    },
+  });
+  const light = controller.setPreference("light");
+  const dark = controller.setPreference("dark");
+  await Promise.resolve();
+  assert.equal(controller.getSnapshot().preference, "dark");
+  assert.deepEqual(writes, [["test.theme", "light"]]);
+  first.resolve();
+  await Promise.all([light, dark]);
+  assert.deepEqual(writes, [["test.theme", "light"], ["test.theme", "dark"]]);
+  assert.equal(persisted, "dark");
+  unmount();
+});
+
+test("failed old write does not revert a newer choice", async () => {
+  const first = deferred();
+  const { controller, unmount } = harness({
+    getItem: async () => null,
+    setItem: (_, value) => (value === "light" ? first.promise : Promise.resolve()),
+  });
+  const light = controller.setPreference("light");
+  const dark = controller.setPreference("dark");
+  const failure = assert.rejects(light, /storage failure/);
+  first.reject(new Error("storage failure"));
+  await failure;
+  await dark;
+  assert.equal(controller.getSnapshot().preference, "dark");
+  unmount();
+});
+
+test("latest failed write restores confirmed preference and supports retry", async () => {
+  let rejectDark = true;
+  const { controller, applied, unmount } = harness({
+    getItem: async () => null,
+    setItem: async (_, value) => {
+      if (rejectDark && value === "dark") throw new Error("no storage");
+    },
+  });
+  await controller.setPreference("light");
+  await assert.rejects(controller.setPreference("dark"), /no storage/);
+  assert.equal(controller.getSnapshot().preference, "light");
+  assert.equal(controller.getSnapshot().ready, true);
+  rejectDark = false;
+  await controller.setPreference("dark");
+  assert.equal(controller.getSnapshot().preference, "dark");
+  assert.deepEqual(applied, ["light", "dark", "light", "dark"]);
+  unmount();
+});
+
+test("unmounted controller ignores unfinished restore and rejects new writes", async () => {
+  const read = deferred();
+  const { controller, subscriptions, applied, unmount } = harness({
+    getItem: () => read.promise,
+    setItem: async () => {},
+  });
+  const restoring = controller.restore();
+  unmount();
+  read.resolve("dark");
+  await restoring;
+  assert.equal(controller.getSnapshot().preference, "system");
+  assert.equal(controller.getSnapshot().ready, false);
+  assert.equal(subscriptions.size, 0);
+  assert.deepEqual(applied, []);
+  await assert.rejects(controller.setPreference("dark"), /not mounted/);
+  await controller.restore();
+  assert.equal(controller.getSnapshot().ready, false);
+});
+
+test("system preference follows current scheme while explicit choices remain stable", async () => {
+  const { controller, setSystemTheme, unmount } = harness();
+  await controller.restore();
+  setSystemTheme("dark");
+  assert.equal(controller.getSnapshot().themeName, "dark");
+  setSystemTheme("light");
+  assert.equal(controller.getSnapshot().themeName, "light");
+  await controller.setPreference("dark");
+  setSystemTheme("light");
+  assert.equal(controller.getSnapshot().themeName, "dark");
+  await controller.setPreference("system");
+  assert.equal(controller.getSnapshot().themeName, "light");
+  unmount();
+});
+
+for (const outcome of ["success", "failure"]) {
+  test(`identical pending preference requests share one durable ${outcome}`, async () => {
+    const pending = deferred();
+    const writes = [];
+    const { controller, unmount } = harness({
+      getItem: async () => "light",
+      setItem: (_, value) => { writes.push(value); return pending.promise; },
+    });
+    await controller.restore();
+    const first = controller.setPreference("dark");
+    let settled = false;
+    const second = controller.setPreference("dark");
+    const observed = second.then(() => { settled = true; }, () => { settled = true; });
+    const results = Promise.allSettled([first, second]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    if (outcome === "failure") pending.reject(new Error("storage failure"));
+    else pending.resolve();
+    const saved = await results;
+    await observed;
+    const status = outcome === "failure" ? "rejected" : "fulfilled";
+    assert.deepEqual(saved.map((result) => result.status), [status, status]);
+    assert.deepEqual(writes, ["dark"]);
+    assert.equal(controller.getSnapshot().preference, outcome === "failure" ? "light" : "dark");
+    if (outcome === "success") {
+      await controller.setPreference("dark");
+      assert.deepEqual(writes, ["dark"]);
+    }
+    unmount();
+  });
+}
+
+test("subscribers observe changes; unsubscribe and invalid choice leave state intact", async () => {
+  const { controller, applied, unmount } = harness();
+  const observed = [];
+  const unsubscribe = controller.subscribe(() => observed.push(controller.getSnapshot().preference));
+  await controller.restore();
+  await controller.setPreference("dark");
+  unsubscribe();
+  await controller.setPreference("light");
+  await assert.rejects(controller.setPreference("invalid"), /Invalid theme preference/);
+  assert.deepEqual(observed, ["system", "dark"]);
+  assert.deepEqual(applied, ["unspecified", "dark", "light"]);
+  assert.equal(controller.getSnapshot().preference, "light");
+  unmount();
+});
+
+test("invalid, absent or unavailable storage initializes system without a second read", async () => {
+  for (const getItem of [async () => { throw new Error("unavailable"); }, async () => "invalid", async () => null]) {
+    let reads = 0;
+    const { controller, applied, unmount } = harness({
+      getItem: () => { reads++; return getItem(); },
+      setItem: async () => {},
+    });
+    await controller.restore();
+    await controller.restore();
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().ready, true);
+    assert.deepEqual(applied, ["unspecified"]);
+    assert.equal(reads, 1);
+    unmount();
+  }
+});
+
+test("render-only construction has no subscriptions, storage access or platform writes", () => {
+  const { create, subscriptions, applied } = fixture();
+  const storage = {
+    getItem() { assert.fail("read during construction"); },
+    setItem() { assert.fail("write during construction"); },
+  };
+  const controller = create({ key: "test.theme", storage });
+  assert.equal(controller.getSnapshot().ready, false);
+  assert.equal(subscriptions.size, 0);
+  assert.deepEqual(applied, []);
+});
+
+test("replayed restore cannot overwrite a pending or committed user intent", async () => {
+  const pending = deferred();
+  let reads = 0;
+  let stored = "light";
+  const { controller, unmount } = harness({
+    getItem: async () => { reads++; return stored; },
+    setItem: async (_, value) => { await pending.promise; stored = value; },
+  });
+  await controller.restore();
+  const saving = controller.setPreference("dark");
+  await controller.restore();
+  const during = controller.getSnapshot().preference;
+  pending.resolve();
+  await saving;
+  await controller.restore();
+  assert.equal(during, "dark");
+  assert.equal(controller.getSnapshot().preference, "dark");
+  assert.equal(stored, "dark");
+  assert.equal(reads, 1);
+  unmount();
+});
+
+test("concurrent initial restoration reads storage once", async () => {
+  const pending = deferred();
+  let reads = 0;
+  const { controller, unmount } = harness({
+    getItem: () => { reads++; return pending.promise; },
+    setItem: async () => {},
+  });
+  const first = controller.restore();
+  const second = controller.restore();
+  pending.resolve("dark");
+  await Promise.all([first, second]);
+  assert.equal(reads, 1);
+  assert.equal(controller.getSnapshot().preference, "dark");
+  unmount();
+});
+
+test("effect cleanup and replay retain one subscription and one initial read", async () => {
+  const pending = deferred();
+  let reads = 0;
+  const { create, subscriptions, applied } = fixture();
+  const controller = create({
+    key: "test.theme",
+    storage: { getItem: () => { reads++; return pending.promise; }, setItem: async () => {} },
+  });
+  const firstUnmount = controller.mount();
+  const staleEvent = [...subscriptions][0];
+  const firstRestore = controller.restore();
+  assert.throws(() => controller.mount(), /already mounted/);
+  firstUnmount();
+  assert.equal(subscriptions.size, 0);
+  const secondUnmount = controller.mount();
+  const secondRestore = controller.restore();
+  firstUnmount();
+  staleEvent({ colorScheme: "dark" });
+  assert.equal(controller.getSnapshot().themeName, "light");
+  assert.equal(subscriptions.size, 1);
+  pending.resolve("dark");
+  await Promise.all([firstRestore, secondRestore]);
+  assert.equal(reads, 1);
+  assert.deepEqual(applied, ["dark"]);
+  assert.equal(controller.getSnapshot().ready, true);
+  secondUnmount();
+  assert.equal(subscriptions.size, 0);
+});
+
+test("completed read during unmount can be applied on remount without another read", async () => {
+  const pending = deferred();
+  let reads = 0;
+  const { controller, unmount, applied } = harness({
+    getItem: () => { reads++; return pending.promise; },
+    setItem: async () => {},
+  });
+  const restoring = controller.restore();
+  unmount();
+  pending.resolve("dark");
+  await restoring;
+  const cleanup = controller.mount();
+  await controller.restore();
+  assert.equal(reads, 1);
+  assert.equal(controller.getSnapshot().preference, "dark");
+  assert.deepEqual(applied, ["dark"]);
+  cleanup();
+});
+
+test("unmounted failed save rolls back silently and remount reapplies confirmed preference", async () => {
+  const pending = deferred();
+  const { controller, unmount, applied, subscriptions } = harness({
+    getItem: async () => "light",
+    setItem: () => pending.promise,
+  });
+  await controller.restore();
+  const saving = controller.setPreference("dark");
+  const failure = assert.rejects(saving, /save failed/);
+  unmount();
+  pending.reject(new Error("save failed"));
+  await failure;
+  assert.deepEqual(applied, ["light", "dark"]);
+  assert.equal(subscriptions.size, 0);
+  const cleanup = controller.mount();
+  await controller.restore();
+  assert.deepEqual(applied, ["light", "dark", "light"]);
+  assert.equal(controller.getSnapshot().preference, "light");
+  cleanup();
+});
+
+test("native appearance setter is optional; storage still owns intent", async () => {
+  const { controller, unmount } = harness(noStorage, { nativeSetter: false });
+  await controller.restore();
+  await controller.setPreference("dark");
+  assert.equal(controller.getSnapshot().themeName, "dark");
+  unmount();
+});
+
+test("independent app keys persist and recover without mutating the other preference", async () => {
+  const stored = new Map([["customer.theme", "dark"], ["merchant.theme", "light"]]);
+  let failRead = true;
+  let failWrite = false;
+  const storage = {
+    getItem(key) {
+      if (failRead) throw new Error("storage denied");
+      return stored.get(key) ?? null;
+    },
+    setItem(key, value) {
+      if (failWrite) throw new Error("storage full");
+      stored.set(key, value);
+    },
+  };
+  const customer = fixture().create({ key: "customer.theme", storage });
+  const merchant = fixture().create({ key: "merchant.theme", storage });
+  assert.equal(customer.getSnapshot().ready, false);
+  assert.equal(merchant.getSnapshot().ready, false);
+  const closeCustomer = customer.mount();
+  const closeMerchant = merchant.mount();
+  try {
+    await customer.restore();
+    assert.equal(customer.getSnapshot().preference, "system");
+    failRead = false;
+    await merchant.restore();
+    assert.equal(merchant.getSnapshot().preference, "light");
+    await customer.setPreference("light");
+    failWrite = true;
+    await assert.rejects(customer.setPreference("dark"), /storage full/);
+    assert.equal(customer.getSnapshot().preference, "light");
+    assert.equal(stored.get("customer.theme"), "light");
+    failWrite = false;
+    await customer.setPreference("dark");
+    assert.equal(stored.get("customer.theme"), "dark");
+    assert.equal(stored.get("merchant.theme"), "light");
+    assert.equal(merchant.getSnapshot().preference, "light");
+  } finally {
+    closeCustomer();
+    closeMerchant();
+  }
+});
