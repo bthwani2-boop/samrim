@@ -43,7 +43,6 @@ const submissionFields = [...submissionRequired, "plateRegistered", "experienceD
 const ownerRequired = [...submissionRequired, "id", "contacted", "createdAt"];
 const ownerFields = [...submissionFields, "id", "contacted", "createdAt"];
 const commandBytes = 2048;
-const filterBytes = 512;
 // Each bounded text scalar may occupy six wire bytes in Go's JSON encoder
 // (HTML escaping). Reserve 512 additional bytes per row for fixed keys,
 // enum values, identifiers, booleans, timestamp and punctuation.
@@ -162,7 +161,9 @@ export function captainInterestFilterQuery(options: OperatorCaptainInterestFilte
   if (city !== undefined) query.set("city", city);
   if (vehicle !== undefined) query.set("vehicle", vehicle);
   if (contacted !== undefined) query.set("contacted", String(contacted));
-  return query.toString().length <= filterBytes ? query : null;
+  // The admitted scalar and field bounds fit the owner transport envelope,
+  // including a continuation. Do not impose a smaller encoding-dependent domain.
+  return query;
 }
 
 export async function listOperatorCaptainInterest(

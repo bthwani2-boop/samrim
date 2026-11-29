@@ -142,7 +142,7 @@ test("interest input rejects malformed Unicode and over-budget owner commands", 
 
 test("interest list rejects invalid filter syntax before transport", async t => {
   const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid filter sent"));
-  for (const options of [{ contacted: "false" }, { city: "😀".repeat(80) }, { city: "A\ud800" }]) {
+  for (const options of [{ contacted: "false" }, { city: "😀".repeat(81) }, { city: "A\ud800" }]) {
     await assert.rejects(listOperatorCaptainInterest(origin, bearer, options), { code: "INVALID_REQUEST" });
   }
   assert.equal(network.mock.callCount(), 0);
@@ -233,8 +233,12 @@ test("shared interest filter query preserves scalar and encoded byte admission",
   assert.equal(captainInterestFilterQuery().toString(), "limit=20");
   assert.equal(captainInterestFilterQuery({ city: "😀" }), null);
   assert.equal(captainInterestFilterQuery({ city: "😀".repeat(41) }).toString().length, 506);
-  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(42) }), null);
-  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(41), before: 13 }), null);
+  assert.ok(captainInterestFilterQuery({ city: "😀".repeat(42) }));
+  assert.ok(captainInterestFilterQuery({ city: "😀".repeat(41), before: 13 }));
+  const city = "😀".repeat(80);
+  const full = captainInterestFilterQuery({ city, before: Number.MAX_SAFE_INTEGER, limit: 50, vehicle: "MOTORCYCLE", contacted: false });
+  assert.deepEqual(Object.fromEntries(full), { limit: "50", before: String(Number.MAX_SAFE_INTEGER), city, vehicle: "MOTORCYCLE", contacted: "false" });
+  assert.equal(captainInterestFilterQuery({ city: city + "x" }), null);
   assert.equal(captainInterestFilterQuery({ city: "\ufeffSanaa" }), null);
   assert.equal(captainInterestFilterQuery({ city: "A\ud800" }), null);
   assert.deepEqual(Object.fromEntries(captainInterestFilterQuery({ city: "Sanaa", contacted: false, before: 13 })),

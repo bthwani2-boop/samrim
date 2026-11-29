@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -155,5 +156,28 @@ func TestPublicCaptainInterestRateLimitIsBoundedPerRemoteAddress(t *testing.T) {
 	}
 	if len(repo.inserts) != 121 {
 		t.Fatalf("independent request not forwarded: %d", len(repo.inserts))
+	}
+}
+
+func TestCaptainInterestFilterAdmitsCompleteContractDomain(t *testing.T) {
+	city := strings.Repeat("\U0001f600", 80)
+	values := url.Values{"city": {city}, "vehicle": {"MOTORCYCLE"}, "contacted": {"false"}, "limit": {"50"}}
+	handler := NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, &memoryInterestRepo{entries: []Interest{}}))
+	for _, before := range []string{"", "9007199254740991"} {
+		if before != "" {
+			values.Set("before", before)
+		}
+		filter, err := interestFilter(values.Encode())
+		if err != nil || filter.City != city || filter.Limit != 50 || filter.VehicleType != "MOTORCYCLE" || filter.Contacted == nil || *filter.Contacted {
+			t.Errorf("valid complete filter rejected: %v", err)
+		}
+		if got := interestCall(handler, http.MethodGet, OperatorCaptainInterestPath+"?"+values.Encode(), "", "operator-test-token"); got.Code != 200 {
+			t.Errorf("valid complete HTTP filter rejected: %d", got.Code)
+		}
+	}
+	for _, raw := range []string{"city=", "vehicle=", "city=x", "city=%FF", "city=" + url.QueryEscape(city+"x"), "city=ab&city=cd", "before=01", "unknown=x", strings.Repeat("x", 2049)} {
+		if _, err := interestFilter(raw); err == nil {
+			t.Errorf("invalid filter accepted: %.40s", raw)
+		}
 	}
 }

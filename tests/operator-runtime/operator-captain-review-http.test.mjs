@@ -37,7 +37,7 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     district: "Synthetic District", vehicleType: "MOTORCYCLE", plateRegistered: true,
     phoneType: "SMART", experienced: false, contacted: false, createdAt: "2026-11-23T00:00:00Z",
   };
-  const unicodeInterest = { ...interest, id: 12, name: "Synthetic Unicode Candidate", city: "😀".repeat(41) };
+  const unicodeInterest = { ...interest, id: 12, name: "Synthetic Unicode Candidate", city: "😀".repeat(80) };
   const identity = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     ownerCalls.push(url.pathname);
@@ -238,12 +238,15 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     assert.match(html, /Synthetic Unicode Candidate/);
     assert.doesNotMatch(html, /Synthetic Captain Interest/);
     assert.equal(interestCalls.at(-1).query.city, unicodeInterest.city);
+    html = await document("?before=13&city=" + encodeURIComponent(unicodeInterest.city));
+    assert.match(html, /Synthetic Unicode Candidate/);
+    assert.deepEqual(interestCalls.at(-1).query, { limit: "20", before: "13", city: unicodeInterest.city });
     corruptInterest = true;
     html = await document("?city=Sanaa");
     assert.doesNotMatch(html, /Synthetic Captain Interest/);
     corruptInterest = false;
     const interestCount = interestCalls.length;
-    for (const query of ["?before=0", "?before=1&before=2", "?actorId=forged", "?contacted=1", "?city=" + encodeURIComponent("😀"), "?city=" + encodeURIComponent("😀".repeat(42))]) {
+    for (const query of ["?before=0", "?before=1&before=2", "?actorId=forged", "?contacted=1", "?city=" + encodeURIComponent("😀"), "?city=" + encodeURIComponent("😀".repeat(81))]) {
       html = await document(query);
       assert.doesNotMatch(html, /Synthetic Captain Interest/);
     }

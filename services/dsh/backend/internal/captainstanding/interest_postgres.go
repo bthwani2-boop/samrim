@@ -54,7 +54,7 @@ func scanInterest(scanner interface{ Scan(...any) error }) (Interest, error) {
 }
 
 func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFilter) (InterestPage, error) {
-	if r == nil || r.db == nil || filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 {
+	if r == nil || r.db == nil || !filter.valid() {
 		return InterestPage{}, ErrInvalidChange
 	}
 	var contacted any

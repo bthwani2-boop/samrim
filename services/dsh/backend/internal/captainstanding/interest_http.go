@@ -61,44 +61,56 @@ type interestHTTPHandler struct {
 func NewInterestHTTPHandler(service *InterestService) http.Handler {
 	return &interestHTTPHandler{service: service}
 }
+
+// A legal city may occupy 80 four-byte scalars (960 percent-encoded bytes).
+// All five names and bounded values, even fully escaped, fit within 1170
+// bytes including separators. Bound the raw request before decoding without
+// excluding a valid first page or its continuation.
+const maxInterestQueryBytes = 2048
+
 func interestFilter(raw string) (InterestFilter, error) {
-	result := InterestFilter{Limit: 20}
-	if len(raw) > 512 {
+	if len(raw) > maxInterestQueryBytes {
 		return InterestFilter{}, ErrInvalidChange
 	}
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return InterestFilter{}, ErrInvalidChange
 	}
+	filter := InterestFilter{Limit: 20}
 	for key, list := range values {
-		if len(list) != 1 || (key != "limit" && key != "before" && key != "city" &&
-			key != "vehicle" && key != "contacted") {
+		if len(list) != 1 || list[0] == "" {
 			return InterestFilter{}, ErrInvalidChange
 		}
+		value := list[0]
 		switch key {
 		case "limit":
-			result.Limit, err = strconv.Atoi(list[0])
-			if err != nil || strconv.Itoa(result.Limit) != list[0] || result.Limit < 1 || result.Limit > 50 {
+			filter.Limit, err = strconv.Atoi(value)
+			if err != nil || strconv.Itoa(filter.Limit) != value {
 				return InterestFilter{}, ErrInvalidChange
 			}
 		case "before":
-			result.BeforeID, err = strconv.ParseInt(list[0], 10, 64)
-			if err != nil || result.BeforeID < 1 || strconv.FormatInt(result.BeforeID, 10) != list[0] {
+			filter.BeforeID, err = strconv.ParseInt(value, 10, 64)
+			if err != nil || filter.BeforeID < 1 || strconv.FormatInt(filter.BeforeID, 10) != value {
 				return InterestFilter{}, ErrInvalidChange
 			}
 		case "city":
-			result.City = list[0]
+			filter.City = value
 		case "vehicle":
-			result.VehicleType = list[0]
+			filter.VehicleType = value
 		case "contacted":
-			if list[0] != "true" && list[0] != "false" {
+			if value != "true" && value != "false" {
 				return InterestFilter{}, ErrInvalidChange
 			}
-			boolValue := list[0] == "true"
-			result.Contacted = &boolValue
+			contacted := value == "true"
+			filter.Contacted = &contacted
+		default:
+			return InterestFilter{}, ErrInvalidChange
 		}
 	}
-	return result, nil
+	if !filter.valid() {
+		return InterestFilter{}, ErrInvalidChange
+	}
+	return filter, nil
 }
 
 type interestRoute struct {
