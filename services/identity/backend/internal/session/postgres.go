@@ -63,6 +63,34 @@ func (r *PostgresReader) begin(ctx context.Context, readOnly bool) (*sql.Tx, err
 	return tx, nil
 }
 
+// invalidateOperatorSessionsTx owns a security epoch transition for a locked,
+// active Operator role. It must run inside the credential or permission
+// transaction. A bigint epoch is an equality fence, not a public revision;
+// its terminal value can be reused only after retiring every old credential.
+// Explicit family retirement also covers stale/orphaned families whose
+// current access row was already revoked or is missing.
+func invalidateOperatorSessionsTx(ctx context.Context, tx *sql.Tx, actorID string) error {
+	changed, err := tx.ExecContext(ctx, "UPDATE actor_roles SET version=CASE WHEN version=9223372036854775807 THEN 1 ELSE version+1 END,updated_at=clock_timestamp() WHERE actor_id=$1 AND role='operator' AND status='ACTIVE'", actorID)
+	if err != nil {
+		return err
+	}
+	count, err := changed.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return ErrUnauthorized
+	}
+	// The non-null marker rejects even a future-issued session; GREATEST
+	// preserves the durable issued_at/revoked_at constraint.
+	_, err = tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=GREATEST(issued_at,clock_timestamp()) WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", actorID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE auth_session_families SET revoked_at=clock_timestamp() WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", actorID)
+	return err
+}
+
 // Revoke is the sole Identity owner write for this bounded logout endpoint.
 // One conditional SQL update guarantees that a suspended/stale/revoked bearer
 // cannot act, and it cannot revoke another actor's credential.

@@ -49,7 +49,7 @@ WHERE proof_digest=$1`, digest[:]).Scan(&actor)
 	err = tx.QueryRowContext(ctx, `SELECT a.id FROM actors a JOIN actor_roles ar
 ON ar.actor_id=a.id AND ar.role='operator'
 WHERE a.id=$1 AND a.status='ACTIVE' AND ar.status='ACTIVE'
-FOR UPDATE OF a,ar`, actor).Scan(&lockedActor)
+FOR NO KEY UPDATE OF a,ar`, actor).Scan(&lockedActor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrUnauthorized
 	}
@@ -246,16 +246,8 @@ VALUES($1,$2,$3,$4,$5,$6,$7)`, s.rpID, credential.ID, actor,
 	if err != nil {
 		return err
 	}
-	// Invalidate all previously minted Operator tokens; do not modify other roles.
-	_, err = tx.ExecContext(ctx, `UPDATE actor_roles SET version=version+1,updated_at=clock_timestamp()
-WHERE actor_id=$1 AND role='operator' AND status='ACTIVE'`, actor)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL
-AND issued_at<=clock_timestamp()`, actor)
-	if err != nil {
+	// Credential replacement and role-scoped epoch retirement are atomic.
+	if err = invalidateOperatorSessionsTx(ctx, tx, actor); err != nil {
 		return err
 	}
 	changed, err := tx.ExecContext(ctx, `UPDATE operator_passkey_recovery_proofs

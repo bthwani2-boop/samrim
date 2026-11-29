@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -420,4 +421,125 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		t.Fatalf("last grant/revoke audit: %d %v", auditCount, err)
 	}
 	t.Log("TERMINAL_GRANT_DENIED last grant remains revocable; SQL, receipt replay and affected-session invalidation verified")
+
+	// The security epoch is separate from the public permission revision.
+	// A previously valid epoch-1 access/family must never become valid again
+	// when an exhausted internal bigint epoch is recycled.
+	const epochTarget = "operator-epoch-boundary-s02"
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+actors+"(id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp())", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+roles+"(actor_id,role,status) VALUES($1,'operator','ACTIVE'),($1,'customer','ACTIVE')", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	staleBearer := makeBearer(epochTarget, 1)
+	staleDigest, err := bearerDigest("Bearer " + staleBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleGrant, err := reader.StartPersistent(ctx, staleDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRefresh, err := bearerDigest("Bearer " + staleGrant.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+roles+" SET version=$2 WHERE actor_id=$1 AND role='operator'", epochTarget, int64(math.MaxInt64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+"(actor_id,role,permission,state,version) VALUES($1,'operator','operations','ACTIVE',1)", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	maxBearer := makeBearer(epochTarget, math.MaxInt64)
+	maxDigest, err := bearerDigest("Bearer " + maxBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxGrant, err := reader.StartPersistent(ctx, maxDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRefresh, err := bearerDigest("Bearer " + maxGrant.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureBearer := makeBearer(epochTarget, 1)
+	futureDigest, err := bearerDigest("Bearer " + futureBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+sessions+" SET issued_at=clock_timestamp()+interval '1 minute',expires_at=clock_timestamp()+interval '20 minutes' WHERE token_digest=$1", futureDigest[:]); err != nil {
+		t.Fatal(err)
+	}
+	customerRaw, customerDigest, err := randomPersistentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+sessions+"(token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at) VALUES($1,$2,'customer',1,1,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '20 minutes')", customerDigest[:], epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+maxBearer, "operations"); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + epochTarget + "/permissions/operations"
+	epochRevoke := OperatorPermissionCommand{TargetActorID: epochTarget, Permission: "operations", State: "REVOKED", ExpectedVersion: 1, OperationID: "operator-s02-epoch-revoke", Reason: "Synthetic internal epoch boundary revoke"}
+	type concurrentRotation struct {
+		value PersistentRotation
+		err   error
+	}
+	race := make(chan concurrentRotation, 1)
+	go func() { value, e := reader.RotatePersistent(ctx, maxRefresh); race <- concurrentRotation{value, e} }()
+	epochReceipt := call(rootBearer, epochRevoke, 200)
+	outcome := <-race
+	if outcome.err != nil && !errors.Is(outcome.err, ErrUnauthorized) {
+		t.Fatalf("concurrent refresh unexpected error: %v", outcome.err)
+	}
+	if outcome.err == nil {
+		if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+outcome.value.AccessToken); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("racing access survived invalidation: %v", err)
+		}
+		d, e := bearerDigest("Bearer " + outcome.value.RefreshToken)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, err = reader.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("racing refresh survived invalidation: %v", err)
+		}
+	}
+	if epochReceipt.Version != 2 || epochReceipt.State != "REVOKED" || call(rootBearer, epochRevoke, 200) != epochReceipt {
+		t.Fatalf("epoch revoke receipt: %+v", epochReceipt)
+	}
+	for _, token := range []string{staleBearer, maxBearer, futureBearer} {
+		if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+token); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old access survived role epoch reset: %v", err)
+		}
+	}
+	for _, digest := range [][32]byte{staleRefresh, maxRefresh} {
+		if _, err = reader.RotatePersistent(ctx, digest); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old refresh survived role epoch reset: %v", err)
+		}
+	}
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+customerRaw); err != nil {
+		t.Fatalf("unrelated role revoked: %v", err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", epochTarget).Scan(&roleVersion); err != nil || roleVersion != 1 {
+		t.Fatalf("recycled epoch=%d err=%v", roleVersion, err)
+	}
+	var unrevokedFamilies int
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", epochTarget).Scan(&unrevokedFamilies); err != nil || unrevokedFamilies != 0 {
+		t.Fatalf("live old families=%d err=%v", unrevokedFamilies, err)
+	}
+	var unrevokedOld int
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND role_version=1 AND revoked_at IS NULL", epochTarget).Scan(&unrevokedOld); err != nil || unrevokedOld != 0 {
+		t.Fatalf("reusable epoch old access=%d err=%v", unrevokedOld, err)
+	}
+	freshBearer := makeBearer(epochTarget, 1)
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+freshBearer); err != nil {
+		t.Fatalf("new epoch session denied: %v", err)
+	}
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+freshBearer, "operations"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("revoked grant resurrected: %v", err)
+	}
+	t.Log("ROLE_EPOCH_REUSE: durable revoke, stale/future/current access and refresh denied, racing refresh invalidated, unrelated role preserved")
 }

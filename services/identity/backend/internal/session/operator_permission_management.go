@@ -122,7 +122,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 	err = tx.QueryRowContext(ctx, `SELECT ar.version,a.status,ar.status
         FROM actors a JOIN actor_roles ar ON ar.actor_id=a.id
         WHERE a.id=$1 AND ar.role='operator'
-        FOR UPDATE OF a,ar`, command.TargetActorID).Scan(&roleVersion, &actorStatus, &roleStatus)
+        FOR NO KEY UPDATE OF a,ar`, command.TargetActorID).Scan(&roleVersion, &actorStatus, &roleStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OperatorPermissionResult{}, ErrOperatorAdminTargetNotFound
 	}
@@ -198,19 +198,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 		return OperatorPermissionResult{}, err
 	}
 
-	// Version invalidation makes even future-issued/stale cached credentials
-	// unusable. Do not revoke future-issued test rows before their issued_at,
-	// because auth_sessions has a revoked_at >= issued_at check.
-	_, err = tx.ExecContext(ctx, `UPDATE actor_roles
-        SET version=version+1,updated_at=clock_timestamp()
-        WHERE actor_id=$1 AND role='operator' AND status='ACTIVE'`, command.TargetActorID)
-	if err != nil {
-		return OperatorPermissionResult{}, err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-        WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL
-          AND issued_at <= clock_timestamp()`, command.TargetActorID)
-	if err != nil {
+	if err = invalidateOperatorSessionsTx(ctx, tx, command.TargetActorID); err != nil {
 		return OperatorPermissionResult{}, err
 	}
 
