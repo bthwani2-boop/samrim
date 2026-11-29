@@ -18,6 +18,6 @@ Resolve conflicts at the canonical owner. This project-authored constitution rou
 
 ## Native workflow
 
-Use the official installed Specify CLI, Codex integration and relevant existing artifacts as required by AGENTS.md. Keep vendor skills, templates, scripts and workflows upstream-managed; upgrade only from verified official releases under applicable authority. Create or extend spec, plan and tasks only when useful for an authorized change. Do not create branches or invoke branch-creating modes without separate authorization.
+Use the official installed Specify CLI, relevant existing artifacts and applicable original SDD phases directly as required by AGENTS.md; coding-agent integration is not an execution prerequisite. Keep vendor skills, templates, scripts and workflows upstream-managed; upgrade only from verified official releases under applicable authority. Create or extend spec, plan and tasks only when useful for an authorized change. Do not create branches or invoke branch-creating modes without separate authorization.
 
 Specifications describe the change, its consumers and acceptance evidence; they do not own business decisions, grant permissions or certify implementation. Prove acceptance through actual source, contracts, owner data and applicable runtime checks.

@@ -68,11 +68,10 @@ Expo configuration obtains mobile keys from explicitly provided variables or the
 
 ## Native Spec Kit and applicable Graphify
 
-Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for the authoritative tool applicability and evidence contract. Native Spec Kit is required for every repository engineering task. Verify the live official Codex integration, preserve managed assets and use the project constitution as a router, not another governance authority.
+Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for the authoritative tool applicability and evidence contract. Native Spec Kit is required for every repository engineering task. Use the native CLI directly, including through authorized remote control; agent integration management and integrity checks are conditional as defined by AGENTS.md. Preserve managed assets and use the project constitution as a router, not another governance authority.
 
     specify version
     specify check
-    specify integration status
 
 Use relevant existing specifications under specs/. For an authorized existing feature, resolve its paths through the native script without persisting feature selection or changing branches:
 
