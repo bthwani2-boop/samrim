@@ -114,7 +114,49 @@ function authorityName(node, parent) {
   return null;
 }
 
-function nativeAuthorityIssue(node, parent, managers) {
+// Classify assignment targets using their grammar, never their immediate parent.
+// A known RHS belongs only to a simple "=" write; destructuring, iteration,
+// compound writes and removal cannot prove the resulting directional value.
+function writeTargets(tree) {
+  const targets = new Map();
+  function mark(value, directValue = null) {
+    const node = unwrap(value);
+    if (!node) return;
+    if (memberTypes.has(node.type)) {
+      targets.set(node, directValue);
+    } else if (node.type === "ObjectPattern") {
+      for (const property of node.properties) {
+        mark(property.type === "RestElement" ? property.argument : property.value);
+      }
+    } else if (node.type === "ArrayPattern") {
+      for (const element of node.elements) mark(element);
+    } else if (node.type === "RestElement") {
+      mark(node.argument);
+    } else if (node.type === "AssignmentPattern") {
+      mark(node.left);
+    }
+  }
+  walk(tree, node => {
+    switch (node.type) {
+      case "AssignmentExpression":
+        mark(node.left, node.operator === "=" ? node.right : null);
+        break;
+      case "ForInStatement":
+      case "ForOfStatement":
+        mark(node.left);
+        break;
+      case "UpdateExpression":
+        mark(node.argument);
+        break;
+      case "UnaryExpression":
+        if (node.operator === "delete") mark(node.argument);
+        break;
+    }
+  });
+  return targets;
+}
+
+function nativeAuthorityIssue(node, parent, managers, writes) {
   const name = authorityName(node, parent);
   if (node.type === "ImportSpecifier") {
     // A named manager import is admitted solely for readonly property access.
@@ -123,11 +165,8 @@ function nativeAuthorityIssue(node, parent, managers) {
   if (memberTypes.has(node.type)) {
     const object = unwrap(node.object);
     if (object?.type === "Identifier" && managers.has(object.name)) {
-      const writes = (parent?.type === "AssignmentExpression" && parent.left === node) ||
-        parent?.type === "UpdateExpression" ||
-        (parent?.type === "UnaryExpression" && parent.operator === "delete") ||
-        (["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node);
-      return !readonlyNames.has(name) || writes;
+      const invoked = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
+      return !readonlyNames.has(name) || writes.has(node) || invoked;
     }
     return name === "I18nManager" || mutationNames.has(name);
   }
@@ -162,8 +201,9 @@ export function sourceViolations(source, filename) {
     const values = strings(value);
     if (!values?.length || values.some(value => !allowedValues.get(name).has(value))) issue(node, "physical or unverified layout direction: " + name);
   }
+  const writes = writeTargets(tree);
   walk(tree, (node, parent) => {
-    if (nativeAuthorityIssue(node, parent, managers)) issue(node, "runtime native RTL override or unverified native manager access");
+    if (nativeAuthorityIssue(node, parent, managers, writes)) issue(node, "runtime native RTL override or unverified native manager access");
     if (authorityName(node, parent) === "LocaleProvider") issue(node, "Expo Router manual LocaleProvider");
     if (node.type === "JSXOpeningElement") {
       if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
@@ -175,7 +215,7 @@ export function sourceViolations(source, filename) {
       }
     }
     if (node.type === "ObjectProperty" && parent?.type === "ObjectExpression") checkValue(propertyName(node.key, node.computed), node.value, node);
-    if (node.type === "AssignmentExpression" && memberTypes.has(node.left.type)) checkValue(propertyName(node.left.property, node.left.computed), node.right, node);
+    if (writes.has(node)) checkValue(propertyName(node.property, node.computed), writes.get(node), node);
   });
   return [...new Set(issues)];
 }

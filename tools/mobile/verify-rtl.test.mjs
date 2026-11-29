@@ -201,3 +201,42 @@ test("the real source CLI emits source-only success, not runtime acceptance", ()
   const output=execFileSync(process.execPath,[fileURLToPath(new URL("./verify-rtl.mjs",import.meta.url))],{encoding:"utf8",timeout:30000});
   assert.match(output,/EXPO_RTL_SOURCE_GUARD=PASS files=\d+ native_runtime=NOT_RUN/);
 });
+
+test("direction writes are classified by complete assignment targets, not the immediate parent", () => {
+  for (const source of [
+    '({x:I18nManager.isRTL}=input);',
+    '[I18nManager.isRTL]=input;',
+    '({nested:[I18nManager.isRTL=false]}=input);',
+    '[...I18nManager.doLeftAndRightSwapInRTL]=input;',
+    'for (I18nManager.isRTL of input) {}',
+    'for (I18nManager.isRTL in input) {}',
+    'for ({x:I18nManager.isRTL} of input) {}',
+    'import {I18nManager as Direction} from "react-native"; [Direction.isRTL]=input;',
+    '({x:style.textAlign}=input);',
+    '[style.textAlign]=input;',
+    '({nested:[style["textAlign"]="center"]}=input);',
+    '[...style.textAlign]=input;',
+    'for (style.textAlign of input) {}',
+    'for (style.textAlign in input) {}',
+    'for ([style.textAlign] of input) {}',
+    'style.textAlign += "center";',
+    'style.textAlign ||= "center";',
+    'style.textAlign ??= "center";',
+    'style.textAlign &&= "center";',
+    'style.textAlign++;',
+    '++style["textAlign"];',
+    'delete style.textAlign;',
+  ]) rejected(source);
+  for (const source of [
+    'const rtl=I18nManager.isRTL;',
+    'style.textAlign="center";',
+    'style["textAlign"]=condition ? "center" : "auto";',
+    'const align=style.textAlign;',
+    '({x:other.value=I18nManager.isRTL}=input);',
+    '({[I18nManager.isRTL]:other.value}=input);',
+    'for (other.value of [I18nManager.isRTL]) {}',
+    'for (const value of [style.textAlign]) {}',
+    'other.value += "center";',
+    'delete other.value;',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
