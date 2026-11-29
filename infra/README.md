@@ -79,7 +79,7 @@ The archived branch is read-only provenance. It provided role provisioning,
 three migration jobs, first-operator bootstrap, persistent storage and
 application reachability. Preserve necessary responsibilities, not the
 retired shared-database model, five old one-shot definitions, launchers,
-remote source mirror, application tunnels or scheduled synchronizer. Do not
+remote source mirror, legacy Port Proxy or scheduled synchronizer. Do not
 restore the old stack, introduce a second engine, copy schema histories, or
 create a custom lifecycle coordinator to compensate for missing admission.
 
@@ -94,17 +94,24 @@ create a custom lifecycle coordinator to compensate for missing admission.
 | DSH to Identity verifier | `https://identity:3343`, trusted certificate and hostname |
 | WLT to peers | Current isolated HTTP origin contract: `http://identity:3302` and `http://dsh:8080` |
 
-The SSH Docker context is an engine-control transport, not an application
-API transport. Lenovo loopback ports cannot be reached directly from
-Surface or Android merely by selecting that context. The cross-host API
-path remains unaccepted: establish one necessary, explicitly authorized
-transport with exact host/port, authenticated encrypted path where required,
-firewall scope and actual client readback. Do not publish private verifier or
-database routes, widen bind addresses, restore retired application tunnels,
-disable TLS checks or invent a proxy simply to obtain HTTP 200. Preserve
-existing network and credential boundaries. Verify Web and Android from
-their real runtimes, including account isolation and reconnection. Native
-Metro Fast Refresh and Next.js HMR are separate from Docker reconciliation.
+From Surface, use the existing `bthwani-docker` OpenSSH host to forward the
+three loopback API ports in one session. Docker administration continues
+through the `bthwani-lenovo` context.
+
+```powershell
+ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes `
+    -o ServerAliveInterval=20 -o ServerAliveCountMax=3 `
+    -L 127.0.0.1:3201:127.0.0.1:3201 `
+    -L 127.0.0.1:3202:127.0.0.1:3202 `
+    -L 127.0.0.1:3203:127.0.0.1:3203 bthwani-docker
+```
+
+Keep the terminal session open while using the APIs. Check `/health` from
+Surface on each forwarded port and verify the affected browser origin and
+authenticated owner requests. A listening SSH socket only establishes the
+local binding. The owner service must also be running on Lenovo. Keep
+PostgreSQL and the private verifier on their existing networks. Test
+Android access and reconnection from the actual Android runtime.
 
 ## Configuration and image admission
 
