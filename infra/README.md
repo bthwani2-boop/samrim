@@ -52,13 +52,15 @@ modify upstream entrypoints or blindly drop extension objects.
 DSH owns geographic eligibility, service areas, nearby Store/Captain
 queries and geographic indexing; prefer native PostGIS `geography` (SRID
 4326), `ST_DWithin` with metre distances and appropriate GiST indexes for
-verified spatial queries. DSH currently stores coordinates in ordinary
-columns and calculates pairwise delivery distance in Go
-([serviceability](../services/dsh/backend/internal/customercart/serviceability.go)).
-Transfer any affected spatial responsibility to its canonical DSH SQL and
-Go contracts, prove coordinate order, distance units, boundary semantics,
-index use where necessary, authorization, compatibility and durable effects;
-remove the superseded calculation only when all consumers are migrated.
+verified spatial queries. DSH stores canonical coordinates in ordinary columns. Pairwise delivery
+serviceability and checkout share one [owner SQL query](../services/dsh/backend/internal/customercart/serviceability.go)
+using qualified PostGIS `ST_DistanceSphere` with the existing mean-earth
+radius of 6371008.8 metres; its unrounded distance governs eligibility and
+fee evidence. The primary-key pairwise read does not require a spatial index.
+For future spatial searches, prove the necessary index use, coordinate order,
+distance units, boundary semantics, authorization and compatibility.
+The native isolated proof and hosted regression fixture execute the same
+Customer Cart owner integration test.
 Do not change pricing, eligibility thresholds or straight-line versus road
 routing semantics implicitly. PostGIS is not a road-routing/ETA service.
 No extra spatial database, GIS API, custom image or duplicate calculator.

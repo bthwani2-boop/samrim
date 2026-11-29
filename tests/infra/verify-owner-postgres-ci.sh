@@ -496,6 +496,10 @@ for executable in identity-session.test identity dsh-discovery.test dsh-storeava
 done
 
 start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation
+# The DSH cart and checkout proof uses the native spatial owner in this
+# disposable regression database, not an extension in an Identity/WLT owner DB.
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
+  -c 'CREATE EXTENSION postgis;'
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci TEMPLATE template0;" \
   -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci TEMPLATE template0;" \

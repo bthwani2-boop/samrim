@@ -22,6 +22,7 @@ $container = $null
 # principals. No retained credential or application connection is used.
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
+$cartBinary = "$binary-cart"
 
 function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
@@ -136,7 +137,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
     $inputs = @('services/identity/database/schema',
         'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
-        'services/dsh/backend/internal/storeavailability','services/dsh/backend/go.mod','services/dsh/backend/go.sum',
+        'services/dsh/backend','tests/infra/verify-owner-postgres-ci.sh',
         '.go-version','tools/dev/check-go.mjs')
     if ($DockerContext -ne 'default') { $inputs += @('infra/compose.yaml','infra/.env.example') }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
@@ -164,6 +165,8 @@ try {
         try {
             & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
+            & $goExecutable test -mod=readonly -c -o $cartBinary ./internal/customercart
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cartBinary -PathType Leaf)) { throw 'Customer Cart proof compilation failed' }
         } finally { Pop-Location }
     } finally { foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') } }
 
@@ -281,6 +284,34 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     if ($withRuntimeAccess -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
     Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes canonical_runtime_acl=yes development_role_proof=complete'
 
+    # Reuse the existing Customer Cart owner test and its two disposable CI
+    # databases; no permanent serving connection, no additional container.
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_ci LOGIN NOINHERIT PASSWORD '$fixturePassword';"
+    New-Database 'bthwani_refoundation' 'bthwani_ci' @('bthwani_ci')
+    New-Database 'bthwani_dsh_boundary_fixture' 'bthwani_ci' @('bthwani_ci')
+    $null = Invoke-Pg 'bthwani_refoundation' $admin 'CREATE EXTENSION postgis; GRANT USAGE ON SCHEMA public TO bthwani_ci;'
+    Install-Baseline 'bthwani_dsh_boundary_fixture' 'dsh' 'bthwani_ci' 'dsh_test_seed_boundary'
+    $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
+    $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
+    $null = Invoke-Docker @('cp',$cartBinary,($container + ':/tmp/dsh-cart-proof'))
+    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-cart-proof')
+    $cartTest = 'TestRealCustomerCartPostgres'
+    $cartPattern = '^' + $cartTest + '$'
+    if ((Invoke-Docker @('exec',$container,'/tmp/dsh-cart-proof','-test.list',$cartPattern)) -cne $cartTest) {
+        throw 'Native Customer Cart test missing'
+    }
+    $cartResult = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','DSH_CART_CI_TEST=true',$container,
+        'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/dsh-cart-proof -test.v -test.run "^TestRealCustomerCartPostgres$" -test.count=1 -test.timeout=120s')
+    $cartResult | Write-Output
+    $cartLines = $cartResult -split '\r?\n'
+    if ($cartLines -cnotcontains 'PASS' -or !($cartLines -cmatch ('^--- PASS: '+$cartTest+' \(')) -or
+        !($cartLines -cmatch '^[ ]+--- PASS: TestRealCustomerCartPostgres/DeliveryServiceabilityOwnerReadback \(') -or
+        !($cartLines -cmatch '^[ ]+--- PASS: TestRealCustomerCartPostgres/CheckoutReviewOwnerReadback \(') -or
+        ($cartLines -cmatch '^\s*--- (SKIP|FAIL):')) {
+        throw 'Native Customer Cart and spatial checkout proof did not pass'
+    }
+    Write-Output 'DSH_NATIVE_CART_SPATIAL_PASS owner_http=yes checkout=yes boundary=yes'
+
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
@@ -307,6 +338,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ($container -and (Invoke-Docker @('ps','-aq','--filter',"label=$label"))) { throw "Disposable cleanup incomplete: $name" }
     } finally {
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
+        if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
         Pop-Location
     }
 }

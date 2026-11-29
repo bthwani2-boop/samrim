@@ -4,49 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-)
 
-func TestDeliveryDistanceAndPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		name, storeCity, addressCity string
-		lat, lon, alat, alon         float64
-		radius                       int64
-		status                       string
-		minDistance, maxDistance     float64
-	}{
-		{"same point", "sanaa", "sanaa", 15.3, 44.2, 15.3, 44.2, 1, "SERVICEABLE", 0, 0},
-		{"foreign city", "sanaa", "aden", 15.3, 44.2, 15.3, 44.2, 1, "UNSERVICEABLE", 0, 0},
-		{"inside", "sanaa", "sanaa", 0, 0, 0, 1, 111196, "SERVICEABLE", 111195, 111196},
-		{"outside before rounding", "sanaa", "sanaa", 0, 0, 0, 1, 111195, "UNSERVICEABLE", 111195, 111196},
-		{"reverse", "sanaa", "sanaa", 0, 1, 0, 0, 111196, "SERVICEABLE", 111195, 111196},
-		{"date line", "sanaa", "sanaa", 0, 179.999, 0, -179.999, 300, "SERVICEABLE", 222, 223},
-		{"antipodal", "sanaa", "sanaa", 0, 0, 0, 180, 1, "UNSERVICEABLE", 20015114, 20015115},
-		{"pole", "sanaa", "sanaa", 90, 0, 90, 180, 1, "SERVICEABLE", 0, 0.000001},
-		{"missing store city", "", "sanaa", 0, 0, 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"missing address city", "sanaa", "", 0, 0, 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"missing policy", "sanaa", "sanaa", 0, 0, 0, 0, 0, "UNAVAILABLE", 0, 0},
-		{"negative radius", "sanaa", "sanaa", 0, 0, 0, 0, -1, "UNAVAILABLE", 0, 0},
-		{"store latitude", "sanaa", "sanaa", 91, 0, 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"address latitude", "sanaa", "sanaa", 0, 0, -91, 0, 1, "UNAVAILABLE", 0, 0},
-		{"store longitude", "sanaa", "sanaa", 0, 181, 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"address longitude", "sanaa", "sanaa", 0, 0, 0, -181, 1, "UNAVAILABLE", 0, 0},
-		{"nan latitude", "sanaa", "sanaa", math.NaN(), 0, 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"infinite longitude", "sanaa", "sanaa", 0, math.Inf(1), 0, 0, 1, "UNAVAILABLE", 0, 0},
-		{"nan address latitude", "sanaa", "sanaa", 0, 0, math.NaN(), 0, 1, "UNAVAILABLE", 0, 0},
-		{"negative infinite address longitude", "sanaa", "sanaa", 0, 0, 0, math.Inf(-1), 1, "UNAVAILABLE", 0, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			status, distance := evaluateDeliveryDistance(tc.storeCity, tc.addressCity, tc.lat, tc.lon, tc.alat, tc.alon, tc.radius)
-			if status != tc.status || math.IsNaN(distance) || math.IsInf(distance, 0) || distance < tc.minDistance || distance > tc.maxDistance {
-				t.Fatalf("status=%s distance=%v; want %s within [%v,%v]", status, distance, tc.status, tc.minDistance, tc.maxDistance)
-			}
-		})
-	}
-}
+	"github.com/lib/pq"
+)
 
 func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string, h http.Handler, sessions *testSession) {
 	t.Helper()
@@ -103,6 +68,67 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 	if v.Evidence == nil || v.Evidence.PolicyVersion != 1 || v.Evidence.AddressVersion != 1 || v.Evidence.StoreCityID != "sanaa" {
 		t.Fatalf("missing version evidence: %+v", v)
 	}
+
+	// All geographic cases exercise the owner HTTP query against actual PostGIS,
+	// not a separate Go distance calculator. Preserve the fixture's original
+	// address and policy versions for the subsequent checkout proof.
+	const metresToDegrees = 180 / (math.Pi * 6371008.8)
+	for _, tc := range []struct {
+		name                     string
+		lat, lon, alat, alon     float64
+		radius                   int64
+		status                   string
+		minDistance, maxDistance float64
+	}{
+		{"same point", 15.3, 44.2, 15.3, 44.2, 1, "SERVICEABLE", 0, 0},
+		{"inside", 0, 0, 0, 1, 111196, "SERVICEABLE", 111195, 111196},
+		{"outside before rounding", 0, 0, 0, 1, 111195, "UNSERVICEABLE", 111195, 111196},
+		{"reverse", 0, 1, 0, 0, 111196, "SERVICEABLE", 111195, 111196},
+		{"date line", 0, 179.999, 0, -179.999, 300, "SERVICEABLE", 222, 223},
+		{"antipodal", 0, 0, 0, 180, 1, "UNSERVICEABLE", 20015114, 20015115},
+		{"pole", 90, 0, 90, 180, 1, "SERVICEABLE", 0, 0.000001},
+		{"inside 30km", 0, 0, 0, 29999.9999 * metresToDegrees, 30000, "SERVICEABLE", 29999.9998, 30000},
+		{"outside 30km", 0, 0, 0, 30000.0001 * metresToDegrees, 30000, "UNSERVICEABLE", 30000, 30000.0002},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exec("UPDATE "+schema+".stores SET latitude=$1,longitude=$2 WHERE id='store-a'", tc.lat, tc.lon)
+			exec("UPDATE "+schema+".customer_addresses SET latitude=$1,longitude=$2 WHERE actor_id='customer-a' AND id=$3", tc.alat, tc.alon, serviceAddressID)
+			exec("UPDATE "+schema+".service_city_delivery_policies SET radius_metres=$1 WHERE city_id='sanaa'", tc.radius)
+			got := status("customer-a", tc.status)
+			if got.Evidence == nil || got.Evidence.RadiusMetres != tc.radius || got.Evidence.PolicyVersion != 1 || got.Evidence.AddressVersion != 1 {
+				t.Fatalf("missing owner evidence: %+v", got)
+			}
+			distance := got.Evidence.DistanceMetres
+			if math.IsNaN(distance) || math.IsInf(distance, 0) || distance < tc.minDistance || distance > tc.maxDistance {
+				t.Fatalf("distance %v outside [%v,%v]", distance, tc.minDistance, tc.maxDistance)
+			}
+		})
+	}
+	exec("UPDATE " + schema + ".stores SET latitude=15.3,longitude=44.2 WHERE id='store-a'")
+	exec("UPDATE "+schema+".customer_addresses SET latitude=15.3,longitude=44.2 WHERE actor_id='customer-a' AND id=$1", serviceAddressID)
+	exec("UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=30000 WHERE city_id='sanaa'")
+
+	// Invalid canonical coordinates and radii cannot enter the database. Require
+	// the actual owner CHECK violation, not a successful but normalized point.
+	for _, query := range []string{
+		"UPDATE " + schema + ".stores SET latitude=91 WHERE id='store-a'",
+		"UPDATE " + schema + ".stores SET longitude=181 WHERE id='store-a'",
+		"UPDATE " + schema + ".stores SET latitude='NaN'::double precision WHERE id='store-a'",
+		"UPDATE " + schema + ".stores SET longitude='Infinity'::double precision WHERE id='store-a'",
+		"UPDATE " + schema + ".customer_addresses SET latitude=-91 WHERE actor_id='customer-a' AND id='" + serviceAddressID + "'",
+		"UPDATE " + schema + ".customer_addresses SET longitude=-181 WHERE actor_id='customer-a' AND id='" + serviceAddressID + "'",
+		"UPDATE " + schema + ".customer_addresses SET latitude='NaN'::double precision WHERE actor_id='customer-a' AND id='" + serviceAddressID + "'",
+		"UPDATE " + schema + ".customer_addresses SET longitude='-Infinity'::double precision WHERE actor_id='customer-a' AND id='" + serviceAddressID + "'",
+		"UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=0 WHERE city_id='sanaa'",
+		"UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=-1 WHERE city_id='sanaa'",
+	} {
+		_, err := db.ExecContext(ctx, query)
+		var pgErr *pq.Error
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("expected canonical constraint rejection: %s: %v", query, err)
+		}
+	}
+	status("customer-a", "SERVICEABLE")
 	status("customer-b", "UNAVAILABLE")
 	read("merchant-a", path, 403)
 	read("", path, 401)
