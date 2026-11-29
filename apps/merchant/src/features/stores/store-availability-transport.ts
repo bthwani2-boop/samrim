@@ -1,7 +1,7 @@
 import {
-  confirmStoreOperationalResult, DshPublicError, getStoreOperationalAvailability,
+  confirmStoreOperationalResult, DshPublicError, getStoreOperationalAvailability, isPublicId,
   parseStoreOperationalAvailability, prepareStoreOperationalChange, type StoreOperationalAvailability, type StoreOperationalChange,
-  updateStoreOperationalAvailability,
+  updateStoreOperationalAvailability, validOwnerActorId,
 } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
@@ -11,8 +11,8 @@ const availabilityByteLimit = 32 * 1024;
 
 /** Read-only DSH projection, bound to the active Merchant context on every platform. */
 export async function readMerchantAvailability(storeId: string, signal: AbortSignal, actorId: string): Promise<StoreOperationalAvailability> {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
-  if (typeof actorId !== "string" || !actorId.trim()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
+  if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   if (signal.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   if (Platform.OS !== "web") {
     return withNativeMerchantSession(signal, (bearer, origin) =>
@@ -31,10 +31,10 @@ export async function readMerchantAvailability(storeId: string, signal: AbortSig
 export async function saveMerchantAvailability(
   storeId: string, actorId: string, change: StoreOperationalChange, signal: AbortSignal,
 ): Promise<void> {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId)) {
+  if (!isPublicId(storeId)) {
     throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
   }
-  if (typeof actorId !== "string" || !actorId.trim()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   const command = prepareStoreOperationalChange(change);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {

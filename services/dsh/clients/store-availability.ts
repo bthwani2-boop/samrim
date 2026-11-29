@@ -1,6 +1,7 @@
-import { DshPublicError, isDateTime } from "./client-core.ts";
+import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId } from "./public-discovery.ts";
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
 export interface StoreWeeklyWindow {
@@ -90,11 +91,12 @@ function commandSnapshot(value: unknown): StoreOperationalChange | null {
 }
 function availabilitySnapshot(value: unknown, storeId: string): StoreOperationalAvailability | null {
   const item = record(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
-  if (!item || item.storeId !== storeId || typeof item.timezone !== "string" ||
+  if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
     item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
     !integer(item.preparationMinutes, 0) || !integer(item.version, 1) ||
-    typeof item.actingActorId !== "string" || Array.from(item.actingActorId).length > 128 ||
+    typeof item.actingActorId !== "string" ||
+    (item.weekly === null ? item.actingActorId !== "" : !validOwnerActorId(item.actingActorId)) ||
     typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;
   const weekly = item.weekly === null ? null : weeklySnapshot(item.weekly);
   if (weekly === null && item.weekly !== null) return null;
@@ -137,7 +139,7 @@ export function confirmStoreOperationalResult(
     availability.version !== command.expectedVersion + 1 ||
     availability.preparationMinutes !== command.preparationMinutes ||
     availability.reason !== ownerTrim(command.reason) ||
-    !availability.actingActorId || (actorId !== undefined && availability.actingActorId !== actorId) ||
+    (actorId !== undefined && (!validOwnerActorId(actorId) || availability.actingActorId !== actorId)) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||
     weekly.length !== command.weekly.length ||
     !weekly.every((window, index) => {
@@ -150,7 +152,7 @@ export function confirmStoreOperationalResult(
 }
 
 function assertStoreId(storeId: string) {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId)) throw new DshPublicError(0, "STORE_ID_INVALID");
+  if (!isPublicId(storeId)) throw new DshPublicError(0, "STORE_ID_INVALID");
 }
 
 export async function getStoreOperationalAvailability(
@@ -168,6 +170,7 @@ export async function updateStoreOperationalAvailability(
 ): Promise<StoreOperationalResult> {
   const command = prepareStoreOperationalChange(change);
   assertStoreId(storeId);
+  if (actorId !== undefined && !validOwnerActorId(actorId)) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
   const body = await privateOwnerRequest(baseUrl, dshOperations.updateStoreOperationalAvailability.path.replace("{storeID}", encodeURIComponent(storeId)), bearer, "PATCH", command, signal);
   const result = confirmStoreOperationalResult(body, storeId, command, actorId);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
