@@ -105,6 +105,22 @@ test("actual executable elements and rendered product text establish SSR proof",
   ]) assert.throws(() => assertOperatorDocument(markup, expected), undefined, markup);
 });
 
+test("operator document requires a script entry that can execute in a modern browser", () => {
+  const tag = (attributes, source = "") => '<script nonce="' + nonce + '" ' + attributes + '>' + source + '</script>';
+  for (const inert of [
+    tag('nomodule src="/legacy.js"'),
+    tag(''),
+    tag('', ' \t\n'),
+    tag('src=""', 'start()'),
+    tag('src=" \t"'),
+    tag('for="window" event="onclick"', 'start()'),
+  ]) assert.throws(() => assertOperatorDocument(html(body + inert), expected), /no executable SSR scripts/, inert);
+  for (const active of [
+    script, tag('type="module" nomodule src="/modern.js"'), tag('', 'start()'),
+    tag('type="text/javascript" language="unknown"', 'start()'),
+  ]) assert.doesNotThrow(() => assertOperatorDocument(html(body + active), expected), active);
+});
+
 test("operator SSR rejects React client fallback despite correct policy and body", () => {
   for (const markup of [
     '<!--$!--><template></template>' + body + '<!--/$-->' + script,

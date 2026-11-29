@@ -120,6 +120,22 @@ export function scriptKind(element) {
   return value.toLowerCase() === "module" ? "module" : null;
 }
 
+// A supported script type alone does not establish a modern entry point.
+// Keep type classification separate for asset and nonce admission, which
+// must also inspect legacy fallback resources. This is structural evidence;
+// it does not establish loading, execution success or browser hydration.
+export function isExecutableScriptEntry(element) {
+  const kind = scriptKind(element);
+  if (!kind || (kind === "classic" && attr(element, "nomodule") !== undefined)) return false;
+  // Neither generated application uses obsolete event-bound execution.
+  if (attr(element, "for") !== undefined || attr(element, "event") !== undefined) return false;
+  const src = attr(element, "src");
+  if (src !== undefined) return asciiTrim(src).length > 0;
+  // Parsed HTML script content is raw text; parse5 supplies an empty
+  // childNodes array for an empty script, not an absent collection.
+  return element.childNodes.some(node => node.value.trim().length > 0);
+}
+
 // RFC 9110 sections 5.6.2-5.6.6 and 8.3.1. A monotonic cursor keeps parsing linear.
 const tokenSpecials = "!#$%&'*+-.^_`|~";
 const mediaTypeEssence = value => {

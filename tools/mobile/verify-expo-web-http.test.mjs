@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { parse } from "yaml";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, isolatedSsrEnvironment, mimeEssence, requestSsr } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
 import { assertAssetResponse, assertPublicRedirect, documentAssets } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
@@ -204,6 +204,31 @@ test("a fetched hint or inert data block never establishes an executable entry",
     assert.deepEqual(documentAssets(html, origin), [{ url: script, file: script.slice(1), type: "script" }]);
   }
   assert.deepEqual(documentAssets('<script type="application/json">{}</script><script src="' + script + '"></script>', origin),
+    [{ url: script, file: script.slice(1), type: "script" }]);
+});
+
+test("shared modern script entry admission distinguishes type, source and legacy attributes", () => {
+  const cases = [
+    ['type="application/json"', '{}', false],
+    ['type="importmap"', '{}', false],
+    ['type=" module "', 'start()', false],
+    ['language="vbscript"', 'start()', false],
+    ['nomodule src="/legacy.js"', '', false],
+    ['type="module" nomodule src="/modern.js"', '', true],
+    ['for="window"', 'start()', false],
+    ['event="onload"', 'start()', false],
+    ['src=""', 'start()', false],
+    ['', '', false],
+    ['', ' \t\n', false],
+    ['', 'start()', true],
+    ['type=" APPLICATION/JAVASCRIPT " src="/modern.js"', '', true],
+  ];
+  for (const [attributes, source, expected] of cases) {
+    const markup = '<script ' + attributes + '>' + source + '</script>';
+    const element = [...elements(parseDocument(markup))].find(node => htmlElement(node, "script"));
+    assert.equal(isExecutableScriptEntry(element), expected, markup);
+  }
+  assert.deepEqual(documentAssets('<script type="module" nomodule src="' + script + '"></script>', origin),
     [{ url: script, file: script.slice(1), type: "script" }]);
 });
 

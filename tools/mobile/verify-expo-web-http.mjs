@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, elements, htmlElement, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const timeout = 15000;
@@ -56,7 +56,7 @@ function assetReference(element) {
     // Generated Expo documents do not use obsolete event-bound script execution.
     assert.ok(attr(element, "for") === undefined && attr(element, "event") === undefined,
       "Legacy event-bound script is not an Expo entry: " + src);
-    return { ref: src, type: "script", entry: kind === "module" || attr(element, "nomodule") === undefined };
+    return { ref: src, type: "script", entry: isExecutableScriptEntry(element) };
   }
   if (!htmlElement(element, "link")) return null;
   const rel = new Set((attr(element, "rel") ?? "").toLowerCase().split(/\s+/));

@@ -8,7 +8,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isolatedSsrEnvironment, mimeEssence, requestSsr, scriptKind } from "./ssr-document.mjs";
+import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, requestSsr, scriptKind } from "./ssr-document.mjs";
 
 
 export async function freePort() {
@@ -90,7 +90,7 @@ export function assertOperatorDocument(html, { route, body, expectedStatus, nonc
   }),
   route + ": missing exact noindex metadata " + JSON.stringify(robots.map(node => attr(node, "content"))));
   const scripts = [...elements(doc)].filter(node => htmlElement(node, "script") && scriptKind(node));
-  assert.ok(scripts.length > 0, route + ": no executable SSR scripts");
+  assert.ok(scripts.some(isExecutableScriptEntry), route + ": no executable SSR scripts");
   for (const script of scripts) {
     assert.equal(attr(script, "nonce"), nonce, route + ": SSR script nonce mismatch");
   }
