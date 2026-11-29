@@ -18,6 +18,9 @@ $nonce = [guid]::NewGuid().ToString('N')
 $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"
 $container = $null
+# One ephemeral credential for the existing disposable dbscope fixture's
+# principals. No retained credential or application connection is used.
+$fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 
 function Invoke-Docker([string[]]$Arguments) {
@@ -26,7 +29,7 @@ function Invoke-Docker([string[]]$Arguments) {
     return ($result -join [Environment]::NewLine).Trim()
 }
 function Invoke-Pg([string]$Database,[string]$Role,[string]$Sql) {
-    $result = $Sql | & docker --context $DockerContext exec -i $container psql -X -qAt -v ON_ERROR_STOP=1 -U $Role -d $Database --single-transaction -f -
+    $result = $Sql | & docker --context $DockerContext exec -i $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -U $Role -d $Database --single-transaction -f -
     if ($LASTEXITCODE -ne 0) { throw "Native PostgreSQL failed: $Database / $Role" }
     return ($result -join [Environment]::NewLine).Trim()
 }
@@ -34,7 +37,7 @@ function Assert-Pg([string]$Database,[string]$Role,[string]$Sql,[string]$Expecte
     if ((Invoke-Pg $Database $Role $Sql) -cne $Expected) { throw "Unexpected readback: $Database / $Role" }
 }
 function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
-    $result = & docker --context $DockerContext exec $container psql -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
+    $result = & docker --context $DockerContext exec $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
     if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch '\b42501\b') {
         throw "Expected insufficient privilege (42501): $Database / $Role"
     }
@@ -45,8 +48,14 @@ function Assert-ConnectDenied([string]$Database,[string]$Role) {
         throw "Expected cross-owner connection denial: $Database / $Role"
     }
 }
+function Assert-WrongPassword([string]$Database,[string]$Role) {
+    $result = & docker --context $DockerContext exec -e PGPASSWORD=incorrect-disposable-proof $container psql -X -qAt -h 127.0.0.1 -U $Role -d $Database -c 'SELECT 1' 2>&1
+    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch 'password authentication failed') {
+        throw "Expected SCRAM authentication denial: $Database / $Role"
+    }
+}
 function New-Database([string]$Database,[string]$Owner,[string[]]$ConnectRoles) {
-    $null = Invoke-Docker @('exec',$container,'createdb','-U',$admin,'-O',$Owner,$Database)
+    $null = Invoke-Docker @('exec',$container,'createdb','-h','127.0.0.1','-U',$admin,'-O',$Owner,$Database)
     $null = Invoke-Pg 'postgres' $admin "REVOKE ALL ON DATABASE $Database FROM PUBLIC; GRANT CONNECT ON DATABASE $Database TO $($ConnectRoles -join ',');"
     $null = Invoke-Pg $Database $admin 'REVOKE ALL ON SCHEMA public FROM PUBLIC;'
 }
@@ -96,7 +105,7 @@ SELECT jsonb_build_object(
 )::text;
 "@
     $catalog = Invoke-Pg $Database $admin $sql
-    $data = Invoke-Docker @('exec',$container,'pg_dump','--data-only','--format=plain','--restrict-key=bthwaniFreshProof',
+    $data = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--data-only','--format=plain','--restrict-key=bthwaniFreshProof',
         "--schema=$dshSchema",'-U',$admin,'-d',$Database)
     if (!$catalog -or !$data) { throw 'Incomplete DSH catalog or data proof' }
     return "$catalog$([Environment]::NewLine)$data"
@@ -155,9 +164,21 @@ try {
     } finally { foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') } }
 
     $pullPolicy = if ($DockerContext -eq 'default') { 'missing' } else { 'never' }
-    $container = Invoke-Docker @('run','--detach','--rm','--name',$name,'--network','none',
-        '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
-        '--env','POSTGRES_HOST_AUTH_METHOD=trust','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
+    # Pass the disposable password through this child process's environment,
+    # not command arguments or an authored file. All owner probes use TCP.
+    $previousPostgresPassword = $env:POSTGRES_PASSWORD
+    $previousPgPassword = $env:PGPASSWORD
+    try {
+        $env:POSTGRES_PASSWORD = $fixturePassword
+        $env:PGPASSWORD = $fixturePassword
+        $container = Invoke-Docker @('run','--detach','--rm','--name',$name,'--network','none',
+            '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
+            '--env','POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
+            '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
+    } finally {
+        $env:POSTGRES_PASSWORD = $previousPostgresPassword
+        $env:PGPASSWORD = $previousPgPassword
+    }
     if ($container -cnotmatch '^[a-f0-9]{64}$') { throw 'Unknown disposable container identity' }
     $details = (Invoke-Docker @('inspect',$container)) | ConvertFrom-Json
     if ($details.Id -cne $container -or $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
@@ -173,20 +194,24 @@ try {
     }
     if (!$ready) { throw 'Disposable PostgreSQL final TCP listener unavailable' }
     Assert-Pg 'postgres' $admin "SELECT current_setting('server_version_num')::int / 10000;" '18'
+    Assert-Pg 'postgres' $admin "SELECT (count(*)>0 AND bool_and(auth_method='scram-sha-256' AND error IS NULL))::text FROM pg_hba_file_rules WHERE type LIKE 'host%';" 'true'
+    Assert-Pg 'postgres' $admin "SELECT current_setting('password_encryption');" 'scram-sha-256'
+    Assert-WrongPassword 'postgres' $admin
 
     # Fresh Identity baseline, restricted synthetic reader. Existing owner
     # integration tests own session behavior, permissions and actual restore.
-    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT;'
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword';"
     New-Database $identityDb 'bthwani_identity_owner' @('bthwani_identity_runtime')
     Install-Baseline $identityDb 'identity' 'bthwani_identity_owner' $identitySchema
     $null = Invoke-Pg $identityDb $admin "SET ROLE bthwani_identity_owner; GRANT USAGE ON SCHEMA $identitySchema TO bthwani_identity_runtime; GRANT SELECT ON $identitySchema.actors,$identitySchema.actor_roles TO bthwani_identity_runtime;"
     Assert-Pg $identityDb $admin "SELECT (to_regclass('$identitySchema.auth_refresh_tokens') IS NOT NULL AND to_regclass('$identitySchema.operator_permissions') IS NOT NULL)::text;" 'true'
     Assert-OwnerAccess $identityDb 'bthwani_identity_runtime' $identitySchema "SELECT count(*) FROM $identitySchema.actors;" '0'
     Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.auth_refresh_tokens;"
-    Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes restricted_fixture_role=yes'
+    Assert-WrongPassword $identityDb 'bthwani_identity_runtime'
+    Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes restricted_fixture_role=yes scram=yes'
 
     # Fresh DSH, nonempty native dump, restore to dedicated runtime database.
-    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT;'
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT PASSWORD '$fixturePassword';"
     New-Database $sourceDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
     New-Database $dshDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
     Install-Baseline $sourceDb 'dsh' 'bthwani_dsh_owner' $dshSchema
@@ -199,12 +224,14 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON $dshSchema.service_cities,$dshSchema.public
 GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_dsh_reader;
 "@
     Assert-DshReadback $sourceDb
+    Assert-WrongPassword $sourceDb 'bthwani_dsh_runtime'
+    Assert-WrongPassword $sourceDb 'bthwani_dsh_reader'
     $original = Read-DshSnapshot $sourceDb
     if (!$original -or $original -notmatch 'preserved-city') { throw 'Native DSH backup missing nonempty data' }
     Assert-Pg $dshDb $admin "SELECT (to_regnamespace('$dshSchema') IS NULL)::text;" 'true'
     $archive = '/tmp/dsh-owner.dump'
-    $null = Invoke-Docker @('exec',$container,'pg_dump','--format=custom',"--schema=$dshSchema",'-U',$admin,'-d',$sourceDb,'-f',$archive)
-    $null = Invoke-Docker @('exec',$container,'pg_restore','--exit-on-error','--single-transaction','-U',$admin,'-d',$dshDb,$archive)
+    $null = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--format=custom',"--schema=$dshSchema",'-U',$admin,'-d',$sourceDb,'-f',$archive)
+    $null = Invoke-Docker @('exec',$container,'pg_restore','-h','127.0.0.1','--exit-on-error','--single-transaction','-U',$admin,'-d',$dshDb,$archive)
     $restored = Read-DshSnapshot $dshDb
     $sourceAfter = Read-DshSnapshot $sourceDb
     if ($original -cne $sourceAfter) { throw 'Native DSH source dump changed' }
@@ -235,7 +262,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
 
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
-    $null = Invoke-Pg 'postgres' $admin 'CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;'
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
     New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_reader')
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
     Assert-OwnerAccess $wltDb 'bthwani_wlt_reader' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
@@ -243,6 +270,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $wltDb 'bthwani_wlt_reader' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=2 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname IN ('bthwani_wlt_command','bthwani_wlt_sandbox');" 'true'
     Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
+    Assert-WrongPassword $wltDb 'bthwani_wlt_reader'
     if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }
     Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes reader_only=yes sandbox_command_dormant=yes'
