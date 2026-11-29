@@ -91,7 +91,17 @@ case_output duplicate_test fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01
 case_output contradictory_terminal fail $'--- PASS: TestFirst (0.01s)\n--- PASS: TestSecond (0.01s)\nPASS\nFAIL'
 case_output duplicate_terminal fail $'--- PASS: TestFirst (0.01s)\n--- PASS: TestSecond (0.01s)\nPASS\nPASS'
 case_output unexpected_extra fail $'--- PASS: TestFirst (0.01s)\n--- PASS: TestSecond (0.01s)\n--- PASS: TestThird (0.01s)\nPASS'
-echo 'OWNER_TEST_OUTPUT_GATE_PASS positive=1 negative=9'
+case_output nested pass $'=== RUN   TestFirst\n=== RUN   TestFirst/child\n--- PASS: TestFirst (0.01s)\n    --- PASS: TestFirst/child (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output parallel pass $'=== RUN   TestFirst\n=== PAUSE TestFirst\n=== RUN   TestSecond\n=== PAUSE TestSecond\n=== CONT  TestSecond\n--- PASS: TestSecond (0.01s)\n=== CONT  TestFirst\n--- PASS: TestFirst (0.01s)\nPASS'
+case_output no_run fail $'--- PASS: TestFirst (0.01s)\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output premature_terminal fail $'PASS\n=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)'
+case_output unexpected_run fail $'=== RUN   TestThird\n=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output duplicate_run fail $'=== RUN   TestFirst\n=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output unfinished_child fail $'=== RUN   TestFirst\n=== RUN   TestFirst/child\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output orphan_child fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n    --- PASS: TestFirst/child (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output paused_without_resume fail $'=== RUN   TestFirst\n=== PAUSE TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+case_output slash_name pass $'=== RUN   TestFirst\n=== RUN   TestFirst/https://identity.example\n--- PASS: TestFirst (0.01s)\n    --- PASS: TestFirst/https://identity.example (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\nPASS'
+echo 'OWNER_TEST_OUTPUT_GATE_PASS positive=4 negative=16'
 
 # These are tests of report admission, never measured coverage evidence.
 scratch="$(mktemp -d)"

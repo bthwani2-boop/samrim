@@ -69,32 +69,61 @@ finish_stage() {
   docker rm -f "$current" >/dev/null
   current=""
 }
-# Test selection and coverage are admission contracts, not alternate runners.
-# Count the complete native top-level result set and reject contradictory
-# terminal output, unexpected/repeated names and all failures or skips.
+# Admit the complete native Go verbose test lifecycle, not isolated PASS lines.
+# Top-level selection is exact; each started subtest must also finish successfully.
 accept_owner_output() {
   local expected="$1"
   LC_ALL=C awk -v expected="$expected" '
+    function root_of(name) {
+      sub(/\/.*/, "", name)
+      return name
+    }
+    function selected(name) {
+      return root_of(name) in wanted
+    }
+    function complete( name) {
+      for (name in wanted) if (state[name] != "passed") return 0
+      for (name in state) if (state[name] != "passed") return 0
+      return 1
+    }
     BEGIN {
       total=split(expected,names,",")
+      if (total<1) bad=1
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],]+$/ || names[i] in wanted) bad=1
+        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
         wanted[names[i]]=1
       }
     }
-    /--- (FAIL|SKIP):/ {bad=1}
-    /^FAIL$/ {bad=1}
-    /^PASS$/ {terminal++}
-    /^--- PASS: / {
-      if ($3 !~ /^Test[^[:space:]]+$/ || !($3 in wanted) || seen[$3]++) bad=1
-      passed++
+    /--- (FAIL|SKIP):/ || /^FAIL$/ {bad=1}
+    /^=== (RUN|PAUSE|CONT)[[:space:]]/ {
+      name=$3
+      if (terminal || NF!=3 || !selected(name)) {bad=1; next}
+      if ($2=="RUN") {
+        if (name in state) {bad=1; next}
+        # Go subtest names may themselves contain slashes; only the root
+        # necessarily has an independent RUN event.
+        if (index(name,"/") && state[root_of(name)]!="running") {bad=1; next}
+        state[name]="running"
+      } else if ($2=="PAUSE" && state[name]=="running") {
+        state[name]="paused"
+      } else if ($2=="CONT" && state[name]=="paused") {
+        state[name]="running"
+      } else bad=1
+      next
     }
-    END {
-      for (name in wanted) if (seen[name]!=1) bad=1
-      exit !(total>0 && passed==total && terminal==1 && !bad)
-    }'
+    /^[[:space:]]*--- PASS: / {
+      name=$3
+      if (terminal || NF!=4 || $4 !~ /^\([0-9]+(\.[0-9]+)?s\)$/ ||
+          !selected(name) || state[name]!="running") bad=1
+      else state[name]="passed"
+      next
+    }
+    /^PASS$/ {
+      if (terminal || !complete()) bad=1
+      terminal=1
+    }
+    END {exit !(terminal && !bad && complete())}'
 }
-
 # Native Go coverprofile grammar: source coordinates followed by statement
 # and hit counts. Require atomic mode and at least one measured statement.
 accept_owner_profile() {
