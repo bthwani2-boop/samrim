@@ -2,7 +2,7 @@
 -- No payment, wallet, invoice, entitlement or checkout authority is created here.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT commercial agreement baseline requires the isolated owner';
     END IF;
 END;
@@ -83,7 +83,7 @@ DECLARE
     prior wlt.store_commercial_agreement_proposals%ROWTYPE;
     current_version bigint;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner'
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
         OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
         OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE = '42501';
@@ -167,7 +167,7 @@ DECLARE
     consent wlt.store_commercial_agreement_decisions%ROWTYPE;
     decision_stage text;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE='42501';

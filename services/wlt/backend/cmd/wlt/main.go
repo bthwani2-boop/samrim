@@ -28,9 +28,9 @@ type servingConfiguration struct {
 func admitServingConfiguration(getenv func(string) string) (servingConfiguration, error) {
 	c := servingConfiguration{
 		address:        getenv("WLT_DEV_LISTEN_ADDR"),
-		databaseURL:    getenv("WLT_TEST_DATABASE_URL"),
-		identityOrigin: getenv("WLT_TEST_IDENTITY_ORIGIN"),
-		dshOrigin:      getenv("WLT_TEST_DSH_ORIGIN"),
+		databaseURL:    getenv("WLT_DATABASE_URL"),
+		identityOrigin: getenv("WLT_IDENTITY_ORIGIN"),
+		dshOrigin:      getenv("WLT_DSH_ORIGIN"),
 	}
 	denied := errors.New("WLT requires an explicit isolated local or container configuration")
 	if getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
@@ -58,7 +58,7 @@ func admitServingConfiguration(getenv func(string) string) (servingConfiguration
 func parseIsolatedDatabaseURL(databaseURL, role string) *url.URL {
 	u, err := url.Parse(databaseURL)
 	if err != nil || u.Scheme != "postgres" || u.User == nil || u.User.Username() != role ||
-		u.Path != "/bthwani_wlt_test" || u.RawQuery != "sslmode=disable" ||
+		u.Path != "/bthwani_wlt_dev" || u.RawQuery != "sslmode=disable" ||
 		u.Fragment != "" || u.Opaque != "" || u.String() != databaseURL {
 		return nil
 	}
@@ -145,7 +145,7 @@ WITH
       ('order_payment_allocations','order_payment_actor_domain')
   )
 SELECT
-  current_database() = 'bthwani_wlt_test'
+  current_database() = 'bthwani_wlt_dev'
   AND session_user = current_user
   AND reader.rolcanlogin
   AND NOT (reader.rolsuper OR reader.rolcreaterole OR reader.rolcreatedb OR reader.rolreplication OR reader.rolbypassrls OR reader.rolinherit)

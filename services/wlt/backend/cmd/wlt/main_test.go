@@ -15,8 +15,8 @@ import (
 	"time"
 )
 
-const localReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@127.0.0.1:5432/bthwani_wlt_test?sslmode=disable"
-const containerReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@postgres:5432/bthwani_wlt_test?sslmode=disable"
+const localReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
+const containerReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@postgres:5432/bthwani_wlt_dev?sslmode=disable"
 
 func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 	type settings struct{ isolated, container, address, dsn, identity, dsh string }
@@ -44,8 +44,10 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 		{"wrong container bind", container, func(c *settings) { c.address = "0.0.0.0:8081" }, false},
 		{"local owner role", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_reader", "bthwani_wlt_owner", 1) }, false},
 		{"container admin role", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_reader", "postgres", 1) }, false},
-		{"local wrong database", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_test", "samrim", 1) }, false},
-		{"container wrong database", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_test", "bthwani_refoundation", 1) }, false},
+		{"local wrong database", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "samrim", 1) }, false},
+		{"retired database name", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_wlt_test", 1) }, false},
+		{"retired container database name", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_wlt_test", 1) }, false},
+		{"container wrong database", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_refoundation", 1) }, false},
 		{"foreign database", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "postgres:5432", "example.invalid:5432", 1) }, false},
 		{"container loopback database", container, func(c *settings) { c.dsn = localReaderDSN }, false},
 		{"local container database", local, func(c *settings) { c.dsn = containerReaderDSN }, false},
@@ -67,8 +69,8 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 			config, err := admitServingConfiguration(func(key string) string {
 				return map[string]string{
 					"BTHWANI_ISOLATED_TEST_MODE": c.isolated, "BTHWANI_ISOLATED_CONTAINER_MODE": c.container,
-					"WLT_DEV_LISTEN_ADDR": c.address, "WLT_TEST_DATABASE_URL": c.dsn,
-					"WLT_TEST_IDENTITY_ORIGIN": c.identity, "WLT_TEST_DSH_ORIGIN": c.dsh,
+					"WLT_DEV_LISTEN_ADDR": c.address, "WLT_DATABASE_URL": c.dsn,
+					"WLT_IDENTITY_ORIGIN": c.identity, "WLT_DSH_ORIGIN": c.dsh,
 				}[key]
 			})
 			if err == nil {
@@ -104,9 +106,9 @@ func TestInvalidStartupDoesNotConnect(t *testing.T) {
 			err = runDevelopment(ctx, func(key string) string {
 				return map[string]string{
 					"BTHWANI_ISOLATED_TEST_MODE": "true", "BTHWANI_ISOLATED_CONTAINER_MODE": tc.mode,
-					"WLT_DEV_LISTEN_ADDR":      "127.0.0.1:23203",
-					"WLT_TEST_DATABASE_URL":    "postgres://bthwani_wlt_reader:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_test?sslmode=disable",
-					"WLT_TEST_IDENTITY_ORIGIN": tc.identity, "WLT_TEST_DSH_ORIGIN": tc.dsh,
+					"WLT_DEV_LISTEN_ADDR": "127.0.0.1:23203",
+					"WLT_DATABASE_URL":    "postgres://bthwani_wlt_reader:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_dev?sslmode=disable",
+					"WLT_IDENTITY_ORIGIN": tc.identity, "WLT_DSH_ORIGIN": tc.dsh,
 				}[key]
 			})
 			if err == nil || ctx.Err() != nil || strings.Contains(err.Error(), "complete owner baseline") {
@@ -136,7 +138,7 @@ func (r unreadableSession) Read([]byte) (int, error) {
 }
 
 func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
-	const dsn = "postgres://bthwani_wlt_sandbox:synthetic-only@127.0.0.1:5432/bthwani_wlt_test?sslmode=disable"
+	const dsn = "postgres://bthwani_wlt_sandbox:synthetic-only@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
 	for _, tc := range []struct {
 		name, mode, database, command string
 		args                          []string
@@ -144,7 +146,7 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 	}{
 		{"not isolated", "", dsn, "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"foreign database", "true", strings.Replace(dsn, "127.0.0.1", "192.0.2.1", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
-		{"wrong database", "true", strings.Replace(dsn, "bthwani_wlt_test", "bthwani_wlt_restore", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
+		{"wrong database", "true", strings.Replace(dsn, "bthwani_wlt_dev", "bthwani_wlt_restore", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"reader role", "true", strings.Replace(dsn, "bthwani_wlt_sandbox", "bthwani_wlt_reader", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"zero funding", "true", dsn, "post-sandbox-funding", []string{"fixture-reference", "0"}, "positive whole YER"},
 		{"noncanonical amount", "true", dsn, "verify-sandbox-provider-funding", []string{"fixture-reference", "09"}, "positive whole YER"},

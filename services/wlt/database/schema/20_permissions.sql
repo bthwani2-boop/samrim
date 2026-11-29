@@ -1,7 +1,7 @@
 -- Minimum reader privileges, separate from owner and sandbox.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT development migration requires the isolated owner';
     END IF;
 END;

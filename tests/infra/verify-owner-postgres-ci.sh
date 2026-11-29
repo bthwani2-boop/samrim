@@ -325,18 +325,18 @@ wlt_expect_denied() {
 verify_wlt_restoration() {
   local db
   local original="$scratch/wlt-before.jsonl" restored="$scratch/wlt-after.jsonl" unchanged="$scratch/wlt-source-after.jsonl"
-  capture_wlt_snapshot bthwani_wlt_test "$original"
+  capture_wlt_snapshot bthwani_wlt_dev "$original"
   docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner TEMPLATE template0;"
   docker exec "$current" pg_dump --format=custom --schema=wlt --no-owner \
-    -U bthwani_wlt_owner -d bthwani_wlt_test --file=/tmp/wlt-owner.dump
+    -U bthwani_wlt_owner -d bthwani_wlt_dev --file=/tmp/wlt-owner.dump
   docker exec "$current" pg_restore --no-owner --exit-on-error --single-transaction \
     -U bthwani_wlt_owner -d bthwani_wlt_restore /tmp/wlt-owner.dump
   capture_wlt_snapshot bthwani_wlt_restore "$restored"
-  capture_wlt_snapshot bthwani_wlt_test "$unchanged"
+  capture_wlt_snapshot bthwani_wlt_dev "$unchanged"
   assert_wlt_snapshot_equal "$original" "$unchanged" source-unchanged
   assert_wlt_snapshot_equal "$original" "$restored" complete-restore
-  for db in bthwani_wlt_test bthwani_wlt_restore; do
+  for db in bthwani_wlt_dev bthwani_wlt_restore; do
     # Independent semantic sentinels. Base fixtures are explicitly scoped;
     # the complete owner-generated matrix and every other row are compared above.
     wlt_expect bthwani_wlt_owner "$db" base-proposal-history \
@@ -598,20 +598,20 @@ run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_session01:${ci_password}@127.0.0.1:5432/merchant_agent01?sslmode=disable"
 finish_stage
 
-start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_test
+start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
   -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture TEMPLATE template0;"
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
   -c "REVOKE ALL ON DATABASE bthwani_refoundation FROM PUBLIC;"
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_test \
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
   -c "CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_command LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "REVOKE ALL ON DATABASE bthwani_wlt_test FROM PUBLIC;" \
-  -c "GRANT CONNECT ON DATABASE bthwani_wlt_test TO bthwani_wlt_reader,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
-  -c "GRANT CREATE ON DATABASE bthwani_wlt_test TO bthwani_identity_fixture;"
+  -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
+  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_reader,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
+  -c "GRANT CREATE ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture;"
 docker exec "$current" mkdir -p /agent02/services/wlt/database
 docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"
 docker cp services/wlt/database/sandbox "$current:/agent02/services/wlt/database/sandbox"

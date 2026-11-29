@@ -508,7 +508,7 @@ func TestRegressionFixtureDatabaseAdmission(t *testing.T) {
 	if !isRegressionFixtureDatabase("bthwani_refoundation") {
 		t.Fatal("disposable database denied")
 	}
-	for _, database := range []string{"bthwani_dsh_dev", "bthwani_dsh_boundary_fixture", "bthwani_identity_dev", "bthwani_wlt_test", "postgres", ""} {
+	for _, database := range []string{"bthwani_dsh_dev", "bthwani_dsh_boundary_fixture", "bthwani_identity_dev", "bthwani_wlt_dev", "postgres", ""} {
 		if isRegressionFixtureDatabase(database) {
 			t.Errorf("regression writes admitted to %q", database)
 		}

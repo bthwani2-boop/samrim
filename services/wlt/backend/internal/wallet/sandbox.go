@@ -30,7 +30,7 @@ func ReverseSandboxFunding(ctx context.Context, db *sql.DB, origin, token, refer
 // does not grant privileges or authorize any new financial operation.
 func checkSandboxDatabase(ctx context.Context, tx *sql.Tx) error {
 	var safe bool
-	err := tx.QueryRowContext(ctx, `SELECT current_database() = 'bthwani_wlt_test'
+	err := tx.QueryRowContext(ctx, `SELECT current_database() = 'bthwani_wlt_dev'
 		AND current_user = 'bthwani_wlt_sandbox' AND session_user = current_user
 		AND rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
 		AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = sandbox.oid)

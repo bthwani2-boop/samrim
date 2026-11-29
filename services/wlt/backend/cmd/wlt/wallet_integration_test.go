@@ -40,7 +40,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if fixtureRoot == "" {
 		fixtureRoot = "/agent02"
 	}
-	network := "@127.0.0.1:" + port + "/bthwani_wlt_test?sslmode=disable"
+	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
 	readerDSN := "postgres://bthwani_wlt_reader:synthetic-only" + network
 	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only" + network
 	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
@@ -198,11 +198,11 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				}
 			})
 		}
-		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_test TO bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_reader")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("temporary-object creation admitted")
 		}
-		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_test FROM bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_reader")
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.commercial_agreement_review_states RENAME TO admission_test_missing_state")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("missing required owner projection admitted")

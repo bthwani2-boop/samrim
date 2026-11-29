@@ -18,7 +18,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	env := map[string]string{
 		"BTHWANI_ISOLATED_TEST_MODE": "true",
 		"WLT_SANDBOX_DATABASE_URL":   sandboxDSN,
-		"WLT_TEST_IDENTITY_ORIGIN":   identity,
+		"WLT_IDENTITY_ORIGIN":        identity,
 	}
 	run := func(token, reference, amount string, output io.Writer) error {
 		return runSandboxFunding(ctx, "post-sandbox-funding", []string{reference, amount}, strings.NewReader(token+"\r\n"), output,

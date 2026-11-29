@@ -33,7 +33,7 @@ func TestIsolatedCheckoutPrincipal(t *testing.T) {
 		{"bthwani_refoundation", "bthwani_refoundation_admin", false},
 		{"bthwani_dsh_dev_backup", DevelopmentRuntimeRole, false},
 		{"bthwani_identity_dev", DevelopmentRuntimeRole, false},
-		{"bthwani_wlt_test", DevelopmentRuntimeRole, false},
+		{"bthwani_wlt_dev", DevelopmentRuntimeRole, false},
 		{"", "", false},
 	} {
 		if IsolatedCheckoutPrincipal(tc.db, tc.role) != tc.allowed {

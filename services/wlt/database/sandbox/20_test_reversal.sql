@@ -1,7 +1,7 @@
 -- Isolated sandbox reversal and idempotency.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT development migration requires the isolated owner';
     END IF;
 END;
@@ -15,7 +15,7 @@ DECLARE
     original_id text := 'sandbox-' || reference;
     reversal_id text := 'sandbox_reversal-' || reference;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR session_user <> 'bthwani_wlt_sandbox' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR session_user <> 'bthwani_wlt_sandbox' THEN
         RAISE EXCEPTION 'sandbox funding is isolated' USING ERRCODE = '42501';
     END IF;
     IF wlt.valid_actor_id(customer) IS NOT TRUE OR reference IS NULL OR reference !~ '^[a-z0-9-]{8,64}$' THEN

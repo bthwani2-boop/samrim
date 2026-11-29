@@ -2,7 +2,7 @@
 -- payable quote, accepted agreement, COD admission, or posted journal.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT reservation baseline requires isolated owner';
     END IF;
 END;
@@ -58,7 +58,7 @@ CREATE FUNCTION wlt.allocate_order_payment(p_checkout text,p_actor text,p_store 
 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $reserve$
 DECLARE prior wlt.order_payment_allocations%ROWTYPE;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;
@@ -95,7 +95,7 @@ CREATE FUNCTION wlt.release_order_payment(p_checkout text,p_actor text,p_operati
 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $release$
 DECLARE prior wlt.order_payment_releases%ROWTYPE;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;

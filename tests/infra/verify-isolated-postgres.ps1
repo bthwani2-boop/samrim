@@ -13,7 +13,7 @@ $dshDb = 'bthwani_dsh_dev'
 $dshSchema = 'dsh_test_agent01'
 $identityDb = 'bthwani_identity_dev'
 $identitySchema = 'identity_test_fresh'
-$wltDb = 'bthwani_wlt_test'
+$wltDb = 'bthwani_wlt_dev'
 $nonce = [guid]::NewGuid().ToString('N')
 $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"

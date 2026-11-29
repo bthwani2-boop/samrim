@@ -9,16 +9,19 @@ authorize checkout, capture payments, settle balances or transfer money.
 ## Runtime configuration and admission
 
 Use the repository Go pin. Both modes require
-BTHWANI_ISOLATED_TEST_MODE=true. The database is bthwani_wlt_test and the
+BTHWANI_ISOLATED_TEST_MODE=true. The database is bthwani_wlt_dev and the
 serving principal is bthwani_wlt_reader.
+Local development data and funding are synthetic; the disposable test
+instances use the same database identity contract, never the persistent
+development database. This does not admit production or additional write roles.
 
 | Setting | Local preview | Canonical Compose |
 | --- | --- | --- |
 | BTHWANI_ISOLATED_CONTAINER_MODE | Unset or false | true |
 | WLT_DEV_LISTEN_ADDR | 127.0.0.1 with an explicit nonzero port | 0.0.0.0:8080 |
-| WLT_TEST_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
-| WLT_TEST_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
-| WLT_TEST_DSH_ORIGIN | Admitted HTTP loopback origin for Merchant reads | http://dsh:8080 |
+| WLT_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
+| WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
+| WLT_DSH_ORIGIN | Admitted HTTP loopback origin for Merchant reads | http://dsh:8080 |
 
 The database URL must use the postgres scheme, the exact reader role and
 database, and the query sslmode=disable. This is an isolated network
@@ -62,7 +65,7 @@ disposable integration fixture applies the following baseline in order:
 | 40_order_wallet_reservations.sql | Allocation, release, availability and reservation-aware reversal |
 
 The baseline requires the bthwani_wlt_owner identity on the isolated
-bthwani_wlt_test database. Its grants require pre-existing reader and
+bthwani_wlt_dev database. Its grants require pre-existing reader and
 command roles. Keep administrative/owner authority separate from runtime
 credentials. PostgreSQL roles are cluster-scoped; proof must include their
 effective privileges and membership, not merely their names. The command
@@ -87,7 +90,7 @@ Only a separately authorized synthetic exercise may use the optional
 [database/sandbox](../database/sandbox/) SQL and [sandbox CLI](cmd/wlt/sandbox.go).
 These are not serving write routes. The CLI requires isolated test mode,
 WLT_SANDBOX_DATABASE_URL with the dedicated bthwani_wlt_sandbox role on
-loopback, and the admitted WLT_TEST_IDENTITY_ORIGIN. Supply the synthetic
+loopback, and the admitted WLT_IDENTITY_ORIGIN. Supply the synthetic
 Customer bearer through standard input, never arguments or logs.
 
 | Command | Scope |

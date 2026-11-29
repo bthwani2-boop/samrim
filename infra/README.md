@@ -157,7 +157,12 @@ not prove an empty database. Do not replay a baseline over retained data.
 | --- | --- | --- | --- |
 | Identity | `bthwani_identity_dev` | `bthwani_identity_runtime` | [Identity baseline](../services/identity/database/schema/) |
 | DSH | `bthwani_dsh_dev` | `bthwani_dsh_runtime` | [DSH baseline](../services/dsh/database/schema/) |
-| WLT | `bthwani_wlt_test` | `bthwani_wlt_reader` | [WLT baseline](../services/wlt/database/schema/) |
+| WLT | `bthwani_wlt_dev` | `bthwani_wlt_reader` | [WLT baseline](../services/wlt/database/schema/) |
+
+All local development data is synthetic. The persistent development databases
+use the canonical owner names above. Automated tests exercise the same
+database identity contracts in separate disposable PostgreSQL instances;
+they must never target the persistent development cluster.
 
 The three databases share one PostgreSQL server and no shared business
 tables. Native PostgreSQL roles are cluster-wide: grant only the required

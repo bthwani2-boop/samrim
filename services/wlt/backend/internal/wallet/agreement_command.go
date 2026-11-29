@@ -44,7 +44,7 @@ WITH owner_schema AS (
  UNION ALL
  SELECT to_regprocedure('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)')
 )
-SELECT current_database()='bthwani_wlt_test'
+SELECT current_database()='bthwani_wlt_dev'
  AND current_user='bthwani_wlt_command' AND session_user=current_user
  AND current_setting('transaction_isolation')='read committed'
  AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)

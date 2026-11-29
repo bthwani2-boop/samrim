@@ -159,9 +159,9 @@ services:
       BTHWANI_ISOLATED_TEST_MODE: "true"
       BTHWANI_ISOLATED_CONTAINER_MODE: "true"
       WLT_DEV_LISTEN_ADDR: 0.0.0.0:8080
-      WLT_TEST_DATABASE_URL: ${WLT_DATABASE_URL:-}
-      WLT_TEST_IDENTITY_ORIGIN: http://identity:3302
-      WLT_TEST_DSH_ORIGIN: http://dsh:8080
+      WLT_DATABASE_URL: ${WLT_DATABASE_URL:-}
+      WLT_IDENTITY_ORIGIN: http://identity:3302
+      WLT_DSH_ORIGIN: http://dsh:8080
     ports:
       - "127.0.0.1:3203:8080"
     healthcheck:
