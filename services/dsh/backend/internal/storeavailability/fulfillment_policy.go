@@ -317,14 +317,11 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 	}
 }
 
-// IsolatedCheckoutPrincipal admits the exact serving roles for checkout fixtures and development.
+// IsolatedCheckoutPrincipal admits only the exact database/principal pairs
+// used by the current development runtime and the two native checkout and
+// orderability test stages. A role from one stage has no authority in another.
 func IsolatedCheckoutPrincipal(database, role string) bool {
-	switch database {
-	case DevelopmentDatabase:
-		return role == DevelopmentRuntimeRole
-	case "bthwani_refoundation":
-		return role == "bthwani_ci" || role == "bthwani_agent02"
-	default:
-		return false
-	}
+	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
+		(database == "bthwani_refoundation" && role == "bthwani_ci") ||
+		(database == "orderability_agent02" && role == "bthwani_agent02")
 }

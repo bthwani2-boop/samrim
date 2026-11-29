@@ -78,6 +78,82 @@ func TestRealPostgresVersionedCityPolicyWriterAndConcurrency(t *testing.T) {
 			}
 		}
 	})
+	t.Run("FulfillmentPolicy", func(t *testing.T) {
+		const relation = "DIRECT"
+		const actor = "operator-a"
+		const reason = "Synthetic reviewed modes"
+		const operation = "fulfillment-001"
+		read, e := owner.ReadCityFulfillmentPolicy(ctx, firstCity, relation)
+		if e != nil || read.Version != 0 || read.AllowedModes == nil || len(read.AllowedModes) != 0 || read.UpdatedAt != nil || read.ChangedByActor != "" || read.Reason != "" {
+			t.Fatalf("unconfigured policy: %+v %v", read, e)
+		}
+		initial, replay, e := owner.ApplyCityFulfillmentPolicy(ctx, actor, firstCity, relation, operation, 0, []string{}, reason)
+		if e != nil || replay || initial.Version != 1 || initial.CityID != firstCity || initial.Relation != relation || initial.AllowedModes == nil || len(initial.AllowedModes) != 0 || initial.ChangedByActor != actor || initial.Reason != reason || initial.UpdatedAt == nil {
+			t.Fatalf("explicit denial receipt: %+v %v %v", initial, replay, e)
+		}
+		next, replay, e := owner.ApplyCityFulfillmentPolicy(ctx, actor, firstCity, relation, "fulfillment-002", 1, []string{"CUSTOMER_PICKUP", "BTHWANI_CAPTAIN"}, reason)
+		if e != nil || replay || next.Version != 2 || len(next.AllowedModes) != 2 || next.AllowedModes[0] != "BTHWANI_CAPTAIN" || next.AllowedModes[1] != "CUSTOMER_PICKUP" {
+			t.Fatalf("canonical stored modes: %+v %v %v", next, replay, e)
+		}
+		old, replay, e := owner.ApplyCityFulfillmentPolicy(ctx, actor, firstCity, relation, operation, 0, []string{}, reason)
+		if e != nil || !replay || old.Version != 1 || old.AllowedModes == nil || len(old.AllowedModes) != 0 || old.UpdatedAt == nil || !old.UpdatedAt.Equal(*initial.UpdatedAt) {
+			t.Fatalf("historical receipt changed: %+v %v %v", old, replay, e)
+		}
+		for _, attempt := range []struct {
+			actor, operation, reason string
+			expected                 int64
+			modes                    []string
+			want                     error
+		}{
+			{"operator-b", operation, reason, 0, []string{}, ErrOperationConflict},
+			{actor, operation, "Changed reason", 0, []string{}, ErrOperationConflict},
+			{actor, operation, reason, 0, []string{"CUSTOMER_PICKUP"}, ErrOperationConflict},
+			{actor, "fulfillment-stale", reason, 1, []string{}, ErrPolicyVersionConflict},
+			{actor, "fulfillment-invalid", reason, 2, []string{"CUSTOMER_PICKUP", "CUSTOMER_PICKUP"}, ErrInvalidChange},
+			{actor, "fulfillment-invalid", reason, 2, []string{"UNKNOWN"}, ErrInvalidChange},
+			{"operator\u0001", "fulfillment-invalid", reason, 2, []string{}, ErrInvalidChange},
+		} {
+			if _, _, err := owner.ApplyCityFulfillmentPolicy(ctx, attempt.actor, firstCity, relation, attempt.operation, attempt.expected, attempt.modes, attempt.reason); !errors.Is(err, attempt.want) {
+				t.Errorf("rejected command outcome: got %v want %v", err, attempt.want)
+			}
+		}
+		race := make(chan error, 2)
+		for _, key := range []string{"fulfillment-race-a", "fulfillment-race-b"} {
+			go func(key string) {
+				_, _, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, firstCity, relation, key, 2, []string{"PARTNER_CAPTAIN"}, reason)
+				race <- err
+			}(key)
+		}
+		a, b := <-race, <-race
+		if !((a == nil && errors.Is(b, ErrPolicyVersionConflict)) || (b == nil && errors.Is(a, ErrPolicyVersionConflict))) {
+			t.Fatalf("competing writes: %v %v", a, b)
+		}
+		independent, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer independent.Close()
+		live, err := NewPostgresPolicySource(independent, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest, e := live.ReadCityFulfillmentPolicy(ctx, firstCity, relation)
+		if e != nil || latest.Version != 3 || len(latest.AllowedModes) != 1 || latest.AllowedModes[0] != "PARTNER_CAPTAIN" || latest.ChangedByActor != actor || latest.Reason != reason || latest.UpdatedAt == nil {
+			t.Fatalf("independent durable readback: %+v %v", latest, e)
+		}
+		other, e := live.ReadCityFulfillmentPolicy(ctx, firstCity, "MARKETPLACE")
+		if e != nil || other.Version != 0 || len(other.AllowedModes) != 0 {
+			t.Fatalf("relation isolation: %+v %v", other, e)
+		}
+		var count int
+		if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".city_fulfillment_policy_versions WHERE city_id=$1", firstCity).Scan(&count); e != nil || count != 3 {
+			t.Fatalf("durable count=%d err=%v", count, e)
+		}
+		if _, e := independent.ExecContext(ctx, "UPDATE "+schema+".city_fulfillment_policy_versions SET reason='forged' WHERE city_id=$1", firstCity); e == nil {
+			t.Fatal("immutable fulfillment policy changed")
+		}
+		t.Log("REAL_FULFILLMENT_POLICY_PASS versions=3 replay=true concurrent_conflict=true relation_isolation=true immutable=true")
+	})
 	initial, initialReplay, e := owner.ApplyCityDeliveryPolicy(ctx, "operator-a", firstCity, "initial-command-001", 0, 30000, initialBands, "Synthetic initial policy")
 	if e != nil || initialReplay || initial.Version != 1 {
 		t.Fatalf("initial write %+v %v %v", initial, initialReplay, e)
