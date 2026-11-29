@@ -100,7 +100,6 @@
         "{workspaceRoot}/governance/platform.md",
         "{workspaceRoot}/tools/mobile/verify-app-identity.mjs",
         "{workspaceRoot}/tools/mobile/define-bthwani-expo-app.cjs",
-        "{workspaceRoot}/tools/mobile/create-bthwani-metro-config.cjs",
         "{workspaceRoot}/tools/security/verify-secrets.mjs",
         "{workspaceRoot}/apps/control-panel/package.json",
         "{workspaceRoot}/packages/design-system/package.json",

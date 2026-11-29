@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
@@ -84,6 +85,28 @@ test("shared verification harnesses reach exactly the suites that execute them",
   }
 });
 
+test("Nx explicit workspace inputs resolve to current source", () => {
+  const configuration = JSON.parse(readFileSync(resolve(root, "nx.json"), "utf8"));
+  const inputSets = [
+    ...Object.values(configuration.namedInputs),
+    ...Object.values(configuration.targetDefaults).map(target => target.inputs ?? []),
+  ];
+  for (const inputs of inputSets) {
+    for (const input of inputs) {
+      if (typeof input !== "string" || !input.startsWith("{workspaceRoot}/")) continue;
+      const path = input.slice("{workspaceRoot}/".length);
+      if (/[*?{}[\]]/u.test(path)) continue;
+      assert.ok(existsSync(resolve(root, path)), `Missing explicit Nx workspace input: ${path}`);
+    }
+  }
+});
+
+test("native Metro configuration changes reach their actual Expo surface, not a retired helper", () => {
+  for (const app of ["captain", "customer", "merchant"]) {
+    assert.deepEqual(affected(`apps/${app}/metro.config.cjs`, "check:config"), [`@bthwani/${app}`]);
+  }
+  assert.deepEqual(affected("tools/mobile/create-bthwani-metro-config.cjs", "check:config"), []);
+});
 test("shared mobile configuration inputs reach all native Expo config checks", () => {
   const mobile = ["@bthwani/captain", "@bthwani/customer", "@bthwani/merchant"];
   assert.deepEqual(projects("--with-target=check:config"), mobile);
@@ -91,7 +114,6 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
     "governance/platform.md",
     "tools/mobile/verify-app-identity.mjs",
     "tools/mobile/define-bthwani-expo-app.cjs",
-    "tools/mobile/create-bthwani-metro-config.cjs",
     "tools/security/verify-secrets.mjs",
     "packages/design-system/theme.css",
     "apps/control-panel/package.json",
