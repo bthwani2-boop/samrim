@@ -11,11 +11,9 @@ import { captureSourceSnapshot, sha256 } from "./source-snapshot.mjs";
 const specifications = Object.freeze({
   js: { directory: "coverage", artifact: "sonar-js", files: ["lcov.info"] },
   go: { directory: "coverage", artifact: "sonar-go", files: ["dsh-go.out", "identity-go.out", "wlt-go.out"] },
-  postgres: { directory: "coverage/owner-postgres", artifact: "sonar-postgres" },
 });
 const metadata = ["tree.txt", "reports.sha256"];
 const objectId = /^[0-9a-f]{40}$/;
-const profileName = /^[A-Za-z0-9][A-Za-z0-9._-]*\.out$/;
 const maxReportBytes = 128 * 1024 * 1024;
 const exists = path => Boolean(lstatSync(path, { throwIfNoEntry: false }));
 
@@ -39,11 +37,7 @@ function reportBytes(path) {
 
 function readReports(spec, folder) {
   requireDirectory(folder);
-  const names = spec.files ?? readdirSync(folder).filter(name => name.endsWith(".out"));
-  assert.ok(names.length > 0 && names.every(name => spec.files || profileName.test(name)),
-    "CI_COVERAGE_REPORT_INVENTORY_INVALID");
-  // Native PostgreSQL receipts use LC_ALL=C. Admitted names are ASCII;
-  // ordinal comparison defines the same locale-independent byte order.
+  const names = spec.files;
   const ordered = [...names].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
   return new Map(ordered.map(name => [name, reportBytes(join(folder, name))]));
 }
@@ -75,17 +69,10 @@ export function publishCoverageEvidence(checkout, kind, expectedSha) {
   assert.ok(!exists(join(folder, "tree.txt")), "CI_COVERAGE_METADATA_CONFLICT");
   const receipt = join(folder, "reports.sha256");
   const expectedManifest = manifest(files);
-  // Fixed producers have a declared inventory. The native PostgreSQL runner
-  // owns its dynamic inventory and seals it at collection, before handoff.
-  if (spec.files) {
-    assert.ok(!exists(receipt), "CI_COVERAGE_METADATA_CONFLICT");
-  } else {
-    exactInventory(folder, [...files.keys(), "reports.sha256"], "CI_COVERAGE_REPORT_INVENTORY_INVALID");
-    assert.ok(reportBytes(receipt).equals(expectedManifest), "CI_COVERAGE_PRODUCER_HASH_MISMATCH");
-  }
+  assert.ok(!exists(receipt), "CI_COVERAGE_METADATA_CONFLICT");
   assert.deepEqual(committedTree(root, expectedSha), candidate, "CI_COVERAGE_SOURCE_CHANGED");
   assert.deepEqual(readReports(spec, folder), files, "CI_COVERAGE_REPORT_CHANGED");
-  if (spec.files) writeNew(receipt, expectedManifest);
+  writeNew(receipt, expectedManifest);
   writeNew(join(folder, "tree.txt"), candidate.tree + "\n");
   return { tree: candidate.tree, count: files.size };
 }
@@ -101,10 +88,6 @@ function readArtifact(temp, spec) {
   return { spec, tree, files };
 }
 
-// The scanner reads fixed JS/Go filenames and a PostgreSQL wildcard. Checking
-// only the incoming filenames is insufficient: an old extra *.out would
-// otherwise enter the scanner. The native fresh-coverage fallback likewise
-// requires a new PostgreSQL directory. Never remove or reuse existing inputs.
 function requireFreshDestination(root) {
   const coverage = join(root, "coverage");
   if (exists(coverage)) requireDirectory(coverage);
@@ -113,18 +96,12 @@ function requireFreshDestination(root) {
       assert.ok(!exists(join(root, spec.directory, name)), "CI_COVERAGE_DESTINATION_CONFLICT");
     }
   }
-  assert.ok(!exists(join(root, specifications.postgres.directory)), "CI_COVERAGE_DESTINATION_CONFLICT");
 }
 
 function installEvidence(root, evidence) {
   const coverage = join(root, "coverage");
   if (!exists(coverage)) mkdirSync(coverage);
   requireDirectory(coverage);
-  // Exclusive creation ensures the wildcard directory cannot contain a
-  // previous writer's reports. These paths belong to the isolated CI runner.
-  const postgres = join(root, specifications.postgres.directory);
-  mkdirSync(postgres);
-  requireDirectory(postgres);
   for (const { spec, files } of evidence) {
     const folder = join(root, spec.directory);
     for (const [name, bytes] of files) writeNew(join(folder, name), bytes);
@@ -132,7 +109,6 @@ function installEvidence(root, evidence) {
   for (const { spec, files } of evidence) {
     const folder = join(root, spec.directory);
     requireDirectory(folder);
-    if (!spec.files) exactInventory(folder, files.keys(), "CI_COVERAGE_DESTINATION_INVENTORY_MISMATCH");
     for (const [name, bytes] of files) {
       assert.ok(reportBytes(join(folder, name)).equals(bytes), "CI_COVERAGE_DESTINATION_HASH_MISMATCH");
     }
@@ -169,6 +145,6 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     appendFileSync(process.env.GITHUB_OUTPUT, "reuse=" + reuse + "\n");
     console.log("CI_COVERAGE_ADMISSION reuse=" + reuse);
   } else {
-    throw new Error("Usage: node tools/dev/ci-coverage-evidence.mjs publish <js|go|postgres> | admit");
+    throw new Error("Usage: node tools/dev/ci-coverage-evidence.mjs publish <js|go> | admit");
   }
 }
