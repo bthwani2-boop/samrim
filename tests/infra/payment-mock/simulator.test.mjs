@@ -27,7 +27,7 @@ function allMappings() {
 
 test("synthetic payment image owns exactly the admitted evidence fixtures", () => {
   const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
-  assert.match(dockerfile, /^FROM wiremock\/wiremock:3\.13\.2-2@sha256:[a-f0-9]{64}$/m);
+  assert.match(dockerfile, /^FROM wiremock\/wiremock:3\.13\.2-3@sha256:d737d2de3664a7e1bf96f73a7bd48a0d47d61988f7ca88a6e51ea44b8c1f687d$/m);
   assert.match(dockerfile, /^COPY mappings\/ \/home\/wiremock\/mappings\/$/m);
   assert.match(dockerfile, /^USER 1000:1000$/m);
   assert.match(dockerfile, /^ARG BTHWANI_BUILD_SHA$/m);
