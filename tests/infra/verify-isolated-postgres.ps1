@@ -330,16 +330,16 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
 
     # Fresh WLT baseline; command and sandbox roles remain dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
-    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
-    New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_reader')
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
+    New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_runtime')
     Assert-Pg $wltDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
-    Assert-OwnerAccess $wltDb 'bthwani_wlt_reader' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
-    Assert-Denied $wltDb 'bthwani_wlt_reader' 'SELECT * FROM wlt.customer_funding_journal;'
-    Assert-Denied $wltDb 'bthwani_wlt_reader' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
+    Assert-OwnerAccess $wltDb 'bthwani_wlt_runtime' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
+    Assert-Denied $wltDb 'bthwani_wlt_runtime' 'SELECT * FROM wlt.customer_funding_journal;'
+    Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=2 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname IN ('bthwani_wlt_command','bthwani_wlt_sandbox');" 'true'
     Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
-    Assert-WrongPassword $wltDb 'bthwani_wlt_reader'
+    Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
     if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }
     Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes reader_only=yes sandbox_command_dormant=yes'

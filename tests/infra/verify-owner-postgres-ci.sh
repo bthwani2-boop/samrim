@@ -350,11 +350,11 @@ verify_wlt_restoration() {
        FROM wlt.commercial_agreement_review_states WHERE store_id IN ('store-a','store-b');"
     wlt_expect bthwani_wlt_owner "$db" base-decision-history '3' \
       "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id IN ('store-a','store-b');"
-    wlt_expect bthwani_wlt_reader "$db" proposal-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" proposal-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_proposals','SELECT')
        AND NOT has_table_privilege('wlt.store_commercial_agreement_proposals','INSERT,UPDATE,DELETE,TRUNCATE')
        AND NOT has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE');"
-    wlt_expect bthwani_wlt_reader "$db" decision-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" decision-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT')
        AND NOT has_table_privilege('wlt.commercial_agreement_review_states','SELECT')
        AND NOT has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE');"
@@ -368,7 +368,7 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
-    wlt_expect bthwani_wlt_reader "$db" reservation-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" reservation-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.order_payment_allocations','SELECT')
        AND NOT has_any_column_privilege('wlt.order_payment_releases','SELECT')
        AND NOT has_function_privilege('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE')
@@ -377,20 +377,20 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" available-balance 'wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || wlt.available_order_wallet_yer(actor_id), ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_balances;"
-    wlt_expect bthwani_wlt_reader "$db" available-projection \
+    wlt_expect bthwani_wlt_runtime "$db" available-projection \
       'wallet-one:9007199254741062:9007199254741062,wallet-two:58:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer || ':' || available_yer, ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_availability;"
-    wlt_expect bthwani_wlt_reader "$db" availability-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" availability-reader-scope t \
       "SELECT has_table_privilege('wlt.customer_wallet_availability','SELECT')
        AND NOT has_any_column_privilege('wlt.customer_wallet_availability','UPDATE,INSERT')
        AND NOT has_any_column_privilege('wlt.order_payment_allocations','SELECT');"
-    wlt_expect bthwani_wlt_reader "$db" balances 'wallet-one:9007199254741062,wallet-two:58' \
+    wlt_expect bthwani_wlt_runtime "$db" balances 'wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.customer_wallet_balances;"
-    wlt_expect bthwani_wlt_reader "$db" exact-funding-history 'funding-0001:9007199254740993,funding-0003:57' \
+    wlt_expect bthwani_wlt_runtime "$db" exact-funding-history 'funding-0001:9007199254740993,funding-0003:57' \
       "SELECT string_agg(funding_id || ':' || amount_yer, ',' ORDER BY funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-one' AND funding_id IN ('funding-0001','funding-0003');"
-    wlt_expect bthwani_wlt_reader "$db" paging-journal '14' \
+    wlt_expect bthwani_wlt_runtime "$db" paging-journal '14' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE actor_id='wallet-one';"
     wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17' \
       "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) FROM wlt.customer_funding_journal
@@ -399,12 +399,12 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" provider-journal '2:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.customer_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect_denied bthwani_wlt_reader "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.customer_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
        'sandbox_reversal-concurrent-credit','sandbox_reversal-interrupted-credit');"
-    wlt_expect bthwani_wlt_reader "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
+    wlt_expect bthwani_wlt_runtime "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
       "SELECT string_agg(reverses_funding_id || ':' || amount_yer, ',' ORDER BY reverses_funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
@@ -605,12 +605,12 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
   -c "REVOKE ALL ON DATABASE bthwani_refoundation FROM PUBLIC;"
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
-  -c "CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$ci_password';" \
+  -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_command LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';" \
   -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
-  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_reader,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
+  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
   -c "GRANT CREATE ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture;"
 docker exec "$current" mkdir -p /agent02/services/wlt/database
 docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"

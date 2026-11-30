@@ -7,8 +7,8 @@ BEGIN
 END;
 $isolation$;
 
-GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_reader;
-GRANT SELECT ON wlt.customer_wallet_balances TO bthwani_wlt_reader;
+GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_runtime;
+GRANT SELECT ON wlt.customer_wallet_balances TO bthwani_wlt_runtime;
 
 REVOKE ALL ON wlt.customer_funding_history FROM PUBLIC;
-GRANT SELECT ON wlt.customer_funding_history TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.customer_funding_history TO bthwani_wlt_runtime;

@@ -15,13 +15,13 @@ import (
 	"time"
 )
 
-const localReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
-const containerReaderDSN = "postgres://bthwani_wlt_reader:synthetic-only@postgres:5432/bthwani_wlt_dev?sslmode=disable"
+const localRuntimeDSN = "postgres://bthwani_wlt_runtime:synthetic-only@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
+const containerRuntimeDSN = "postgres://bthwani_wlt_runtime:synthetic-only@postgres:5432/bthwani_wlt_dev?sslmode=disable"
 
 func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 	type settings struct{ isolated, container, address, dsn, identity, dsh string }
-	local := settings{"true", "", "127.0.0.1:23203", localReaderDSN, "http://127.0.0.1:3302", "http://127.0.0.1:8080"}
-	container := settings{"true", "true", "0.0.0.0:8080", containerReaderDSN, "http://identity:3302", "http://dsh:8080"}
+	local := settings{"true", "", "127.0.0.1:23203", localRuntimeDSN, "http://127.0.0.1:3302", "http://127.0.0.1:8080"}
+	container := settings{"true", "true", "0.0.0.0:8080", containerRuntimeDSN, "http://identity:3302", "http://dsh:8080"}
 	cases := []struct {
 		name   string
 		base   settings
@@ -42,15 +42,17 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 		{"zero port", local, func(c *settings) { c.address = "127.0.0.1:0" }, false},
 		{"overflow port", local, func(c *settings) { c.address = "127.0.0.1:65536" }, false},
 		{"wrong container bind", container, func(c *settings) { c.address = "0.0.0.0:8081" }, false},
-		{"local owner role", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_reader", "bthwani_wlt_owner", 1) }, false},
-		{"container admin role", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_reader", "postgres", 1) }, false},
+		{"local owner role", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_runtime", "bthwani_wlt_owner", 1) }, false},
+		{"retired reader role alias", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_runtime", "bthwani_wlt_reader", 1) }, false},
+		{"container admin role", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_runtime", "postgres", 1) }, false},
+		{"container retired reader role alias", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_runtime", "bthwani_wlt_reader", 1) }, false},
 		{"local wrong database", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "samrim", 1) }, false},
 		{"retired database name", local, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_wlt_test", 1) }, false},
 		{"retired container database name", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_wlt_test", 1) }, false},
 		{"container wrong database", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "bthwani_wlt_dev", "bthwani_refoundation", 1) }, false},
 		{"foreign database", container, func(c *settings) { c.dsn = strings.Replace(c.dsn, "postgres:5432", "example.invalid:5432", 1) }, false},
-		{"container loopback database", container, func(c *settings) { c.dsn = localReaderDSN }, false},
-		{"local container database", local, func(c *settings) { c.dsn = containerReaderDSN }, false},
+		{"container loopback database", container, func(c *settings) { c.dsn = localRuntimeDSN }, false},
+		{"local container database", local, func(c *settings) { c.dsn = containerRuntimeDSN }, false},
 		{"local query override", local, func(c *settings) { c.dsn += "&host=other" }, false},
 		{"container query override", container, func(c *settings) { c.dsn += "&host=other" }, false},
 		{"foreign container Identity", container, func(c *settings) { c.identity = "http://example.invalid:3302" }, false},
@@ -107,7 +109,7 @@ func TestInvalidStartupDoesNotConnect(t *testing.T) {
 				return map[string]string{
 					"BTHWANI_ISOLATED_TEST_MODE": "true", "BTHWANI_ISOLATED_CONTAINER_MODE": tc.mode,
 					"WLT_DEV_LISTEN_ADDR": "127.0.0.1:23203",
-					"WLT_DATABASE_URL":    "postgres://bthwani_wlt_reader:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_dev?sslmode=disable",
+					"WLT_DATABASE_URL":    "postgres://bthwani_wlt_runtime:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_dev?sslmode=disable",
 					"WLT_IDENTITY_ORIGIN": tc.identity, "WLT_DSH_ORIGIN": tc.dsh,
 				}[key]
 			})
@@ -147,7 +149,7 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 		{"not isolated", "", dsn, "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"foreign database", "true", strings.Replace(dsn, "127.0.0.1", "192.0.2.1", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"wrong database", "true", strings.Replace(dsn, "bthwani_wlt_dev", "bthwani_wlt_restore", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
-		{"reader role", "true", strings.Replace(dsn, "bthwani_wlt_sandbox", "bthwani_wlt_reader", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
+		{"runtime role", "true", strings.Replace(dsn, "bthwani_wlt_sandbox", "bthwani_wlt_runtime", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"zero funding", "true", dsn, "post-sandbox-funding", []string{"fixture-reference", "0"}, "positive whole YER"},
 		{"noncanonical amount", "true", dsn, "verify-sandbox-provider-funding", []string{"fixture-reference", "09"}, "positive whole YER"},
 		{"missing reversal reference", "true", dsn, "reverse-sandbox-funding", nil, "usage:"},
@@ -202,7 +204,7 @@ func (c healthConn) QueryContext(ctx context.Context, query string, args []drive
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if query != readerAdmissionSQL || len(args) != 0 {
+	if query != runtimeAdmissionSQL || len(args) != 0 {
 		return nil, errors.New("unexpected admission query")
 	}
 	if c.failure != nil {

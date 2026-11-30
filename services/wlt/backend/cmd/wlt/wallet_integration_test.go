@@ -41,12 +41,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		fixtureRoot = "/agent02"
 	}
 	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
-	readerDSN := "postgres://bthwani_wlt_reader:synthetic-only" + network
+	runtimeDSN := "postgres://bthwani_wlt_runtime:synthetic-only" + network
 	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only" + network
 	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
 	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
-	reader := openTestDB(t, readerDSN)
+	reader := openTestDB(t, runtimeDSN)
 	executor := openTestDB(t, "postgres://bthwani_wlt_command:synthetic-only"+network)
 	identity := openTestDB(t, identityDSN)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -102,50 +102,50 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		name, grant, revoke string
 	}{
 		{"agreement review projection write",
-			"GRANT UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_reader",
-			"REVOKE UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews FROM bthwani_wlt_runtime"},
 		{"private agreement decision read",
-			"GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_reader",
-			"REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_reader"},
+			"GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_runtime",
+			"REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_runtime"},
 		{"private agreement review state read",
-			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_reader",
-			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_reader"},
+			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_runtime",
+			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_runtime"},
 		{"agreement decision execution",
-			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"wallet availability write",
-			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_reader",
-			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_runtime"},
 		{"allocation projection write",
-			"GRANT UPDATE (wallet_yer) ON wlt.customer_order_payment_readback TO bthwani_wlt_reader",
-			"REVOKE UPDATE (wallet_yer) ON wlt.customer_order_payment_readback FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (wallet_yer) ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (wallet_yer) ON wlt.customer_order_payment_readback FROM bthwani_wlt_runtime"},
 		{"private reservation read",
-			"GRANT SELECT (wallet_yer) ON wlt.order_payment_allocations TO bthwani_wlt_reader",
-			"REVOKE SELECT (wallet_yer) ON wlt.order_payment_allocations FROM bthwani_wlt_reader"},
+			"GRANT SELECT (wallet_yer) ON wlt.order_payment_allocations TO bthwani_wlt_runtime",
+			"REVOKE SELECT (wallet_yer) ON wlt.order_payment_allocations FROM bthwani_wlt_runtime"},
 		{"reservation execution",
-			"GRANT EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) FROM bthwani_wlt_runtime"},
 		{"release execution",
-			"GRANT EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"private commercial proposal column read",
-			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_reader",
-			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_reader"},
+			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_runtime",
+			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_runtime"},
 		{"commercial proposal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
 		{"private journal column read",
-			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_reader",
-			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_reader"},
+			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_runtime",
+			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_runtime"},
 		{"funding history write",
-			"GRANT INSERT (amount_yer) ON wlt.customer_funding_history TO bthwani_wlt_reader",
-			"REVOKE INSERT (amount_yer) ON wlt.customer_funding_history FROM bthwani_wlt_reader"},
+			"GRANT INSERT (amount_yer) ON wlt.customer_funding_history TO bthwani_wlt_runtime",
+			"REVOKE INSERT (amount_yer) ON wlt.customer_funding_history FROM bthwani_wlt_runtime"},
 		{"WLT schema creation",
-			"GRANT CREATE ON SCHEMA wlt TO bthwani_wlt_reader",
-			"REVOKE CREATE ON SCHEMA wlt FROM bthwani_wlt_reader"},
+			"GRANT CREATE ON SCHEMA wlt TO bthwani_wlt_runtime",
+			"REVOKE CREATE ON SCHEMA wlt FROM bthwani_wlt_runtime"},
 		{"sandbox reversal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_runtime"},
 	} {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
@@ -166,20 +166,20 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			name, create, grant, revoke, drop string
 		}{
 			{"unexpected projection", "CREATE VIEW wlt.admission_test_projection AS SELECT 1 AS value",
-				"GRANT SELECT ON wlt.admission_test_projection TO bthwani_wlt_reader",
-				"REVOKE SELECT ON wlt.admission_test_projection FROM bthwani_wlt_reader",
+				"GRANT SELECT ON wlt.admission_test_projection TO bthwani_wlt_runtime",
+				"REVOKE SELECT ON wlt.admission_test_projection FROM bthwani_wlt_runtime",
 				"DROP VIEW wlt.admission_test_projection"},
 			{"unexpected column projection", "CREATE TABLE wlt.admission_test_private(value integer)",
-				"GRANT SELECT (value) ON wlt.admission_test_private TO bthwani_wlt_reader",
-				"REVOKE SELECT (value) ON wlt.admission_test_private FROM bthwani_wlt_reader",
+				"GRANT SELECT (value) ON wlt.admission_test_private TO bthwani_wlt_runtime",
+				"REVOKE SELECT (value) ON wlt.admission_test_private FROM bthwani_wlt_runtime",
 				"DROP TABLE wlt.admission_test_private"},
 			{"unexpected command", "CREATE FUNCTION wlt.admission_test_command() RETURNS integer LANGUAGE SQL AS 'SELECT 1'; REVOKE ALL ON FUNCTION wlt.admission_test_command() FROM PUBLIC",
-				"GRANT EXECUTE ON FUNCTION wlt.admission_test_command() TO bthwani_wlt_reader",
-				"REVOKE EXECUTE ON FUNCTION wlt.admission_test_command() FROM bthwani_wlt_reader",
+				"GRANT EXECUTE ON FUNCTION wlt.admission_test_command() TO bthwani_wlt_runtime",
+				"REVOKE EXECUTE ON FUNCTION wlt.admission_test_command() FROM bthwani_wlt_runtime",
 				"DROP FUNCTION wlt.admission_test_command()"},
 			{"unexpected sequence", "CREATE SEQUENCE wlt.admission_test_sequence",
-				"GRANT USAGE ON SEQUENCE wlt.admission_test_sequence TO bthwani_wlt_reader",
-				"REVOKE USAGE ON SEQUENCE wlt.admission_test_sequence FROM bthwani_wlt_reader",
+				"GRANT USAGE ON SEQUENCE wlt.admission_test_sequence TO bthwani_wlt_runtime",
+				"REVOKE USAGE ON SEQUENCE wlt.admission_test_sequence FROM bthwani_wlt_runtime",
 				"DROP SEQUENCE wlt.admission_test_sequence"},
 		} {
 			t.Run(object.name, func(t *testing.T) {
@@ -198,11 +198,11 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				}
 			})
 		}
-		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("temporary-object creation admitted")
 		}
-		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_runtime")
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.commercial_agreement_review_states RENAME TO admission_test_missing_state")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("missing required owner projection admitted")
@@ -349,8 +349,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, one, base+"short", 400)
 		readWallet(t, ctx, server.URL, empty, base+"checkout-cash-only", 200)
 		t.Run("owner read failure returns no allocation", func(t *testing.T) {
-			executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_order_payment_readback FROM bthwani_wlt_reader")
-			defer executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_reader")
+			executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_order_payment_readback FROM bthwani_wlt_runtime")
+			defer executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime")
 			body := readWallet(t, ctx, server.URL, one, base+"checkout-exact-big", 503)
 			if strings.Contains(string(body), "allocation") {
 				t.Fatalf("unavailable owner leaked allocation: %s", body)

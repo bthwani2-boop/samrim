@@ -174,7 +174,7 @@ not prove an empty database. Do not replay a baseline over retained data.
 | --- | --- | --- | --- |
 | Identity | `bthwani_identity_dev` | `bthwani_identity_runtime` | [Identity baseline](../services/identity/database/schema/) |
 | DSH | `bthwani_dsh_dev` | `bthwani_dsh_runtime` | [DSH baseline](../services/dsh/database/schema/) |
-| WLT | `bthwani_wlt_dev` | `bthwani_wlt_reader` | [WLT baseline](../services/wlt/database/schema/) |
+| WLT | `bthwani_wlt_dev` | `bthwani_wlt_runtime` | [WLT baseline](../services/wlt/database/schema/) |
 
 All local development data is synthetic. The persistent development databases
 use the canonical owner names above. Automated tests exercise the same
@@ -187,8 +187,9 @@ database connection, schema usage and owner-specific object privileges,
 with separate non-serving ownership. Revoke inappropriate PUBLIC access;
 prove no cross-owner access, object ownership, DDL, elevated role membership
 or unauthorized writes by a serving role. Do not grant broad privileges
-to pass a startup check. WLT remains reader-only; command and sandbox
-principals are separate and dormant in the default runtime.
+to pass a startup check. WLT runtime remains restricted to owner-approved
+read-only grants; command and sandbox principals are separate and dormant
+in the default runtime.
 
 Perform the lifecycle in the following order, with each prerequisite proven
 before its consumer starts:

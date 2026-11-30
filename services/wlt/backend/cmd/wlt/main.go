@@ -40,12 +40,12 @@ func admitServingConfiguration(getenv func(string) string) (servingConfiguration
 	case "", "false":
 		host, port, err := net.SplitHostPort(c.address)
 		if err != nil || host != "127.0.0.1" || !validPort(port) ||
-			!isolatedDatabaseURL(c.databaseURL, "bthwani_wlt_reader") {
+			!isolatedDatabaseURL(c.databaseURL, "bthwani_wlt_runtime") {
 			return servingConfiguration{}, denied
 		}
 	case "true":
 		c.containerMode = true
-		u := parseIsolatedDatabaseURL(c.databaseURL, "bthwani_wlt_reader")
+		u := parseIsolatedDatabaseURL(c.databaseURL, "bthwani_wlt_runtime")
 		if c.address != "0.0.0.0:8080" || u == nil || u.Host != "postgres:5432" {
 			return servingConfiguration{}, denied
 		}
@@ -88,7 +88,7 @@ func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
 // Core schema and effective privileges are independent admission invariants.
 // Sandbox commands are optional, but their effective privileges are never
 // exempt from the catalog scan. Journal integrity is required without sandbox.
-const readerAdmissionSQL = `
+const runtimeAdmissionSQL = `
 WITH
   owner_schema AS (
     SELECT oid, nspowner FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
@@ -147,9 +147,9 @@ WITH
 SELECT
   current_database() = 'bthwani_wlt_dev'
   AND session_user = current_user
-  AND reader.rolcanlogin
-  AND NOT (reader.rolsuper OR reader.rolcreaterole OR reader.rolcreatedb OR reader.rolreplication OR reader.rolbypassrls OR reader.rolinherit)
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = reader.oid)
+  AND runtime_role.rolcanlogin
+  AND NOT (runtime_role.rolsuper OR runtime_role.rolcreaterole OR runtime_role.rolcreatedb OR runtime_role.rolreplication OR runtime_role.rolbypassrls OR runtime_role.rolinherit)
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = runtime_role.oid)
   AND EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)='bthwani_wlt_owner')
   AND has_database_privilege(current_database(), 'CONNECT')
   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
@@ -195,17 +195,17 @@ SELECT
     WHERE pg_get_userbyid(p.proowner)<>'bthwani_wlt_owner'
        OR (p.prorettype<>'trigger'::regtype AND has_function_privilege(p.oid,'EXECUTE'))
   )
-FROM pg_catalog.pg_roles reader
-WHERE reader.rolname=current_user AND reader.rolname='bthwani_wlt_reader'
+FROM pg_catalog.pg_roles runtime_role
+WHERE runtime_role.rolname=current_user AND runtime_role.rolname='bthwani_wlt_runtime'
 `
 
 func checkDatabase(ctx context.Context, db *sql.DB) error {
-	denied := errors.New("WLT requires the isolated read-only principal and complete owner baseline")
+	denied := errors.New("WLT requires the isolated runtime principal with restricted read-only privileges and the complete owner baseline")
 	if db == nil || ctx.Err() != nil {
 		return denied
 	}
 	var safe bool
-	if err := db.QueryRowContext(ctx, readerAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
+	if err := db.QueryRowContext(ctx, runtimeAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
 		return denied
 	}
 	return nil

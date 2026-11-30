@@ -10,7 +10,8 @@ authorize checkout, capture payments, settle balances or transfer money.
 
 Use the repository Go pin. Both modes require
 BTHWANI_ISOLATED_TEST_MODE=true. The database is bthwani_wlt_dev and the
-serving principal is bthwani_wlt_reader.
+serving principal is bthwani_wlt_runtime with its existing restricted,
+read-only grants.
 Local development data and funding are synthetic; the disposable test
 instances use the same database identity contract, never the persistent
 development database. This does not admit production or additional write roles.
@@ -23,7 +24,7 @@ development database. This does not admit production or additional write roles.
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
 | WLT_DSH_ORIGIN | Admitted HTTP loopback origin for Merchant reads | http://dsh:8080 |
 
-The database URL must use the postgres scheme, the exact reader role and
+The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
 contract, not production TLS admission. Credentials remain private.
 Absent DSH configuration leaves Merchant agreement reads unavailable.

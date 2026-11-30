@@ -247,7 +247,7 @@ FROM wlt.store_commercial_agreement_proposals p
 JOIN wlt.commercial_agreement_review_states s USING (store_id,version)
 ORDER BY p.store_id,p.version DESC;
 REVOKE ALL ON wlt.latest_commercial_agreement_reviews FROM PUBLIC;
-GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_runtime;
 
 -- Dormant until a separately admitted authenticated transport owns this role.
 GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_command;

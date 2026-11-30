@@ -45,7 +45,7 @@ SELECT b.actor_id,b.balance_yer,
        ),0) AS available_yer
 FROM wlt.customer_wallet_balances b;
 REVOKE ALL ON wlt.customer_wallet_availability FROM PUBLIC;
-GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_runtime;
 
 CREATE FUNCTION wlt.available_order_wallet_yer(p_actor text) RETURNS numeric
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $available$
@@ -152,4 +152,4 @@ SELECT a.actor_id,a.checkout_id,a.store_id,a.method,a.total_yer,a.wallet_yer,a.c
 FROM wlt.order_payment_allocations a
 LEFT JOIN wlt.order_payment_releases r USING(checkout_id);
 REVOKE ALL ON wlt.customer_order_payment_readback FROM PUBLIC;
-GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime;
