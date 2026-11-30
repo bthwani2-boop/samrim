@@ -18,7 +18,7 @@ Actual acceptance and remaining work belong to private issue #9.
 | Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
-| Optional payment-provider verification | Payment Mock, explicit `payment-test` profile, isolated network |
+| Optional payment-provider verification | WireMock through Payment Mock, explicit `payment-test` profile, isolated network |
 
 There are four default serving containers. The two optional services are
 not required for default startup. The database network is internal and has
@@ -376,7 +376,29 @@ restart or hidden fallback environment. Use the same canonical owner for
 recovery; verify health, grants, persisted data and affected journeys after
 interruption. Do not confuse a VHDX or a backup file with a tested restore.
 
-## Local provider verification
+## Local external provider simulation
+
+WireMock is the shared engine for simulating external HTTP providers in local
+development. The first integration is Payment Mock, which already uses the
+[official WireMock image](https://wiremock.org/docs/standalone/docker/) pinned
+by tag and digest in [its Dockerfile](../tests/infra/payment-mock/Dockerfile).
+Payment Mock runs only on the internal `payment-test` network with no published
+ports. Identity, DSH, WLT and PostgreSQL run as real services.
+
+Payment Mock models lookup of synthetic Cash-In evidence by reference using
+the mappings in [the fixture directory](../tests/infra/payment-mock/mappings).
+WLT owns all ledger entries and balances. The current provider probe verifies
+the HTTP contract, including delayed confirmation and recovery. Proving a
+financial operation needs an authorized synthetic Customer and an isolated
+WLT ledger. For end-to-end recovery, verify that looking up the same payment
+after a lost response and replaying its confirmation produce one funding
+operation and one balance increase. Keep concurrent payment scenarios
+isolated by reference. Use the provider's official sandbox before activation
+under the [financial rail requirements](../governance/engineering.md#external-financial-rails-by-environment).
+
+Reuse WireMock when a new external HTTP contract needs local simulation. Keep
+each provider's mappings and test state separate. Add provider scenarios as
+their contracts become available.
 
 Use the existing Payment Mock probe from Surface with the exact admitted
 image reference already on Lenovo:
