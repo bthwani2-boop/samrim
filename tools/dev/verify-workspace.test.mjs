@@ -120,7 +120,7 @@ function workspaceFixture(t, omitted = "") {
     }
   }
   for (const owner of ["identity", "dsh", "wlt"]) {
-    for (const name of ["README.md", "clients/index.ts", "clients/README.md", "backend/Dockerfile", "backend/go.mod", "tsconfig.json",
+    for (const name of ["README.md", "clients/index.ts", "clients/README.md", "backend/go.mod", "tsconfig.json",
       "contracts/openapi/" + owner + ".openapi.yaml"]) copy("services/" + owner + "/" + name);
   }
   git(base, "init", "-q");

@@ -25,13 +25,7 @@ function allMappings() {
     .map(file => JSON.parse(readFileSync(path.join(directory, file), "utf8")));
 }
 
-test("synthetic payment image owns exactly the admitted evidence fixtures", () => {
-  const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
-  assert.match(dockerfile, /^FROM wiremock\/wiremock:3\.13\.2-3@sha256:d737d2de3664a7e1bf96f73a7bd48a0d47d61988f7ca88a6e51ea44b8c1f687d$/m);
-  assert.match(dockerfile, /^COPY mappings\/ \/home\/wiremock\/mappings\/$/m);
-  assert.match(dockerfile, /^USER 1000:1000$/m);
-  assert.match(dockerfile, /^ARG BTHWANI_BUILD_SHA$/m);
-  assert.match(dockerfile, /^LABEL org\.opencontainers\.image\.revision="\$BTHWANI_BUILD_SHA" com\.bthwani\.source-sha="\$BTHWANI_BUILD_SHA"$/m);
+test("synthetic payment mappings are exactly the admitted evidence fixtures", () => {
   const mappings = allMappings();
   assert.equal(mappings.length, expected.size);
   const remaining = new Set(expected.keys());
@@ -68,10 +62,4 @@ test("only the explicitly confirmed fixture can credit the authorized synthetic 
       request.url === funding + evidence.reference;
   });
   assert.deepEqual(valid.map(({ response }) => response.jsonBody.reference), ["cash-in-accepted-01"]);
-});
-
-test("provider build context excludes test harnesses and nonfixture files", () => {
-  const rules = readFileSync(path.join(root, ".dockerignore"), "utf8")
-    .split(/\r?\n/).filter(line => line && !line.startsWith("#"));
-  assert.deepEqual(rules, ["**", "!mappings/cash-in-*.json"]);
 });

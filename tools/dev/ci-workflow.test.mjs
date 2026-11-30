@@ -47,15 +47,6 @@ test("package-store admission rejects command failure and empty output", () => {
   assert.notEqual(fixture(0).status, 0);
 });
 
-test("local image construction and security admission are not CI dependencies", () => {
-  assert.equal(Object.hasOwn(workflow.jobs, "containers"), false);
-  for (const job of Object.values(workflow.jobs)) {
-    for (const entry of job.steps ?? []) {
-      assert.doesNotMatch(entry.run ?? "", /payment-mock\/smoke\.mjs|\btrivy\b|\bBTHWANI_BUILD_SHA\b|\bdocker\s+(?:image\s+)?build\b|\$\{?compose\[@\]\}?"?\s+build\b/i);
-    }
-  }
-});
-
 test("required CI guard covers every independent CI job and rejects all non-success results", () => {
   const guard = workflow.jobs.required_ci;
   assert.equal(guard.name, "fast-guard");

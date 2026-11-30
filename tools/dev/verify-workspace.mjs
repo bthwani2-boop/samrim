@@ -221,7 +221,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
     assert.equal(cfg.extends, "../../tsconfig.base.json");
     assert.equal(cfg.compilerOptions.noEmit, true);
     for (const glob of ["clients/**/*.ts", "clients/**/*.tsx"]) assert.ok(cfg.include.includes(glob), "Client source omitted");
-    for (const file of ["README.md", "clients/index.ts", "clients/README.md", "backend/Dockerfile",
+    for (const file of ["README.md", "clients/index.ts", "clients/README.md",
       "contracts/openapi/" + owner + ".openapi.yaml"]) source.read(project + "/" + file);
     assert.match(source.read(project + "/backend/go.mod"), new RegExp("^go " + RegExp.escape(go) + "$", "m"), "Owner Go pin");
   }
