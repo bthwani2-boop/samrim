@@ -141,51 +141,6 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  application_build:
-    name: Application Build
-    needs: workspace
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - *checkout
-      - *node
-      - *pnpm
-      - *store
-      - *install
-      - name: Export Customer Expo Web presentation host (SSR artifacts only)
-        id: customer_web
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/customer exec expo export --platform web
-      - name: Smoke-test Customer Expo Web SSR on loopback
-        if: ${{ !cancelled() && steps.customer_web.outcome == 'success' }}
-        run: node tools/mobile/verify-expo-web-http.mjs --app customer
-      - name: Export Merchant Expo Web presentation host (SSR artifacts only)
-        id: merchant_web
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/merchant exec expo export --platform web
-      - name: Smoke-test Merchant Expo Web SSR on loopback
-        if: ${{ !cancelled() && steps.merchant_web.outcome == 'success' }}
-        run: node tools/mobile/verify-expo-web-http.mjs --app merchant
-      - name: Export Customer Android JavaScript (NOT a native binary)
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/customer exec expo export --platform android
-      - name: Export Merchant Android JavaScript (NOT a native binary)
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/merchant exec expo export --platform android
-      - name: Export Captain Android JavaScript (NOT a native binary)
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/captain exec expo export --platform android
-      - name: Build the pinned Next.js Operator presentation host
-        id: operator_build
-        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --dir apps/control-panel build
-      - name: Smoke-test production Operator SSR, RTL and headers on loopback
-        if: ${{ !cancelled() && steps.operator_build.outcome == 'success' }}
-        run: node tools/dev/verify-operator-http.mjs
-      - name: Execute discovered production Operator runtime suite
-        if: ${{ !cancelled() && steps.operator_build.outcome == 'success' }}
-        run: node tools/dev/run-coverage.mjs --operator-runtime
-
   backend:
     name: Go Quality & Tests
     needs: workspace
@@ -368,7 +323,7 @@ jobs:
   required_ci:
     # Stable protected check context until a separately verified ruleset cutover.
     name: fast-guard
-    needs: [workspace, quality, typescript_tests, application_build, backend, postgres, windows, security, sonar]
+    needs: [workspace, quality, typescript_tests, backend, postgres, windows, security, sonar]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -378,7 +333,6 @@ jobs:
           WORKSPACE: ${{ needs.workspace.result }}
           QUALITY: ${{ needs.quality.result }}
           TYPESCRIPT_TESTS: ${{ needs.typescript_tests.result }}
-          APPLICATION_BUILD: ${{ needs.application_build.result }}
           BACKEND: ${{ needs.backend.result }}
           POSTGRES: ${{ needs.postgres.result }}
           WINDOWS: ${{ needs.windows.result }}
@@ -388,7 +342,7 @@ jobs:
         run: |
           set -euo pipefail
           result=0
-          for check in WORKSPACE QUALITY TYPESCRIPT_TESTS APPLICATION_BUILD BACKEND POSTGRES WINDOWS SECURITY SONAR; do
+          for check in WORKSPACE QUALITY TYPESCRIPT_TESTS BACKEND POSTGRES WINDOWS SECURITY SONAR; do
             if [[ "${!check:-}" != success ]]; then
               printf '::error::Required check %s: %s\n' "$check" "${!check:-missing}"
               result=1

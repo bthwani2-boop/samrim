@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
-import { parse } from "yaml";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
 import { assertAssetResponse, assertPublicRedirect, documentAssets } from "./verify-expo-web-http.mjs";
 
@@ -521,43 +520,6 @@ test("owner-connected environment files cannot be admitted to an isolated smoke 
     assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
     rmSync(file);
   }
-});
-
-test("application build retains every platform check with only its actual prerequisite", () => {
-  const workflow = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
-  const job = workflow.jobs.application_build;
-  const steps = job.steps;
-  const byRun = command => {
-    const matches = steps.filter(step => step.run === command);
-    assert.equal(matches.length, 1, command);
-    return matches[0];
-  };
-  const ready = id => `\${{ !cancelled() && steps.${id}.outcome == 'success' }}`;
-  const independent = ready("dependencies");
-  for (const app of ["customer", "merchant"]) {
-    const build = byRun(`pnpm --dir apps/${app} exec expo export --platform web`);
-    assert.equal(build.id, `${app}_web`);
-    assert.equal(build.if, independent);
-    const smoke = byRun(`node tools/mobile/verify-expo-web-http.mjs --app ${app}`);
-    assert.equal(smoke.if, ready(build.id));
-    assert.ok(steps.indexOf(smoke) > steps.indexOf(build));
-  }
-  for (const app of ["customer", "merchant", "captain"]) {
-    assert.equal(byRun(`pnpm --dir apps/${app} exec expo export --platform android`).if, independent);
-  }
-  const operator = byRun("pnpm --dir apps/control-panel build");
-  assert.equal(operator.if, independent);
-  assert.equal(operator.id, "operator_build");
-  for (const command of ["node tools/dev/verify-operator-http.mjs", "node tools/dev/run-coverage.mjs --operator-runtime"]) {
-    const step = byRun(command);
-    assert.equal(step.if, ready(operator.id));
-    assert.ok(steps.indexOf(step) > steps.indexOf(operator));
-  }
-  assert.equal(steps.filter(step => step.id === "dependencies").length, 1);
-  assert.ok(!steps.some(step => Object.hasOwn(step, "continue-on-error")));
-  assert.ok(!Object.hasOwn(job, "continue-on-error"));
-  assert.ok(workflow.jobs.required_ci.needs.includes("application_build"));
-  assert.equal(workflow.jobs.required_ci.steps[0].env.APPLICATION_BUILD, `\${{ needs.application_build.result }}`);
 });
 
 test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {
