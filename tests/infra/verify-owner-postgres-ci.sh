@@ -452,8 +452,8 @@ for program in go docker jq git; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
 done
 image="${BTHWANI_CI_POSTGRES_IMAGE:-}"
-if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7@sha256:[a-f0-9]{64}$ ]]; then
-  echo "CI requires its pinned PostgreSQL 18 / PostGIS 3.7 image" >&2
+if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$ ]]; then
+  echo "Owner PostgreSQL integration requires its pinned PostgreSQL 18 / PostGIS 3.7 image" >&2
   exit 2
 fi
 scratch="$(mktemp -d)"

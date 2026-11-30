@@ -14,7 +14,7 @@ Actual acceptance and remaining work belong to private issue #9.
 | --- | --- |
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
-| Runtime composition | One Compose project, `bthwani` |
+| Runtime composition | One fresh Compose project, `bthwani-dev`; retained `bthwani` data stays separate |
 | Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
@@ -25,9 +25,11 @@ not required for default startup. The database network is internal and has
 no published host port. PostgreSQL data and the three trust volumes use
 the current project name and have an explicit provisioning lifecycle.
 Compose refuses a missing required volume and leaves these volumes in place
-when removing containers. For `bthwani`, the existing volume names are
+when removing containers. The retained `bthwani` volumes are
 `bthwani_postgres-data`, `bthwani_identity-trust`, `bthwani_dsh-trust`, and
-`bthwani_mailpit-trust`. Verify ownership and contents before reuse.
+`bthwani_mailpit-trust`; preserve them. The fresh project uses separate
+`bthwani-dev_postgres-data`, `bthwani-dev_identity-trust`,
+`bthwani-dev_dsh-trust`, and `bthwani-dev_mailpit-trust` volumes.
 Owner containers run non-root, read-only, without Linux capabilities, with no-new-privileges.
 The current restart policy is `no`; do not claim unattended recovery.
 Compose health and dependency conditions establish ordering, not complete
@@ -37,10 +39,13 @@ business readiness.
 
 Human decision 2026-11-29: adopt a single PostgreSQL 18 server with PostGIS
 for DSH geographic operations, not separate PostgreSQL and PostGIS servers.
-The upstream PostGIS project image `postgis/postgis:18-3.7` is the selected
-candidate; its security disposition and isolated compatibility
-proof must be admitted before replacing the persistent container. Compose and affected
-CI/test pins select the same candidate. This is not a claim of deployed PostGIS.
+The selected upstream image is
+`postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a`.
+The official Alpine variant passed an isolated PostgreSQL 18.7 / PostGIS
+3.7.0 bootstrap, `template0` extension-installation, locale and geographic
+distance smoke check. The exact scan and package reachability disposition
+are recorded at issue #9. Compose and the native owner-test image pins use
+this same candidate; this is not a claim of deployed PostGIS.
 
 All three owner databases use that same server and persistent database
 volume. Install the required `postgis` extension in DSH under an authorized
@@ -117,12 +122,12 @@ Android access and reconnection from the actual Android runtime.
 
 Use PowerShell 7 on Surface and the approved Docker context. Verify the
 actual checkout, owner source, local engine and existing consumers before
-changing anything. The previous local `.env` is protected and not a valid
-new-model configuration until a separately verified credential/retention
-transition. Do not overwrite it, print it, copy it into Git or reuse its
-credentials implicitly. Use an approved private environment file, with
-restricted access, for the intended environment. The example contains
-blank credentials on purpose. The administrator secret is sourced from
+changing anything. `infra/.env` is private local state: create a fresh
+`bthwani-dev` configuration from the blank `.env.example`, generate new
+credentials, and preserve its restricted ACL. Never copy credentials from a
+prior environment or commit the private file. The retained `bthwani` data
+volume stays separate. The example contains blank credentials on purpose.
+The administrator secret is sourced from
 `POSTGRES_ADMIN_PASSWORD` and mounted by native Compose, not passed as a
 container environment value. Go owners currently consume restricted database
 credentials through their environment contracts; a secret-file transition
@@ -144,8 +149,9 @@ fails to produce a report is NOT_RUN or FAIL, not acceptance.
 The pinned PostGIS candidate and any retained previous PostgreSQL image remain
 subject to this admission. The live findings, report identity and decisions
 are recorded at issue #9 rather than repeated as a stale CVE list here.
-Update all active consumers of a changed digest together: Compose, CI test
-pin, native fixture image-reference admission, and negative model tests.
+Update all active consumers of a changed digest together: Compose, the native
+owner integration pin, isolated fixture image-reference admission, and
+negative model tests.
 Prove owner baselines, extension scope, PostgreSQL authentication, DSH
 spatial behavior, native restore and cross-owner denial on the exact image.
 Do not loosen the image-reference checks to accept arbitrary tags or claim
@@ -404,13 +410,15 @@ pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bt
 ```
 
 These proofs do not accept the persistent serving environment. The existing
-CI workflow owns source checks and hosted owner PostgreSQL integration;
-Sonar consumes exact-candidate coverage. Do not spoof hosted CI conditions,
-remove owner integration coverage without an accepted replacement or add
-Docker image builds/scans or Graphify to CI. Native BuildKit, image/source
-provenance, vulnerability scanning and runtime admission are local
-obligations. Reuse verified unaffected evidence, run changed and mandatory
-direct checks, and keep blocked evidence scoped.
+The current GitHub CI workflow is Docker-free: it runs source, contract,
+security, quality and Go checks, while `tools/dev/check-go.mjs` reports
+`database_integration=NOT_RUN`. The owner PostgreSQL and restore scripts are
+separate native local proofs; their success is not a CI result. Do not add
+Docker/PostgreSQL jobs or image scans to CI, remove owner integration
+coverage without an accepted replacement, or add Graphify to CI. Native
+BuildKit, image/source provenance, vulnerability scanning and runtime
+admission remain local obligations. Reuse verified unaffected evidence, run
+changed and mandatory direct checks, and keep blocked evidence scoped.
 
 ## Acceptance boundary
 
@@ -436,7 +444,7 @@ See the [engineering reference catalog](../docs/reference/engineering-references
 and [repository placement owner](../REPOSITORY-STRUCTURE.md). Applicable
 native documentation: [PostgreSQL 18 privileges](https://www.postgresql.org/docs/18/ddl-priv.html),
 [official PostgreSQL image](https://github.com/docker-library/docs/blob/master/postgres/README.md),
-[upstream PostGIS image](https://hub.docker.com/r/postgis/postgis),
+[upstream PostGIS image](https://github.com/postgis/docker-postgis),
 [PostgreSQL 18 extension installation](https://www.postgresql.org/docs/18/sql-createextension.html),
 [PostgreSQL 18 template databases](https://www.postgresql.org/docs/18/manage-ag-templatedbs.html),
 [PostGIS ST_DWithin](https://postgis.net/docs/ST_DWithin.html),

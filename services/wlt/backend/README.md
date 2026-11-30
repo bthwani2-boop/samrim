@@ -138,7 +138,7 @@ Use the existing repository commands from the root:
 The native Go quick check does not replace the disposable PostgreSQL owner
 stage. [TestWalletOwnerPostgresAndIdentity](cmd/wlt/wallet_integration_test.go)
 is the existing real integration entry; the
-[owner PostgreSQL CI workflow script](../../../tests/infra/verify-owner-postgres-ci.sh)
+[standalone owner PostgreSQL integration script](../../../tests/infra/verify-owner-postgres-ci.sh)
 owns its fixture lifecycle and restoration assertions. The fixture applies
 the baseline, tests core integrity without sandbox, and exercises grants,
 Identity/DSH scope, isolated commands, concurrency, replay, conservation

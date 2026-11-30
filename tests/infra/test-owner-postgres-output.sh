@@ -57,7 +57,7 @@ validate_compose_model() {
     (.secrets | exact_keys(["postgres_admin"])) and
     .secrets.postgres_admin == {"name":($model.name+"_postgres_admin"),"environment":"POSTGRES_ADMIN_PASSWORD"} and
     (.services.postgres |
-      (.image | test("^postgis/postgis:18-3[.]7@sha256:[a-f0-9]{64}$")) and
+      (.image | test("^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$")) and
       .build == null and (.profiles // [] | length) == 0 and
       (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
       .command == null and .entrypoint == null and .restart == "no" and

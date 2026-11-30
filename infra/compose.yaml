@@ -1,6 +1,6 @@
 # Isolated development environment. Provision fresh owner databases and
 # trust material explicitly before starting any business owner.
-name: bthwani
+name: bthwani-dev
 
 x-logging: &logging
   driver: local
@@ -23,7 +23,7 @@ x-owner-build: &owner-build
 
 services:
   postgres:
-    image: postgis/postgis:18-3.7@sha256:57e61cca60b05756e56da5979c23f8360c13d3eb18d1cfbd9e44c467c5926c87
+    image: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
     restart: "no"
     logging: *logging
     networks: [database]
