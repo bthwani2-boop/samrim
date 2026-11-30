@@ -48,6 +48,7 @@ function readSource(root, name, untracked) {
 
 // One inventory for tracked and untracked paths. Reject ambiguous names rather
 // than allowing a later Git record to replace an earlier candidate.
+/** @param {string | null} objectFormat */
 export function inspectSourceFiles(root, tracked, untracked, objectFormat = null, git = null) {
   const digest = createHash("sha256");
   const unsafeTracked = [], unsafeUntracked = [], files = [], differentFromIndex = [];

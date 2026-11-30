@@ -87,7 +87,8 @@ function discover(checkout, folders) {
     }
     if (present) walk(folder);
   }
-  return [...files].sort();
+  // Keep discovery order independent of the machine's locale.
+  return [...files].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
 }
 
 function partitionTests(files) {

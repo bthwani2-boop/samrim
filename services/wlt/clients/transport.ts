@@ -79,11 +79,14 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
 // Finalization is best effort: neither cancellation nor lock release may
 // replace the established transport outcome or extend the read deadline.
 function cancelStream(stream: { cancel(): Promise<void> }): void {
+  let cancellation: Promise<void>;
   try {
-    void stream.cancel().catch(() => {});
+    cancellation = stream.cancel();
   } catch {
     // A noncooperative adapter cannot delay the caller.
+    return;
   }
+  void cancellation.catch(() => {});
 }
 
 function discardResponse(response: Response): void {

@@ -23,11 +23,14 @@ const ownerOperations = new Map<string, number>([
 // A rejected stream must never delay the caller. Finalization is best
 // effort even when an adapter throws synchronously or rejects cancellation.
 function cancelStream(stream: { cancel(): Promise<void> }): void {
+  let cancellation: Promise<void>;
   try {
-    void stream.cancel().catch(() => {});
+    cancellation = stream.cancel();
   } catch {
     // The source cannot change the established outcome.
+    return;
   }
+  void cancellation.catch(() => {});
 }
 
 function discardResponse(response: Response): void {

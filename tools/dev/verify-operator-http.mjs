@@ -90,7 +90,7 @@ export function assertOperatorDocument(html, { route, body, expectedStatus, nonc
   }),
   route + ": missing exact noindex metadata " + JSON.stringify(robots.map(node => attr(node, "content"))));
   const scripts = [...elements(doc)].filter(node => htmlElement(node, "script") && scriptKind(node));
-  assert.ok(scripts.some(isExecutableScriptEntry), route + ": no executable SSR scripts");
+  assert.ok(scripts.some(script => isExecutableScriptEntry(script)), route + ": no executable SSR scripts");
   for (const script of scripts) {
     assert.equal(attr(script, "nonce"), nonce, route + ": SSR script nonce mismatch");
   }
