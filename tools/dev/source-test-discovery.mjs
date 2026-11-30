@@ -13,7 +13,7 @@ const testCandidate = /\.(?:test|spec)\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/i;
 const operatorRuntimeRoot = "tests/operator-runtime/";
 const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 
-// Windows executes the current Customer Cart owner transport, Git/source
+// The local Windows suite executes the Customer Cart owner transport, Git/source
 // identity, native SSR environment isolation and secret-admission suites.
 // Every owner is mandatory; local developer Graphify never enters CI.
 const windowsPlatformOwners = [

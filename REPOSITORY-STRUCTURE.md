@@ -98,6 +98,7 @@ Use native Git to enumerate tracked and unignored authored paths, and the existi
 | Owner contracts and generated parity | pnpm check:contracts; [owner admission and generated projection](tools/dev/generate-openapi-operations.mjs) plus native pinned Redocly spec lint |
 | Dependency and source analysis | Native Git path census; [source snapshot](tools/dev/source-snapshot.mjs) and [fixtures](tools/dev/source-snapshot.test.mjs) for exact source admission; pnpm knip:report; native compiler/resolver/build; local Graphify when applicable under AGENTS.md |
 | Affected routing and test inclusion | [Nx impact tests](tools/dev/verify-nx-project-graph.test.mjs); pnpm check:test-inclusion and existing test discovery |
-| Actual Go/SQL/restore and source integration | [CI](.github/workflows/ci.yml); [security](.github/workflows/security.yml) |
+| Source integration and Go race tests | [CI](.github/workflows/ci.yml), [security](.github/workflows/security.yml) |
+| Local Windows, application build, PostgreSQL integration and restore checks | [Engineering acceptance](governance/engineering.md#exact-candidate-delivery-and-independent-ci) |
 
 Existing guards must cover authored/untracked paths, illegal owners, linked roots and valid/rejected consumers. Use and strengthen the owner guard for a proven gap, never a parallel checker. Placement acceptance covers actual source, winning contracts, consumer cutover and removal of losing paths. Runtime, journey, governance cutover and production acceptance are separate under the engineering owner; no scaffold, source location, spec count or structural PASS proves them.

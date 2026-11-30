@@ -99,10 +99,14 @@ For changes to the Graphify runner or its affected inputs, run the Graphify-spec
 
     node --test tools/dev/graphify-local.test.mjs
 
-Shared source-admission tests remain in the native workspace and Windows CI inventory under their actual owner, source-snapshot. A local developer suite is discovered but never executed as source or Windows CI evidence. Direct native owner proof remains required. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
+Shared source-admission tests run in the native workspace suite and on Windows under the source-snapshot owner. The Graphify developer suite runs separately. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
 
 ## Nx, dependencies and CI
 
 Nx and pnpm own the workspace graph. Use real comparison commits for affected checks and --skip-nx-cache for acceptance evidence. The typecheck and design inputs include runtime pins and the lock. Nx uses the native local task runner and local cache; workspace telemetry and Nx Cloud connections are disabled. CI uses the original pnpm and owner checks independently. Do not cache sensitive output or introduce remote caching, telemetry or paid runners without a demonstrated need and applicable authorization.
 
-The [CI workflow](.github/workflows/ci.yml), [security workflow](.github/workflows/security.yml) and actual GitHub rulesets own check routing. [Engineering law](governance/engineering.md#testability-observability-and-release-proof) defines required exact-candidate coverage, failure handling and security evidence. Sonar consumes successful compatible coverage producers; protected fast-guard and Sonar contexts remain in force. Skipped AI review is not proof. CI does not establish device, release or production readiness.
+The [CI workflow](.github/workflows/ci.yml) and [security workflow](.github/workflows/security.yml) check pull requests targeting `main` and pushes to `main`. SonarQube analyzes the tested commit and consumes its JavaScript and Go coverage from the same run. The GitHub ruleset requires `fast-guard` and `SonarQube Cloud Quality Gate`. See the [engineering law](governance/engineering.md#testability-observability-and-release-proof) for acceptance requirements.
+
+For changes to Windows tooling or behavior, run the Windows suite in PowerShell 7 with the pinned toolchain and locked dependencies on Surface.
+
+    node tools/dev/run-coverage.mjs --windows-platform
