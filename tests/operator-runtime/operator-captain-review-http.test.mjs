@@ -130,9 +130,16 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
   const base = `http://localhost:${port}`;
   const api = `${base}/api/captains/${captain}/standing`;
   const cookie = `bthwani_operator_session=${token}`;
-  const call = (url, init = {}) => fetch(url, {
+  async function request(url, init = {}) {
+    const headers = new Headers(init.headers);
+    headers.set("connection", "close");
+    const response = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(7000) });
+    // Read the wire body before teardown, including replies tested only for status.
+    await response.clone().arrayBuffer();
+    return response;
+  }
+  const call = (url, init = {}) => request(url, {
     ...init, headers: { cookie, "X-BThwani-Operator": operator, ...(init.headers ?? {}) }, cache: "no-store",
-    signal: AbortSignal.timeout(7000),
   });
   const patch = (payload, headers = {}) => call(api, {
     method: "PATCH",
@@ -168,7 +175,7 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     assert.equal(response.status, 403, "a detail opened by the old operator must not read under another session");
     response = await patch(valid, { cookie: replacementCookie });
     assert.equal(response.status, 403, "an old draft must not mutate under another operations-authorized session");
-    response = await fetch(api, { headers: { cookie }, signal: AbortSignal.timeout(7000) });
+    response = await request(api, { headers: { cookie } });
     assert.equal(response.status, 403, "detail reads require the page's operator binding");
     assert.equal(dshCalls.length, 1, "no DSH calls from a mismatched or missing operator binding");
 
@@ -216,8 +223,8 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     // not a second application HTTP endpoint. Bearer and errors stay server-side.
     const registrations = `${base}/captains/registrations`;
     const document = async (suffix = "", headers = {}) => {
-      const reply = await fetch(registrations + suffix, {
-        headers: { cookie, ...headers }, cache: "no-store", signal: AbortSignal.timeout(7000),
+      const reply = await request(registrations + suffix, {
+        headers: { cookie, ...headers }, cache: "no-store",
       });
       assert.equal(reply.status, 200);
       assert.match(reply.headers.get("cache-control") ?? "", /no-store/);
