@@ -203,9 +203,9 @@ SURFACES: MERCHANT, CAPTAIN, OPERATOR
 OWNERS: WLT (Identity actor, DSH entitlement evidence)
 ENTRY: Eligible earned entitlement including binding historical obligation.
 EXIT: Unique executed payout independently matched to evidence, or held/reconciling.
-READBACK: Store beneficiary assignment, Identity-derived destination, approval/hold, transfer-specific receipt, statement row and final ledger status.
+READBACK: Store beneficiary assignment, verified receiving destination, approval/hold, transfer-specific receipt, statement row and final ledger status.
 
-Apply [finance](finance.md). Verify assignment versus destination change, intake without verified destination as intake only, separate approval/hold/execution/reconciliation, correct Store beneficiary grouping and distinct payouts where needed. Preserve old lawful earnings; new publication does not create retired reward, and Store Captain personal wage is not platform earnings. Stale approval, changed phone/beneficiary, duplicate transfer, statement mismatch, unknown provider result or cross-Store claim must hold/reconcile, not fabricate success.
+Apply [finance](finance.md). Verify assignment versus destination change, intake without verified destination as intake only, separate approval/hold/execution/reconciliation, correct Store beneficiary grouping and distinct payouts where needed. Preserve old lawful earnings; new publication does not create retired reward, and Store Captain personal wage is not platform earnings. Stale approval, changed destination or beneficiary, changes to Identity facts used for destination verification, duplicate transfer, statement mismatch, unknown provider result or cross-Store claim must hold/reconcile, not fabricate success.
 
 ## Supporting subflows and bounded projections (not additional Journeys)
 
