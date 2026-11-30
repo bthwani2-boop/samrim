@@ -152,7 +152,7 @@ try {
             $image = $model.services.postgres.image
         } finally { $env:BTHWANI_BUILD_SHA = $oldRevision }
     }
-    if ($image -cnotmatch '^postgis/postgis:18-3[.]7@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL / PostGIS image is not pinned' }
+    if ($image -cnotmatch '^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL / PostGIS image is not pinned' }
     if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
 
     # Compile the native development-role test using the pinned Go resolver.
