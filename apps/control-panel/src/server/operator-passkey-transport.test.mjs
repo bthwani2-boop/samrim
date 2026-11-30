@@ -401,7 +401,7 @@ test("operator permission forms preserve exact audit text and reject ambiguous i
   });
   const prefix = "state=ACTIVE&expectedVersion=0&operationId=permission-fixture&reason=";
   for (const body of [
-    null, "", "?" + form, "&" + form, form + "&", form.replace("&", "&&"),
+    null, "", "?" + form, "&" + form, form + "&", form.replaceAll("&", "&&"),
     form + "&reason=duplicate", form.replace("operationId=", "other="),
     form.replace("operationId=", "%72eason="), form.replace("operationId=", "operationId"),
     form.replace("state=ACTIVE", "state=INVALID"),
