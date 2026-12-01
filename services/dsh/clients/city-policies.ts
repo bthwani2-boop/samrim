@@ -14,8 +14,8 @@ function fields(value: Record<string, unknown>, keys: readonly string[]): boolea
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
-function cityValid(city: string): boolean {
-  return /^[a-z0-9-]{1,64}$/.test(city);
+function cityValid(city: unknown): city is string {
+  return typeof city === "string" && /^[a-z0-9-]{1,64}$/.test(city);
 }
 function operationValid(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
@@ -79,7 +79,7 @@ export interface CityStoreOperationalPolicyHistoryPage {
 }
 
 function isStorePolicy(value: unknown, city: string): value is CityStoreOperationalPolicy {
-  return record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
+  return cityValid(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
     validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && ownerTrim(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
@@ -134,13 +134,13 @@ export async function replaceCityStoreOperationalPolicy(
     envelope(body) && isStorePolicy(body.policy, cityID) &&
     matchesCityStoreOperationalPolicyChange(body.policy, submitted), signal);
 }
-function validHistoryVersion(value: string): boolean {
-  return /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
+function validHistoryVersion(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
 }
 export function isCityStoreOperationalPolicyHistoryPage(
   value: unknown, cityId: string, limit: number, beforeVersion?: string,
 ): value is CityStoreOperationalPolicyHistoryPage {
-  if (!record(value) || !integer(limit, 1, 50) ||
+  if (!cityValid(cityId) || !record(value) || !integer(limit, 1, 50) ||
     (beforeVersion !== undefined && !validHistoryVersion(beforeVersion)) ||
     !onlyKeys(value, ["cityId", "entries", "nextBeforeVersion"]) || value.cityId !== cityId ||
     !Array.isArray(value.entries) || value.entries.length > limit) return false;
@@ -150,7 +150,7 @@ export function isCityStoreOperationalPolicyHistoryPage(
     previous = entry.version;
   }
   return value.nextBeforeVersion === undefined || (value.entries.length === limit &&
-    typeof value.nextBeforeVersion === "string" && validHistoryVersion(value.nextBeforeVersion) &&
+    validHistoryVersion(value.nextBeforeVersion) &&
     value.nextBeforeVersion === String(previous));
 }
 export async function listCityStoreOperationalPolicyHistory(
@@ -238,21 +238,21 @@ export function isCityDeliveryPolicyPreviewInput(value: unknown): value is CityD
   return previewSubmission(value) !== null;
 }
 export function isCityDeliveryPolicyPreview(value: unknown, cityId: string, input: CityDeliveryPolicyPreviewInput): value is CityDeliveryPolicyPreview {
-  return record(value) && fields(value, ["cityId", "version", "radiusMetres", "distanceMetres", "feeYer", "payable"]) &&
+  return cityValid(cityId) && record(value) && fields(value, ["cityId", "version", "radiusMetres", "distanceMetres", "feeYer", "payable"]) &&
     value.cityId === cityId && value.version === input.expectedVersion && value.radiusMetres === input.radiusMetres &&
     value.distanceMetres === input.distanceMetres && value.payable === false &&
     typeof value.feeYer === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value.feeYer) &&
     BigInt(value.feeYer) <= BigInt(input.distanceMetres) * 100000n && (input.distanceMetres === 0 || value.feeYer !== "0");
 }
 export function isCityDeliveryPolicy(value: unknown, cityId: string): value is CityDeliveryPolicy {
-  return record(value) && fields(value, Object.hasOwn(value, "distanceBands") ?
+  return cityValid(cityId) && record(value) && fields(value, Object.hasOwn(value, "distanceBands") ?
     ["cityId", "version", "radiusMetres", "updatedAt", "distanceBands"] : ["cityId", "version", "radiusMetres", "updatedAt"]) &&
     (!Object.hasOwn(value, "distanceBands") || isCityDeliveryDistanceBands(value.distanceBands)) &&
     value.cityId === cityId && integer(value.version, 1) && integer(value.radiusMetres, 1, 2147483647) && isDateTime(value.updatedAt);
 }
 export function isCityDeliveryPolicyState(value: unknown, cityId: string): value is CityDeliveryPolicyState {
   return isCityDeliveryPolicy(value, cityId) ||
-    (record(value) && fields(value, ["cityId", "version"]) && value.cityId === cityId && value.version === 0);
+    (cityValid(cityId) && record(value) && fields(value, ["cityId", "version"]) && value.cityId === cityId && value.version === 0);
 }
 function deliverySubmission(value: unknown): CityDeliveryPolicyChange | null {
   if (!record(value) || !fields(value, ["operationId", "expectedVersion", "radiusMetres", "distanceBands", "reason"])) return null;
@@ -323,7 +323,7 @@ function captureModes(value: unknown): CityFulfillmentMode[] | null {
 function canonicalModes(modes: readonly CityFulfillmentMode[]): CityFulfillmentMode[] {
   return fulfillmentModes.filter(mode => modes.includes(mode));
 }
-function validFulfillmentScope(city: string, relation: string): boolean {
+function validFulfillmentScope(city: unknown, relation: unknown): boolean {
   return cityValid(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
 }
 export function isCityFulfillmentPolicy(value: unknown, city: string, relation: CityFulfillmentRelation): value is CityFulfillmentPolicy {
