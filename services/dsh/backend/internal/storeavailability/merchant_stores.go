@@ -56,6 +56,15 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 	if err != nil || len(stores) > 100 {
 		return MerchantStoreStanding{}, ErrStoreOwnerUnavailable
 	}
+	// The ownership query may outlive the authenticated session. Do not
+	// release its private projection until the same actor and role are current.
+	current, err := identity.ResolveCurrentSession(ctx, token)
+	if errors.Is(err, ErrIdentityUnavailable) {
+		return MerchantStoreStanding{}, ErrIdentityUnavailable
+	}
+	if err != nil || current != actor {
+		return MerchantStoreStanding{}, ErrUnauthorized
+	}
 	if stores == nil {
 		stores = []MerchantStore{}
 	}

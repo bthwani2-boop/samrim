@@ -160,3 +160,65 @@ func TestMerchantStandingBoundsAndEmptyProjection(t *testing.T) {
 		}
 	}
 }
+
+type merchantStandingRecheckIdentity struct {
+	fakeIdentity
+	calls      int
+	finalActor VerifiedActor
+	finalError error
+}
+
+func (i *merchantStandingRecheckIdentity) ResolveCurrentSession(ctx context.Context, token string) (VerifiedActor, error) {
+	i.calls++
+	if i.calls == 1 {
+		return i.fakeIdentity.ResolveCurrentSession(ctx, token)
+	}
+	return i.finalActor, i.finalError
+}
+
+func TestMerchantStandingRechecksAuthorityAfterRead(t *testing.T) {
+	const privateName = "Private synthetic Store"
+	original := VerifiedActor{Subject: "actor-a", Role: MerchantRole}
+	for _, tc := range []struct {
+		name    string
+		current VerifiedActor
+		failure error
+		status  int
+		code    string
+	}{
+		{"unchanged", original, nil, 200, ""},
+		{"revoked", VerifiedActor{}, ErrUnauthorized, 401, "UNAUTHENTICATED"},
+		{"other actor", VerifiedActor{Subject: "actor-b", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED"},
+		{"other role", VerifiedActor{Subject: "actor-a", Role: OperatorRole}, nil, 401, "UNAUTHENTICATED"},
+		{"invalid actor", VerifiedActor{Subject: "", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED"},
+		{"identity unavailable", VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &merchantStandingRecheckIdentity{fakeIdentity: fakeIdentity{actor: original}, finalActor: tc.current, finalError: tc.failure}
+			stores := []MerchantStore{{ID: "store-one", Name: privateName, Relation: "DIRECT"}}
+			reader := &merchantStoreListFake{result: &stores}
+			handler := NewMerchantStandingHandler(identity, reader)
+			req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
+			req.Header.Set("Authorization", "Bearer synthetic-merchant")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status || identity.calls != 2 || reader.calls != 1 || reader.owner != original.Subject {
+				t.Fatalf("status=%d calls=%d reads=%d owner=%q body=%s", w.Code, identity.calls, reader.calls, reader.owner, w.Body.String())
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("private response must not be cached")
+			}
+			if tc.status == 200 {
+				var standing MerchantStoreStanding
+				if json.Unmarshal(w.Body.Bytes(), &standing) != nil || standing.ActorID != original.Subject || len(standing.Stores) != 1 || standing.Stores[0] != stores[0] {
+					t.Fatalf("wrong admitted projection: %s", w.Body.String())
+				}
+			} else {
+				var failure map[string]string
+				if json.Unmarshal(w.Body.Bytes(), &failure) != nil || len(failure) != 1 || failure["code"] != tc.code || strings.Contains(w.Body.String(), privateName) {
+					t.Fatalf("wrong refusal or private data: %s", w.Body.String())
+				}
+			}
+		})
+	}
+}

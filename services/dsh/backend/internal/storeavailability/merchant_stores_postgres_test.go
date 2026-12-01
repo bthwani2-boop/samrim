@@ -98,6 +98,29 @@ func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
 		}
 	}
 
+	// A completed ownership query cannot authorize release after session loss.
+	for _, tc := range []struct {
+		name       string
+		finalActor VerifiedActor
+		finalError error
+		want       int
+	}{
+		{name: "revoked", finalError: ErrUnauthorized, want: http.StatusUnauthorized},
+		{name: "changed", finalActor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}, want: http.StatusUnauthorized},
+		{name: "unavailable", finalError: ErrIdentityUnavailable, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &merchantStandingRecheckIdentity{
+				fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}},
+				finalActor:   tc.finalActor, finalError: tc.finalError,
+			}
+			status, body := readHTTP(NewMerchantStandingHandler(identity, grants))
+			if status != tc.want || identity.calls != 2 || body.ActorID != "" || len(body.Stores) != 0 {
+				t.Fatalf("session recheck status=%d calls=%d standing=%+v", status, identity.calls, body)
+			}
+		})
+	}
+
 	// Transfer ownership using a separate connection; read the durable DB state
 	// back independently rather than trusting a simulated mutation response.
 	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id='merchant-b' WHERE id='merchant-own-a'"); err != nil {
