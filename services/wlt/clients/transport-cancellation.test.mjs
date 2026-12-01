@@ -572,13 +572,14 @@ test("WLT reader finalization cannot replace established success, denial or canc
     { status: 401, text: JSON.stringify({error:"UNAUTHORIZED"}), error: 401 },
     { status: 200, text: "{bad", error: 502 },
     { status: 200, text: "x".repeat(4097), error: 502, cancel: 1 },
+    { status: 200, text: "x".repeat(4097), error: 502, cancel: 1, cancelThrows: true },
   ];
   for (const item of cases) {
     const body = new Response(item.text, opts).body;
     const reader = body.getReader();
     let cancels = 0, releases = 0;
     t.mock.method(globalThis, "fetch", async () => ({status:item.status, headers:new Headers(opts.headers), body:{
-      getReader:()=>({read:()=>reader.read(),cancel(){cancels++;return reader.cancel();},
+      getReader:()=>({read:()=>reader.read(),cancel(){cancels++;if(item.cancelThrows)throw new Error("synthetic synchronous cancellation failure");return reader.cancel();},
         releaseLock(){releases++;reader.releaseLock();throw new Error("synthetic adapter release failure");}}),
     }}));
     if (item.error) await assert.rejects(()=>readAgreement(caller.signal),{status:item.error});
