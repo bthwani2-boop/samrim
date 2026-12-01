@@ -123,16 +123,11 @@ func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPol
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, err := reader.ReadCityDeliveryPolicy(ctx, r.PathValue("cityID"))
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
-			return
-		}
-		current, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if actor != current {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		if !validDeliveryProjection(p, r.PathValue("cityID")) {
@@ -178,6 +173,9 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		defer cancel()
 		city := r.PathValue("cityID")
 		current, err := reader.ReadCityDeliveryPolicy(ctx, city)
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -188,14 +186,6 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		}
 		if current.Version != *input.ExpectedVersion {
 			writeFailure(w, ErrPolicyVersionConflict)
-			return
-		}
-		currentActor, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if currentActor != actor {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		writeJSON(w, http.StatusOK, struct {

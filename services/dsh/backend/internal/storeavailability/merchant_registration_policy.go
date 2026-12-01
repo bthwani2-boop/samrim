@@ -262,11 +262,11 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			return
 		}
 		policy, err := s.ReadRegistrationPolicy(r.Context(), r.PathValue("cityID"), r.PathValue("relation"))
-		if err != nil {
-			writeRegistrationFailure(w, err)
+		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
 			return
 		}
-		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, policy)
@@ -309,6 +309,9 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			return
 		}
 		result, err := s.ApplyRegistrationPolicy(r.Context(), actor, input)
+		if !confirmPolicyCommand(w, r, s.identity, actor) {
+			return
+		}
 		if err != nil {
 			if errors.Is(err, ErrRegistrationInvalid) || errors.Is(err, ErrRegistrationPolicyChanged) {
 				writeRegistrationFailure(w, err)

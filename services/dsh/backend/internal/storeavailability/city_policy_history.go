@@ -96,16 +96,11 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			return
 		}
 		page, err := reader.ReadCityPolicyHistory(r.Context(), r.PathValue("cityID"), limit, before)
+		if !recheckPolicyOperator(w, r, identity, actor, ok) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
-			return
-		}
-		current, ok := authorizePolicyOperator(w, r, identity, ok)
-		if !ok {
-			return
-		}
-		if actor != current {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		if !validCityPolicyHistoryPage(page, r.PathValue("cityID"), limit, before) {

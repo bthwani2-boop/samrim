@@ -140,20 +140,15 @@ func storeRegistrationPolicyHistoryHandler(s *MerchantStoreRegistrar) http.Handl
 		}
 		result, err := s.ReadRegistrationPolicyHistory(r.Context(),
 			r.PathValue("cityID"), r.PathValue("relation"), limit, before)
+		if !recheckPolicyOperator(w, r, s.identity, actor, ok) {
+			return
+		}
 		if err != nil {
 			if errors.Is(err, ErrRegistrationInvalid) {
 				writeRegistrationFailure(w, err)
 			} else {
 				writeFailure(w, err)
 			}
-			return
-		}
-		current, allowed := authorizePolicyOperator(w, r, s.identity, ok)
-		if !allowed {
-			return
-		}
-		if current != actor {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)

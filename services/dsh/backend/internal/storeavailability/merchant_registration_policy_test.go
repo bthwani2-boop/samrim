@@ -159,6 +159,23 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 		firstResponse.Policy.Version != 1 || !firstResponse.Policy.Enabled {
 		t.Fatalf("operator initial admission failed: %d %s", status, body)
 	}
+	// A replay may already be committed when the current grant disappears.
+	// Do not disclose its receipt or misclassify it as a rejected command.
+	originalIdentity := operator.identity
+	operator.identity = &policyPublicationIdentity{withdrawal: "grant"}
+	withdrawnPayload, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawnRequest := httptest.NewRequest("PATCH", endpoint, bytes.NewReader(withdrawnPayload))
+	withdrawnRequest.Header.Set("Authorization", "Bearer verified")
+	withdrawnRequest.Header.Set("Content-Type", "application/json")
+	withdrawnResponse := httptest.NewRecorder()
+	handler.ServeHTTP(withdrawnResponse, withdrawnRequest)
+	operator.identity = originalIdentity
+	if withdrawnResponse.Code != 503 || !bytes.Contains(withdrawnResponse.Body.Bytes(), []byte("OPERATION_RESULT_UNKNOWN")) {
+		t.Fatalf("withdrawn grant disclosed registration receipt: %d %s", withdrawnResponse.Code, withdrawnResponse.Body.String())
+	}
 	// A command key is scoped to the whole business intent, not just the JSON
 	// body. Changing the URL-bound city or relation must never replay another policy.
 	otherRelation := first

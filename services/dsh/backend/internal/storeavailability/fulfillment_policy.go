@@ -256,25 +256,15 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 
-		// Recheck the same current Operator before emitting private data or
-		// issuing an owner command after parsing the client request.
-		stillAuthorized := func() bool {
-			current, ok := authorizeCityPolicyOperator(w, r, identity)
-			if !ok {
-				return false
-			}
-			if current != actor {
-				writeFailure(w, ErrForbidden)
-				return false
-			}
-			return true
-		}
 		if r.Method == http.MethodGet {
 			if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 				writeFailure(w, ErrInvalidChange)
 				return
 			}
 			policy, err := owner.ReadCityFulfillmentPolicy(ctx, city, relation)
+			if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+				return
+			}
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -283,9 +273,7 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 				writeFailure(w, ErrPolicyUnavailable)
 				return
 			}
-			if stillAuthorized() {
-				writeJSON(w, http.StatusOK, policy)
-			}
+			writeJSON(w, http.StatusOK, policy)
 			return
 		}
 
@@ -304,10 +292,13 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		if !stillAuthorized() {
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
 			return
 		}
 		policy, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, city, relation, input.OperationID, *input.ExpectedVersion, normalized, reason)
+		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return

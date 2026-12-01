@@ -35,12 +35,11 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			return
 		}
 		current, err := policies.ReadCityPolicy(r.Context(), r.PathValue("cityID"))
-		if err != nil {
-			writeFailure(w, err)
+		if !recheckCityPolicyOperator(w, r, identity, actor) {
 			return
 		}
-		// A read must not disclose data after its original authorization changes.
-		if !recheckCityPolicyOperator(w, r, identity, actor) {
+		if err != nil {
+			writeFailure(w, err)
 			return
 		}
 		if !validCityPolicyProjection(current, r.PathValue("cityID")) {
@@ -100,6 +99,9 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 				return
 			}
 			result, replay, err := writer.ApplyCityPolicy(r.Context(), actor, change)
+			if !confirmPolicyCommand(w, r, identity, actor) {
+				return
+			}
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -122,56 +124,84 @@ func authorizeCityPolicyOperator(w http.ResponseWriter, r *http.Request, identit
 }
 
 func recheckCityPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string) bool {
-	current, ok := authorizeCityPolicyOperator(w, r, identity)
-	if !ok {
-		return false
-	}
-	if current != actor {
-		writeFailure(w, ErrForbidden)
+	return recheckPolicyOperator(w, r, identity, actor, r.URL.RawQuery == "")
+}
+
+func recheckPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string, queryAllowed bool) bool {
+	if err := confirmPolicyOperator(r, identity, actor, queryAllowed); err != nil {
+		writeFailure(w, err)
 		return false
 	}
 	return true
 }
 
-// queryAllowed is determined by the endpoint: history accepts validated
-// pagination only; other operations reject selectors. All reject bare queries
-// and GET request content before reaching the policy owner.
+// After dispatch, loss of authority must not disclose the owner's decision or
+// imply that an operation did not commit. Recovery uses the original key.
+func confirmPolicyCommand(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string) bool {
+	if err := confirmPolicyOperator(r, identity, actor, r.URL.RawQuery == ""); err != nil {
+		writeFailure(w, ErrUnknownResult)
+		return false
+	}
+	return true
+}
+
+func confirmPolicyOperator(r *http.Request, identity IdentitySessions, actor string, queryAllowed bool) error {
+	current, err := resolvePolicyOperator(r, identity, queryAllowed)
+	if err != nil {
+		return err
+	}
+	if current != actor {
+		return ErrForbidden
+	}
+	return nil
+}
+
 func authorizePolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, queryAllowed bool) (string, bool) {
-	token, ok := bearerToken(r)
-	if !ok {
-		writeFailure(w, ErrUnauthorized)
+	actor, err := resolvePolicyOperator(r, identity, queryAllowed)
+	if err != nil {
+		writeFailure(w, err)
 		return "", false
 	}
+	return actor, true
+}
+
+// History accepts validated pagination only. Other policy operations reject
+// selectors, bare queries and GET content before reaching the owner.
+func resolvePolicyOperator(r *http.Request, identity IdentitySessions, queryAllowed bool) (string, error) {
+	token, ok := bearerToken(r)
+	if !ok {
+		return "", ErrUnauthorized
+	}
 	if !queryAllowed || r.URL.ForceQuery || !cityPolicyIDRule.MatchString(r.PathValue("cityID")) {
-		writeFailure(w, ErrInvalidChange)
-		return "", false
+		return "", ErrInvalidChange
+	}
+	if r.Context().Err() != nil {
+		return "", ErrIdentityUnavailable
 	}
 	actor, err := identity.ResolveCurrentSession(r.Context(), token)
 	switch {
 	case errors.Is(err, ErrIdentityUnavailable):
-		writeFailure(w, ErrIdentityUnavailable)
-		return "", false
+		return "", ErrIdentityUnavailable
 	case err != nil || !identityaccess.ValidActorID(actor.Subject):
-		writeFailure(w, ErrUnauthorized)
-		return "", false
+		return "", ErrUnauthorized
 	case actor.Role != OperatorRole:
-		writeFailure(w, ErrForbidden)
-		return "", false
+		return "", ErrForbidden
 	}
 	if err = identity.RequireOperatorPermission(r.Context(), token, actor.Subject, "platform_policies"); err != nil {
 		switch {
 		case errors.Is(err, ErrIdentityUnavailable):
-			writeFailure(w, ErrIdentityUnavailable)
+			return "", ErrIdentityUnavailable
 		case errors.Is(err, ErrUnauthorized):
-			writeFailure(w, ErrUnauthorized)
+			return "", ErrUnauthorized
 		default:
-			writeFailure(w, ErrForbidden)
+			return "", ErrForbidden
 		}
-		return "", false
 	}
 	if r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
-		writeFailure(w, ErrInvalidChange)
-		return "", false
+		return "", ErrInvalidChange
 	}
-	return actor.Subject, true
+	if r.Context().Err() != nil {
+		return "", ErrIdentityUnavailable
+	}
+	return actor.Subject, nil
 }

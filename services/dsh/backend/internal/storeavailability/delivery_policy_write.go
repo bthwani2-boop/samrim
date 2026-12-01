@@ -52,17 +52,15 @@ func cityDeliveryPolicyWriteHandler(identity IdentitySessions, writer CityDelive
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		current, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if current != actor {
-			writeFailure(w, ErrForbidden)
+		if !recheckCityPolicyOperator(w, r, identity, actor) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, replay, err := writer.ApplyCityDeliveryPolicy(ctx, actor, city, input.OperationID, *input.ExpectedVersion, *input.RadiusMetres, bands, strings.TrimSpace(input.Reason))
+		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return
