@@ -1,4 +1,4 @@
-import { DshPublicError, isFavoriteStoreId, parseFavoriteStorePage, parseFavoriteStoreState } from "@bthwani/dsh";
+import { isFavoriteStoreId, parseFavoriteStorePage, parseFavoriteStoreState } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { favoriteDenied, favoriteInvalid, favoriteUnavailable, runFavoriteOperation, verifyFavoriteActor } from "./favorite-stores-session.ts";
@@ -14,23 +14,27 @@ function execute<T extends { actorId: string }>(
   return runFavoriteOperation(signal, method === "PUT", async (lifetime, dispatch) => {
     const before = await verifyFavoriteActor(readCustomerAdmission, lifetime, actor);
     dispatch();
-    const reply = await fetch(`/api/customer-auth/favorite-stores?${query.toString()}`, {
-      method, credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
-      headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
-    });
+    let value: T | undefined;
     try {
-      lifetime.throwIfAborted();
-      if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw favoriteUnavailable();
-      if (reply.status !== 200) throw new DshPublicError(reply.status, "OWNER_UNAVAILABLE");
-      const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 4096, timeoutMs: 2000 });
-      lifetime.throwIfAborted();
-      const value = parse(body, before.actorId);
-      const current = await verifyFavoriteActor(readCustomerAdmission, lifetime, before.actorId);
-      const expiresAt = Math.min(Date.parse(before.sessionExpiresAt), Date.parse(current.sessionExpiresAt));
-      lifetime.throwIfAborted();
-      if (value.actorId !== current.actorId || !(expiresAt > Date.now())) throw favoriteDenied();
-      return { value, expiresAt };
-    } finally { discardResponse(reply); }
+      const reply = await fetch(`/api/customer-auth/favorite-stores?${query.toString()}`, {
+        method, credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
+        headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
+      });
+      try {
+        lifetime.throwIfAborted();
+        if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
+          const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 4096, timeoutMs: 2000 });
+          lifetime.throwIfAborted();
+          value = parse(body, before.actorId);
+        }
+      } finally { discardResponse(reply); }
+    } catch { lifetime.throwIfAborted(); }
+    const current = await verifyFavoriteActor(readCustomerAdmission, lifetime, before.actorId);
+    const expiresAt = Math.min(Date.parse(before.sessionExpiresAt), Date.parse(current.sessionExpiresAt));
+    lifetime.throwIfAborted();
+    if (!(expiresAt > Date.now())) throw favoriteDenied();
+    if (!value || value.actorId !== current.actorId) throw favoriteUnavailable();
+    return { value, expiresAt };
   });
 }
 

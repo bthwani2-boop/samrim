@@ -19,8 +19,8 @@ export const favoriteInvalid = () => new DshPublicError(400, "INVALID_REQUEST");
 export const favoriteUnavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const uncertain = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
 
-// A single bounded operation owns all pending observations and dispatch.
-// A write's uncertain outcome is never converted into a successful receipt.
+// A single bounded lifetime covers admission, owner exchange and readback.
+// Dispatched writes remain uncertain until the verified owner receipt.
 export async function runFavoriteOperation<T>(
   caller: AbortSignal, mutation: boolean,
   run: (lifetime: AbortSignal, dispatch: () => void) => Promise<T>,
@@ -45,7 +45,8 @@ export async function runFavoriteOperation<T>(
   } catch (cause) {
     if (dispatched) throw uncertain();
     if (lifetime.aborted) throw favoriteUnavailable();
-    throw cause;
+    if (cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
+    throw favoriteUnavailable();
   } finally {
     clearTimeout(timer);
     lifetime.removeEventListener("abort", interrupt);
@@ -54,21 +55,19 @@ export async function runFavoriteOperation<T>(
 
 export async function verifyFavoriteActor(admission: Admission, signal: AbortSignal, actor?: string) {
   signal.throwIfAborted();
-  try {
-    const state = await admission(signal);
+  const state = await admission(signal).catch(cause => {
     signal.throwIfAborted();
-    if (!state.enabled) throw favoriteUnavailable();
-    if (state.session?.role !== "customer" ||
-      (actor !== undefined && actor !== state.session.actorId) ||
-      !(Date.parse(state.session.sessionExpiresAt) > Date.now())) throw favoriteDenied();
-    return state.session;
-  } catch (cause) {
-    signal.throwIfAborted();
-    if (cause instanceof IdentityClientError && (cause.status === 401 || cause.status === 403)) {
-      throw favoriteDenied();
-    }
-    throw cause;
-  }
+    if (cause instanceof IdentityClientError &&
+      ((cause.status === 401 && cause.code === "UNAUTHORIZED") ||
+        (cause.status === 403 && cause.code === "FORBIDDEN"))) throw favoriteDenied();
+    throw favoriteUnavailable();
+  });
+  signal.throwIfAborted();
+  if (!state.enabled) throw favoriteUnavailable();
+  if (state.session?.role !== "customer" ||
+    (actor !== undefined && actor !== state.session.actorId) ||
+    !(Date.parse(state.session.sessionExpiresAt) > Date.now())) throw favoriteDenied();
+  return state.session;
 }
 
 function isolatedOrigin(config: ReturnType<NativeDependencies["configuration"]>): string {
@@ -83,8 +82,7 @@ function isolatedOrigin(config: ReturnType<NativeDependencies["configuration"]>)
   throw favoriteUnavailable();
 }
 
-// Explicit platform composition; Identity still owns the authenticated
-// session and DSH still owns all favorite mutations and receipts.
+// Identity owns the verified native session; DSH owns the favorite state.
 export function createNativeFavoriteStores(dependencies: NativeDependencies) {
   function verifyFavoriteSession(signal: AbortSignal, actor?: string) {
     return runFavoriteOperation(signal, false, lifetime => verifyFavoriteActor(dependencies.readAdmission, lifetime, actor));
@@ -99,12 +97,15 @@ export function createNativeFavoriteStores(dependencies: NativeDependencies) {
       const before = await verifyFavoriteActor(dependencies.readAdmission, lifetime, expected);
       const result = await dependencies.withRead(lifetime, bearer => {
         dispatch();
-        return operation(origin, bearer, before.actorId, lifetime);
+        // The existing native session owner revalidates even when this
+        // callback rejects. Do not expose DSH refusal as Identity denial.
+        return operation(origin, bearer, before.actorId, lifetime).catch(() => { throw favoriteUnavailable(); });
       }, before.actorId);
       lifetime.throwIfAborted();
       if (result.kind !== "ready") throw result.kind === "signed-out" ? favoriteDenied() : favoriteUnavailable();
       const expiresAt = Math.min(Date.parse(before.sessionExpiresAt), result.expiresAt);
-      if (result.value.actorId !== before.actorId || !(expiresAt > Date.now())) throw favoriteDenied();
+      if (!(expiresAt > Date.now())) throw favoriteDenied();
+      if (result.value.actorId !== before.actorId) throw favoriteUnavailable();
       return { value: result.value, expiresAt };
     });
   }
