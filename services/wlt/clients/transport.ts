@@ -1,4 +1,5 @@
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid } from "./validation.ts";
@@ -32,8 +33,7 @@ export function admitOwnerConnection(origin: unknown, bearer: unknown, mode: Own
     Number(address[2]) > 65535 || (mode === "command" && address[1] !== "127.0.0.1")) {
     throw new WltReadError(503);
   }
-  if (typeof bearer !== "string" || bearer.length !== 43 ||
-    !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) throw new WltReadError(401);
+  if (!isIdentityCredential(bearer)) throw new WltReadError(401);
   return { root: new URL(origin), token: bearer };
 }
 

@@ -45,21 +45,6 @@ export function exactArray(value: unknown, min: number, max: number): unknown[] 
   }
 }
 
-// Identity owns the opaque actor reference. Bound its UTF-8 bytes, not
-// Unicode scalar count or UTF-16 length; do not trim or normalize identity.
-// Reject invalid Unicode before counting, without browser-only globals.
-export function actorValid(id: unknown): id is string {
-  if (typeof id !== "string" || id.length === 0 || id.length > 128 ||
-      /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(id)) return false;
-  let bytes = 0;
-  for (const character of id) {
-    const code = character.charCodeAt(0);
-    bytes += character.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
-    if (bytes > 128) return false;
-  }
-  return true;
-}
-
 // A wallet aggregate is a nonnegative decimal projection, not one bigint entry.
 // Keep whole YER as exact text throughout the SDK.
 export function aggregateYerValid(value: unknown): value is string {

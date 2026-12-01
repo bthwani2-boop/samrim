@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isIdentityActorId } from "@bthwani/identity";
 import { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
@@ -153,6 +154,7 @@ test("all customer financial projections preserve the Identity UTF-8 actor domai
     ["\uFEFFactor", true], ["actor\u00A0", false], ["\u2003actor", false],
     ["a\u0000b", false], ["a\u0085b", false], ["a\uD800", false],
   ]) {
+    assert.equal(isIdentityActorId(actorId), admitted);
     const balance = {actorId, currency: "YER", balanceYer: "1", availableYer: "1"};
     const history = { ...page([]), actorId };
     const allocation = {actorId, checkoutId, allocation: null};
@@ -172,7 +174,7 @@ test("all customer financial projections preserve the Identity UTF-8 actor domai
 test("funding history cannot hide or inject transactions through non-JSON array properties", () => {
   let invoked = 0;
   const hidden = [older];
-  hidden[Symbol.iterator] = function () { invoked++; return [][Symbol.iterator](); };
+  hidden[Symbol.iterator] = () => { invoked++; return [][Symbol.iterator](); };
   const accessor = [older];
   Object.defineProperty(accessor, "0", { get() { invoked++; return older; } });
   const inherited = Array(1);

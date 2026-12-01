@@ -762,6 +762,9 @@ importers:
       '@bthwani/http-json':
         specifier: workspace:*
         version: link:../../packages/http-json
+      '@bthwani/identity':
+        specifier: workspace:*
+        version: link:../identity
     devDependencies:
       typescript:
         specifier: 7.0.2

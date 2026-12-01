@@ -1,8 +1,9 @@
+import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CustomerFundingHistory, CustomerFundingTransaction } from "./types.ts";
-import { actorValid, exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
+import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 type FundingKey = Readonly<{ timestamp: string; fundingId: string }>;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -120,7 +121,7 @@ export function mergeCustomerFundingHistory(current: CustomerFundingHistory, nex
 function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
   const { actorId, currency, items: rawItems, hasMore, nextCursor } =
     exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
-  if (!actorValid(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
+  if (!isIdentityActorId(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
   const entries = exactArray(rawItems, 0, 10);
   if (hasMore ? typeof nextCursor !== "string" || entries.length !== 10 : nextCursor !== null) {
     throw new WltReadError(502);

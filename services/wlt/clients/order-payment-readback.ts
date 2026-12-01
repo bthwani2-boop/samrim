@@ -1,7 +1,8 @@
+import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { actorValid, exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
+import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 export type OrderPaymentAllocation = {
   storeId: string;
@@ -35,14 +36,14 @@ function allocationFrom(value: unknown): OrderPaymentAllocation {
 
 export function parseCustomerOrderPaymentReadback(value: unknown, actorId: string, checkoutId: string): CustomerOrderPaymentReadback {
   const fields = exactRecord(value, ["actorId", "checkoutId", "allocation"]);
-  if (!actorValid(actorId) || !fundingIdValid(checkoutId) ||
+  if (!isIdentityActorId(actorId) || !fundingIdValid(checkoutId) ||
       fields.actorId !== actorId || fields.checkoutId !== checkoutId) throw new WltReadError(502);
   return { actorId, checkoutId, allocation: fields.allocation === null ? null : allocationFrom(fields.allocation) };
 }
 
 export async function readCurrentCustomerOrderPaymentAllocation(origin: string, bearer: string,
   actorId: string, checkoutId: string, signal: AbortSignal): Promise<CustomerOrderPaymentReadback> {
-  if (!actorValid(actorId) || !fundingIdValid(checkoutId)) throw new WltReadError(400);
+  if (!isIdentityActorId(actorId) || !fundingIdValid(checkoutId)) throw new WltReadError(400);
   const operation = wltOperations.getCurrentCustomerOrderPaymentAllocation;
   return parseCustomerOrderPaymentReadback(await readOwner(origin, bearer, operation.method,
     operation.path.replace("{checkoutID}", checkoutId), signal), actorId, checkoutId);

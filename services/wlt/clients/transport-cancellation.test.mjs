@@ -460,7 +460,7 @@ test("all WLT reads require primitive connection fields without coercion or disp
     for (const invalid of [null, [], [origin], new String(origin), object, "http://127.0.0.1:3203\n"]) {
       await assert.rejects(() => read(invalid, token), { status: 503 });
     }
-    for (const invalid of [null, [], [token], new String(token), credential, token + "\n", 5]) {
+    for (const invalid of [null, [], [token], new String(token), credential, token + "\n", token + "=", token.slice(0, -1) + "B", 5]) {
       await assert.rejects(() => read(origin, invalid), { status: 401 });
     }
   }
