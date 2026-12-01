@@ -102,6 +102,12 @@ async function fixture(t, activeActor = actor) {
     if (denyCommerce) return json(res, 403, { code: "STORE_OPERATION_FORBIDDEN" });
     if (req.url === ops.updateStoreOperationalAvailability.path.replace("{storeID}", "store-a") && req.method === "PATCH" && availabilityReceipt) return json(res, 200, availabilityReceipt);
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
+    if (req.url === "/v1/public/stores/store-a/offers/offer-a") {
+      return json(res, 200, { id: "offer-a", storeId: "store-a", variantId: "variant-a", name: "Product", priceYer: 100, available: true });
+    }
+    if (req.url === "/v1/stores/store-a/profile") {
+      return json(res, 200, { actorId: activeActor, storeId: "store-a", name: "Store", description: "", version: 1, published: true });
+    }
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
     }
@@ -129,6 +135,26 @@ test("role exchange never retries ambiguous first admission as reentry", async t
   f.admission("existing");
   assert.equal((await verifyMerchantAdmission(f.origin, ticket, "123456", signal())).session.actorId, actor);
   assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 1);
+});
+
+test("browser offer links use the same-origin gateway and release proof only for the current actor", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const selector = "storefront=store-a&offer=offer-a&variant=variant-a";
+  const send = (query = selector, context = actor) => GET(request("GET", query, undefined, saved, context));
+
+  assert.equal((await send("storefront=store-a&offer=offer-a")).status, 400);
+  assert.equal((await send(selector, other)).status, 403);
+  assert.deepEqual(f.commerce, []);
+  const verified = await send();
+  assert.equal(verified.status, 200);
+  assert.deepEqual(await verified.json(), { actorId: actor, storeId: "store-a", offerId: "offer-a", variantId: "variant-a" });
+  assert.deepEqual(f.commerce, [
+    { path: "/v1/public/stores/store-a/offers/offer-a", method: "GET", bearer: undefined },
+    { path: "/v1/stores/store-a/profile", method: "GET", bearer: access },
+  ]);
+  f.revokeAfter();
+  assert.equal((await send()).status, 401);
 });
 
 test("browser boundary rejects foreign authority, unbound or ambiguous credentials without dispatch", async t => {

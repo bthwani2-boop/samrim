@@ -3,6 +3,7 @@ import { readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
 import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
+import { confirmMerchantPublicVisibility } from "../../src/features/stores/merchant-public-link-proof.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Config = Readonly<{ browser: string; identity: string; dsh: string | null; wlt: string | null }>;
@@ -216,7 +217,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
 
 type Operation = "standing" | "options" | "register" | "receipt" | "availability" | "profile" |
   "catalog" | "draft" | "edit" | "inventory" | "history" | "employees" | "employee" |
-  "hire" | "agreement" | "import";
+  "hire" | "agreement" | "import" | "storefront";
 function selection(q: URLSearchParams, method: Method): Operation | null {
   // Every admitted selector has an explicit shape. There is no arbitrary path,
   // external destination, method forwarding, or caller-supplied credential.
@@ -232,6 +233,8 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
     if (q.size === 1 && dsh.validMerchantRegistrationOperationID(q.get("registrationReceipt"))) return "receipt";
     if (single("inventory")) return "inventory";
     if (single("agreement")) return "agreement";
+    if (id("storefront") && only("storefront", "offer", "variant") &&
+        (q.size === 1 || (id("offer") && id("variant")))) return "storefront";
     const query = q.get("q"), status = q.get("status");
     if (id("catalog") && only("catalog", "cursor", "limit", "q", "status") && validLimit &&
       (cursor === null || dsh.isPublicId(cursor)) && (query === null || dsh.validMerchantCatalogSearch(query)) &&
@@ -273,6 +276,17 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
   if (!target.dsh) throw new dsh.DshPublicError(503, "OWNER_UNAVAILABLE");
   const origin = target.dsh;
   switch (op) {
+    case "storefront": {
+      const storeId = q.get("storefront");
+      if (!storeId) throw invalid();
+      const offerId = q.get("offer");
+      const variantId = q.get("variant");
+      await confirmMerchantPublicVisibility({
+        actorId: actor, storeId, dshOrigin: origin,
+        ...(offerId !== null && variantId !== null ? { offer: { id: offerId, variantId } } : {}),
+      }, (id, actorId, requestSignal) => dsh.getMerchantStoreProfile(origin, id, actorId, bearer, requestSignal), signal);
+      return ok({ actorId: actor, storeId, offerId, variantId });
+    }
     case "standing": {
       const standing = await dsh.readMerchantDSHStanding(origin, bearer, signal);
       if (standing.actorId !== actor) throw new dsh.MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
