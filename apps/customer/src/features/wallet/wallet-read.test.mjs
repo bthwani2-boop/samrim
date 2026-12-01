@@ -297,3 +297,38 @@ test("owner failure still rechecks Identity and does not expose another customer
     }
   }
 });
+
+test("wallet browser ingress refuses noncanonical bodyless requests without owner dispatch", async t => {
+  const f = await owners(t);
+  const badQueries = [
+    "?", "?&", "?cursor=" + cursor + "&", "?&cursor=" + cursor,
+    "?%63ursor=" + cursor,
+    "?cursor=%" + cursor.charCodeAt(0).toString(16).padStart(2, "0") + cursor.slice(1),
+  ];
+  const observed = [];
+  for (const query of badQueries) {
+    observed.push([query, (await historyRoute(request(historyPath + query))).status]);
+  }
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    for (const headers of [
+      { "Content-Type": "application/json" },
+      { "Content-Encoding": "identity" },
+      { "Content-Encoding": "gzip" },
+      { Trailer: "X-Result" },
+      { "Content-Length": "00" },
+      { "Transfer-Encoding": "chunked" },
+    ]) {
+      observed.push([path + " " + Object.keys(headers)[0] + "=" + Object.values(headers)[0],
+        (await route(request(path, headers))).status]);
+    }
+  }
+  assert.deepEqual(observed.filter(([, status]) => status !== 400), []);
+  assert.equal(f.identityCalls.length, 0);
+  assert.equal(f.walletCalls.length, 0);
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    assert.equal((await route(request(path, { "Content-Length": "0" }))).status, 200);
+  }
+  assert.equal((await historyRoute(request(historyPath + "?cursor=" + cursor))).status, 200);
+  assert.equal(f.identityCalls.length, 6);
+  assert.equal(f.walletCalls.length, 3);
+});
