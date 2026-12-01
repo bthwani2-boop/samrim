@@ -119,13 +119,18 @@ for (const item of commandCases) {
 
 test("fulfillment captures indexed modes, normalizes Go Unicode and rejects forged receipts", async t => {
   const modes = [...change.allowedModes];
-  modes[Symbol.iterator] = function* () {};
+  let invoked = 0;
+  const custom = [...modes];
+  custom[Symbol.iterator] = function* () { invoked++; yield "PARTNER_CAPTAIN"; };
   let body = receipt({ ...committed, reason: "\uFEFFAdjust ceiling" });
   let input = { ...change, allowedModes: modes, reason: "\u0085\uFEFFAdjust ceiling\u0085" };
   const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body), { ...input, allowedModes: change.allowedModes });
     return reply(body);
   });
+  await assert.rejects(writeFulfillment({ ...input, allowedModes: custom }), invalidChange);
+  assert.equal(invoked, 0);
+  assert.equal(fetch.mock.callCount(), 0);
   assert.deepEqual(await writeFulfillment(input), body);
   input = { ...change, allowedModes: modes };
   body = receipt(committed, true);

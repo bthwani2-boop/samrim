@@ -195,3 +195,35 @@ test("all city policy operations reject coercible scope and cursor values before
   assert.equal(fetch.mock.callCount(),0);
   assert.equal(coercions,0);
 });
+
+test("all city command inputs admit only own enumerable data fields without invoking accessors", async t => {
+  const api = await import("./city-policies.ts");
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not dispatch"); });
+  let invoked = 0;
+  const bands = [{ upToMeters: null, ratePerKmMinor: 100 }];
+  const delivery = { operationId: "city-delivery-001", expectedVersion: 1, radiusMetres: 20000, distanceBands: bands, reason: "reviewed" };
+  const preview = { expectedVersion: 1, radiusMetres: 20000, distanceMetres: 1000, distanceBands: bands };
+  const fulfillment = { operationId: "city-fulfillment-001", expectedVersion: 0, allowedModes: ["CUSTOMER_PICKUP"], reason: "reviewed" };
+  const accessor = (value, key) => Object.defineProperty({ ...value }, key, {
+    enumerable: true, get() { invoked++; return value[key]; },
+  });
+  const indexed = value => Object.defineProperty([...value], "0", {
+    enumerable: true, get() { invoked++; return value[0]; },
+  });
+  const cases = [
+    [api.isCityDeliveryPolicyChange, input => api.replaceCityDeliveryPolicy(origin, "sanaa", bearer, input),
+      [accessor(delivery, "reason"), {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
+    [api.isCityDeliveryPolicyPreviewInput, input => api.previewCityDeliveryPolicy(origin, "sanaa", bearer, input),
+      [accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
+    [api.isCityFulfillmentPolicyChange, input => api.replaceCityFulfillmentPolicy(origin, "sanaa", "DIRECT", bearer, input),
+      [accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
+  ];
+  for (const [valid, send, inputs] of cases) {
+    for (const input of inputs) {
+      assert.equal(valid(input), false);
+      await assert.rejects(send(input), { status: 400, code: "INVALID_OPERATIONAL_CHANGE" });
+    }
+  }
+  assert.equal(invoked, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
