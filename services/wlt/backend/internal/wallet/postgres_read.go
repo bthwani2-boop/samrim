@@ -24,7 +24,7 @@ func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Ha
 	if err != nil {
 		return nil, err
 	}
-	return mux, nil
+	return canonicalWalletPaths(mux), nil
 }
 
 // NewContainerHandler permits only the named, internal synthetic Identity service.
@@ -34,7 +34,7 @@ func NewContainerHandler(db *sql.DB, identityOrigin string, dshOrigin ...string)
 	if err != nil {
 		return nil, err
 	}
-	return mux, nil
+	return canonicalWalletPaths(mux), nil
 }
 
 func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {

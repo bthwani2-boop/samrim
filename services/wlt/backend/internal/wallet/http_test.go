@@ -1344,7 +1344,9 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 			for _, auth := range []string{"", "Bearer malformed", token} {
 				r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
 				r.Header.Set("Authorization", auth)
-				r.Header.Set("Content-Type", "application/json")
+				if route.method == http.MethodPost {
+					r.Header.Set("Content-Type", "application/json")
+				}
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, r)
 				challenges := w.Result().Header.Values("WWW-Authenticate")
@@ -1373,3 +1375,145 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		}
 	}
 }
+
+// The native reader can observe a body or trailers after initial metadata.
+// Admission must finish before the Identity/DSH/WLT owners are consulted.
+type lateWalletTrailer struct {
+	io.Reader
+	request *http.Request
+}
+
+func (b *lateWalletTrailer) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.request.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}}
+	}
+	return n, err
+}
+func (*lateWalletTrailer) Close() error { return nil }
+
+func TestWalletCompleteRequestAdmission(t *testing.T) {
+	var identityCalls atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identityCalls.Add(1)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
+	}))
+	defer owner.Close()
+	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/v1/wallets/me", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
+		t.Run(route, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				adjust func(*http.Request)
+			}{
+				{"unexpected-byte", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("x")) }},
+				{"read-failure", func(r *http.Request) { r.Body = io.NopCloser(io.MultiReader(&walletReadFailure{})) }},
+				{"content-encoding", func(r *http.Request) { r.Header.Set("Content-Encoding", "identity") }},
+				{"content-type", func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }},
+				{"announced-trailer", func(r *http.Request) { r.Header.Set("Trailer", "X-Owner-Fact") }},
+				{"initial-trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}} }},
+				{"late-trailer", func(r *http.Request) { r.Body = &lateWalletTrailer{Reader: strings.NewReader(""), request: r} }},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "uncontracted" }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := identityCalls.Load()
+					req := httptest.NewRequest(http.MethodGet, route, nil)
+					req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+					tc.adjust(req)
+					rec := httptest.NewRecorder()
+					mux.ServeHTTP(rec, req)
+					if rec.Code != 400 || identityCalls.Load() != before || strings.TrimSpace(rec.Body.String()) != "{\"error\":\"INVALID_REQUEST\"}" {
+						t.Errorf("invalid read escaped admission: code=%d owner calls=%d body=%s", rec.Code, identityCalls.Load()-before, rec.Body.String())
+					}
+				})
+			}
+		})
+	}
+	var commands atomic.Int32
+	decision := func(context.Context, string, AgreementDecision) (string, error) {
+		commands.Add(1)
+		return "RECORDED", nil
+	}
+	proposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+		commands.Add(1)
+		return AgreementProposalReceipt{Version: 1}, nil
+	}
+	handler := agreementCommandRoutes(decision, decision, proposal)
+	for _, route := range []struct{ path, body string }{{merchantDecisionPath, validDecisionBody}, {financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)}, {proposalPath, proposalBody}} {
+		t.Run(route.path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				adjust func(*http.Request)
+			}{
+				{"contradictory-length", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }},
+				{"unsupported-transfer", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"gzip"} }},
+				{"announced-trailer", func(r *http.Request) { r.Header.Set("Trailer", "X-Owner-Fact") }},
+				{"initial-trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}} }},
+				{"late-trailer", func(r *http.Request) { r.Body = &lateWalletTrailer{Reader: r.Body, request: r} }},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "uncontracted" }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := commands.Load()
+					req := decisionRequest(route.path, route.body)
+					tc.adjust(req)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != 400 || commands.Load() != before {
+						t.Errorf("invalid command escaped admission: code=%d calls=%d body=%s", rec.Code, commands.Load()-before, rec.Body.String())
+					}
+				})
+			}
+			// Test native protocol decoding, not a custom simulated parser.
+			for _, h2 := range []bool{false, true} {
+				t.Run(fmt.Sprintf("native-http2=%t", h2), func(t *testing.T) {
+					server := httptest.NewUnstartedServer(handler)
+					if h2 {
+						server.EnableHTTP2 = true
+						server.StartTLS()
+					} else {
+						server.Start()
+					}
+					defer server.Close()
+					for _, trailer := range []bool{true, false} {
+						before := commands.Load()
+						req, err := http.NewRequest(http.MethodPost, server.URL+route.path, strings.NewReader(route.body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+						req.Header.Set("Content-Type", "application/json")
+						req.ContentLength = -1
+						if trailer {
+							req.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}}
+						}
+						resp, err := server.Client().Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = io.Copy(io.Discard, resp.Body)
+						_ = resp.Body.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantCode, wantCalls := 200, int32(1)
+						if trailer {
+							wantCode, wantCalls = 400, 0
+						}
+						if (resp.ProtoMajor == 2) != h2 || resp.StatusCode != wantCode || commands.Load()-before != wantCalls {
+							t.Errorf("native command h2=%t trailer=%t: protocol=%s status=%d calls=%d", h2, trailer, resp.Proto, resp.StatusCode, commands.Load()-before)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+type walletReadFailure struct{}
+
+func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

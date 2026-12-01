@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 )
@@ -66,26 +65,17 @@ func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreement
 	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/proposals", agreementProposalHandler(propose))
 }
 
-// Validate before ServeMux can normalize or redirect an alternate path.
-func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
-}
-
+// Admit one complete bounded JSON document before invoking either command
+// owner. Chunked/HTTP2 framing is supported, but not contradictory metadata
+// or an uncontracted trailer (including one discovered only at EOF).
 func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
-	types := r.Header.Values("Content-Type")
-	if !admitsJSONMedia(types) || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil ||
-		r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody {
+	if !admitsWalletEnvelope(r, false) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
+		r.Body == nil || r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody ||
+		(len(r.TransferEncoding) != 0 && (len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.ContentLength != -1)) {
 		return false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
-	if err != nil || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r, false) {
 		return false
 	}
 	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil
