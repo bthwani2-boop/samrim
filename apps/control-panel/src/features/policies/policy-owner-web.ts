@@ -7,7 +7,7 @@ type PolicyReply =
 
 const maxReplyBytes = 65_536;
 const deadlineMs = 10_000;
-const route = /^\/api\/policies\/cities\/[a-z0-9-]{1,64}(?:\/store-registration\/(?:DIRECT|MARKETPLACE))?(?:\?delivery=1|\?history=1&limit=10(?:&beforeVersion=[1-9][0-9]{0,18})?)?$/u;
+const route = /^\/api\/policies\/cities\/[a-z0-9-]{1,64}(?:(?:\/store-registration\/(?:DIRECT|MARKETPLACE))?(?:\?delivery=1|\?history=1&limit=10(?:&beforeVersion=[1-9][0-9]{0,18})?)?|\?fulfillment=(?:DIRECT|MARKETPLACE))$/u;
 
 function invalid(): Error { return new Error("DSH policy owner response invalid"); }
 
