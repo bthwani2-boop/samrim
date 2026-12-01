@@ -123,6 +123,14 @@ jobs:
           go-version-file: .go-version
           check-latest: false
           cache: false
+      - name: Export absolute pinned Go executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          go_root="$(go env GOROOT)"
+          go_executable="${go_root}/bin/go"
+          test -x "${go_executable}"
+          printf 'GO_EXECUTABLE=%s\n' "${go_executable}" >> "${GITHUB_ENV}"
       - name: Run source tests and measure coverage
         run: pnpm check:coverage
       - *source

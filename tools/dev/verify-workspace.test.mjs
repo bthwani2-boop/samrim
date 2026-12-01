@@ -54,6 +54,15 @@ test("native workspace CLI admits exact toolchain and rejects unsupported option
   assert.match(invalid.stderr, /Unsupported workspace option/);
 });
 
+test("exact Go toolchain admission rejects PATH-resolved command names", () => {
+  const cli = join(root, "tools/dev/verify-workspace.mjs");
+  const relative = spawnSync(process.execPath, [cli, "--require-exact-toolchain"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, GO_EXECUTABLE: "go" },
+  });
+  assert.notEqual(relative.status, 0);
+  assert.match(relative.stderr, /Exact Go executable must be an absolute path/);
+});
+
 test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
   verifyServicePlacement(serviceFixture(t));
 });
