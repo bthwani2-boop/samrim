@@ -351,12 +351,32 @@ test("Sonar scope is the single report boundary; generated and test files are no
   assert.doesNotMatch(lcov, /SF:[^\r\n]*\.test\.mjs/);
 }));
 
-test("missing or ambiguous scanner scope cannot publish stale or partial evidence", () => coverageFixture(({ add, report, run }) => {
-  add("sonar-project.properties", "sonar.sources=apps,tools\nsonar.sources=services\nsonar.exclusions=**/*.test.*\n");
+test("the effective whole-project scanner scope admits measured owner source outside obsolete roots", () => coverageFixture(({ add, report, run }) => {
+  add("sonar-project.properties", "sonar.exclusions=**/*.test.*,**/generated/**\n");
+  add("infra/runtime-owner.mjs", "export const ready = true;");
+  add("infra/generated/derived.mjs", "export const derived = true;");
+  add("infra/runtime-owner.test.mjs", [
+    'import { ready } from "./runtime-owner.mjs";',
+    'import { derived } from "./generated/derived.mjs";',
+    'import assert from "node:assert/strict";',
+    'import test from "node:test";',
+    'test("actual infrastructure owner", () => assert.equal(ready, derived));',
+  ].join("\n"));
   const result = run();
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stderr, /Expected one Sonar scope property/);
-  assert.equal(existsSync(report), false);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const lcov = readFileSync(report, "utf8");
+  assert.match(lcov, /SF:infra\/runtime-owner\.mjs/);
+  assert.doesNotMatch(lcov, /SF:[^\r\n]*\/generated\/|SF:[^\r\n]*\.test\.mjs/);
+}));
+
+test("missing or ambiguous scanner scope cannot publish stale or partial evidence", () => coverageFixture(({ add, report, run }) => {
+  for (const properties of ["sonar.projectKey=fixture\n", "sonar.exclusions=**/*.test.*\nsonar.exclusions=**/generated/**\n"]) {
+    add("sonar-project.properties", properties);
+    const result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Expected one Sonar scope property/);
+    assert.equal(existsSync(report), false);
+  }
 }));
 
 test("project feedback executes only the admitted project tests and never replaces full coverage", () => coverageFixture(({ root, add, report, runFrom }) => {
