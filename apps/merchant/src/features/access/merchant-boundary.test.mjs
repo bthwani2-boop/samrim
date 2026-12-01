@@ -710,6 +710,19 @@ test("Merchant browser cannot confirm a private command rejection after losing a
   assert.equal(f.commerce.length, 2);
 });
 
+test("Merchant native refuses a foreign live short-lived bearer before rotation", async t => {
+  const f = await fixture(t);
+  f.short();
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: other })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(f.live(), access);
+  assert.equal(f.family(), refresh);
+  assert.equal(saved.values.size, 3);
+});
+
 test("Merchant native recovery cannot revoke a live credential bound to another actor", async t => {
   const f = await fixture(t);
   const saved = storage([[key, access], [key + ".refresh.v1", refresh],

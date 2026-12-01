@@ -94,7 +94,15 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     const saved = await snapshot();
     if (!saved.pending) return;
     signal.throwIfAborted();
-    const { access, refresh } = saved;
+    const { access, refresh, binding } = saved;
+    if (access) {
+      try {
+        const verified = await readVerifiedIdentitySession(owner(), access, signal);
+        if (verified.role !== "customer" || verified.actorId !== binding?.actorId) throw stale();
+      } catch (error) {
+        if (!denied(error)) throw error;
+      }
+    }
     if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
     if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
     signal.throwIfAborted();
@@ -118,7 +126,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         },
         async (issued, previous, rotated) => {
           const now = await snapshot();
-          if (now.access !== previous || now.binding?.actorId !== actor ||
+          if (now.access !== previous || now.refresh !== saved.refresh || now.binding?.actorId !== actor ||
             (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
           // Rotation after access expiry must not change the device's bound actor.
           const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
@@ -129,7 +137,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
             await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
           return true;
-        });
+        }, actor);
       signal.throwIfAborted();
       const final = await snapshot();
       if (result.session.role !== "customer" || result.session.actorId !== actor ||

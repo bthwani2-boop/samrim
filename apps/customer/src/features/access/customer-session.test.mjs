@@ -260,6 +260,25 @@ test("native storage write failure and unconfirmed logout cannot admit a session
   assert.equal(local.values.size, 0);
 });
 
+test("Customer native refuses a foreign live short-lived bearer before rotation or recovery", async t => {
+  const owner = await fixture(t);
+  owner.short();
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+    [bindingKey]: JSON.stringify({ origin: owner.origin, actorId: "fixture-other" }) });
+  const native = createCustomerNativeSession(local.store, owner.origin);
+  await assert.rejects(native.read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(owner.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(owner.current(), access);
+  assert.equal(owner.family(), refresh);
+  assert.equal(local.values.size, 3);
+  local.values.set(pendingKey, "sign-out");
+  await assert.rejects(native.read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(owner.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(owner.current(), access);
+  assert.equal(owner.family(), refresh);
+  assert.equal(local.values.size, 4);
+});
+
 test("native rotation to a different actor is rejected and quarantined", async t => {
   const owner = await fixture(t);
   const local = storage();

@@ -139,7 +139,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
             await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
           return true;
-        });
+        }, actor);
       signal.throwIfAborted();
       const after = await snapshot();
       if (current.session.role !== "merchant" || current.session.actorId !== actor || after.pending ||

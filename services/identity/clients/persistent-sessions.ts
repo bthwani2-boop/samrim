@@ -1,7 +1,7 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import { readVerifiedIdentitySession } from "./sessions.ts";
 import {
-  exactKeys, IdentityClientError, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
+  exactKeys, IdentityClientError, isIdentityActorId, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
 } from "./transport.ts";
 import type {
   IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
@@ -110,7 +110,7 @@ async function enrollCurrent(
 
 async function rotateVerified(
   origin: string, bearer: string, refreshToken: string, role: IdentityRole,
-  current: VerifiedIdentitySession | null, signal: AbortSignal,
+  expectedActorId: string | undefined, signal: AbortSignal,
   prepare: () => Promise<void>, commit: CredentialHandoff,
 ): Promise<VerifiedRead> {
   // Once durable quarantine is prepared, rotation must finish or remain
@@ -119,7 +119,7 @@ async function rotateVerified(
   const received = await rotatePersistentIdentitySession(origin, refreshToken);
   const verified = await deliverVerified(origin, received, received, bearer, true, async () => {
     const session = await readVerifiedIdentitySession(origin, received.accessToken);
-    if (session.role !== role || (current && session.actorId !== current.actorId)) {
+    if (session.role !== role || (expectedActorId !== undefined && session.actorId !== expectedActorId)) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     return session;
@@ -132,7 +132,9 @@ async function rotateVerified(
 export async function readPersistentIdentityRole(
   origin: string, bearer: string, refreshToken: string | null, role: IdentityRole,
   signal: AbortSignal, prepareRotation: () => Promise<void>, commit: CredentialHandoff,
+  expectedActorId?: string,
 ): Promise<VerifiedRead> {
+  if (expectedActorId !== undefined && !isIdentityActorId(expectedActorId)) throw staleView();
   let current: VerifiedIdentitySession | null;
   try {
     current = await readVerifiedIdentitySession(origin, bearer, signal);
@@ -142,11 +144,13 @@ export async function readPersistentIdentityRole(
   }
   if (signal.aborted) throw staleView();
   if (current) {
+    // A bound device must reject a foreign live session before enrollment or rotation.
+    if (expectedActorId !== undefined && current.actorId !== expectedActorId) throw staleView();
     if (current.role !== role) throw new IdentityClientError(403, "FORBIDDEN");
     if (!refreshToken) return enrollCurrent(origin, current, bearer, signal, commit);
     const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
     if (expiry !== null && expiry - Date.now() > 120_000) return activeRead(current, bearer, signal);
   }
   if (!refreshToken) throw new IdentityClientError(401, "UNAUTHORIZED");
-  return rotateVerified(origin, bearer, refreshToken, role, current, signal, prepareRotation, commit);
+  return rotateVerified(origin, bearer, refreshToken, role, expectedActorId ?? current?.actorId, signal, prepareRotation, commit);
 }
