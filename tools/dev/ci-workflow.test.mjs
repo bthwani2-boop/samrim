@@ -87,6 +87,13 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
     assert.equal(upload.with.name, "sonar-" + kind + "-" + checkoutRef);
     assert.equal(upload.with["if-no-files-found"], "error");
   }
+  const postgresReports = "coverage/owner-postgres/*.out";
+  assert.match(step("backend", "Verify isolated PostgreSQL owners and measure coverage"),
+    /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes(postgresReports));
+  const sonarProperties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8");
+  const goReportPaths = sonarProperties.match(/^sonar\.go\.coverage\.reportPaths=(.+)$/m);
+  assert.ok(goReportPaths?.[1].split(",").includes(postgresReports));
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
 });
 
