@@ -7,7 +7,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,17 +104,8 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 	cache := resp.Header.Values("Cache-Control")
 	if resp.Uncompressed || length < -1 || length == 0 || length > limit ||
 		(len(resp.TransferEncoding) != 0 && (len(resp.TransferEncoding) != 1 || resp.TransferEncoding[0] != "chunked" || length != -1)) ||
-		len(media) != 1 || len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") || len(resp.Header.Values("Content-Encoding")) != 0 {
+		!admitsJSONMedia(media) || len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") || len(resp.Header.Values("Content-Encoding")) != 0 {
 		return ErrCaptainStandingOwnerUnavailable
-	}
-	kind, params, err := mime.ParseMediaType(media[0])
-	if err != nil || kind != "application/json" {
-		return ErrCaptainStandingOwnerUnavailable
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return ErrCaptainStandingOwnerUnavailable
-		}
 	}
 	ceiling := limit
 	if length >= 0 {
