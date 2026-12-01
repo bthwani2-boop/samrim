@@ -102,10 +102,10 @@ test("published marketplace pages preserve scoped city, cursor, limit and allowl
   let requested;
   await withFetch(async (url, options) => {
     requested = { url: new URL(url), options };
-    return json({ items: [store], nextCursor: "opaque-next", revision: 7 });
+    return json({ items: [store, { ...store, id: "market-sanaa-b" }], nextCursor: "opaque-next", revision: 7 });
   }, async () => {
     const page = await listPublicStores(base, "sanaa", { cursor: "opaque-current", limit: 2 });
-    assert.deepEqual(page, { items: [store], nextCursor: "opaque-next", revision: 7 });
+    assert.deepEqual(page, { items: [store, { ...store, id: "market-sanaa-b" }], nextCursor: "opaque-next", revision: 7 });
   });
   assert.equal(requested.url.pathname, "/v1/public/stores");
   assert.equal(requested.url.searchParams.get("city_id"), "sanaa");
@@ -773,4 +773,32 @@ test("public search uses one owner-compatible scalar admission for normalization
     });
   }
   for (const q of [undefined, null, [], 1]) assert.equal(normalizePublicSearch(q), null);
+});
+
+test("all public directory projections reject impossible continuation envelopes", async () => {
+  const cases = [
+    [options => listPublicCities(base, options), "sanaa", "aden"],
+    [options => listPublicVerticals(base, "sanaa", options), { id: "grocery", storeCount: 2 }, { id: "pharmacy", storeCount: 1 }],
+    [options => listPublicStores(base, "sanaa", options), store, { ...store, id: "store-b" }],
+    [options => listPublicOffers(base, store.id, options), offer, { ...offer, id: "offer-b" }],
+  ];
+  for (const [read, first, second] of cases) {
+    for (const [value, options] of [
+      [{ items: [first], revision: 7, nextCursor: "next" }, { limit: 2 }],
+      [{ items: [first], revision: 7, nextCursor: "next" }, {}],
+      [{ items: [], revision: 7 }, { cursor: "previous" }],
+      [{ items: [first, second], revision: 0, nextCursor: "next" }, { limit: 2 }],
+      [{ items: [first], revision: 0 }, { cursor: "previous" }],
+    ]) {
+      await withFetch(async () => json(value), () => rejectsAs(() => read(options), 502, "OWNER_RESPONSE_INVALID"));
+    }
+    for (const [value, options] of [
+      [{ items: [], revision: 0 }, {}],
+      [{ items: [first], revision: 7 }, { limit: 2 }],
+      [{ items: [first, second], revision: 7, nextCursor: "next" }, { limit: 2 }],
+      [{ items: [second], revision: 7 }, { cursor: "previous", limit: 2 }],
+    ]) {
+      await withFetch(async () => json(value), async () => assert.deepEqual(await read(options), value));
+    }
+  }
 });

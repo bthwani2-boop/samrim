@@ -205,18 +205,32 @@ function readPage<T>(
   value: unknown, options: Paging, validate: (v: unknown) => v is T,
   identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
 ): PublicPage<T> {
-  const v = record(value);
-  if (!v || !onlyKeys(v, ["items", "revision", "nextCursor"]) ||
-    !Array.isArray(v.items) || v.items.length > (options.limit ?? 20) ||
-    typeof v.revision !== "number" || !Number.isSafeInteger(v.revision) || v.revision < 0 ||
-    !v.items.every(validate)) throw invalidReceipt();
-  const items: T[] = v.items;
-  const ids = items.map(identity);
-  const next = v.nextCursor;
-  if (new Set(ids).size !== ids.length || !items.every(inScope) ||
-    (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
-      items.length === 0 || next === options.cursor))) throw invalidReceipt();
-  return { items, revision: v.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
+  const page = record(value);
+  const limit = options.limit ?? 20;
+  if (!page || !onlyKeys(page, ["items", "revision", "nextCursor"]) ||
+      !Array.isArray(page.items) || page.items.length > limit ||
+      typeof page.revision !== "number" || !Number.isSafeInteger(page.revision) || page.revision < 0) {
+    throw invalidReceipt();
+  }
+  // The owner issues a continuation only after LIMIT + 1 proves more rows
+  // in this revision. An issued cursor cannot lead to an empty same-revision
+  // page or refer to revision zero (the owner rejects such cursor tokens).
+  const next = page.nextCursor;
+  if ((options.cursor !== undefined && (page.items.length === 0 || page.revision === 0)) ||
+      (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
+        next === options.cursor || page.items.length !== limit || page.revision === 0))) {
+    throw invalidReceipt();
+  }
+  const items: T[] = [];
+  const seen = new Set<string>();
+  for (const item of page.items) {
+    if (!validate(item) || !inScope(item)) throw invalidReceipt();
+    const id = identity(item);
+    if (seen.has(id)) throw invalidReceipt();
+    seen.add(id);
+    items.push(item);
+  }
+  return { items, revision: page.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
 }
 
 function validatePublicPaging(options: Paging): void {
