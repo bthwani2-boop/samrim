@@ -1020,3 +1020,16 @@ test("DSH actual HTTP wire rejects malformed Unicode without misclassifying a co
   raw = '{"name":"\\ud83d\\ude00"}';
   assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { name: "\u{1f600}" });
 });
+
+test("Captain standing admits only data snapshots without invoking accessors", () => {
+  let calls = 0;
+  const valid = { actorId: actor, status: "APPROVED", version: 1 };
+  for (const value of [
+    { ...valid, get status() { calls++; return "APPROVED"; } },
+    Object.defineProperty({ ...valid }, "hidden", { value: true }),
+    { ...valid, [Symbol("hidden")]: true },
+    Object.assign(Object.create({ inherited: true }), valid),
+  ]) assert.throws(() => captainStandingFrom(value, actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(calls, 0);
+  assert.deepEqual(captainStandingFrom(valid, actor), valid);
+});

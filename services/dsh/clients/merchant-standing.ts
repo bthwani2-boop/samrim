@@ -1,6 +1,7 @@
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, onlyKeys, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isPublicId } from "./public-discovery.ts";
 
@@ -30,18 +31,14 @@ const opaqueBearer = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const maxStores = 100;
 const maxResponseBytes = 262144;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
-function isStore(value: unknown): value is MerchantOwnedStore {
-  const store = record(value);
-  return store !== null && Object.keys(store).length === 4 && onlyKeys(store, ["id", "name", "relation", "published"]) &&
-    isPublicId(store.id) && typeof store.name === "string" &&
-    store.name.trim().length > 0 && Array.from(store.name).length <= 120 &&
-    (store.relation === "MARKETPLACE" || store.relation === "DIRECT") &&
-    typeof store.published === "boolean";
+function storeFrom(value: unknown): MerchantOwnedStore {
+  const store = ownerRecord(value);
+  if (!store || !exactOwnerKeys(store, ["id", "name", "relation", "published"]) ||
+      !isPublicId(store.id) || typeof store.name !== "string" ||
+      store.name.trim().length === 0 || Array.from(store.name).length > 120 ||
+      (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
+      typeof store.published !== "boolean") throw invalidStanding();
+  return { id: store.id, name: store.name, relation: store.relation, published: store.published };
 }
 
 function invalidStanding(): MerchantStandingError {
@@ -49,18 +46,19 @@ function invalidStanding(): MerchantStandingError {
 }
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  const value = record(body);
-  if (!value || Object.keys(value).length !== 2 || !onlyKeys(value, ["actorId", "stores"]) ||
-      !validOwnerActorId(value.actorId) || !Array.isArray(value.stores) ||
-      value.stores.length > maxStores) {
+  const value = ownerRecord(body);
+  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !validOwnerActorId(value.actorId)) {
     throw invalidStanding();
   }
+  const rows = ownerList(value.stores, maxStores);
+  if (!rows) throw invalidStanding();
   const stores: MerchantOwnedStore[] = [];
   const ids = new Set<string>();
-  for (const store of value.stores) {
-    if (!isStore(store) || ids.has(store.id)) throw invalidStanding();
+  for (const row of rows) {
+    const store = storeFrom(row);
+    if (ids.has(store.id)) throw invalidStanding();
     ids.add(store.id);
-    stores.push({ id: store.id, name: store.name, relation: store.relation, published: store.published });
+    stores.push(store);
   }
   return { actorId: value.actorId, stores };
 }

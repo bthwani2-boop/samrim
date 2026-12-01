@@ -102,3 +102,22 @@ test("Merchant standing requires exact own fields and a dense Store projection",
     assert.throws(() => standingFrom(value), { status: 502, code: "OWNER_RESPONSE_INVALID" });
   }
 });
+
+test("Merchant standing admits data snapshots without invoking accessors or custom iterators", () => {
+  let calls = 0;
+  const accessor = { ...store, get id() { calls++; return store.id; } };
+  const iterator = [store];
+  Object.defineProperty(iterator, Symbol.iterator, { value: function* () { calls++; yield store; } });
+  for (const value of [
+    { ...standing, stores: [accessor] },
+    { ...standing, stores: iterator },
+    Object.defineProperty({ ...standing }, "hidden", { value: true }),
+    { ...standing, [Symbol("hidden")]: true },
+    { ...standing, stores: [Object.defineProperty({ ...store }, "hidden", { value: true })] },
+    { ...standing, stores: Object.assign([store], { extra: true }) },
+  ]) assert.throws(() => standingFrom(value), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(calls, 0);
+  const clean = standingFrom(standing);
+  assert.deepEqual(clean, standing);
+  assert.notEqual(clean.stores[0], standing.stores[0]);
+});

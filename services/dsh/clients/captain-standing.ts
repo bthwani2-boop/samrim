@@ -1,6 +1,7 @@
 /** DSH current standing is separate from the Identity Captain role. */
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
@@ -31,10 +32,8 @@ export class CaptainStandingError extends Error {
 
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
-  if (!validOwnerActorId(actorId) || !value || typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).length !== 3 ||
-    !["actorId", "status", "version"].every(key => Object.hasOwn(record, key))) throw invalid();
+  const record = ownerRecord(value);
+  if (!validOwnerActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
     typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw invalid();
