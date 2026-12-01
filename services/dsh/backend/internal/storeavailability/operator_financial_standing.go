@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 
 	"github.com/lib/pq"
 )
@@ -69,7 +70,7 @@ func NewOperatorFinancialStandingHandler(identity IdentitySessions, grants *Post
 			return
 		}
 		store := r.PathValue("storeID")
-		if !registrationPublicID.MatchString(store) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !publicid.Valid(store) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}

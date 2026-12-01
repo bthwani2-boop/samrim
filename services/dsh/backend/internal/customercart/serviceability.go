@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -32,7 +33,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	address := params.Get("addressId")
-	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !resourceRule.MatchString(store) || !addressIDRule.MatchString(address) {
+	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !addressIDRule.MatchString(address) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

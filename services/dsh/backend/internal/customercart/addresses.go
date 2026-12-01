@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -60,7 +61,7 @@ func validAddressText(s string, max int) bool {
 }
 func validAddressChange(v *AddressChange) bool {
 	v.Label, v.Details = strings.TrimSpace(v.Label), strings.TrimSpace(v.Details)
-	return resourceRule.MatchString(v.CityID) && validAddressText(v.Label, 80) && validAddressText(v.Details, 300) &&
+	return publicid.Valid(v.CityID) && validAddressText(v.Label, 80) && validAddressText(v.Details, 300) &&
 		v.Latitude != nil && v.Longitude != nil && !math.IsNaN(*v.Latitude) && !math.IsNaN(*v.Longitude) &&
 		math.Abs(*v.Latitude) <= 90 && math.Abs(*v.Longitude) <= 180 &&
 		v.ExpectedVersion != nil && *v.ExpectedVersion >= 0 && *v.ExpectedVersion < maxJSONSafeInteger

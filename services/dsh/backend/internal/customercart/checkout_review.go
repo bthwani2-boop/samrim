@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -120,7 +121,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 
 func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutReviewInput, bool) {
 	var wire checkoutReviewWire
-	if !resourceRule.MatchString(r.PathValue("storeID")) ||
+	if !publicid.Valid(r.PathValue("storeID")) ||
 		!decodeCustomerCommand(w, r, checkoutReviewMaxBody, &wire) {
 		return checkoutReviewInput{}, false
 	}

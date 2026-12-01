@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -114,7 +115,7 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 		if kind == merchantDraftHistoryRead {
 			limit, before, valid = policyHistoryParams(r.URL.RawQuery)
 			valid = valid && !r.URL.ForceQuery && r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-				registrationPublicID.MatchString(r.PathValue("storeID")) && registrationPublicID.MatchString(r.PathValue("offerID")) &&
+				publicid.Valid(r.PathValue("storeID")) && publicid.Valid(r.PathValue("offerID")) &&
 				before <= maxCatalogVersion
 		} else {
 			limit, cursor, query, status, valid = merchantCatalogPageParameters(r)
@@ -165,7 +166,7 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 }
 
 func merchantCatalogPageParameters(r *http.Request) (int, string, string, string, bool) {
-	if !registrationPublicID.MatchString(r.PathValue("storeID")) ||
+	if !publicid.Valid(r.PathValue("storeID")) ||
 		r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 		return 0, "", "", "", false
 	}
@@ -196,7 +197,7 @@ func merchantCatalogPageParameters(r *http.Request) (int, string, string, string
 			}
 			limit = n
 		case "cursor":
-			if !registrationPublicID.MatchString(values[0]) {
+			if !publicid.Valid(values[0]) {
 				return 0, "", "", "", false
 			}
 			cursor = values[0]
@@ -324,7 +325,7 @@ func requireMerchantCatalogStore(ctx context.Context, tx *sql.Tx, schema, actorI
 	if !identityaccess.ValidActorID(actorID) {
 		return ErrUnauthorized
 	}
-	if !registrationPublicID.MatchString(storeID) {
+	if !publicid.Valid(storeID) {
 		return ErrInvalidChange
 	}
 	var owner string

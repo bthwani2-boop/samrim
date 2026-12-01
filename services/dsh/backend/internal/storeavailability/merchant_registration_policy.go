@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -60,7 +61,7 @@ func validRegistrationRelation(relation string) bool {
 func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
 	reason := strings.TrimSpace(change.Reason)
 	text := strings.TrimSpace(change.TermsText)
-	return registrationPublicID.MatchString(change.CityID) && validRegistrationRelation(change.Relation) &&
+	return publicid.Valid(change.CityID) && validRegistrationRelation(change.Relation) &&
 		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 &&
 		change.ExpectedVersion < maxRegistrationRevision && validRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
 		termsVersionRule.MatchString(change.TermsVersion) &&
@@ -72,7 +73,7 @@ func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bo
 func (s *MerchantStoreRegistrar) ReadRegistrationPolicy(
 	ctx context.Context, cityID, relation string,
 ) (StoreRegistrationPolicy, error) {
-	if !registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) {
+	if !publicid.Valid(cityID) || !validRegistrationRelation(relation) {
 		return StoreRegistrationPolicy{}, ErrRegistrationInvalid
 	}
 	policy := StoreRegistrationPolicy{CityID: cityID, Relation: relation}

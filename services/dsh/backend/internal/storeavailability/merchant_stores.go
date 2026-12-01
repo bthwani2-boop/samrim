@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -30,7 +31,7 @@ type MerchantStoreLister interface {
 }
 
 func (store MerchantStore) valid() bool {
-	return registrationPublicID.MatchString(store.ID) && validRegistrationRelation(store.Relation) &&
+	return publicid.Valid(store.ID) && validRegistrationRelation(store.Relation) &&
 		utf8.ValidString(store.Name) && utf8.RuneCountInString(store.Name) <= 120 &&
 		strings.TrimSpace(store.Name) != "" && !strings.ContainsFunc(store.Name, unicode.IsControl)
 }

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -63,7 +64,7 @@ func (c catalogCategoryChange) valid(id string) bool {
 	return operationIDRule.MatchString(c.OperationID) && c.ExpectedVersion != nil &&
 		*c.ExpectedVersion >= 0 && *c.ExpectedVersion < categoryMaxVersion &&
 		c.Active != nil && catalogText(c.Name, 160) && catalogText(c.Reason, 500) &&
-		(c.ParentID == nil || (*c.ParentID != id && registrationPublicID.MatchString(*c.ParentID)))
+		(c.ParentID == nil || (*c.ParentID != id && publicid.Valid(*c.ParentID)))
 }
 
 func currentCatalogOperator(ctx context.Context, identity IdentitySessions, token string) (string, error) {
@@ -264,7 +265,7 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		vertical, id := r.PathValue("verticalID"), r.PathValue("categoryID")
-		if !registrationPublicID.MatchString(vertical) || r.URL.ForceQuery {
+		if !publicid.Valid(vertical) || r.URL.ForceQuery {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
@@ -299,7 +300,7 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 			writeJSON(w, http.StatusOK, page)
 		case http.MethodPut:
 			var change catalogCategoryChange
-			if !registrationPublicID.MatchString(id) || r.URL.RawQuery != "" ||
+			if !publicid.Valid(id) || r.URL.RawQuery != "" ||
 				decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid(id) {
 				writeFailure(w, ErrInvalidChange)
 				return

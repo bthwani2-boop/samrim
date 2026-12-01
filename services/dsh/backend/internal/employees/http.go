@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
@@ -22,8 +22,6 @@ type identitySessions interface {
 	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
 	RequireOperatorPermission(context.Context, string, string, string) error
 }
-
-var storeIDRule = regexp.MustCompile("^[a-z0-9-]{1,64}$")
 
 const registrationBodyLimit = 4096
 
@@ -109,7 +107,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			scope := employerScope{kind: "COMPANY", id: "bthwani"}
 			if merchant {
 				storeID := r.PathValue("storeID")
-				if !storeIDRule.MatchString(storeID) {
+				if !publicid.Valid(storeID) {
 					failure(w, queryInvalid)
 					return
 				}

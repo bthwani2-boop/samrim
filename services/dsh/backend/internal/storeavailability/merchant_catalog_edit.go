@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -46,7 +47,7 @@ func (s *MerchantStoreRegistrar) EditCatalogDraft(
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) || !registrationPublicID.MatchString(offerID) || strings.HasPrefix(change.OperationID, "bulk-edit-v1-") {
+	if !publicid.Valid(storeID) || !publicid.Valid(offerID) || strings.HasPrefix(change.OperationID, "bulk-edit-v1-") {
 		return MerchantCatalogDraftEditResult{}, ErrRegistrationInvalid
 	}
 	if _, _, err := validateMerchantCatalogEdit(change); err != nil {
@@ -68,7 +69,7 @@ func (s *MerchantStoreRegistrar) EditCatalogDraft(
 }
 
 func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID string, change MerchantCatalogDraftEditChange, keepName bool) (MerchantCatalogDraftEditResult, error) {
-	if !registrationPublicID.MatchString(offerID) {
+	if !publicid.Valid(offerID) {
 		return MerchantCatalogDraftEditResult{}, ErrRegistrationInvalid
 	}
 	change, price, err := validateMerchantCatalogEdit(change)
@@ -199,8 +200,8 @@ func NewMerchantCatalogEditHandler(service *MerchantStoreRegistrar) (http.Handle
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !registrationPublicID.MatchString(r.PathValue("storeID")) ||
-			!registrationPublicID.MatchString(r.PathValue("offerID")) ||
+		if !publicid.Valid(r.PathValue("storeID")) ||
+			!publicid.Valid(r.PathValue("offerID")) ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery ||
 			r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)

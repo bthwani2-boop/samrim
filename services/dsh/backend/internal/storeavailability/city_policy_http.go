@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
 // NewCityPolicyHandler exposes DSH city policy read and, only when a DSH
@@ -172,7 +173,7 @@ func resolvePolicyOperator(r *http.Request, identity IdentitySessions, queryAllo
 	if !ok {
 		return "", ErrUnauthorized
 	}
-	if !queryAllowed || r.URL.ForceQuery || !cityPolicyIDRule.MatchString(r.PathValue("cityID")) {
+	if !queryAllowed || r.URL.ForceQuery || !publicid.Valid(r.PathValue("cityID")) {
 		return "", ErrInvalidChange
 	}
 	if r.Context().Err() != nil {

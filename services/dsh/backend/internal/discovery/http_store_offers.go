@@ -6,11 +6,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
 func (s *Server) visibleStore(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), id string) (publicStore, error) {
-	if !validID(id) {
+	if !publicid.Valid(id) {
 		return publicStore{}, sql.ErrNoRows
 	}
 	rows, err := s.queryPublicStores(ctx, query, publicStoreSelection{id: id, limit: 1})
@@ -119,7 +120,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 	if marketplace {
 		kind = "marketplace-offers"
 		city = r.URL.Query().Get("city_id")
-		if !validID(city) {
+		if !publicid.Valid(city) {
 			errorJSON(w, 400, "INVALID_CITY")
 			return
 		}

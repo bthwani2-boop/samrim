@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -29,7 +30,7 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		}
 	}
 	city := values.Get("city_id")
-	if !validID(city) {
+	if !publicid.Valid(city) {
 		errorJSON(w, 400, "INVALID_CITY")
 		return
 	}
@@ -140,7 +141,7 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	city := r.URL.Query().Get("city_id")
-	if !validID(city) {
+	if !publicid.Valid(city) {
 		errorJSON(w, 400, "INVALID_CITY")
 		return
 	}
@@ -242,7 +243,7 @@ func publicVertical(r *http.Request) (string, bool) {
 	if len(provided) == 0 {
 		return "", true
 	}
-	if len(provided) != 1 || !validID(provided[0]) {
+	if len(provided) != 1 || !publicid.Valid(provided[0]) {
 		return "", false
 	}
 	return provided[0], true

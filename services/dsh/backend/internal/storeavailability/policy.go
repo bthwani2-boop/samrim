@@ -3,18 +3,16 @@ package storeavailability
 import (
 	"context"
 	"database/sql"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
 const maxCityPolicyVersion int64 = 9007199254740991
-
-var cityPolicyIDRule = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // PostgresPolicySource reads DSH's current city-scoped Store-availability
 // limits. The table has no default: until an authorized Operator Policies
@@ -72,7 +70,7 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 	if source == nil || source.db == nil {
 		return CityPolicy{}, ErrPolicyUnavailable
 	}
-	if !cityPolicyIDRule.MatchString(cityID) {
+	if !publicid.Valid(cityID) {
 		return CityPolicy{}, ErrInvalidChange
 	}
 	current, err := scanCityPolicyRow(source.db.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
@@ -88,7 +86,7 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 
 // All current, historical and command projections share the owner contract.
 func validCityPolicyProjection(policy CityPolicy, cityID string) bool {
-	if !cityPolicyIDRule.MatchString(cityID) || policy.CityID != cityID ||
+	if !publicid.Valid(cityID) || policy.CityID != cityID ||
 		policy.Version < 1 || policy.Version > maxCityPolicyVersion ||
 		policy.MaxPauseSeconds < 0 || policy.MaxPauseSeconds > 31536000 ||
 		policy.MaxPreparationMinutes < 0 || policy.MaxPreparationMinutes > 1440 ||

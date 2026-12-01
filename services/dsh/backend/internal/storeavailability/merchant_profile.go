@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -71,7 +72,7 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 	if err != nil {
 		return MerchantStoreProfile{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) {
+	if !publicid.Valid(storeID) {
 		return MerchantStoreProfile{}, ErrRegistrationInvalid
 	}
 	if s.grants == nil || s.grants.db == nil {
@@ -89,7 +90,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) || !validateProfileChange(change) {
+	if !publicid.Valid(storeID) || !validateProfileChange(change) {
 		return MerchantStoreProfileResult{}, ErrRegistrationInvalid
 	}
 	if s.grants == nil || s.grants.db == nil {
@@ -188,7 +189,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 		}
 
 		storeID := r.PathValue("storeID")
-		if !registrationPublicID.MatchString(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+		if !publicid.Valid(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
 			(r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return

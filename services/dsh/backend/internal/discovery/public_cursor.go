@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
 const publicCursorMaxLength = 512
@@ -67,7 +69,7 @@ func decodePublicCursor(raw, kind, scope string) (pageCursor, error) {
 	// a second parser or a new token format. The revision uses the same
 	// closed domain as the SQL owner and public page contract.
 	if json.Unmarshal(b, &c) != nil || makeCursor(c) != raw ||
-		c.Kind != kind || c.Scope != scope || !validID(c.After) ||
+		c.Kind != kind || c.Scope != scope || !publicid.Valid(c.After) ||
 		c.Revision <= 0 || c.Revision > maxPublicRevision {
 		return pageCursor{}, errInvalid
 	}

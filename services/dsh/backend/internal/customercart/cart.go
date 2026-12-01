@@ -15,6 +15,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
@@ -58,7 +59,6 @@ type Handler struct {
 }
 
 var schemaRule = regexp.MustCompile(`^dsh_test_[a-z0-9_]{1,50}$`)
-var resourceRule = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 var tokenRule = regexp.MustCompile(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)
 
@@ -232,7 +232,7 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 	return result, rows.Err()
 }
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
-	if !resourceRule.MatchString(r.PathValue("storeID")) || r.URL.RawQuery != "" {
+	if !publicid.Valid(r.PathValue("storeID")) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -272,7 +272,7 @@ func validChange(change Change) bool {
 	}
 	seen := map[string]bool{}
 	for _, line := range change.Lines {
-		if !resourceRule.MatchString(line.OfferID) || line.Quantity < 1 || line.Quantity > 2147483647 || seen[line.OfferID] {
+		if !publicid.Valid(line.OfferID) || line.Quantity < 1 || line.Quantity > 2147483647 || seen[line.OfferID] {
 			return false
 		}
 		seen[line.OfferID] = true
@@ -282,7 +282,7 @@ func validChange(change Change) bool {
 func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	var change Change
-	if !resourceRule.MatchString(store) || !decodeCustomerCommand(w, r, 8192, &change) || !validChange(change) {
+	if !publicid.Valid(store) || !decodeCustomerCommand(w, r, 8192, &change) || !validChange(change) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

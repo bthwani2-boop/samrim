@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -149,7 +150,7 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 			return publicRoute{kind: publicMarketplaceOffers}, true
 		}
 	}
-	if len(parts) < 5 || parts[3] != "stores" || !validID(parts[4]) {
+	if len(parts) < 5 || parts[3] != "stores" || !publicid.Valid(parts[4]) {
 		return publicRoute{}, false
 	}
 	route := publicRoute{storeID: parts[4]}
@@ -158,9 +159,9 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 		route.kind = publicStoreDetail
 	case len(parts) == 6 && parts[5] == "offers":
 		route.kind = publicOffers
-	case len(parts) == 7 && parts[5] == "offers" && validID(parts[6]):
+	case len(parts) == 7 && parts[5] == "offers" && publicid.Valid(parts[6]):
 		route.kind, route.offerID = publicOfferDetail, parts[6]
-	case len(parts) == 8 && parts[5] == "offers" && validID(parts[6]) && parts[7] == "estimate":
+	case len(parts) == 8 && parts[5] == "offers" && publicid.Valid(parts[6]) && parts[7] == "estimate":
 		route.kind, route.offerID = publicEstimate, parts[6]
 	default:
 		return publicRoute{}, false
@@ -331,17 +332,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"})
 }
 
-func validID(v string) bool {
-	if len(v) == 0 || len(v) > 64 {
-		return false
-	}
-	for _, c := range v {
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-			return false
-		}
-	}
-	return true
-}
 func jsonResponse(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

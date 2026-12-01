@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
 // MerchandiseEstimate is an owner-derived read-only amount for one current
@@ -71,7 +73,7 @@ func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 }
 
 func validExpectedVersion(r *http.Request) (int64, bool) {
-	if !resourceRule.MatchString(r.PathValue("storeID")) {
+	if !publicid.Valid(r.PathValue("storeID")) {
 		return 0, false
 	}
 	// Reject malformed encoded selectors; URL.Query silently drops errors.

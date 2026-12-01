@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -26,7 +27,7 @@ type CityDeliveryPolicyReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, city string) (CityDeliveryPolicy, error) {
-	if !cityPolicyIDRule.MatchString(city) {
+	if !publicid.Valid(city) {
 		return CityDeliveryPolicy{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
@@ -62,7 +63,7 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 // A verified active city may lack a policy, or have a radius with no
 // approved tariff. Neither state invents an approved tariff or payable quote.
 func validDeliveryProjection(p CityDeliveryPolicy, city string) bool {
-	if !cityPolicyIDRule.MatchString(city) || p.CityID != city {
+	if !publicid.Valid(city) || p.CityID != city {
 		return false
 	}
 	if p.Version == 0 {

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -72,7 +73,7 @@ func validFulfillmentReason(reason string) bool {
 
 // One owner projection contract for SQL reads, checkout evidence and HTTP.
 func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation string) bool {
-	if !cityPolicyIDRule.MatchString(city) || !validRegistrationRelation(relation) ||
+	if !publicid.Valid(city) || !validRegistrationRelation(relation) ||
 		policy.CityID != city || policy.Relation != relation {
 		return false
 	}
@@ -94,7 +95,7 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 
 func admitFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, rawReason string) ([]string, string, bool) {
 	if !utf8.ValidString(rawReason) || utf8.RuneCountInString(rawReason) > 300 ||
-		!identityaccess.ValidActorID(actor) || !cityPolicyIDRule.MatchString(city) ||
+		!identityaccess.ValidActorID(actor) || !publicid.Valid(city) ||
 		!validRegistrationRelation(relation) || !operationIDRule.MatchString(operation) ||
 		expected < 0 || expected >= maxCityPolicyVersion {
 		return nil, "", false
@@ -161,7 +162,7 @@ func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, schema, city, 
 }
 
 func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Context, city, relation string) (CityFulfillmentPolicy, error) {
-	if !cityPolicyIDRule.MatchString(city) || !validRegistrationRelation(relation) {
+	if !publicid.Valid(city) || !validRegistrationRelation(relation) {
 		return CityFulfillmentPolicy{}, ErrInvalidChange
 	}
 	tx, err := source.beginFulfillmentPolicy(ctx, false)

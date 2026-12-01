@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -167,7 +168,7 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 			writeJSON(w, http.StatusOK, page)
 		case http.MethodPut:
 			var change catalogVerticalChange
-			if !registrationPublicID.MatchString(id) || r.URL.RawQuery != "" || decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid() {
+			if !publicid.Valid(id) || r.URL.RawQuery != "" || decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid() {
 				writeFailure(w, ErrInvalidChange)
 				return
 			}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -23,7 +24,7 @@ type CityDeliveryPolicyWriter interface {
 func validDeliveryPolicyChange(city, operation string, expected, radius int64, bands []DistanceBand, reason string) bool {
 	raw, err := json.Marshal(bands)
 	_, valid := DecodeDistanceBands(raw)
-	return err == nil && valid && cityPolicyIDRule.MatchString(city) && operationIDRule.MatchString(operation) &&
+	return err == nil && valid && publicid.Valid(city) && operationIDRule.MatchString(operation) &&
 		expected >= 0 && expected < maxCityPolicyVersion && radius >= 1 && radius <= 2147483647 &&
 		utf8.ValidString(reason) && utf8.RuneCountInString(reason) <= 300 && strings.TrimSpace(reason) != ""
 }

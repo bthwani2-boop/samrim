@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -22,7 +23,7 @@ type CityPolicyHistoryReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, city string, limit int, before int64) (CityPolicyHistoryPage, error) {
-	if !cityPolicyIDRule.MatchString(city) || limit < 1 || limit > 50 || before < 0 || before > maxCityPolicyVersion {
+	if !publicid.Valid(city) || limit < 1 || limit > 50 || before < 0 || before > maxCityPolicyVersion {
 		return CityPolicyHistoryPage{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {

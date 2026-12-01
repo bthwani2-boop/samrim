@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -30,7 +31,7 @@ type MerchantCatalogDraftHistoryPage struct {
 }
 
 func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, actorID, storeID, offerID string, limit int, before int64) (MerchantCatalogDraftHistoryPage, error) {
-	if !registrationPublicID.MatchString(storeID) || !registrationPublicID.MatchString(offerID) ||
+	if !publicid.Valid(storeID) || !publicid.Valid(offerID) ||
 		limit < 1 || limit > 50 || before < 0 || before > maxCatalogVersion {
 		return MerchantCatalogDraftHistoryPage{}, ErrInvalidChange
 	}

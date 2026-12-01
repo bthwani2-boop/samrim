@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -43,12 +44,12 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	var after string
 	if list && !write {
 		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !resourceRule.MatchString(query.Get("after")))) {
+		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
 			fail(w, 400, "INVALID_REQUEST")
 			return
 		}
 		after = query.Get("after")
-	} else if !resourceRule.MatchString(store) || r.URL.RawQuery != "" {
+	} else if !publicid.Valid(store) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

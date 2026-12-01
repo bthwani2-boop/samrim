@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -68,7 +69,7 @@ func (wire catalogImportWire) command() (MerchantCatalogImportChange, error) {
 			return MerchantCatalogImportChange{}, ErrRegistrationInvalid
 		}
 		item := MerchantCatalogImportRow{Row: row.Row, Name: *row.Name, PriceYER: *row.PriceYER, StockUnits: *row.StockUnits}
-		if len(row.OfferID) != 0 && (jsonv2.Unmarshal(row.OfferID, &item.OfferID) != nil || !registrationPublicID.MatchString(item.OfferID)) {
+		if len(row.OfferID) != 0 && (jsonv2.Unmarshal(row.OfferID, &item.OfferID) != nil || !publicid.Valid(item.OfferID)) {
 			return MerchantCatalogImportChange{}, ErrRegistrationInvalid
 		}
 		if len(row.ExpectedVersion) != 0 && (jsonv2.Unmarshal(row.ExpectedVersion, &item.ExpectedVersion) != nil || item.ExpectedVersion < 1 || item.ExpectedVersion >= 9007199254740991) {
@@ -123,7 +124,7 @@ func validateCatalogImport(runID string, change MerchantCatalogImportChange) err
 			if row.ExpectedVersion != 0 {
 				return ErrRegistrationInvalid
 			}
-		} else if !registrationPublicID.MatchString(row.OfferID) || !validCatalogExpectedVersion(row.ExpectedVersion) {
+		} else if !publicid.Valid(row.OfferID) || !validCatalogExpectedVersion(row.ExpectedVersion) {
 			return ErrRegistrationInvalid
 		}
 	}
@@ -170,7 +171,7 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 	if err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) || !operationIDRule.MatchString(runID) || (start != nil && process) || offset < 0 || offset > catalogImportMaxRows {
+	if !publicid.Valid(storeID) || !operationIDRule.MatchString(runID) || (start != nil && process) || offset < 0 || offset > catalogImportMaxRows {
 		return MerchantCatalogImportResult{}, ErrRegistrationInvalid
 	}
 	var manifest []byte

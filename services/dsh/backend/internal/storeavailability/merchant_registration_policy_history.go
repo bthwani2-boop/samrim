@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -75,7 +76,7 @@ func policyHistoryParams(raw string) (limit int, before int64, ok bool) {
 func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 	ctx context.Context, cityID, relation string, limit int, before int64,
 ) (StoreRegistrationPolicyHistoryPage, error) {
-	if !registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) ||
+	if !publicid.Valid(cityID) || !validRegistrationRelation(relation) ||
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, ErrRegistrationInvalid
 	}
@@ -127,7 +128,7 @@ func storeRegistrationPolicyHistoryHandler(s *MerchantStoreRegistrar) http.Handl
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
 		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
-			!registrationPublicID.MatchString(r.PathValue("cityID")) ||
+			!publicid.Valid(r.PathValue("cityID")) ||
 			!validRegistrationRelation(r.PathValue("relation")) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return

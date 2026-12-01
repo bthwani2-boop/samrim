@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -31,7 +32,7 @@ type CityPolicyWriter interface {
 }
 
 func validCityPolicyChange(change CityPolicyChange) bool {
-	return cityPolicyIDRule.MatchString(change.CityID) &&
+	return publicid.Valid(change.CityID) &&
 		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 && change.ExpectedVersion < maxCityPolicyVersion &&
 		change.MaxPauseSeconds >= 0 && change.MaxPauseSeconds <= 31536000 &&
 		change.MaxPreparationMinutes >= 0 && change.MaxPreparationMinutes <= 1440 &&

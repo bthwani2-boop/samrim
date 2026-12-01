@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -26,7 +27,6 @@ var (
 	ErrRegistrationPolicyChanged   = errors.New("STORE_REGISTRATION_POLICY_CHANGED")
 )
 var termsVersionRule = regexp.MustCompile(`^[a-z0-9._-]{3,80}$`)
-var registrationPublicID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // A Store is a DSH resource, never the Merchant's Identity account.
 type MerchantRegistrationRequest struct {
@@ -111,7 +111,7 @@ func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 	if !operationIDRule.MatchString(v.OperationID) || len([]rune(name)) < 1 ||
 		len([]rune(name)) > 120 || !utf8.ValidString(name) ||
 		strings.ContainsFunc(v.Name, unicode.IsControl) ||
-		!registrationPublicID.MatchString(v.CityID) || !registrationPublicID.MatchString(v.VerticalID) ||
+		!publicid.Valid(v.CityID) || !publicid.Valid(v.VerticalID) ||
 		(v.Relation != "MARKETPLACE" && v.Relation != "DIRECT") ||
 		v.Latitude == nil || v.Longitude == nil || math.IsNaN(*v.Latitude) || math.IsInf(*v.Latitude, 0) ||
 		math.IsNaN(*v.Longitude) || math.IsInf(*v.Longitude, 0) ||
@@ -155,7 +155,7 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 			rows.Close()
 			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
-		if !validRegistrationRevision(choice.PolicyVersion, true) || !registrationPublicID.MatchString(choice.CityID) || !validRegistrationRelation(choice.Relation) || !termsVersionRule.MatchString(choice.TermsVersion) || !utf8.ValidString(choice.TermsText) || strings.TrimSpace(choice.TermsText) == "" || utf8.RuneCountInString(choice.TermsText) > 4000 || strings.ContainsRune(choice.TermsText, 0) {
+		if !validRegistrationRevision(choice.PolicyVersion, true) || !publicid.Valid(choice.CityID) || !validRegistrationRelation(choice.Relation) || !termsVersionRule.MatchString(choice.TermsVersion) || !utf8.ValidString(choice.TermsText) || strings.TrimSpace(choice.TermsText) == "" || utf8.RuneCountInString(choice.TermsText) > 4000 || strings.ContainsRune(choice.TermsText, 0) {
 			rows.Close()
 			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
@@ -180,7 +180,7 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 			rows.Close()
 			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
-		if !registrationPublicID.MatchString(id) {
+		if !publicid.Valid(id) {
 			rows.Close()
 			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
