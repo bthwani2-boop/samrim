@@ -13,16 +13,17 @@ type ShareBoundary = Readonly<{
 }>;
 type Attempt = {
   controller: AbortController;
+  expiresAt: number;
   phase: "verifying" | "handoff";
   concealed: boolean;
 };
 
 const readBudget = 12_000;
 
-/** A share can leave the application only after a fresh, visible owner read.
- * Cancellation releases read work even when a transport never settles.
- * An already dispatched platform action is not cancellable: retain its slot
- * until settlement, but never publish its result to a detached screen.
+/** A share requires a fresh owner receipt within the visible action's
+ * monotonic budget. Timers interrupt pending work, but are not proof that
+ * a ready receipt arrived before expiry. A dispatched platform handoff
+ * cannot be cancelled; retain its exclusive slot until settlement.
  */
 export function createStorefrontShareAction(boundary: ShareBoundary) {
   const url = boundary.offerId === undefined
@@ -31,8 +32,8 @@ export function createStorefrontShareAction(boundary: ShareBoundary) {
   let active: Attempt | undefined;
   let stopped = false;
 
-  function publish(state: StoreShareState) {
-    if (!stopped) boundary.publish(state);
+  function current(attempt: Attempt): boolean {
+    return !stopped && active === attempt && !attempt.concealed && boundary.visible();
   }
 
   function conceal() {
@@ -43,47 +44,64 @@ export function createStorefrontShareAction(boundary: ShareBoundary) {
     const previous = active;
     active = undefined;
     previous?.controller.abort();
-    publish("idle");
+    if (!stopped) boundary.publish("idle");
+  }
+
+  function verifyDeadline(attempt: Attempt) {
+    if (performance.now() >= attempt.expiresAt) attempt.controller.abort();
+    attempt.controller.signal.throwIfAborted();
   }
 
   async function start() {
     if (stopped || active || !url || !boundary.visible()) return;
-    const attempt: Attempt = { controller: new AbortController(), phase: "verifying", concealed: false };
+    const attempt: Attempt = {
+      controller: new AbortController(),
+      expiresAt: performance.now() + readBudget,
+      phase: "verifying",
+      concealed: false,
+    };
     const signal = attempt.controller.signal;
     active = attempt;
-    publish("verifying");
-    let interrupt!: () => void;
-    const cancelled = new Promise<never>((_, reject) => {
-      interrupt = () => reject(signal.reason);
-      signal.addEventListener("abort", interrupt, { once: true });
-    });
-    const timer = setTimeout(() => attempt.controller.abort(), readBudget);
-    const releaseRead = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", interrupt);
-    };
     let final: StoreShareState = "idle";
     try {
-      const current = await Promise.race([boundary.read(boundary.storeId, signal), cancelled]);
-      if (stopped || active !== attempt || !boundary.visible()) return;
-      signal.throwIfAborted();
+      boundary.publish("verifying");
+      if (!current(attempt)) return;
+      verifyDeadline(attempt);
+
+      let interrupt!: () => void;
+      const cancelled = new Promise<never>((_, reject) => {
+        interrupt = () => reject(signal.reason);
+        signal.addEventListener("abort", interrupt, { once: true });
+      });
+      const timer = setTimeout(() => attempt.controller.abort(), Math.max(0, Math.ceil(attempt.expiresAt - performance.now())));
+      let receipt: Awaited<ReturnType<ShareBoundary["read"]>>;
+      try {
+        receipt = await Promise.race([boundary.read(boundary.storeId, signal), cancelled]);
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", interrupt);
+      }
+
+      if (!current(attempt)) return;
+      verifyDeadline(attempt);
       if (boundary.offerId === undefined
-        ? current.id !== boundary.storeId
-        : current.id !== boundary.offerId || current.storeId !== boundary.storeId) {
+        ? receipt.id !== boundary.storeId
+        : receipt.id !== boundary.offerId || receipt.storeId !== boundary.storeId) {
         throw new Error("Unexpected public destination");
       }
-      releaseRead();
+
+      boundary.publish("handoff");
+      if (!current(attempt)) return;
+      verifyDeadline(attempt);
       attempt.phase = "handoff";
-      publish("handoff");
-      const result = await boundary.handoff(url);
-      if (result === "copied") final = "copied";
+      if (await boundary.handoff(url) === "copied") final = "copied";
     } catch {
       final = attempt.phase === "verifying" ? "verification-failed" : "handoff-failed";
     } finally {
-      releaseRead();
       if (active === attempt) {
+        const attached = current(attempt);
         active = undefined;
-        publish(attempt.concealed || !boundary.visible() ? "idle" : final);
+        if (!stopped) boundary.publish(attached ? final : "idle");
       }
     }
   }

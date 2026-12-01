@@ -205,3 +205,21 @@ test("Offer sharing verifies the exact current Store and Offer before handing of
     assert.deepEqual(h.handoffs, []);
   }
 });
+
+test("a ready owner response cannot hand off after the monotonic deadline even before the timer callback runs", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const offerId of [undefined, "offer-a"]) {
+    for (const elapsed of [11999, 12000, 12001]) {
+      const reading = deferred();
+      const h = harness(t, { offerId, read: () => reading.promise });
+      const pending = h.action.start();
+      now += elapsed;
+      reading.resolve(offerId === undefined ? { id: "store-a" } : { id: offerId, storeId: "store-a" });
+      await pending;
+      assert.deepEqual(h.handoffs, elapsed < 12000 ? [offerId ? url + "?offer=offer-a" : url] : []);
+      assert.equal(h.states.at(-1), elapsed < 12000 ? "copied" : "verification-failed");
+      if (elapsed >= 12000) assert.equal(h.reads[0].signal.aborted, true);
+    }
+  }
+});
