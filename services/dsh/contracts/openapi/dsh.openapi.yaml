@@ -630,11 +630,13 @@ components:
     StoreRegistrationPolicy:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { version: { minimum: 1, maximum: 9007199254740990 } } }
       required: [cityId, relation, version, enabled]
       properties:
         cityId: { $ref: '#/components/schemas/PublicId' }
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        version: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
@@ -644,9 +646,11 @@ components:
     StoreRegistrationPolicyHistoryEntry:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { version: { maximum: 9007199254740990 } } }
       required: [version, enabled, termsVersion, changedByActor, changeReason, updatedAt]
       properties:
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         changedByActor: { type: string, minLength: 1, maxLength: 128 }
@@ -665,10 +669,12 @@ components:
     StoreRegistrationPolicyChange:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
       required: [operationId, expectedVersion, enabled, termsVersion, termsText, reason]
       properties:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0 }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
@@ -687,7 +693,7 @@ components:
       properties:
         cityId: { $ref: '#/components/schemas/PublicId' }
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        policyVersion: { type: integer, minimum: 1 }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000, description: Append-only DSH terms snapshot actually shown to the Merchant before consent }
     MerchantRegistrationOptions:
@@ -715,7 +721,7 @@ components:
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         latitude: { type: number, minimum: -90, maximum: 90 }
         longitude: { type: number, minimum: -180, maximum: 180 }
-        policyVersion: { type: integer, minimum: 1 }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         acceptedTerms: { type: boolean, const: true }
     MerchantStoreRegistrationResult:

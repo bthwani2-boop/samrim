@@ -97,6 +97,10 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 			&entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
 			break
 		}
+		if !validRegistrationRevision(entry.Version, entry.Enabled) {
+			err = ErrStoreOwnerUnavailable
+			break
+		}
 		if len(result.Entries) < limit {
 			entry.UpdatedAt = entry.UpdatedAt.UTC()
 			result.Entries = append(result.Entries, entry)

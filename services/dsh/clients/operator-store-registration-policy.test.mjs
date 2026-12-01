@@ -208,3 +208,14 @@ test("policy snapshots reject inherited or accessor-backed audit evidence", () =
   assert.equal(isOperatorStoreRegistrationPolicy(getter, city, relation), false);
   assert.equal(evaluated, 0);
 });
+
+test("registration revision reserves the final exact successor for closure", () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.equal(validOperatorStoreRegistrationChange({ ...change, expectedVersion: max - 2 }), true);
+  assert.equal(validOperatorStoreRegistrationChange({ ...change, expectedVersion: max - 1 }), false);
+  assert.equal(validOperatorStoreRegistrationChange({ ...change, expectedVersion: max - 1, enabled: false }), true);
+  assert.equal(validOperatorStoreRegistrationChange({ ...change, expectedVersion: max, enabled: false }), false);
+  assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max - 1 }, city, relation), true);
+  assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max }, city, relation), false);
+  assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max, enabled: false }, city, relation), true);
+});

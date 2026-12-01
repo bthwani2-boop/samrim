@@ -43,7 +43,7 @@ function validReason(value: unknown): value is string {
 function validEntry(value: unknown): value is OperatorStoreRegistrationPolicyHistoryEntry {
   return record(value) && onlyKeys(value, entryKeys) && Object.keys(value).length === entryKeys.length
     && typeof value.version === "number" && Number.isSafeInteger(value.version) && value.version >= 1
-    && typeof value.enabled === "boolean"
+    && typeof value.enabled === "boolean" && (!value.enabled || value.version < Number.MAX_SAFE_INTEGER)
     && typeof value.termsVersion === "string" && /^[a-z0-9._-]{3,80}$/u.test(value.termsVersion)
     && isStoreRegistrationPolicyActor(value.changedByActor) && validReason(value.changeReason)
     && isDateTime(value.updatedAt);

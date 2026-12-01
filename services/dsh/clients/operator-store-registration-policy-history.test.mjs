@@ -17,7 +17,7 @@ test("history accepts bounded descending audit including maximum safe version", 
   assert.equal(isStoreRegistrationPolicyHistoryPage(page, 2), true);
   assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [] }), true);
   assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [row(1)] }, 1), true);
-  assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [row(Number.MAX_SAFE_INTEGER)] }, 1), true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [row(Number.MAX_SAFE_INTEGER, false)] }, 1), true);
 });
 
 test("history rejects malformed rows and impossible continuation", () => {
@@ -26,6 +26,7 @@ test("history rejects malformed rows and impossible continuation", () => {
     { entries: [row(2), row(3)] }, { entries: [row(2), row(2)] },
     { entries: [row(3), row(2), row(1)] }, { entries: [row(0)] },
     { entries: [row(Number.MAX_SAFE_INTEGER + 1)] },
+    { entries: [row(Number.MAX_SAFE_INTEGER, true)] },
     { entries: [row(2), { ...row(1), token: "leak" }] },
     { entries: [row(2), { ...row(1), version: "1" }] },
     { entries: [{ ...row(1), enabled: "true" }] },
@@ -87,7 +88,7 @@ test("history SDK rejects rows at or above requested cursor", async t => {
 });
 
 test("history supports full owner cursor range", async t => {
-  const body = { entries: [row(Number.MAX_SAFE_INTEGER)] };
+  const body = { entries: [row(Number.MAX_SAFE_INTEGER, false)] };
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     assert.ok(String(url).endsWith("beforeVersion=9223372036854775807"));
     return reply(body);

@@ -54,7 +54,7 @@ function relation(value: unknown): boolean {
   return value === "MARKETPLACE" || value === "DIRECT";
 }
 function positiveVersion(value: unknown): boolean {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value < Number.MAX_SAFE_INTEGER;
 }
 function ownerTrim(value: string): string {
   return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");

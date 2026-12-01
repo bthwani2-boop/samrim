@@ -80,7 +80,7 @@ export { validOwnerActorId as isStoreRegistrationPolicyActor };
 function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null {
   const p = dataRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
   if (!p || !validCity(p.cityId) || !validRelation(p.relation) ||
-    !version(p.version) || typeof p.enabled !== "boolean") return null;
+    !version(p.version) || typeof p.enabled !== "boolean" || (p.enabled && p.version === Number.MAX_SAFE_INTEGER)) return null;
   const base = { cityId: p.cityId, relation: p.relation, version: p.version, enabled: p.enabled };
   if (p.version === 0) return p.enabled === false && Object.keys(p).length === basePolicyKeys.length ? base : null;
   if (typeof p.termsVersion !== "string" || !termsVersionRule.test(p.termsVersion) ||
@@ -108,7 +108,7 @@ function commandSnapshot(value: unknown): Readonly<OperatorStoreRegistrationChan
   const c = dataRecord(value, changeKeys);
   if (!c || typeof c.operationId !== "string" || !operationId.test(c.operationId) ||
     !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
-    typeof c.enabled !== "boolean" || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
+    typeof c.enabled !== "boolean" || (c.enabled && c.expectedVersion === Number.MAX_SAFE_INTEGER - 1) || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
     !validTerms(c.termsText) || !validReason(c.reason)) return null;
   // Preserve the exact wire text. The DSH owner normalizes it for the
   // committed receipt and immutable operation fingerprint.

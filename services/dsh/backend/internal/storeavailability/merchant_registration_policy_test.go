@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 func registrationPolicyFixture() StoreRegistrationPolicyChange {
@@ -268,8 +270,73 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if _, err = independent.ExecContext(ctx, "DELETE FROM "+schema+".store_registration_policy_commands WHERE actor_id='operator-a'"); err == nil {
 		t.Fatal("immutable Operator policy audit allowed deletion")
 	}
+	// Exercise the final representable transition in this disposable owner.
+	if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".store_registration_policies SET version=9007199254740990,enabled=true WHERE city_id='sanaa' AND relation='MARKETPLACE'"); err != nil {
+		t.Fatal(err)
+	}
+	terminal := disable
+	terminal.OperationID = "admission-policy-terminal"
+	terminal.ExpectedVersion = 9007199254740990
+	invalid := terminal
+	invalid.Enabled = true
+	if status, body = call("PATCH", invalid); status != 400 {
+		t.Fatalf("terminal enabled transition admitted: %d %s", status, body)
+	}
+	for _, query := range []string{
+		"UPDATE " + schema + ".store_registration_policies SET version=9007199254740991,enabled=true WHERE city_id='sanaa' AND relation='MARKETPLACE'",
+		"UPDATE " + schema + ".store_registration_policies SET version=9007199254740992,enabled=false WHERE city_id='sanaa' AND relation='MARKETPLACE'",
+		"INSERT INTO " + schema + ".store_registration_policy_commands(actor_id,operation_id,request_hash,city_id,relation,result_version,enabled,terms_version,change_reason) VALUES('operator-a','invalid-terminal',repeat('a',64),'sanaa','MARKETPLACE',9007199254740991,true,'merchant-terms-v1','invalid terminal')",
+	} {
+		_, err = independent.ExecContext(ctx, query)
+		var constraint *pq.Error
+		if !errors.As(err, &constraint) || constraint.Code != "23514" {
+			t.Fatalf("expected CHECK violation for %s: %v", query, err)
+		}
+	}
+	status, body = call("PATCH", terminal)
+	var final StoreRegistrationPolicyResult
+	if status != 200 || json.Unmarshal(body, &final) != nil || final.Policy.Version != 9007199254740991 || final.Policy.Enabled || final.Replay {
+		t.Fatalf("terminal closure failed: %d %s", status, body)
+	}
+	status, body = call("PATCH", terminal)
+	if status != 200 || json.Unmarshal(body, &final) != nil || !final.Replay || final.Policy.Version != 9007199254740991 {
+		t.Fatalf("terminal closure replay failed: %d %s", status, body)
+	}
+	terminalHistory, err := operator.ReadRegistrationPolicyHistory(ctx, "sanaa", "MARKETPLACE", 1, 0)
+	if err != nil || len(terminalHistory.Entries) != 1 || terminalHistory.Entries[0].Version != 9007199254740991 || terminalHistory.Entries[0].Enabled {
+		t.Fatalf("terminal history invalid: %+v %v", terminalHistory, err)
+	}
 	var published bool
 	if err = independent.QueryRowContext(ctx, "SELECT published FROM "+schema+".stores WHERE id=$1", registered.Store.ID).Scan(&published); err != nil || published {
 		t.Fatalf("closed policy changed existing Store publication: %v %v", published, err)
+	}
+}
+
+func TestRegistrationRevisionExactDomain(t *testing.T) {
+	for _, tc := range []struct {
+		expected int64
+		enabled  bool
+		valid    bool
+	}{
+		{0, true, true},
+		{9007199254740989, true, true},
+		{9007199254740990, true, false},
+		{9007199254740990, false, true},
+		{9007199254740991, false, false},
+		{9007199254740992, false, false},
+		{9223372036854775807, false, false},
+	} {
+		change := registrationPolicyFixture()
+		change.ExpectedVersion, change.Enabled = tc.expected, tc.enabled
+		if got := validStoreRegistrationPolicyChange(change); got != tc.valid {
+			t.Errorf("expected=%d enabled=%v: got %v want %v", tc.expected, tc.enabled, got, tc.valid)
+		}
+	}
+	for _, v := range []int64{9007199254740991, 9007199254740992, 9223372036854775807} {
+		input := merchantRegisterFixture()
+		input.PolicyVersion = v
+		if err := validateMerchantRegistration(input); !errors.Is(err, ErrRegistrationInvalid) {
+			t.Errorf("unusable enabled registration revision %d accepted: %v", v, err)
+		}
 	}
 }
