@@ -364,5 +364,50 @@ export function createCaptainAdmission(binding: Binding) {
       await recoverQuarantine(signal, true);
     });
   }
-  return { readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode, leaveCaptainAdmission };
+  // Only the installed admission owner may exchange a Captain bearer for an
+  // owner receipt. Bind the operation to the rendered actor and DSH revision;
+  // sign-out and role changes remain independent of in-flight owner requests.
+  async function withVerifiedCaptainOwner<T extends { actorId: string }>(
+    signal: AbortSignal, expected: CaptainStanding, mutation: boolean,
+    action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
+  ): Promise<Readonly<{ value: T; expiresAt: number }>> {
+    requireOwners();
+    checkActive(signal);
+    const current = await currentCredential(signal);
+    const actor = expected.actorId;
+    if (!current || !actor || current.session.actorId !== actor ||
+        expected.status !== "APPROVED" || !Number.isSafeInteger(expected.version) || expected.version < 1) throw stale();
+    const bearer = current.bearer;
+    const version = expected.version;
+    const firstExpiry = Date.parse(current.session.sessionExpiresAt);
+    const matches = (standing: CaptainStanding) => standing.actorId === actor &&
+      standing.status === "APPROVED" && standing.version === version;
+    async function requireCurrent() {
+      await storage.run(async () => {
+        if (signal.aborted || admissionBusy || await get(pendingKey) ||
+            await get(accessKey) !== bearer || firstExpiry <= Date.now() ||
+            !Number.isFinite(firstExpiry)) throw stale();
+      });
+    }
+    if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
+    await requireCurrent();
+    try {
+      const value = await action(dshOrigin, bearer, actor, signal);
+      if (value.actorId !== actor) throw stale();
+      if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
+      const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
+      if (latest.role !== "captain" || latest.actorId !== actor) throw stale();
+      const expiresAt = Math.min(firstExpiry, Date.parse(latest.sessionExpiresAt));
+      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw stale();
+      await requireCurrent();
+      return { value, expiresAt };
+    } catch (error) {
+      // Once dispatched, an interruption or lost/rejected receipt does not
+      // authorize a new operation. Notification acknowledgements recover by
+      // rereading the same recipient/event, never by inventing confirmation.
+      if (mutation) throw unknown();
+      throw error;
+    }
+  }
+  return { readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode, leaveCaptainAdmission, withVerifiedCaptainOwner };
 }
