@@ -141,7 +141,15 @@ export function createDeviceLocationController(port: LocationPort) {
     busy: { kind: "checking" },
     failure: { kind: "unavailable" },
     async read() {
-      const [permission, servicesEnabled] = await Promise.all([port.getPermission(), port.getServices()]);
+      const [permission, servicesEnabled] = await Promise.all([
+        port.getPermission(),
+        port.getServices(),
+      ]);
+      // Native bridge facts must be admitted before publishing an actionable snapshot.
+      if (!permission || typeof permission.granted !== "boolean" ||
+        typeof permission.canAskAgain !== "boolean" || typeof servicesEnabled !== "boolean") {
+        throw new Error("DEVICE_LOCATION_FACTS_INVALID");
+      }
       return { kind: "ready", granted: permission.granted, canAskAgain: permission.canAskAgain, servicesEnabled };
     },
     command(reading) {

@@ -432,3 +432,54 @@ test("shared notification presentation distinguishes all permission and operatio
   }
   assert.equal(deviceNotificationCopy.scope, "هذه حالة إذن الجهاز فقط، وليست تأكيدًا على تفعيل إشعارات الطلبات أو وصولها.");
 });
+
+test("location readiness rejects malformed native facts and recovers only from verified booleans", async () => {
+  const { owner, port, calls } = harness();
+  const focus = owner.focus(true);
+  await settle();
+  const invalid = [
+    [{ granted: "false", canAskAgain: true }, true],
+    [{ granted: false, canAskAgain: "false" }, true],
+    [{ granted: true, canAskAgain: false }, "false"],
+    [{ granted: 1, canAskAgain: true }, false],
+    [{ granted: false }, true],
+    [null, false],
+    [{ granted: false, canAskAgain: false }, null],
+  ];
+  for (const [permission, services] of invalid) {
+    port.getPermission = async () => permission;
+    port.getServices = async () => services;
+    await owner.refresh(owner.getSnapshot());
+    assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+    await owner.command(owner.getSnapshot());
+  }
+  assert.equal(calls.request, 0);
+  assert.equal(calls.settings, 0);
+  for (const granted of [false, true]) {
+    for (const canAskAgain of [false, true]) {
+      for (const servicesEnabled of [false, true]) {
+        port.getPermission = async () => ({ granted, canAskAgain });
+        port.getServices = async () => servicesEnabled;
+        await owner.refresh(owner.getSnapshot());
+        assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted, canAskAgain, servicesEnabled });
+      }
+    }
+  }
+  focus.dispose();
+});
+
+test("notification readiness rejects malformed Android facts and missing iOS authority", async () => {
+  for (const [platform, permission] of [
+    ["android", null], ["android", {}], ["android", { granted: "false" }],
+    ["android", { granted: 1 }], ["ios", null], ["ios", { granted: true, ios: { status: "2" } }],
+  ]) {
+    const { owner, port } = notificationHarness(platform, permission);
+    const focus = owner.focus(true);
+    await settle();
+    assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+    port.read = async () => platform === "ios" ? { granted: false, ios: { status: 2 } } : { granted: true };
+    await owner.refresh(owner.getSnapshot());
+    assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+    focus.dispose();
+  }
+});
