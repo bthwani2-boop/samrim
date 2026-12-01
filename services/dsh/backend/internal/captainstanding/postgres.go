@@ -156,8 +156,11 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 		return Standing{}, ErrOwnerUnavailable
 	}
 
+	// Approval is an explicit Operations decision for both first admission
+	// and lifting a suspension. Revocation remains terminal.
+	canApprove := old.Status == Pending || old.Status == Suspended
 	if old.Version != c.ExpectedVersion || old.Status == Revoked ||
-		(c.Status == Approved && old.Status != Pending) || old.Status == c.Status {
+		(c.Status == Approved && !canApprove) || old.Status == c.Status {
 		return Standing{}, ErrVersionConflict
 	}
 	next, err := scanStanding(tx.QueryRowContext(ctx, "UPDATE "+pq.QuoteIdentifier(r.schema)+".captain_standing SET status=$2,version=version+1,changed_by_actor=$3,change_reason=$4,updated_at=clock_timestamp() WHERE actor_id=$1 AND version=$5 RETURNING actor_id,status,version",

@@ -131,6 +131,48 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("retained Captain standing was deleted")
 	}
 
+	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	restore := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 3,
+		OperationID: "captain-restore-001", Reason: "synthetic suspension review completed"}
+	identity.allow = false
+	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator without operations permission reinstated a Captain: %v", err)
+	}
+	identity.allow = true
+	stale := restore
+	stale.ExpectedVersion = 2
+	if _, err = svc.Change(ctx, "operator-opaque", stale); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale reinstatement accepted: %v", err)
+	}
+	restored, err := svc.Change(ctx, "operator-opaque", restore)
+	if err != nil || restored.Status != Approved || restored.Version != 4 {
+		t.Fatalf("reinstatement: %+v %v", restored, err)
+	}
+	if replay, err := svc.Change(ctx, "operator-opaque", restore); err != nil || replay != restored {
+		t.Fatalf("reinstatement replay: %+v %v", replay, err)
+	}
+	if durable, err := independentRepo.Read(ctx, pending.ActorID); err != nil || durable != restored {
+		t.Fatalf("independent reinstatement readback: %+v %v", durable, err)
+	}
+	var previous, next Status
+	var reviewer, reason string
+	err = independent.QueryRowContext(ctx, "SELECT previous_status,new_status,acting_actor_id,change_reason FROM "+
+		queryBase+"captain_standing_audit WHERE actor_id=$1 AND version=$2",
+		pending.ActorID, restored.Version).Scan(&previous, &next, &reviewer, &reason)
+	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.ID || reason != restore.Reason {
+		t.Fatalf("invalid reinstatement audit: previous=%s next=%s reviewer=%s err=%v", previous, next, reviewer, err)
+	}
+	revoke := Change{ActorID: pending.ActorID, Status: Revoked, ExpectedVersion: 4,
+		OperationID: "captain-revoke-001", Reason: "synthetic terminal revocation"}
+	if _, err = svc.Change(ctx, "operator-opaque", revoke); err != nil {
+		t.Fatalf("revocation after reinstatement: %v", err)
+	}
+	restore.ExpectedVersion = 5
+	restore.OperationID = "captain-restore-002"
+	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("revoked Captain could be reinstated: %v", err)
+	}
+
 	racer, err := repo.Apply(ctx, "captain-race-s02")
 	if err != nil || racer.Version != 1 {
 		t.Fatalf("concurrency fixture: %+v %v", racer, err)

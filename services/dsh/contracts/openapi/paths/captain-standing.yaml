@@ -127,8 +127,8 @@ paths:
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
     patch:
       operationId: changeCaptainStandingByAuthorizedOperator
-      summary: Versioned, audited Operator approval, suspension or revocation
-      description: Requires live Identity Operator session with effective operations permission. The DSH owner locks and versions the Captain standing, records stable operation IDs and immutable review audit, and forbids self-grant, stale updates, or resurrection of revoked standing. The actor path uses the same UTF-8 byte, whitespace, control and path restrictions as GET.
+      summary: Versioned, audited Operator approval, suspension, reinstatement or revocation
+      description: Requires a live Identity Operator session with effective operations permission. Setting APPROVED admits a pending applicant or reinstates a suspended Captain through an explicit decision. DSH locks and versions the standing, records stable operation IDs and immutable review audit, and forbids self-grant, stale updates, or reinstatement of revoked standing. The actor path uses the same UTF-8 byte, whitespace, control and path restrictions as GET.
       security:
         - OpaqueSession: []
       parameters:
