@@ -5,13 +5,16 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -327,6 +330,55 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		}
 		cursor = page.NextCursor
 	}
+	t.Run("authority-loss-durable", func(t *testing.T) {
+		customer := Actor{ID: "authority-loss-s02", Role: "customer"}
+		operator := Actor{ID: "operations-reviewer-s02", Role: "operator"}
+		expectError := func(method, path, body string, authority *transitionAuthority, status int, code string) {
+			t.Helper()
+			res := interestCall(NewHTTPHandler(NewService(authority, repo)), method, path, body, "synthetic-authority")
+			if res.Code != status || strings.TrimSpace(res.Body.String()) != fmt.Sprintf("{\"error\":%q}", code) ||
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 {
+				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d", method, path, res.Code, res.Body, authority.resolves)
+			}
+		}
+		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		persisted, e := independentRepo.Read(ctx, customer.ID)
+		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Pending || persisted.Version != 1 {
+			t.Fatalf("unknown application result lost durable state: %+v %v", persisted, e)
+		}
+		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+		path := OperatorCaptainsPath + "/" + customer.ID + "/standing"
+		for _, readPath := range []string{OperatorCaptainsPath + "?status=PENDING", path} {
+			expectError(http.MethodGet, readPath, "", &transitionAuthority{initial: operator, next: operator, revokePermission: true},
+				http.StatusForbidden, "FORBIDDEN")
+		}
+		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-decision-001","reason":"synthetic authority transition"}`
+		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true},
+			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		persisted, e = independentRepo.Read(ctx, customer.ID)
+		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Approved || persisted.Version != 2 {
+			t.Fatalf("unknown decision result lost durable state: %+v %v", persisted, e)
+		}
+		stable := NewHTTPHandler(NewService(&fakeIdentity{actor: operator, allow: true}, repo))
+		res := interestCall(stable, http.MethodPatch, path, body, "synthetic-authority")
+		var recovered Standing
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &recovered) != nil || recovered != persisted {
+			t.Fatalf("idempotent recovery: %d %s", res.Code, res.Body)
+		}
+		for _, relation := range []string{"captain_standing_audit", "captain_standing_commands"} {
+			var count int
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.ID).Scan(&count); e != nil || count != 1 {
+				t.Fatalf("recovery duplicated %s: %d %v", relation, count, e)
+			}
+		}
+		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+		captain := Actor{ID: customer.ID, Role: "captain"}
+		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+	})
 }
 
 // isolatedCaptainTestDSN validates the actual endpoint selected by lib/pq.

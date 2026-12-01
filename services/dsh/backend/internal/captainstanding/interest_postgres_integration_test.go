@@ -209,5 +209,43 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if err = reader.QueryRowContext(ctx, "SELECT count(*) FROM pg_temp.captain_interest").Scan(&temporaryCount); err != nil || temporaryCount != 0 {
 		t.Fatalf("temporary table unexpectedly mutated: %d %v", temporaryCount, err)
 	}
+	t.Run("authority-loss-durable", func(t *testing.T) {
+		fourth := candidate
+		fourth.Phone = "774444444"
+		if e := repo.Insert(ctx, fourth); e != nil {
+			t.Fatal(e)
+		}
+		page, e := stored.List(ctx, InterestFilter{Limit: 20})
+		if e != nil || len(page.Items) != 4 || page.Items[0].Phone != fourth.Phone || page.Items[0].Contacted {
+			t.Fatalf("authority transition fixture: %+v %v", page, e)
+		}
+		id := page.Items[0].ID
+		operator := Actor{ID: "operator-1", Role: "operator"}
+		expectError := func(method, path, body string, status int, code string) {
+			t.Helper()
+			authority := &transitionAuthority{initial: operator, next: operator, revokePermission: true}
+			res := interestCall(NewInterestHTTPHandler(NewInterestService(authority, repo)), method, path, body, "operator-test-token")
+			if res.Code != status || strings.TrimSpace(res.Body.String()) != `{"error":"`+code+`"}` ||
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 || authority.permissions != 2 {
+				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d permissions=%d", method, path, res.Code, res.Body, authority.resolves, authority.permissions)
+			}
+		}
+		expectError(http.MethodGet, OperatorCaptainInterestPath, "", http.StatusForbidden, "FORBIDDEN")
+		path := OperatorCaptainInterestPath + "/" + strconv.FormatInt(id, 10) + "/contact"
+		expectError(http.MethodPatch, path, `{"contacted":true}`, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		var contactedAt, recoveredAt time.Time
+		var contactedBy, recoveredBy string
+		query := "SELECT contacted_at, contacted_by_actor FROM " + escaped + ".captain_interest WHERE id=$1"
+		if e := reader.QueryRowContext(ctx, query, id).Scan(&contactedAt, &contactedBy); e != nil || contactedAt.IsZero() || contactedBy != operator.ID {
+			t.Fatalf("unknown contact result lost durable state: %v %q %v", contactedAt, contactedBy, e)
+		}
+		res := interestCall(handler, http.MethodPatch, path, `{"contacted":true}`, "operator-test-token")
+		if res.Code != http.StatusOK {
+			t.Fatalf("authorized contact recovery: %d %s", res.Code, res.Body)
+		}
+		if e := reader.QueryRowContext(ctx, query, id).Scan(&recoveredAt, &recoveredBy); e != nil || !recoveredAt.Equal(contactedAt) || recoveredBy != contactedBy {
+			t.Fatalf("recovery changed first contact: %v %q %v", recoveredAt, recoveredBy, e)
+		}
+	})
 }
 func boolPtr(v bool) *bool { return &v }
