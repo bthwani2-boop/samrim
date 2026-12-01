@@ -1,5 +1,5 @@
 import {
-  type CustomerCartChange, DshCartError, isCustomerCartStoreId, isDefinitiveCustomerCartRejection, prepareCustomerCartChange, readCurrentCustomerCart,
+  type CustomerCartChange, isCustomerCartStoreId, isDefinitiveCustomerCartRejection, prepareCustomerCartChange, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
@@ -59,16 +59,16 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
     const after = await readCurrentCustomer(config, cookies.access, signal);
     signal.throwIfAborted();
     if (after.actorId !== actor || !(Math.min(Date.parse(before.sessionExpiresAt), Date.parse(after.sessionExpiresAt)) > Date.now())) return dispatched ? unknown() : reject(401);
-    if (outcome.value === null) {
-      if (isDefinitiveCustomerCartRejection(outcome.error)) return reject(outcome.error.status, outcome.error.code);
-      if (dispatched) return unknown();
-      if (outcome.error instanceof DshCartError && [401, 403].includes(outcome.error.status)) return reject(outcome.error.status);
-      return reject(503);
-    }
-    return Response.json(outcome.value, { headers });
+    if (outcome.value !== null) return Response.json(outcome.value, { headers });
+    // Identity has independently admitted the actor. Owner read failures never
+    // establish sign-out; only a dispatched write can have a definitive receipt.
+    if (!dispatched) return reject(503);
+    return isDefinitiveCustomerCartRejection(outcome.error)
+      ? reject(outcome.error.status, outcome.error.code) : unknown();
   } catch (error) {
     if (dispatched) return unknown();
-    if (error instanceof IdentityClientError && [401, 403].includes(error.status)) return reject(error.status);
+    if (error instanceof IdentityClientError &&
+        ((error.status === 401 && error.code === "UNAUTHORIZED") || (error.status === 403 && error.code === "FORBIDDEN"))) return reject(error.status);
     return reject(503);
   }
 }

@@ -7,6 +7,7 @@ import { withPendingCartChange } from "./cart-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 type Denied = { kind: "signed-out" | "unavailable" };
+type VerifiedRead<T> = { kind: "ready"; value: T } | Denied;
 export type CartReadState = { kind: "ready"; cart: CustomerCart } | Denied;
 export type MerchandiseEstimateReadState = { kind: "ready"; estimate: CustomerCartMerchandiseEstimate } | Denied;
 type Boundary = {
@@ -23,7 +24,14 @@ const unknown = () => new DshCartError(503, "OPERATION_RESULT_UNKNOWN");
 
 async function current(admit: Admission, signal: AbortSignal, expected?: string) {
   signal.throwIfAborted();
-  const state = await admit(signal);
+  let state: Awaited<ReturnType<Admission>>;
+  try { state = await admit(signal); }
+  catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof IdentityClientError &&
+        ((error.status === 401 && error.code === "UNAUTHORIZED") || (error.status === 403 && error.code === "FORBIDDEN"))) throw denied();
+    throw unavailable();
+  }
   signal.throwIfAborted();
   if (!state.enabled) throw unavailable();
   if (state.session?.role !== "customer" || (expected !== undefined && state.session.actorId !== expected) ||
@@ -52,39 +60,43 @@ async function run<T>(caller: AbortSignal, write: boolean,
   } catch (error) {
     if (dispatched && (signal.aborted || !isDefinitiveCustomerCartRejection(error))) throw unknown();
     if (error instanceof DshCartError) throw error;
-    if (error instanceof IdentityClientError && [401, 403].includes(error.status)) throw denied();
     throw unavailable();
   } finally { signal.removeEventListener("abort", interrupt); }
 }
-function readFailure(error: unknown): Denied {
-  return { kind: error instanceof DshCartError && [401, 403].includes(error.status) ? "signed-out" : "unavailable" };
+
+// Commerce refusal is not Identity refusal. Reverify the admitted actor after
+// every completed exchange, including failure, before exposing any read state.
+async function verifiedRead<T extends { actorId: string }>(admit: Admission, caller: AbortSignal,
+  exchange: (actor: string, signal: AbortSignal) => Promise<T>, expected?: string): Promise<VerifiedRead<T>> {
+  try {
+    return await run(caller, false, async signal => {
+      const before = await current(admit, signal, expected);
+      let value: T | null = null;
+      try { value = await exchange(before.actorId, signal); }
+      catch { /* Owner failure is unavailable unless Identity independently denies admission. */ }
+      const after = await current(admit, signal, before.actorId);
+      if (!(Date.parse(before.sessionExpiresAt) > Date.now())) throw denied();
+      if (value === null || value.actorId !== after.actorId) throw unavailable();
+      return { kind: "ready", value };
+    });
+  } catch (error) {
+    return { kind: !caller.aborted && error instanceof DshCartError && error.status === 401 &&
+      error.code === "UNAUTHORIZED" ? "signed-out" : "unavailable" };
+  }
 }
 
 export function createCartTransport(boundary: Boundary) {
   async function readVerifiedCart(store: string, caller: AbortSignal): Promise<CartReadState> {
     if (!isCustomerCartStoreId(store)) return { kind: "unavailable" };
-    try {
-      return await run(caller, false, async signal => {
-        const before = await current(boundary.admit, signal);
-        const cart = await boundary.cart(store, before.actorId, signal);
-        const after = await current(boundary.admit, signal, before.actorId);
-        if (cart.actorId !== after.actorId || !(Date.parse(before.sessionExpiresAt) > Date.now())) throw denied();
-        return { kind: "ready", cart };
-      });
-    } catch (error) { return readFailure(error); }
+    const result = await verifiedRead(boundary.admit, caller, (actor, signal) => boundary.cart(store, actor, signal));
+    return result.kind === "ready" ? { kind: "ready", cart: result.value } : result;
   }
   async function readVerifiedCartMerchandiseEstimate(store: string, version: number, actor: string,
     caller: AbortSignal): Promise<MerchandiseEstimateReadState> {
     if (!isCustomerCartStoreId(store) || !Number.isSafeInteger(version) || version < 0) return { kind: "unavailable" };
-    try {
-      return await run(caller, false, async signal => {
-        const before = await current(boundary.admit, signal, actor);
-        const estimate = await boundary.estimate(store, actor, version, signal);
-        const after = await current(boundary.admit, signal, actor);
-        if (estimate.actorId !== after.actorId || !(Date.parse(before.sessionExpiresAt) > Date.now())) throw denied();
-        return { kind: "ready", estimate };
-      });
-    } catch (error) { return readFailure(error); }
+    const result = await verifiedRead(boundary.admit, caller,
+      (admitted, signal) => boundary.estimate(store, admitted, version, signal), actor);
+    return result.kind === "ready" ? { kind: "ready", estimate: result.value } : result;
   }
   async function replaceVerifiedCart(store: string, input: CustomerCartChange, actor: string, caller: AbortSignal): Promise<CustomerCartResult> {
     if (!isCustomerCartStoreId(store)) throw invalid();
@@ -97,7 +109,7 @@ export function createCartTransport(boundary: Boundary) {
       const after = await current(boundary.admit, signal, actor);
       if (!(Date.parse(before.sessionExpiresAt) > Date.now())) throw denied();
       if (outcome.value === null) throw outcome.error;
-      if (outcome.value.cart.actorId !== after.actorId) throw denied();
+      if (outcome.value.cart.actorId !== after.actorId) throw unavailable();
       return outcome.value;
     }));
   }

@@ -34,10 +34,11 @@ async function listen(t, handler) {
   return "http://127.0.0.1:" + server.address().port;
 }
 async function owners(t) {
-  let revoked = false, revokeAfter = false, failure = 0;
+  let revoked = false, revokeAfter = false, failure = 0, failureCode = "OWNER_UNAVAILABLE", identityReads = 0;
   const calls = [];
   const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
   const identity = await listen(t, (req, res) => {
+    identityReads++;
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, session());
   });
@@ -46,7 +47,7 @@ async function owners(t) {
     let body = ""; for await (const chunk of req) body += chunk;
     calls.push([req.method, req.url, body ? JSON.parse(body) : null]);
     if (revokeAfter) revoked = true;
-    if (failure) return send(res, failure, { error: "OWNER_UNAVAILABLE" });
+    if (failure) return send(res, failure, { error: failureCode });
     send(res, 200, req.method === "PUT" ? receipt : req.url.includes("merchandise-estimate") ? estimate : cart);
   });
   const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
@@ -54,7 +55,7 @@ async function owners(t) {
   const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [key, val] of Object.entries(previous)) { if (val === undefined) delete process.env[key]; else process.env[key] = val; } });
-  return { calls, fail: status => { failure = status; }, revoke: () => { revokeAfter = true; } };
+  return { calls, identityReads: () => identityReads, fail: (status, code = "OWNER_UNAVAILABLE") => { failure = status; failureCode = code; }, revoke: () => { revokeAfter = true; } };
 }
 test("cart routes preserve owner read, command receipt and exact merchandise estimate", async t => {
   const state = await owners(t);
@@ -139,4 +140,48 @@ test("transport admission and cancellation before dispatch do not retain a new c
   resume();
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(late);
+});
+
+test("owner read denial is unavailable while Identity remains admitted; revocation is independently confirmed", async t => {
+  const state = await owners(t);
+  const reads = [
+    () => getCart(request()),
+    () => getEstimate(request("GET", route + "-estimate?storeId=store-a&expectedVersion=1")),
+  ];
+  for (const status of [401, 403]) {
+    state.fail(status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
+    for (const read of reads) {
+      const before = state.identityReads();
+      const reply = await read();
+      assert.equal(reply.status, 503);
+      assert.deepEqual(await reply.json(), { error: "OWNER_UNAVAILABLE" });
+      assert.equal(state.identityReads() - before, 2);
+    }
+  }
+  state.revoke();
+  assert.equal((await reads[0]()).status, 401);
+});
+
+test("cart and estimate readbacks distinguish Identity from failed owner exchanges", async () => {
+  for (const kind of ["cart", "estimate"]) {
+    for (const status of [401, 403, 503]) {
+      for (const [after, expected] of [
+        [{ enabled: true, session: session() }, "unavailable"],
+        [{ enabled: true, session: null }, "signed-out"],
+        [{ enabled: true, session: { ...session(), actorId: "other" } }, "signed-out"],
+        [{ enabled: false, session: null }, "unavailable"],
+      ]) {
+        let admissions = 0;
+        const fail = async () => { throw new DshCartError(status, status === 401 ? "UNAUTHORIZED" : "FORBIDDEN"); };
+        const transport = createCartTransport({
+          admit: async () => ++admissions === 1 ? { enabled: true, session: session() } : after,
+          cart: fail, estimate: fail, replace: async () => assert.fail("unexpected write"),
+        });
+        const result = kind === "cart" ? await transport.readVerifiedCart(storeId, signal())
+          : await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal());
+        assert.deepEqual(result, { kind: expected }, kind + "/" + status);
+        assert.equal(admissions, 2);
+      }
+    }
+  }
 });
