@@ -2,6 +2,7 @@ import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatal
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
@@ -34,7 +35,8 @@ function canEditDraft(offer: MerchantCatalogOffer) {
     /^of-[a-f0-9]{32}$/.test(offer.id);
 }
 
-export default function MerchantPrivateCatalog({ actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
+export default function MerchantPrivateCatalog({ access, actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
   initialStoreId?: string | undefined;
@@ -251,7 +253,7 @@ export default function MerchantPrivateCatalog({ actorId, stores, initialStoreId
             <Text style={{ color: theme.interactiveText }}>رابط العرض للعميل</Text>
           </Pressable>
           {publicLink?.scope === historyScope && publicLink.offerId === offer.id ? (
-            <MerchantPublicLink key={JSON.stringify([historyScope, offer.id, offer.variantId])}
+            <MerchantPublicLink access={access} key={JSON.stringify([historyScope, offer.id, offer.variantId])}
               actorId={actorId} storeId={storeId} published offer={offer} />
           ) : null}
         </> : null}

@@ -293,7 +293,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                 المتجر المحدد لم يعد متاحًا لحسابك.
               </Text>
             ) : (
-              <MerchantPrivateCatalog
+              <MerchantPrivateCatalog access={access}
                 key={JSON.stringify([actorId, section, scopedStoreId, location.status])}
                 actorId={actorId} stores={stores} initialStoreId={scopedStoreId}
                 initialStatus={location.status} inventoryOnly={section === "inventory"} />

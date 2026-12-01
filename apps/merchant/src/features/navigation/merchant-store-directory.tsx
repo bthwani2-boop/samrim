@@ -104,7 +104,7 @@ export default function MerchantStoreDirectory({
             <CommercialAgreement access={access} key={JSON.stringify([actorId, selected.id, "agreement"])} actorId={actorId} storeId={selected.id} />
           </> : null}
         </View>
-        <MerchantPublicLink key={`${actorId}:${selected.id}:public`} actorId={actorId}
+        <MerchantPublicLink access={access} key={`${actorId}:${selected.id}:public`} actorId={actorId}
           storeId={selected.id} published={selected.published} />
         <StoreProfile key={currentTeamScope} access={access} storeId={selected.id} actorId={actorId} onUpdated={onRefresh} />
         <StoreAvailability key={currentTeamScope} access={access} storeId={selected.id} actorId={actorId} />
