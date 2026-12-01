@@ -1,11 +1,10 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const storeId = /^[a-z0-9-]{1,64}$/;
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const pageSize = 30;
@@ -194,7 +193,7 @@ async function registerEmployee(
 }
 
 function merchantEmployeePath(path: string, store: string): string {
-  if (typeof store !== "string" || !storeId.test(store)) throw invalidQuery();
+  if (!isPublicId(store)) throw invalidQuery();
   return path.replace("{storeID}", store);
 }
 

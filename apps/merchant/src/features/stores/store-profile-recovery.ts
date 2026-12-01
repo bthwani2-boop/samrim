@@ -1,8 +1,5 @@
-import {DshPublicError, type MerchantStoreProfileChange,
-  parseRegistrationAttempt, prepareMerchantStoreProfileChange,
-  type RegistrationAttempt,
-  sameRegistrationGeneration,
-} from "@bthwani/dsh";
+import { DshPublicError, isPublicId, type MerchantStoreProfileChange, parseRegistrationAttempt, prepareMerchantStoreProfileChange, type RegistrationAttempt, sameRegistrationGeneration } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 
 export type ProfileRecoveryPort = {
   read: (key: string) => Promise<string | null>;
@@ -53,7 +50,7 @@ async function digest(port: ProfileRecoveryPort, value: string): Promise<string>
 }
 
 export async function openProfileRecovery(port: ProfileRecoveryPort, scope: { actorId: string; storeId: string }): Promise<ProfileRecovery> {
-  if (!scope.actorId || !/^[a-z0-9-]{1,64}$/u.test(scope.storeId)) throw new Error("PROFILE_RECOVERY_INVALID");
+  if (!isIdentityActorId(scope.actorId) || !isPublicId(scope.storeId)) throw new Error("PROFILE_RECOVERY_INVALID");
   const key = "bthwani.merchant.store-profile-attempt.v1." + await digest(port, JSON.stringify([scope.actorId, scope.storeId]));
   return port.lock(key, async () => ({ key, record: parse(await port.read(key)) }));
 }

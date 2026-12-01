@@ -1,6 +1,6 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -55,10 +55,6 @@ export class DshCartError extends Error {
   }
 }
 
-const storeRule = /^[a-z0-9-]{1,64}$/;
-export function isCustomerCartStoreId(value: unknown): value is string {
-  return typeof value === "string" && storeRule.test(value);
-}
 
 export function isDefinitiveCustomerCartRejection(error: unknown): error is DshCartError & { status: 400 | 404 | 409 } {
   return error instanceof DshCartError && (
@@ -75,7 +71,7 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
   const cart = ownerRecord(value);
   if (!cart) throw ownerError();
   if (!exactOwnerKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
-    cart.actorId !== expectedActor || !isIdentityActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
+    cart.actorId !== expectedActor || !isIdentityActorId(expectedActor) || cart.storeId !== expectedStore || !isPublicId(expectedStore) ||
     !Number.isSafeInteger(cart.version) || (cart.version as number) < 0) throw ownerError();
   const rawLines = ownerList(cart.lines, 20);
   if (!rawLines || (cart.version === 0 && rawLines.length !== 0)) throw ownerError();
@@ -85,8 +81,8 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
     const line = ownerRecord(raw);
     if (!line) throw ownerError();
     if (!exactOwnerKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
-      typeof line.offerId !== "string" || !storeRule.test(line.offerId) ||
-      typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
+      !isPublicId(line.offerId) ||
+      !isPublicId(line.variantId) ||
       typeof line.name !== "string" || line.name.trim().length === 0 ||
       Array.from(line.name).length > 160 ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
@@ -106,7 +102,7 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   if (!estimate) throw ownerError();
   const rawLines = ownerList(estimate.lines, 20);
   if (!exactOwnerKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
-    estimate.actorId !== expectedActor || !isIdentityActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
+    estimate.actorId !== expectedActor || !isIdentityActorId(expectedActor) || estimate.storeId !== expectedStore || !isPublicId(expectedStore) ||
     !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
     typeof estimate.merchandiseSubtotalYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(estimate.merchandiseSubtotalYer)) {
@@ -120,8 +116,8 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
     const line = ownerRecord(raw);
     if (!line) throw ownerError();
     if (!exactOwnerKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
-      typeof line.offerId !== "string" || !storeRule.test(line.offerId) || seen.has(line.offerId) ||
-      typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
+      !isPublicId(line.offerId) || seen.has(line.offerId) ||
+      !isPublicId(line.variantId) ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
       (line.quantity as number) > 2147483647 ||
       typeof line.unitYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(line.unitYer) ||
@@ -160,7 +156,7 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
     const item = ownerRecord(raw);
     if (!item || !exactOwnerKeys(item, ["offerId", "quantity"])) return reject();
     const { offerId, quantity } = item;
-    if (typeof offerId !== "string" || !storeRule.test(offerId) || seen.has(offerId) ||
+    if (!isPublicId(offerId) || seen.has(offerId) ||
       typeof quantity !== "number" || !Number.isSafeInteger(quantity) ||
       quantity < 1 || quantity > 2147483647) return reject();
     seen.add(offerId);
@@ -187,7 +183,7 @@ function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "E
   // The current Cart capability is explicitly limited to the admitted local
   // owner, including the Android development bridge. Keep that boundary.
   const safe = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!safe || Number(safe[1]) > 65535 || !isCustomerCartStoreId(storeId)) {
+  if (!safe || Number(safe[1]) > 65535 || !isPublicId(storeId)) {
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
   }
   const operation = method === "GET" ? dshOperations.getCurrentCustomerCart

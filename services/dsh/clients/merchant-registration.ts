@@ -1,10 +1,10 @@
 import { isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 export type MerchantRegistrationChoice = {
   cityId: string;

@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -70,7 +70,7 @@ export async function listOperatorStoreRegistrationPolicyHistory(
   origin: string, cityId: string, relation: StoreRegistrationRelation, bearer: string,
   limit = 20, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
-  if (typeof cityId !== "string" || !/^[a-z0-9-]{1,64}$/u.test(cityId)
+  if (!isPublicId(cityId)
     || (relation !== "DIRECT" && relation !== "MARKETPLACE")
     || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
     throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");

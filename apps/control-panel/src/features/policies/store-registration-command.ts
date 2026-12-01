@@ -1,4 +1,4 @@
-import { isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
@@ -18,11 +18,10 @@ export type PendingRegistrationPolicy = {
 };
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-const cityRule = /^[a-z0-9-]{1,64}$/u;
 const historyLimit = 10;
 
 function validLocation(city: unknown, relation: unknown): boolean {
-  return typeof city === "string" && cityRule.test(city)
+  return isPublicId(city)
     && (relation === "MARKETPLACE" || relation === "DIRECT");
 }
 function actorBinding(actor: string): string {
@@ -63,7 +62,7 @@ export async function readStoreRegistrationPolicy(
   return policy;
 }
 export async function readRegistrationOverview(cityId: string, actorId: string): Promise<RegistrationOverview> {
-  if (typeof cityId !== "string" || !cityRule.test(cityId)) throw new Error("Invalid DSH city");
+  if (!isPublicId(cityId)) throw new Error("Invalid DSH city");
   actorBinding(actorId);
   const read = async (relation: StoreRegistrationRelation): Promise<RegistrationOverviewEntry> => {
     try {
@@ -131,7 +130,7 @@ function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
   }
   const cityId: unknown = fields.cityId?.value;
   const relation: unknown = fields.relation?.value;
-  if (typeof cityId !== "string" || !cityRule.test(cityId) ||
+  if (!isPublicId(cityId) ||
     (relation !== "MARKETPLACE" && relation !== "DIRECT")) throw new Error("Invalid pending registration policy");
   try {
     return Object.freeze({ cityId, relation, change: prepareOperatorStoreRegistrationChange(fields.change?.value) });

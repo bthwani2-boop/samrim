@@ -1,3 +1,4 @@
+import { isPublicId } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
@@ -46,19 +47,17 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
   const checkout = parts.at(-1);
   const readStore = parts.at(-2);
   const commandStore = parts[4];
-  const storeId = (value: unknown): value is string =>
-    typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
   if (method === "GET") {
     const allocation = fundingIdValid(checkout) &&
       path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
-    const agreement = storeId(readStore) &&
+    const agreement = isPublicId(readStore) &&
       (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
        path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
     if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path && !allocation && !agreement) {
       throw new WltReadError(503);
     }
   } else {
-    if (!storeId(commandStore) ||
+    if (!isPublicId(commandStore) ||
       (path !== wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", commandStore) &&
        path !== wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", commandStore) &&
        path !== wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", commandStore))) {

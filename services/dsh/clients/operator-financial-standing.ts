@@ -1,8 +1,8 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 export type OperatorStoreFinancialStanding = Readonly<{
   actorId: string;

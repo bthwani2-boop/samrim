@@ -1,5 +1,5 @@
+import { DshPublicError, isPublicId, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
-import { DshPublicError, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { currentOperatorAccessState } from "../../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin, isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
@@ -31,7 +31,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ st
   if (!options || !owner) return failure(503, "OWNER_UNAVAILABLE");
   if (!isTrustedOperatorRequest(request, options, "PATCH")) return failure(403, "FORBIDDEN");
   const { storeId } = await params;
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId) ||
+  if (!isPublicId(storeId) ||
       !admitsJSONMediaType(request.headers)) {
     return failure(400, "INVALID_REQUEST");
   }

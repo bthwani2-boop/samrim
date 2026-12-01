@@ -1,4 +1,4 @@
-import { DshPublicError, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { DshPublicError, isPublicId, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
@@ -23,7 +23,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!trustedCustomerRequest(request, config, "POST", "/api/customer-auth/checkout-review", true)) return reject(403);
   const query = new URL(request.url).searchParams;
   const store = query.get("storeId");
-  if (query.size !== 1 || !store || !/^[a-z0-9-]{1,64}$/.test(store) || request.headers.has("Content-Encoding")) return reject(400);
+  if (query.size !== 1 || !store || !isPublicId(store) || request.headers.has("Content-Encoding")) return reject(400);
   const expected = readCustomerContext(request);
   if (!expected) return reject(400);
   const cookies = readCustomerCookies(request);

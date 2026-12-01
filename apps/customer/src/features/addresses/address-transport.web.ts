@@ -1,7 +1,4 @@
-import {
-  type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange,
-  parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability,
-} from "@bthwani/dsh";
+import { type CustomerAddressChange, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation, verifyAddressActor } from "./address-session.ts";
@@ -75,7 +72,7 @@ export async function writeVerifiedAddress(actor: string, id: string, change: Cu
   return result.value;
 }
 export async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal) {
-  if (!isCustomerAddressId(address) || typeof store !== "string" || !/^[a-z0-9-]{1,64}$/.test(store)) throw addressInvalid();
+  if (!isCustomerAddressId(address) || !isPublicId(store)) throw addressInvalid();
   const result = await execute(signal, actor, "serviceability", "/api/customer-auth/serviceability", new URLSearchParams({ storeId: store, addressId: address }),
     (value, current) => parseDeliveryServiceability(value, current, store, address));
   return result;

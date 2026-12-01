@@ -1,9 +1,9 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 export interface CatalogCategory {
   id: string;

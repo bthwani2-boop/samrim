@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy,
-  type OperatorStoreRegistrationPolicyHistoryPage,
-  type StoreRegistrationRelation,
-  validOperatorStoreRegistrationChange,
-} from "@bthwani/dsh";
+import { isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRegistrationRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { PolicyCityDirectory } from "./policy-city-directory";
@@ -20,7 +15,6 @@ import {
   savePendingRegistrationPolicy,
 } from "./store-registration-command";
 
-const validCity = /^[a-z0-9-]{1,64}$/;
 
 export default function StoreRegistrationPolicyEditor({ actorId, directory = { cities: [], status: "unavailable" } }: Readonly<{
   actorId: string;
@@ -68,7 +62,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     }
   }, [actorId]);
 
-  const endpoint = validCity.test(city)
+  const endpoint = isPublicId(city)
     ? `/api/policies/cities/${city}/store-registration/${relation}`
     : null;
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
@@ -95,7 +89,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     setError("");
   }
   async function refresh(selectedCity = city, selectedRelation = relation) {
-    if (!recoveryReady || !validCity.test(selectedCity) || reading.current || saving.current || busy || overviewBusy || historyBusy) return;
+    if (!recoveryReady || !isPublicId(selectedCity) || reading.current || saving.current || busy || overviewBusy || historyBusy) return;
     const selectedEndpoint = `/api/policies/cities/${selectedCity}/store-registration/${selectedRelation}`;
     reading.current = true;
     setBusy(true);
@@ -132,7 +126,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     }
   }
   async function checkBothModels() {
-    if (!validCity.test(city) || locked) return;
+    if (!isPublicId(city) || locked) return;
     setOverviewBusy(true);
     setOverview(null);
     setError("");
@@ -257,7 +251,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
                 const selectedCity = value ?? "";
                 setCity(selectedCity);
                 resetScope();
-                if (validCity.test(selectedCity)) void refresh(selectedCity, relation);
+                if (isPublicId(selectedCity)) void refresh(selectedCity, relation);
               }} />
           </Form.Item>
           {directory.status === "unavailable" && <Alert type="warning" showIcon
@@ -275,7 +269,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
               const selectedRelation = event.target.value as StoreRegistrationRelation;
               setRelation(selectedRelation);
               resetScope();
-              if (validCity.test(city)) void refresh(city, selectedRelation);
+              if (isPublicId(city)) void refresh(city, selectedRelation);
             }}>
               <Radio value="MARKETPLACE">داخل سوق بثواني</Radio>
               <Radio value="DIRECT">متجر مباشر</Radio>
@@ -283,7 +277,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
           </Form.Item>
           <Button htmlType="submit" disabled={!recoveryReady || !endpoint || busy || overviewBusy} loading={busy}>قراءة السياسة من DSH</Button>
         </Form>
-        <Button style={{ marginBlockStart: 12 }} disabled={!validCity.test(city) || locked}
+        <Button style={{ marginBlockStart: 12 }} disabled={!isPublicId(city) || locked}
           loading={overviewBusy} onClick={() => void checkBothModels()}>
           عرض حالة قبول المباشر والسوق معًا
         </Button>

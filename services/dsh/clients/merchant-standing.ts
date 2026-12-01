@@ -1,10 +1,10 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 export interface MerchantOwnedStore {
   id: string;

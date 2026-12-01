@@ -80,6 +80,11 @@ export function trimOwnerWhitespace(value: string): string {
   return value.slice(start, end);
 }
 
+/** DSH OpenAPI PublicId: primitive ASCII identifier, not resource authorization. */
+export function isPublicId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
+}
+
 export function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   return Object.keys(value).every(key => allowed.includes(key));
 }

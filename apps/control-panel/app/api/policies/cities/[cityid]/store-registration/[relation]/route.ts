@@ -1,9 +1,4 @@
-import {
-  changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
-  listOperatorStoreRegistrationPolicyHistory,
-  type OperatorStoreRegistrationChange,
-  prepareOperatorStoreRegistrationChange,
-} from "@bthwani/dsh";
+import { changeOperatorStoreRegistrationPolicy, DshPublicError, getOperatorStoreRegistrationPolicy, isPublicId, listOperatorStoreRegistrationPolicyHistory, type OperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
@@ -17,7 +12,6 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Context = Readonly<{ params: Promise<{ cityid: string; relation: string }> }>;
-const cityRule = /^[a-z0-9-]{1,64}$/;
 const historyQuery = /^\?history=1(?:&limit=([1-9]|[1-4][0-9]|50))?(?:&beforeVersion=([1-9][0-9]{0,18}))?$/;
 
 const replyError = (code: string, status: number) =>
@@ -51,7 +45,7 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
   const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   if (!dshOrigin) return replyError("DSH_OWNER_UNAVAILABLE", 503);
   const { cityid, relation } = await context.params;
-  if (!cityRule.test(cityid) || !["MARKETPLACE", "DIRECT"].includes(relation) ||
+  if (!isPublicId(cityid) || !["MARKETPLACE", "DIRECT"].includes(relation) ||
     !trustedRequest(request, config.browserOrigin, mutation)) {
     return replyError("INVALID_REQUEST", 400);
   }

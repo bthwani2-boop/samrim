@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -33,14 +33,10 @@ export type DeliveryServiceability = Readonly<{
 }>;
 
 const idRule = /^addr-[a-f0-9]{32}$/;
-const resourceRule = /^[a-z0-9-]{1,64}$/;
 const pageLimit = 20;
 const changeKeys = ["cityId", "label", "details", "latitude", "longitude", "expectedVersion"] as const;
 const addressKeys = ["id", "cityId", "label", "details", "latitude", "longitude", "version"] as const;
 
-function resource(value: unknown): value is string {
-  return typeof value === "string" && resourceRule.test(value);
-}
 export function isCustomerAddressId(value: unknown): value is string {
   return typeof value === "string" && idRule.test(value);
 }
@@ -65,7 +61,7 @@ export function normalizeCustomerAddressChange(raw: unknown): CustomerAddressCha
   const { cityId, label, details, latitude, longitude, expectedVersion } = value;
   const canonicalLabel = normalizedText(label, 80);
   const canonicalDetails = normalizedText(details, 300);
-  if (!resource(cityId) || canonicalLabel === undefined || canonicalDetails === undefined ||
+  if (!isPublicId(cityId) || canonicalLabel === undefined || canonicalDetails === undefined ||
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1)) {
     return undefined;
   }
@@ -78,7 +74,7 @@ function addressFrom(raw: unknown): CustomerAddress | undefined {
   const value = ownerRecord(raw);
   if (!value || !exactOwnerKeys(value, addressKeys)) return undefined;
   const { id, cityId, label, details, latitude, longitude, version } = value;
-  if (!isCustomerAddressId(id) || !resource(cityId) || !canonicalText(label, 80) || !canonicalText(details, 300) ||
+  if (!isCustomerAddressId(id) || !isPublicId(cityId) || !canonicalText(label, 80) || !canonicalText(details, 300) ||
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(version, 1)) return undefined;
   return { id, cityId, label, details, latitude, longitude, version };
 }
@@ -177,7 +173,7 @@ export async function saveCustomerAddress(origin: string, bearer: string, actor:
 }
 export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
   const value = ownerRecord(raw);
-  if (!isIdentityActorId(actor) || !resource(store) || !isCustomerAddressId(address) || !value) invalidResponse();
+  if (!isIdentityActorId(actor) || !isPublicId(store) || !isCustomerAddressId(address) || !value) invalidResponse();
   const hasEvidence = Object.hasOwn(value, "evidence");
   if (!exactOwnerKeys(value, hasEvidence ? ["actorId", "storeId", "addressId", "status", "evidence"] : ["actorId", "storeId", "addressId", "status"]) ||
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();
@@ -188,7 +184,7 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
   if (!hasEvidence || (value.status !== "SERVICEABLE" && value.status !== "UNSERVICEABLE")) invalidResponse();
   const evidence = ownerRecord(value.evidence);
   if (!evidence || !exactOwnerKeys(evidence, ["storeCityId", "addressCityId", "addressVersion", "policyVersion", "radiusMetres", "distanceMetres"]) ||
-    !resource(evidence.storeCityId) || !resource(evidence.addressCityId) ||
+    !isPublicId(evidence.storeCityId) || !isPublicId(evidence.addressCityId) ||
     !integer(evidence.addressVersion, 1) || !integer(evidence.policyVersion, 1) || !integer(evidence.radiusMetres, 1, 2147483647) ||
     typeof evidence.distanceMetres !== "number" || !Number.isFinite(evidence.distanceMetres) || evidence.distanceMetres < 0) invalidResponse();
   const serviceable = evidence.storeCityId === evidence.addressCityId && evidence.distanceMetres <= evidence.radiusMetres;
@@ -204,7 +200,7 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
 }
 export async function evaluateDeliveryServiceability(origin: string, bearer: string, actor: string, store: string, address: string, signal?: AbortSignal) {
   requireContext(bearer, actor);
-  requireRequest(resource(store) && isCustomerAddressId(address));
+  requireRequest(isPublicId(store) && isCustomerAddressId(address));
   const operation = dshOperations.evaluateCurrentCustomerDeliveryAddress;
   const path = operation.path.replace("{storeID}", store) + "?addressId=" + address;
   const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal);

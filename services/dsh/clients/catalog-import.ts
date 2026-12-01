@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, utf8Within } from "./client-core.ts";
+import { DshPublicError, isPublicId, utf8Within } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -10,7 +10,6 @@ export type MerchantCatalogImportOutcome = Readonly<{ row: number; status: "ACCE
 export type MerchantCatalogImportResult = Readonly<{ actorId: string; storeId: string; runId: string; sourceSha256: string; total: number; processed: number; accepted: number; held: number; failed: number; offset: number; outcomes: MerchantCatalogImportOutcome[] }>;
 type ImportMethod = "GET" | "PUT" | "PATCH";
 
-const id = /^[a-z0-9-]{1,64}$/;
 const run = /^[A-Za-z0-9._-]{8,128}$/;
 const digest = /^[a-f0-9]{64}$/;
 const maxRows = 5000;
@@ -35,7 +34,7 @@ function rowFrom(raw: unknown, index: number): MerchantCatalogImportRow | undefi
     return sourceIssue === "INVALID_ROW" && exactOwnerKeys(value, [...keys, "sourceIssue"]) ? Object.freeze({ ...base, sourceIssue }) : undefined;
   }
   if (offerId !== undefined) {
-    return typeof offerId === "string" && id.test(offerId) && integer(expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) &&
+    return isPublicId(offerId) && integer(expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) &&
       exactOwnerKeys(value, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
   }
   return exactOwnerKeys(value, keys) ? Object.freeze(base) : undefined;
@@ -70,7 +69,7 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
   const { row, status, reason, offerId, resultVersion } = value;
   if (row !== expectedRow || typeof reason !== "string") invalidReceipt();
   if (status === "ACCEPTED" && reason === "UPDATED" && exactOwnerKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
-    typeof offerId === "string" && id.test(offerId) && integer(resultVersion, 2, Number.MAX_SAFE_INTEGER)) {
+    isPublicId(offerId) && integer(resultVersion, 2, Number.MAX_SAFE_INTEGER)) {
     return { row, status, reason, offerId, resultVersion };
   }
   if (exactOwnerKeys(value, ["row", "status", "reason"]) &&
@@ -81,7 +80,7 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
 }
 
 function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): boolean {
-  return isIdentityActorId(actorId) && typeof storeId === "string" && id.test(storeId) &&
+  return isIdentityActorId(actorId) && isPublicId(storeId) &&
     typeof runId === "string" && run.test(runId);
 }
 

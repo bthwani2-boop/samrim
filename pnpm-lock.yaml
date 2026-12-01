@@ -759,6 +759,9 @@ importers:
 
   services/wlt:
     dependencies:
+      '@bthwani/dsh':
+        specifier: workspace:*
+        version: link:../dsh
       '@bthwani/http-json':
         specifier: workspace:*
         version: link:../../packages/http-json

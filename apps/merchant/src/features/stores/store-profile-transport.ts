@@ -1,21 +1,11 @@
-import {
-  changeMerchantStoreProfile,
-  confirmMerchantStoreProfileResult,
-  DshPublicError,
-  getMerchantStoreProfile,
-  type MerchantStoreProfile,
-  type MerchantStoreProfileChange,
-  type MerchantStoreProfileResult,
-  parseMerchantStoreProfile,
-  prepareMerchantStoreProfileChange,
-} from "@bthwani/dsh";
+import { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, DshPublicError, getMerchantStoreProfile, isPublicId, type MerchantStoreProfile, type MerchantStoreProfileChange, type MerchantStoreProfileResult, parseMerchantStoreProfile, prepareMerchantStoreProfileChange } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
 import { merchantPublicUrl, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
 
 function requireScope(storeId: string, actorId: string) {
-  if (!/^[a-z0-9-]{1,64}$/u.test(storeId) || !actorId) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+  if (!isPublicId(storeId) || !actorId) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
 }
 
 export async function readStoreProfile(

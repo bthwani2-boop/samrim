@@ -1,5 +1,5 @@
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
-import { listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
+import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
@@ -177,7 +177,7 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
                 <strong>{store.name}</strong>
                 <span>{orderabilityLabels[store.orderabilityStatus]}</span>
                 <span>نوع النشاط: {store.verticalId}</span>
-                {canVisitCatalog && /^[a-z0-9-]{1,64}$/.test(store.id) && (
+                {canVisitCatalog && isPublicId(store.id) && (
                   <a className={styles.primaryLink} href={`${action === "/catalog/products" ? action : "/catalog"}?store=${encodeURIComponent(store.id)}`}>
                     عرض العروض المنشورة
                   </a>

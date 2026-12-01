@@ -240,7 +240,7 @@ test("one policy transport rejects malformed scope, nonprivate and oversized fai
   const {requestPolicyOwner}=await import("../src/features/policies/policy-owner-web.ts");
   let response=reply(policy);
   const calls=t.mock.method(globalThis,"fetch",async()=>response);
-  for(const [url,who] of [["https://example.invalid",actor],[endpoint," actor"],[endpoint,[]]]) {
+  for(const [url,who] of [["https://example.invalid",actor],["/api/policies/cities/"+"a".repeat(65),actor],["/api/policies/cities/a%2Fb",actor],["/api/policies/cities/a?fulfillment=OTHER",actor],[endpoint," actor"],[endpoint,[]]]) {
     await assert.rejects(requestPolicyOwner(url,who),/scope/);
   }
   assert.equal(calls.mock.callCount(),0);

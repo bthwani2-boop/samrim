@@ -1,3 +1,4 @@
+import { isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -13,7 +14,6 @@ import type { CheckoutFundingState } from "./checkout-funding-state";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
 
-const storeRule = /^[a-z0-9-]{1,64}$/;
 
 type CurrentCart = Readonly<{ scope: CartDisplayScope; storeId: string; view: CartReadState }>;
 type CurrentFunding = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
@@ -27,7 +27,7 @@ type CurrentMerchandise = Readonly<{ scope: CartDisplayScope; storeId: string; a
 export default function CheckoutScreen() {
   const { theme } = useMobileAppearance();
   const { storeId: param } = useLocalSearchParams<{ storeId?: string }>();
-  const storeId = typeof param === "string" && storeRule.test(param) ? param : "";
+  const storeId = isPublicId(param) ? param : "";
   const [result, setResult] = useState<CurrentCart | null>(null);
   const [funding, setFunding] = useState<CurrentFunding | null>(null);
   const [merchandise, setMerchandise] = useState<CurrentMerchandise | null>(null);

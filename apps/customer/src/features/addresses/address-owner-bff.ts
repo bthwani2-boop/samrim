@@ -1,7 +1,4 @@
-import {
-  type CustomerAddressChange, evaluateDeliveryServiceability, getCustomerAddress,
-  isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
-} from "@bthwani/dsh";
+import { type CustomerAddressChange, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
@@ -26,7 +23,7 @@ async function admit(request: Request, method: Method): Promise<Command | null> 
       request.headers.has("Transfer-Encoding"))) return null;
   if (method === "SERVICEABILITY") {
     const store = query.get("storeId");
-    return query.size === 2 && id && isCustomerAddressId(id) && store && /^[a-z0-9-]{1,64}$/.test(store)
+    return query.size === 2 && id && isCustomerAddressId(id) && store && isPublicId(store)
       ? { kind: "serviceability", id, store } : null;
   }
   if (method === "PUT") {

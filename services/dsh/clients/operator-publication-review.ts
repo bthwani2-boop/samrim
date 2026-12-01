@@ -1,5 +1,5 @@
 import { isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -33,9 +33,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
-}
 
 function isScope(city: unknown, relation: unknown): boolean {
   return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");

@@ -1,4 +1,4 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
@@ -13,7 +13,7 @@ import { createCommercialAgreementController } from "./commercial-agreement-cont
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
 async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  if (!actorId || !/^[a-z0-9-]{1,64}$/u.test(storeId)) throw new WltReadError(400);
+  if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
     const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,

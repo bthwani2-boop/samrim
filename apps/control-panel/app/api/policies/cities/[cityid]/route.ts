@@ -1,10 +1,4 @@
-import {
-  type CityFulfillmentRelation,
-  DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy,
-  isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput, isCityFulfillmentPolicyChange,
-  listCityStoreOperationalPolicyHistory, prepareCityStoreOperationalPolicyChange,
-  previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy,
-} from "@bthwani/dsh";
+import { type CityFulfillmentRelation, DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput, isCityFulfillmentPolicyChange, isPublicId, listCityStoreOperationalPolicyHistory, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
@@ -23,7 +17,6 @@ type Selection =
   | { kind: "history"; before?: string }
   | { kind: "fulfillment"; relation: CityFulfillmentRelation };
 
-const cityIdRule = /^[a-z0-9-]{1,64}$/;
 
 function error(code: string, status: number) {
   return NextResponse.json({ code }, { status, headers: privateHeaders });
@@ -50,7 +43,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
   const { cityid: cityId } = await context.params;
   const selection = select(request);
   const mutation = request.method !== "GET";
-  if (!cityIdRule.test(cityId) || !selection ||
+  if (!isPublicId(cityId) || !selection ||
       (mutation && request.headers.get("origin") !== config.browserOrigin) ||
       request.headers.get("sec-fetch-site") === "cross-site" ||
       !isTrustedOperatorLoopbackTarget(request, config.browserOrigin, selection.kind !== "preview")) {

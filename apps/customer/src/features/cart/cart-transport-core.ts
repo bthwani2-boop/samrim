@@ -1,7 +1,4 @@
-import {
-  type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult,
-  DshCartError, isCustomerCartStoreId, isDefinitiveCustomerCartRejection,
-} from "@bthwani/dsh";
+import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
 import { withPendingCartChange } from "./cart-session.ts";
 
@@ -98,19 +95,19 @@ async function verifiedRead<T extends { actorId: string }>(admit: Admission, cal
 
 export function createCartTransport(boundary: Boundary) {
   async function readVerifiedCart(store: string, caller: AbortSignal): Promise<CartReadState> {
-    if (!isCustomerCartStoreId(store)) return { kind: "unavailable" };
+    if (!isPublicId(store)) return { kind: "unavailable" };
     const result = await verifiedRead(boundary.admit, caller, (actor, signal) => boundary.cart(store, actor, signal));
     return result.kind === "ready" ? { kind: "ready", cart: result.value, expiresAt: result.expiresAt } : result;
   }
   async function readVerifiedCartMerchandiseEstimate(store: string, version: number, actor: string,
     caller: AbortSignal): Promise<MerchandiseEstimateReadState> {
-    if (!isCustomerCartStoreId(store) || !Number.isSafeInteger(version) || version < 0) return { kind: "unavailable" };
+    if (!isPublicId(store) || !Number.isSafeInteger(version) || version < 0) return { kind: "unavailable" };
     const result = await verifiedRead(boundary.admit, caller,
       (admitted, signal) => boundary.estimate(store, admitted, version, signal), actor);
     return result.kind === "ready" ? { kind: "ready", estimate: result.value, expiresAt: result.expiresAt } : result;
   }
   async function replaceVerifiedCart(store: string, input: CustomerCartChange, actor: string, caller: AbortSignal): Promise<VerifiedCartResult> {
-    if (!isCustomerCartStoreId(store)) throw invalid();
+    if (!isPublicId(store)) throw invalid();
     return withPendingCartChange(actor, store, input, (admitted, markDispatched) => run(caller, true, async (signal, dispatch) => {
       const before = await current(boundary.admit, signal, actor);
       const send = () => { dispatch(); markDispatched(); };

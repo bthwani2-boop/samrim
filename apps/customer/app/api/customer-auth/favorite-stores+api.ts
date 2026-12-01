@@ -1,6 +1,4 @@
-import {
-  getCustomerFavoriteStore, isFavoriteStoreId, listCustomerFavoriteStores, setCustomerFavoriteStore,
-} from "@bthwani/dsh";
+import { getCustomerFavoriteStore, isPublicId, listCustomerFavoriteStores, setCustomerFavoriteStore } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
@@ -28,8 +26,8 @@ async function handle(request: Request, method: "GET" | "PUT") {
   const mutation = method === "PUT";
   if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
     request.headers.has("Transfer-Encoding") ||
-    (store !== null && !isFavoriteStoreId(store)) ||
-    (after !== null && !isFavoriteStoreId(after)) ||
+    (store !== null && !isPublicId(store)) ||
+    (after !== null && !isPublicId(after)) ||
     (mutation
       ? !store || after !== null || (favorite !== "true" && favorite !== "false") || query.size !== 2
       : favorite !== null || (store !== null && after !== null) || query.size !== (store !== null || after !== null ? 1 : 0))) {

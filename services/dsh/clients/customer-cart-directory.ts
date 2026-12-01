@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -17,9 +17,6 @@ export type CustomerCartDirectory = Readonly<{
 }>;
 
 const pageLimit = 20;
-function storeId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
-}
 function positiveInteger(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
@@ -31,7 +28,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
   const value = ownerRecord(raw);
   if (!value || !exactOwnerKeys(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
   const { storeId: id, storeName, version, lineCount } = value;
-  if (!storeId(id) || id <= previous || typeof storeName !== "string" ||
+  if (!isPublicId(id) || id <= previous || typeof storeName !== "string" ||
       [...storeName].length > 120 || /\p{Cs}/u.test(storeName) ||
       !positiveInteger(version) || !positiveInteger(lineCount, pageLimit)) return invalid();
   return { storeId: id, storeName, version, lineCount };
@@ -39,7 +36,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
 
 export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
   const value = ownerRecord(raw);
-  if (!isIdentityActorId(actor) || (after !== "" && !storeId(after)) || !value) return invalid();
+  if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
       value.actorId !== actor) return invalid();
@@ -63,7 +60,7 @@ export async function listCurrentCustomerCarts(
   if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
-  if (after !== undefined && !storeId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
   const match = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
   if (!match || Number(match[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   const operation = dshOperations.listCurrentCustomerCarts;

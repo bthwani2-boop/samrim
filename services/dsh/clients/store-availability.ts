@@ -1,9 +1,9 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
 export interface StoreWeeklyWindow {

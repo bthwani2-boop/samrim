@@ -1,9 +1,4 @@
-import {
-  changeMerchantEmployeeProfile, DshPublicError, type EmployeeEndState, type EmployeeProfileChange, type EmployeeRegistration,
-  getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId,
-  listMerchantEmployeeProfileChanges, listMerchantEmployees, normalizeEmployeeProfileChange, parseEmployeeDetail, parseEmployeePage, parseEmployeeProfileChangeReceipt, parseEmployeeProfileHistory, parseEmployeeRegistrationAudit,
-  registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration,
-} from "@bthwani/dsh";
+import { changeMerchantEmployeeProfile, DshPublicError, type EmployeeEndState, type EmployeeProfileChange, type EmployeeRegistration, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, isPublicId, listMerchantEmployeeProfileChanges, listMerchantEmployees, normalizeEmployeeProfileChange, parseEmployeeDetail, parseEmployeePage, parseEmployeeProfileChangeReceipt, parseEmployeeProfileHistory, parseEmployeeRegistrationAudit, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
@@ -21,7 +16,7 @@ type EmployeeRequest =
   | { kind: "correct"; employeeId: string; input: EmployeeProfileChange };
 
 function validate(actorId: string, storeId: string, request: EmployeeRequest) {
-  if (!actorId || !/^[a-z0-9-]{1,64}$/.test(storeId) ||
+  if (!actorId || !isPublicId(storeId) ||
     (request.kind === "list" && (
       (request.cursor !== undefined && !isCompanyEmployeeId(request.cursor)) ||
       (request.endState !== undefined && !validEmployeeEndState(request.endState)))) ||

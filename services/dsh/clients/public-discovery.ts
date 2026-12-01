@@ -2,7 +2,7 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
@@ -49,7 +49,6 @@ export interface PublicPage<T> {
 type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
 type SearchPaging = Paging & { query?: string };
 
-const publicId = /^[a-z0-9-]{1,64}$/;
 const cursorPattern = /^[A-Za-z0-9_-]{1,512}$/;
 const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
 const maxPriceYer = 9223372036854775807n;
@@ -63,9 +62,6 @@ function assertCurrent(signal?: AbortSignal): void {
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
-}
-export function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && publicId.test(value);
 }
 
 /** Stable public Customer route, not publication or checkout authority. */

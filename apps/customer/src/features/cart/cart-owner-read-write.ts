@@ -1,7 +1,4 @@
-import {
-  type CustomerCartChange, isCustomerCartStoreId, isDefinitiveCustomerCartRejection, prepareCustomerCartChange, readCurrentCustomerCart,
-  readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
-} from "@bthwani/dsh";
+import { type CustomerCartChange, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
@@ -25,7 +22,7 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
   if (!trustedCustomerRequest(request, config, kind === "PUT" ? "PUT" : "GET", path, true)) return reject(403);
   const query = new URL(request.url).searchParams, store = query.get("storeId");
   const versionText = query.get("expectedVersion"), version = Number(versionText);
-  if (!isCustomerCartStoreId(store) || query.size !== (kind === "ESTIMATE" ? 2 : 1) ||
+  if (!isPublicId(store) || query.size !== (kind === "ESTIMATE" ? 2 : 1) ||
       (kind === "ESTIMATE" && (versionText === null || !/^(0|[1-9][0-9]*)$/.test(versionText) || !Number.isSafeInteger(version)))) return reject(400);
   if (kind !== "PUT" && (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
       request.headers.has("Transfer-Encoding"))) return reject(400);

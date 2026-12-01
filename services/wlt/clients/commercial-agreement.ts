@@ -1,3 +1,4 @@
+import { isPublicId } from "@bthwani/dsh";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
@@ -31,9 +32,6 @@ const proposalFields = [
   "fulfillmentModes", "proposedEffectiveAt", "reviewState",
 ] as const;
 
-export function agreementStoreValid(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
-}
 
 export function agreementMember<T extends string>(value: unknown, list: readonly T[]): value is T {
   return typeof value === "string" && list.some(item => item === value);
@@ -78,7 +76,7 @@ function proposalFrom(value: unknown): Proposal {
 
 export function parseCommercialAgreementReview(value: unknown, storeId: string): CommercialAgreementReview {
   const data = exactRecord(value, ["storeId", "proposal"]);
-  if (!agreementStoreValid(storeId) || data.storeId !== storeId) throw new WltReadError(502);
+  if (!isPublicId(storeId) || data.storeId !== storeId) throw new WltReadError(502);
   return { storeId, proposal: data.proposal === null ? null : proposalFrom(data.proposal) };
 }
 
@@ -88,7 +86,7 @@ type AgreementOperation =
 
 async function readAgreement(operation: AgreementOperation, origin: string, bearer: string,
   storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  if (!agreementStoreValid(storeId)) throw new WltReadError(400);
+  if (!isPublicId(storeId)) throw new WltReadError(400);
   const value = await readOwner(origin, bearer, operation.method, operation.path.replace("{storeID}", storeId), signal);
   return parseCommercialAgreementReview(value, storeId);
 }

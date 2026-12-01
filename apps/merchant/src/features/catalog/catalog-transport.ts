@@ -1,31 +1,8 @@
-import {
-  createMerchantCatalogDraft,
-  DshPublicError,
-  listMerchantCatalog,
-  type MerchantCatalogDraftChange,
-  type MerchantCatalogDraftEditChange,
-  type MerchantCatalogDraftEditResult,
-  type MerchantCatalogDraftHistoryPage,
-  type MerchantCatalogDraftResult,
-  type MerchantCatalogPage,
-  type MerchantCatalogStatus,
-  type MerchantInventorySummary,
-  parseMerchantCatalogDraftEditResult,
-  parseMerchantCatalogDraftHistory,
-  parseMerchantCatalogDraftResult,
-  parseMerchantCatalogPage,
-  parseMerchantInventorySummary,
-  readMerchantCatalogDraftHistory as readOwnerDraftHistory,
-  readMerchantInventorySummary as readOwnerInventorySummary,
-  updateMerchantCatalogDraft,
-  validMerchantCatalogSearch,
-  validMerchantCatalogStatus,
-} from "@bthwani/dsh";
+import { createMerchantCatalogDraft, DshPublicError, isPublicId, listMerchantCatalog, type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogDraftEditResult, type MerchantCatalogDraftHistoryPage, type MerchantCatalogDraftResult, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantInventorySummary, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantCatalogDraftHistory as readOwnerDraftHistory, readMerchantInventorySummary as readOwnerInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogSearch, validMerchantCatalogStatus } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
 
-const storeKey = /^[a-z0-9-]{1,64}$/;
 const catalogPageByteLimit = 256 * 1024;
 
 /** The private catalog includes drafts; DSH verifies the current Store owner on every page. */
@@ -33,7 +10,7 @@ export async function readMerchantCatalogPage(
   storeId: string, actorId: string, signal: AbortSignal,
   options: { limit?: number; cursor?: string; query?: string; status?: MerchantCatalogStatus } = {},
 ): Promise<MerchantCatalogPage> {
-  if (!storeKey.test(storeId) || !actorId || signal.aborted ||
+  if (!isPublicId(storeId) || !actorId || signal.aborted ||
     (options.query !== undefined && !validMerchantCatalogSearch(options.query)) ||
     (options.status !== undefined && !validMerchantCatalogStatus(options.status))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
@@ -57,7 +34,7 @@ export async function readMerchantCatalogPage(
 export async function submitMerchantCatalogDraft(
   storeId: string, actorId: string, change: MerchantCatalogDraftChange, signal: AbortSignal,
 ): Promise<MerchantCatalogDraftResult> {
-  if (!storeKey.test(storeId) || !actorId || signal.aborted) {
+  if (!isPublicId(storeId) || !actorId || signal.aborted) {
     throw new DshPublicError(400, "INVALID_STORE_DRAFT");
   }
   if (Platform.OS !== "web") {
@@ -78,7 +55,7 @@ export async function submitMerchantCatalogDraftEdit(
   storeId: string, offerId: string, actorId: string,
   change: MerchantCatalogDraftEditChange, signal: AbortSignal,
 ): Promise<MerchantCatalogDraftEditResult> {
-  if (!storeKey.test(storeId) || !storeKey.test(offerId) || !actorId || signal.aborted) {
+  if (!isPublicId(storeId) || !isPublicId(offerId) || !actorId || signal.aborted) {
     throw new DshPublicError(400, "INVALID_STORE_DRAFT");
   }
   if (Platform.OS !== "web") {
@@ -95,7 +72,7 @@ export async function submitMerchantCatalogDraftEdit(
 export async function readMerchantInventorySummary(
   storeId: string, actorId: string, signal: AbortSignal,
 ): Promise<MerchantInventorySummary> {
-  if (!storeKey.test(storeId) || !actorId || signal.aborted) {
+  if (!isPublicId(storeId) || !actorId || signal.aborted) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (Platform.OS !== "web") {
@@ -111,7 +88,7 @@ export async function readMerchantInventorySummary(
 export async function readMerchantCatalogDraftHistory(
   storeId: string, offerId: string, actorId: string, signal: AbortSignal, beforeVersion?: string,
 ): Promise<MerchantCatalogDraftHistoryPage> {
-  if (!storeKey.test(storeId) || !storeKey.test(offerId) || !actorId || signal.aborted) {
+  if (!isPublicId(storeId) || !isPublicId(offerId) || !actorId || signal.aborted) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const limit = 20;

@@ -1,3 +1,4 @@
+import { isPublicId } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
@@ -22,7 +23,7 @@ export type CustomerOrderPaymentReadback = {
 function allocationFrom(value: unknown): OrderPaymentAllocation {
   const { storeId, method, totalYer, walletYer, cashYer, currency, state } =
     exactRecord(value, ["storeId", "method", "totalYer", "walletYer", "cashYer", "currency", "state"]);
-  if (typeof storeId !== "string" || !/^[a-z0-9-]{1,64}$/.test(storeId) ||
+  if (!isPublicId(storeId) ||
       currency !== "YER" || (state !== "ALLOCATED" && state !== "RELEASED") ||
       !int64YerValid(totalYer, true) || !int64YerValid(walletYer, false) || !int64YerValid(cashYer, false)) {
     throw new WltReadError(502);

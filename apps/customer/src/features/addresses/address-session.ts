@@ -1,7 +1,4 @@
-import {
-  type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress,
-  isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
-} from "@bthwani/dsh";
+import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
@@ -145,7 +142,7 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   }
 
   async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal) {
-    if (!isCustomerAddressId(address) || typeof store !== "string" || !/^[a-z0-9-]{1,64}$/.test(store)) throw addressInvalid();
+    if (!isCustomerAddressId(address) || !isPublicId(store)) throw addressInvalid();
     const result = await execute(signal, actor, "serviceability", (origin, bearer, current, lifetime) =>
       evaluateDeliveryServiceability(origin, bearer, current, store, address, lifetime));
     return result;

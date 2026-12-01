@@ -1,11 +1,5 @@
-import {
-  type AgreementCollector,
-  agreementCollectors,
-  agreementFulfillmentFrom,
-  agreementMember,
-  agreementStoreValid,
-  type FulfillmentMode,
-} from "./commercial-agreement.ts";
+import { isPublicId } from "@bthwani/dsh";
+import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitOwnerConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
@@ -152,7 +146,7 @@ function admitConnection(origin: string, bearer: string, storeId: string, ErrorT
   } catch (error) {
     throw new ErrorType("NOT_SENT", error instanceof WltReadError ? error.status : 503);
   }
-  if (!agreementStoreValid(storeId)) throw new ErrorType("NOT_SENT", 400);
+  if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
 }
 
 // Only an exact receipt or a recognized owner rejection resolves a command.
