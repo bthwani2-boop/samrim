@@ -86,14 +86,32 @@ function parsePage(value: unknown, boundary: FundingKey | null): CustomerFunding
   }
 
   const items: CustomerFundingTransaction[] = [];
+  const byID = new Map<string, { transaction: CustomerFundingTransaction; key: FundingKey }>();
+  const reversed = new Set<string>();
   let previous = boundary;
-  const seen = new Set(boundary ? [boundary.fundingId] : []);
   for (const raw of entries) {
-    const { transaction, key } = admitTransaction(raw);
-    if (seen.has(key.fundingId) || (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
-    seen.add(key.fundingId);
+    const admitted = admitTransaction(raw);
+    const { transaction, key } = admitted;
+    if (byID.has(key.fundingId) || key.fundingId === boundary?.fundingId ||
+        (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
+    const target = transaction.reversesFundingId;
+    if (target !== undefined) {
+      if (reversed.has(target)) throw new WltReadError(502);
+      reversed.add(target);
+    }
+    byID.set(key.fundingId, admitted);
     items.push(transaction);
     previous = key;
+  }
+  // The original may be outside this page; never invent it. Visible pairs
+  // must nevertheless agree with the owner's immutable journal constraints.
+  for (const { transaction, key } of byID.values()) {
+    const target = transaction.reversesFundingId;
+    if (target === undefined) continue;
+    const original = byID.get(target);
+    if (original && (original.transaction.reversesFundingId !== undefined ||
+        original.transaction.amountYer !== transaction.amountYer ||
+        original.key.timestamp > key.timestamp)) throw new WltReadError(502);
   }
   if (hasMore) {
     if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) {

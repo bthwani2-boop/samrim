@@ -182,3 +182,16 @@ test("funding history cannot hide or inject transactions through non-JSON array 
   assert.equal(invoked, 0);
   assert.deepEqual(parseCustomerFundingHistory(page([older])), page([older]));
 });
+
+test("visible funding reversals preserve the original journal identity, amount and instant", () => {
+  const original = { ...older, fundingId: "funding-original" };
+  const reversal = { ...older, fundingId: "funding-reversal", reversesFundingId: original.fundingId };
+  assert.deepEqual(parseCustomerFundingHistory(page([reversal, original])), page([reversal, original]));
+  const invalid = [
+    [reversal, { ...original, amountYer: "1" }],
+    [reversal, { ...reversal, fundingId: "funding-repeated" }],
+    [reversal, { ...original, reversesFundingId: "funding-third" }],
+    [{ ...original, postedAt: stamp }, reversal],
+  ];
+  for (const items of invalid) assert.throws(() => parseCustomerFundingHistory(page(items)), { status: 502 });
+});

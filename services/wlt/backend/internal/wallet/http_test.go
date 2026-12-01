@@ -1189,6 +1189,27 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		{"non UTC", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.In(time.FixedZone("offset", 3600)) }, 503},
 		{"self reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &p.Items[0].FundingID }, 503},
 		{"invalid reversal ID", "", func(p *fundingHistory) { bad := "bad"; p.Items[0].ReversesFundingID = &bad }, 503},
+		{"exact reversal pair", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: original, AmountYER: first.AmountYER, PostedAt: stamp})
+		}, 200},
+		{"wrong reversal amount", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: original, AmountYER: "1", PostedAt: stamp})
+		}, 503},
+		{"duplicate reversal target", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: "funding-0098", AmountYER: first.AmountYER, PostedAt: stamp, ReversesFundingID: &original})
+		}, 503},
+		{"reversal of reversal", "", func(p *fundingHistory) {
+			target := first.FundingID
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: "funding-0098", AmountYER: first.AmountYER, PostedAt: stamp, ReversesFundingID: &target})
+		}, 503},
+		{"reversal precedes original", "", func(p *fundingHistory) {
+			p.Items[0].FundingID = original
+			p.Items = append(p.Items, fundingTransaction{FundingID: first.FundingID, AmountYER: first.AmountYER, PostedAt: stamp.Add(-time.Second), ReversesFundingID: &original})
+		}, 503},
 		{"duplicate ID", "", func(p *fundingHistory) {
 			row := first
 			row.PostedAt = stamp.Add(-time.Second)
