@@ -1,7 +1,7 @@
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
+import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 export const agreementCollectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
@@ -44,9 +44,8 @@ function integer(value: unknown, min: number, max: number): value is number {
 }
 
 export function agreementFulfillmentFrom(value: unknown): FulfillmentMode[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > modes.length) throw new WltReadError(502);
   const result: FulfillmentMode[] = [];
-  for (const mode of value) {
+  for (const mode of exactArray(value, 1, modes.length)) {
     if (!agreementMember(mode, modes) || result.includes(mode)) throw new WltReadError(502);
     result.push(mode);
   }

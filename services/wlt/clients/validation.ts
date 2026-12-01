@@ -20,6 +20,31 @@ export function exactRecord(value: unknown, required: readonly string[], optiona
   }
 }
 
+// JSON arrays contain exactly their indexed data fields, not executable
+// iterators, accessors, inherited elements or auxiliary properties.
+// Bound length before capturing own data and detach the sequence.
+export function exactArray(value: unknown, min: number, max: number): unknown[] {
+  try {
+    if (!Array.isArray(value)) throw new Error();
+    const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (!Number.isSafeInteger(length) || length < min || length > max) throw new Error();
+    const descriptors = Object.getOwnPropertyDescriptors(value as object);
+    if (Reflect.ownKeys(descriptors).length !== length + 1 ||
+      descriptors.length?.value !== length) throw new Error();
+    const result: unknown[] = [];
+    for (let index = 0; index < length; index++) {
+      const key = String(index);
+      const field = descriptors[key];
+      if (!Object.hasOwn(descriptors, key) || !field?.enumerable ||
+        !Object.hasOwn(field, "value")) throw new Error();
+      result.push(field.value);
+    }
+    return result;
+  } catch {
+    throw new WltReadError(502);
+  }
+}
+
 // Identity owns the opaque actor reference. Bound its UTF-8 bytes, not
 // Unicode scalar count or UTF-16 length; do not trim or normalize identity.
 // Reject invalid Unicode before counting, without browser-only globals.

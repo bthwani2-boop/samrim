@@ -167,3 +167,18 @@ test("all customer financial projections preserve the Identity UTF-8 actor domai
       readCurrentCustomerOrderPaymentAllocation("http://127.0.0.1:1", "invalid", actorId, checkoutId, AbortSignal.timeout(100)), {status: 400});
   }
 });
+
+test("funding history cannot hide or inject transactions through non-JSON array properties", () => {
+  let invoked = 0;
+  const hidden = [older];
+  hidden[Symbol.iterator] = function () { invoked++; return [][Symbol.iterator](); };
+  const accessor = [older];
+  Object.defineProperty(accessor, "0", { get() { invoked++; return older; } });
+  const inherited = Array(1);
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 0: older }));
+  for (const items of [hidden, accessor, inherited, Object.assign([older], { extra: true })]) {
+    assert.throws(() => parseCustomerFundingHistory(page(items)), { status: 502 });
+  }
+  assert.equal(invoked, 0);
+  assert.deepEqual(parseCustomerFundingHistory(page([older])), page([older]));
+});

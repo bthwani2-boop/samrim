@@ -251,3 +251,17 @@ test("financial review rejects non-JSON own properties without evaluating access
   const plain = { storeId: "store-a", proposal: { ...proposal } };
   assert.deepEqual(parseCommercialAgreementReview(plain, "store-a"), plain);
 });
+
+test("agreement review admits only dense JSON data arrays without executing caller code", () => {
+  let invoked = 0;
+  const iterator = ["CUSTOMER_PICKUP"];
+  iterator[Symbol.iterator] = function* () { invoked++; yield "PARTNER_CAPTAIN"; };
+  const accessor = ["CUSTOMER_PICKUP"];
+  Object.defineProperty(accessor, "0", { get() { invoked++; return "PARTNER_CAPTAIN"; } });
+  const inherited = Array(1);
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 0: "CUSTOMER_PICKUP" }));
+  for (const fulfillmentModes of [iterator, accessor, inherited, Object.assign(["CUSTOMER_PICKUP"], { extra: true })]) {
+    assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: { ...proposal, fulfillmentModes } }, "store-a"), { status: 502 });
+  }
+  assert.equal(invoked, 0);
+});
