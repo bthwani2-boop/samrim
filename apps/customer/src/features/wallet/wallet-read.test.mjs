@@ -332,3 +332,91 @@ test("wallet browser ingress refuses noncanonical bodyless requests without owne
   assert.equal(f.identityCalls.length, 6);
   assert.equal(f.walletCalls.length, 3);
 });
+
+test("wallet browser reads reject elapsed budget even before a queued timeout runs", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  let phase = "";
+  let calls = 0;
+  let dispatched = 0;
+  let requestSignal;
+  let value = balance;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    dispatched++;
+    requestSignal = init.signal;
+    if (phase === "headers") clock = 10000;
+    return Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  });
+  const failures = [];
+  for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+    value = read === readVerifiedWallet ? balance : history;
+    for (phase of ["before", "headers", "after"]) {
+      clock = calls = dispatched = 0;
+      requestSignal = undefined;
+      const outcome = await read(async () => {
+        calls++;
+        if ((phase === "before" && calls === 1) || (phase === "after" && calls === 2)) clock = 10000;
+        return admit();
+      }, new AbortController().signal);
+      if (outcome.kind !== "unavailable" || dispatched !== (phase === "before" ? 0 : 1) ||
+          calls !== (phase === "after" ? 2 : 1) || (requestSignal && !requestSignal.aborted)) {
+        failures.push([read.name, phase, outcome.kind, dispatched, calls, requestSignal?.aborted]);
+      }
+    }
+    phase = "normal";
+    clock = calls = dispatched = 0;
+    const recovered = await read(async () => { calls++; return admit(); }, new AbortController().signal);
+    assert.equal(recovered.kind, "ready");
+    assert.equal(calls, 2);
+    assert.equal(dispatched, 1);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("wallet browser timeout releases stalled work and rejects its late completion", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(yes => { resolve = yes; });
+    return { promise, resolve };
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  let value = balance;
+  let stalled;
+  let captured;
+  let dispatches = 0;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    dispatches++;
+    captured = init.signal;
+    if (stalled) return stalled.promise;
+    return Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  });
+  for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+    value = read === readVerifiedWallet ? balance : history;
+    stalled = deferred();
+    const previous = stalled;
+    const caller = new AbortController();
+    let admissions = 0;
+    const admission = async () => { admissions++; return admit(); };
+    const pending = read(admission, caller.signal);
+    await settle();
+    const oldSignal = captured;
+    assert.ok(oldSignal);
+    t.mock.timers.tick(10000);
+    assert.deepEqual(await pending, { kind: "unavailable" });
+    assert.equal(oldSignal.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+    const count = dispatches;
+    stalled = undefined;
+    assert.equal((await read(admission, caller.signal)).kind, "ready");
+    assert.equal(dispatches, count + 1);
+    let discarded = false;
+    const late = new Response(new ReadableStream({ cancel() { discarded = true; } }),
+      { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } });
+    previous.resolve(late);
+    await settle();
+    assert.equal(discarded, true);
+    assert.equal(admissions, 3);
+    assert.equal(captured.aborted, false);
+  }
+});
