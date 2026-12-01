@@ -86,8 +86,13 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     await removeConfirmed(bindingKey);
     await removeConfirmed(pendingKey);
   }
-  async function recover(signal: AbortSignal) {
+  function sameCredentials(before: Awaited<ReturnType<typeof snapshot>>, after: Awaited<ReturnType<typeof snapshot>>) {
+    return before.access === after.access && before.refresh === after.refresh &&
+      before.binding?.actorId === after.binding?.actorId && before.binding?.origin === after.binding?.origin;
+  }
+  async function recover(signal: AbortSignal, logout?: Awaited<ReturnType<typeof snapshot>>) {
     const saved = await snapshot();
+    if (logout && (saved.pending !== "sign-out" || !sameCredentials(logout, saved))) throw stale();
     if (!saved.pending) return;
     signal.throwIfAborted();
     const { access, refresh, binding } = saved;
@@ -213,14 +218,29 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       }
     });
   }
-  async function signOut(signal: AbortSignal) {
+  async function signOut(signal: AbortSignal, expectedActorId: string | null) {
     return serial(async () => {
       owner();
+      const changed = () => new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+      if (expectedActorId !== null && !isIdentityActorId(expectedActorId)) throw changed();
+      signal.throwIfAborted();
       const saved = await snapshot();
-      if (saved.access || saved.refresh || saved.pending || saved.binding) {
-        await mark("sign-out");
-        await recover(signal);
+      if (!saved.access && !saved.refresh && !saved.pending && !saved.binding) return;
+      if (expectedActorId !== null && (!saved.access || saved.binding?.actorId !== expectedActorId)) throw changed();
+      if (saved.access) {
+        try {
+          const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
+          if (verified.role !== "merchant" || verified.actorId !== saved.binding?.actorId ||
+              expectedActorId === null || verified.actorId !== expectedActorId) throw changed();
+        } catch (error) {
+          if (expectedActorId !== null || !revoked(error)) throw error;
+        }
       }
+      const before = await snapshot();
+      if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
+      signal.throwIfAborted();
+      await mark("sign-out");
+      await recover(signal, before);
     });
   }
   async function withSession<T>(

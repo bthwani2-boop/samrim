@@ -1,6 +1,6 @@
 import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{
@@ -157,6 +157,9 @@ export async function submitBrowserAdmissionCode(ticket: string, code: string, s
     } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
   });
 }
-export async function signOutBrowserAdmission(signal: AbortSignal): Promise<void> {
-  await browserLock(signal, "exclusive", () => request("DELETE", "", undefined, undefined, [204], 4096, signal, true));
+export async function signOutBrowserAdmission(signal: AbortSignal, expectedActorId: string | null): Promise<void> {
+  if (expectedActorId !== null && !isIdentityActorId(expectedActorId)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+  const query = expectedActorId === null ? "recovery=installed" : "";
+  const encodedActor = expectedActorId === null ? undefined : encodeURIComponent(expectedActorId);
+  await browserLock(signal, "exclusive", () => request("DELETE", query, encodedActor, undefined, [204], 4096, signal, true));
 }

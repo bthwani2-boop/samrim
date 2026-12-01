@@ -20,6 +20,7 @@ function errorMessage(error: unknown) {
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا.";
     if (error.code === "MERCHANT_NOT_ACTIVE") return "دخول التاجر غير متاح لهذا الحساب. تواصل مع الدعم.";
     if (error.code === "SIGN_OUT_REQUIRED") return "توجد جلسة مفتوحة. سجّل الخروج قبل تبديل الحساب.";
+    if (error.code === "MERCHANT_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق من الجلسة قبل إغلاقها.";
     if (error.code === "INVALID_REQUEST") return "رفضت خدمة الهوية رقم الاختبار أو رمز التحقق.";
     if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة. أعد فتح الدخول أو اطلب رمزًا جديدًا.";
   }
@@ -236,7 +237,9 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
     });
   }
 
-  function signOut() {
+  function signOut(expectedActorId: string | null) {
+    // An unidentified installed-session recovery is a distinct explicit action.
+    if (expectedActorId === null && (!entryUncertain || session)) return;
     // Explicit logout must not be lost behind a non-interactive poll.
     if (silentChecking) {
       action.current?.abort();
@@ -249,7 +252,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
       setSession(null);
       setStanding(null);
       setEntryUncertain(true);
-      await signOutOfAdmission(signal);
+      await signOutOfAdmission(signal, expectedActorId);
       if (!signal.aborted) {
         setEntryUncertain(false);
       }
@@ -304,7 +307,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
                 <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{standingError}</Text>
                 {button("إعادة التحقق من المتاجر", refresh)}
               </> : null}
-              {button("تسجيل الخروج", signOut)}
+              {button("تسجيل الخروج", () => signOut(session.actorId))}
             </>
           ) : null}
           {enabled && !session && entryUncertain ? (
@@ -313,7 +316,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
                 تعذّر تأكيد حالة الجلسة الحالية. لن يبدأ دخول جديد قبل إعادة التحقق أو إغلاق الجلسة.
               </Text>
               {button("إعادة التحقق من الجلسة", refresh)}
-              {button("إغلاق الجلسة الحالية", signOut)}
+              {button("استرداد وإغلاق الجلسة غير المؤكدة", () => signOut(null))}
             </>
           ) : null}
           {enabled && !session && !entryUncertain && !ticket ? (
@@ -372,7 +375,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
           accessibilityElementsHidden={!workspaceVisible}
           importantForAccessibility={workspaceVisible ? "auto" : "no-hide-descendants"}>
           <MerchantWorkspace actorId={standing.session.actorId} stores={standing.value.stores}
-            onRefresh={refresh} onSignOut={signOut} />
+            onRefresh={refresh} onSignOut={() => signOut(standing.session.actorId)} />
         </View>
       ) : null}
       {entry}

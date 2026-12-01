@@ -195,11 +195,11 @@ test("browser login issues bound HttpOnly credentials and GET never rotates; log
   const fresh = renewed.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
   assert.equal(f.live(), nextAccess);
   f.revokeFailure(true);
-  const failed = await DELETE(request("DELETE", "", undefined, fresh));
+  const failed = await DELETE(request("DELETE", "", undefined, fresh, actor));
   assert.equal(failed.status, 503);
   assert.equal(failed.headers.getSetCookie().length, 0);
   f.revokeFailure(false);
-  const result = await DELETE(request("DELETE", "", undefined, fresh));
+  const result = await DELETE(request("DELETE", "", undefined, fresh, actor));
   assert.equal(result.status, 204);
   assert.ok(result.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
   assert.equal(f.live(), null);
@@ -255,7 +255,7 @@ test("native session rejects foreign actor and late private results after signou
   const held = new Promise(resolve => { resume = resolve; });
   const inFlight = native.withSession(signal(), async () => { entered(); await held; return "late"; }, actor);
   await started;
-  await native.signOut(signal());
+  await native.signOut(signal(), actor);
   resume();
   await assert.rejects(inFlight, { code: "OWNER_RESPONSE_STALE" });
   assert.equal(saved.values.size, 0);
@@ -355,7 +355,7 @@ test("native isolated boundary admits only configured origins and starts signed 
   await assert.rejects(shared.withSession(signal(), () => assert.fail("same owner dispatch"), actor), { code: "OWNER_UNAVAILABLE" });
   const native = createMerchantNativeSession(storage(), f.origin, f.dsh);
   assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
-  await native.signOut(signal());
+  await native.signOut(signal(), actor);
   await assert.rejects(native.withSession(signal(), () => assert.fail("signed-out dispatch"), actor), { code: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 0);
   assert.equal(await native.requestCode("+967770000001", signal()), ticket);
@@ -404,7 +404,7 @@ test("native refresh rotates a single bound family across a restarted client", a
   assert.equal(f.calls.filter(c => c.method === "POST" && c.path === ids.rotatePersistentIdentitySession.path).length, 1);
   await second.withSession(signal(), (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actor);
   assert.equal(f.commerce.at(-1).bearer, nextAccess);
-  await second.signOut(signal());
+  await second.signOut(signal(), actor);
   assert.equal(f.live(), null);
   assert.equal(f.family(), null);
   assert.equal(saved.values.size, 0);
@@ -416,7 +416,7 @@ test("native failed sign-out retains quarantine until the original owner confirm
   const native = createMerchantNativeSession(saved, f.origin, f.dsh);
   await native.verify(ticket, "123456", signal());
   f.revokeFailure(true);
-  await assert.rejects(native.signOut(signal()));
+  await assert.rejects(native.signOut(signal(), actor));
   assert.equal(saved.values.get(key + ".pending.v1"), "sign-out");
   await assert.rejects(native.withSession(signal(), () => assert.fail("quarantined dispatch"), actor));
   assert.equal(saved.values.get(key), access);
@@ -672,7 +672,7 @@ test("Merchant native cannot begin credential issuance, rotation or logout witho
   await put(key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor }));
   f.short();
   await assert.rejects(native.read(signal()), { code: "OPERATION_RESULT_UNKNOWN" });
-  await assert.rejects(native.signOut(signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(native.signOut(signal(), actor), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
   assert.equal(f.family(), refresh);
   assert.equal(saved.values.get(key), access);
@@ -685,7 +685,7 @@ test("Merchant native retains recovery marker and binding until credential delet
   const remove = saved.remove;
   saved.remove = async k => { if (k !== key + ".refresh.v1") await remove(k); };
   const native = createMerchantNativeSession(saved, f.origin, f.dsh);
-  await assert.rejects(native.signOut(signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(native.signOut(signal(), actor), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(f.family(), null);
   assert.equal(saved.values.get(key + ".pending.v1"), "sign-out");
   assert.ok(saved.values.has(key + ".binding.v1"));
@@ -734,4 +734,154 @@ test("Merchant native recovery cannot revoke a live credential bound to another 
   assert.equal(f.live(), access);
   assert.equal(f.family(), refresh);
   assert.equal(saved.values.size, 4);
+});
+
+test("merchant verified logout rejects missing or malformed browser context", async t => {
+  const f = await fixture(t);
+  for (const context of [undefined, "", "%61", "%FF"]) {
+    const result = await DELETE(request("DELETE", "", undefined, pair(f.origin), context));
+    assert.equal(result.status, 400);
+    assert.equal(result.headers.getSetCookie().length, 0);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant verified logout rejects unrelated actor without revocation", async t => {
+  const f = await fixture(t);
+  const result = await DELETE(request("DELETE", "", undefined, pair(f.origin), other));
+  assert.equal(result.status, 409);
+  assert.equal((await result.json()).code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant verified logout rejects a stale native actor", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const before = [...saved.values];
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), other), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.deepEqual([...saved.values], before);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant installed recovery cannot revoke a live verified session", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, pair(f.origin)));
+  assert.equal(result.status, 409);
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant explicit installed recovery clears the same known incomplete native family", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(native.signOut(signal(), undefined), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(native.signOut(AbortSignal.abort(), null));
+  assert.equal(f.calls.length, 0);
+  await native.signOut(signal(), null);
+  assert.equal(saved.values.size, 0);
+  assert.equal(f.family(), null);
+});
+
+test("merchant recovery selector is explicit and exclusive of verified actor context", async t => {
+  const f = await fixture(t);
+  const saved = name + ".refresh=" + cookie(f.origin, refresh);
+  for (const [query, context] of [["recovery=installed&recovery=installed", undefined],
+    ["recovery=installed&extra=1", undefined], ["recovery=installed", actor], ["recovery=unknown", undefined]]) {
+    const rejected = await DELETE(request("DELETE", query, undefined, saved, context));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.getSetCookie().length, 0);
+  }
+  assert.equal((await DELETE(request("DELETE", "", undefined, saved, actor))).status, 409);
+  assert.equal(f.calls.length, 0);
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, saved));
+  assert.equal(result.status, 204);
+  assert.equal(f.family(), null);
+  assert.ok(result.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
+});
+
+test("merchant verified logout rejects storage replacement before creating a marker", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const get = saved.get;
+  let reads = 0;
+  saved.get = async k => {
+    if (k === key && ++reads === 2) saved.values.set(key + ".binding.v1",
+      JSON.stringify({ origin: f.origin, actorId: other }));
+    return get(k);
+  };
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant browser logout captures verified context or explicit recovery under the existing lock", async t => {
+  const { signOutBrowserAdmission } = await import("./merchant-owner-web.ts");
+  const f = await fixture(t);
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let locks = 0;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (name, options, run) => {
+      assert.equal(name, "bthwani.merchant.session");
+      assert.equal(options.mode, "exclusive");
+      locks++;
+      return run();
+    },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "locks", previous);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!String(url).startsWith("/api/admission")) return originalFetch(url, init);
+    assert.equal(init.method, "DELETE");
+    const query = new URL(url, browser).search.slice(1);
+    const context = new Headers(init.headers).get("X-Merchant-Context");
+    return DELETE(request("DELETE", query, undefined, pair(f.origin), context ?? undefined));
+  });
+  await assert.rejects(signOutBrowserAdmission(signal(), undefined), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(locks, 0);
+  await assert.rejects(signOutBrowserAdmission(signal(), other), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(signOutBrowserAdmission(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(f.family(), refresh);
+  await signOutBrowserAdmission(signal(), actor);
+  assert.equal(locks, 3);
+  assert.equal(f.family(), null);
+});
+
+test("merchant revoked access requires explicit installed recovery of the original known family", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  f.revokeAfter();
+  await readMerchantDSHStanding(f.dsh, access, signal());
+  assert.equal(f.live(), null);
+  await assert.rejects(native.signOut(signal(), actor), { status: 401 });
+  assert.equal((await DELETE(request("DELETE", "", undefined, pair(f.origin), actor))).status, 401);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.family(), refresh);
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, pair(f.origin)));
+  assert.equal(result.status, 204);
+  assert.equal(f.family(), null);
+  await native.signOut(signal(), null);
+  assert.equal(saved.values.size, 0);
 });

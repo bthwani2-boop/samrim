@@ -19,8 +19,8 @@ export const requestAdmissionCode = (phone: string, signal: AbortSignal) =>
   Platform.OS === "web" ? requestBrowserAdmissionCode(phone, signal) : native.requestCode(phone, signal);
 export const submitAdmissionCode = (ticket: string, code: string, signal: AbortSignal) =>
   Platform.OS === "web" ? submitBrowserAdmissionCode(ticket, code, signal) : native.verify(ticket, code, signal);
-export const signOutOfAdmission = (signal: AbortSignal) =>
-  Platform.OS === "web" ? signOutBrowserAdmission(signal) : native.signOut(signal);
+export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null) =>
+  Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId) : native.signOut(signal, expectedActorId);
 export async function withNativeMerchantSession<T>(
   signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
 ): Promise<T> {

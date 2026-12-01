@@ -176,20 +176,31 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
     return credentials(ownerFailure(error, true));
   }
 }
-async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal) {
+async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal, expectedActorId?: string | null) {
   // GET is observational only. Rotation and revocation are explicit mutations.
   if (method === "GET") {
     if (!noBody(request)) return failure("INVALID_REQUEST", 400);
     return observe(target, saved, signal);
   }
   if (method === "DELETE") {
-    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
-    if (saved.access) {
-      try { await current(target, saved.access, signal, saved.actorId); }
-      catch (error) { if (!revoked(error)) throw error; }
+    if (!noBody(request) || expectedActorId === undefined) return failure("INVALID_REQUEST", 400);
+    const { access, refresh, actorId } = saved;
+    // A verified logout must be bound to the actual current Merchant. The
+    // separate installed-recovery action cannot revoke a live verified actor.
+    if (expectedActorId !== null && (!access || actorId !== expectedActorId)) {
+      return failure("MERCHANT_CONTEXT_CHANGED", 409);
     }
-    if (saved.refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, saved.refresh as string, signal));
-    if (saved.access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, saved.access as string, signal));
+    if (access) {
+      try {
+        const verified = await current(target, access, signal, actorId);
+        if (expectedActorId === null || verified.actorId !== expectedActorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
+      } catch (error) {
+        if (expectedActorId !== null || !revoked(error)) throw error;
+      }
+    }
+    signal.throwIfAborted();
+    if (refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
+    if (access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
     return credentials(new Response(null, { status: 204, headers }));
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
@@ -389,6 +400,15 @@ async function serve(request: Request, method: Method): Promise<Response> {
   const writing = method !== "GET";
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(writing ? 15000 : 10000)]);
   try {
+    if (method === "DELETE") {
+      const encoded = request.headers.get("X-Merchant-Context");
+      if (url.search === "?recovery=installed" && encoded === null) {
+        return await sessionRequest(request, method, target, saved, signal, null);
+      }
+      const actor = q.size === 0 && encoded !== null ? decodeMerchantActor(encoded) : null;
+      if (!actor) return failure("INVALID_REQUEST", 400);
+      return await sessionRequest(request, method, target, saved, signal, actor);
+    }
     if (q.size === 0) {
       if (request.headers.has("X-Merchant-Context")) return failure("INVALID_REQUEST", 400);
       return await sessionRequest(request, method, target, saved, signal);
