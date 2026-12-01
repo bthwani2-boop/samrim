@@ -59,12 +59,12 @@ export default function WalletContent({ view, refresh, loadMore, native }: Props
                 {item.reversesFundingId ? "عكس تمويل −" : "تمويل +"} {formatExactYer(item.amountYer)} ريال يمني
               </Text>
               <Text style={{ color: theme.colorSecondary }}>معرّف العملية</Text>
-              <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.fundingId}</Text>
+              <Text selectable style={{ color: theme.color, writingDirection: "auto" }}>{item.fundingId}</Text>
               <Text style={{ color: theme.colorSecondary }}>وقت التسجيل (UTC)</Text>
-              <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.postedAt}</Text>
+              <Text selectable style={{ color: theme.color, writingDirection: "auto" }}>{item.postedAt}</Text>
               {item.reversesFundingId ? <>
                 <Text style={{ color: theme.colorSecondary }}>معرّف التمويل الأصلي</Text>
-                <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.reversesFundingId}</Text>
+                <Text selectable style={{ color: theme.color, writingDirection: "auto" }}>{item.reversesFundingId}</Text>
               </> : null}
             </View>
           ))}
