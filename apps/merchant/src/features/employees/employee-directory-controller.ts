@@ -12,6 +12,7 @@ type DirectoryView = Readonly<{
   cursor: string | null;
   endState: EmployeeEndState | undefined;
   detail: Awaited<ReturnType<typeof EmployeeTransport.readEmployeeDetail>> | null;
+  foreground: boolean;
   ready: boolean;
   busy: boolean;
   directoryError: string;
@@ -23,9 +24,10 @@ type DirectoryView = Readonly<{
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
 type Session = { controller: AbortController; request: Request | null; refresh: boolean };
+type Mount = { endState: EmployeeEndState | undefined };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
-  items: [], cursor: null, endState: undefined, detail: null, ready: false, busy: false,
+  items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
   directoryError: "", message: "", outcome: null, draft: emptyDraft, recovery: null, locked: false,
 };
 const hiddenDirectory = { items: [], cursor: null, detail: null, ready: false } as const;
@@ -47,6 +49,7 @@ export function createEmployeeDirectoryController({
 }) {
   let view = initialView;
   let session: Session | null = null;
+  let lifetime: Mount | null = null;
   const listeners = new Set<() => void>();
   function notify(next: DirectoryView) {
     view = next;
@@ -111,18 +114,39 @@ export function createEmployeeDirectoryController({
       publish(s, { recovery: null, message: recoveryUnavailable });
     }
   }
-  function mount() {
-    if (session) throw new Error("Employee directory already mounted");
+  // The mounted view can leave the foreground without losing its scope
+  // selector. Retire every request generation and all private projection
+  // state together. The shared registration recovery protocol still settles
+  // the original operation independently of the retired presentation.
+  function retire() {
+    const previous = session;
+    session = null;
+    previous?.controller.abort();
+    previous?.request?.controller.abort();
+  }
+  function suspend() {
+    if (!lifetime || !session) return;
+    lifetime.endState = view.endState;
+    retire();
+    notify({ ...initialView, endState: lifetime.endState });
+  }
+  async function resume() {
+    if (!lifetime || session) return;
     const s: Session = { controller: new AbortController(), request: null, refresh: false };
     session = s;
-    notify(initialView);
-    void load(s, view.endState);
-    void restore(s);
+    notify({ ...initialView, foreground: true, endState: lifetime.endState });
+    await Promise.all([load(s, view.endState), restore(s)]);
+  }
+  function mount(foreground = true) {
+    if (lifetime) throw new Error("Employee directory already mounted");
+    const currentMount: Mount = { endState: undefined };
+    lifetime = currentMount;
+    if (foreground) void resume();
+    else notify(initialView);
     return () => {
-      if (session !== s) return;
-      s.controller.abort();
-      s.request?.controller.abort();
-      session = null;
+      if (lifetime !== currentMount) return;
+      lifetime = null;
+      retire();
       notify(initialView);
     };
   }
@@ -224,6 +248,6 @@ export function createEmployeeDirectoryController({
   return {
     getSnapshot: () => view, getServerSnapshot: () => initialView,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    mount, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
+    mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
   };
 }

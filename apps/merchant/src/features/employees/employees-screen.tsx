@@ -31,14 +31,39 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
   }), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => {
-    const unmount = controller.mount();
-    const reload = () => { void controller.refresh(); };
     if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => { window.removeEventListener("focus", reload); unmount(); };
+      const foreground = () => document.visibilityState === "visible" && document.hasFocus();
+      const unmount = controller.mount(foreground());
+      const reconcile = () => {
+        if (foreground()) void controller.resume();
+        else controller.suspend();
+      };
+      const conceal = () => controller.suspend();
+      window.addEventListener("focus", reconcile);
+      window.addEventListener("blur", conceal);
+      document.addEventListener("visibilitychange", reconcile);
+      return () => {
+        window.removeEventListener("focus", reconcile);
+        window.removeEventListener("blur", conceal);
+        document.removeEventListener("visibilitychange", reconcile);
+        unmount();
+      };
     }
-    const listener = AppState.addEventListener("change", status => { if (status === "active") reload(); });
-    return () => { listener.remove(); unmount(); };
+    let interacting = true;
+    const unmount = controller.mount(AppState.currentState === "active");
+    const listener = AppState.addEventListener("change", status => {
+      if (status === "active" && interacting) void controller.resume();
+      else controller.suspend();
+    });
+    const blur = Platform.OS === "android" ? AppState.addEventListener("blur", () => {
+      interacting = false;
+      controller.suspend();
+    }) : undefined;
+    const focus = Platform.OS === "android" ? AppState.addEventListener("focus", () => {
+      interacting = true;
+      if (AppState.currentState === "active") void controller.resume();
+    }) : undefined;
+    return () => { listener.remove(); blur?.remove(); focus?.remove(); unmount(); };
   }, [controller]);
 
   const { items, cursor, endState, detail, ready, busy, directoryError, message, draft, recovery, locked } = view;
@@ -49,6 +74,10 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
     canSelect: () => controller.getSnapshot() === view && ready && !busy,
     onSelect: value => { void controller.selectFilter(view, value); },
   });
+
+  if (!view.foreground) return <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
+    يُحجب سجل الموظفين عند مغادرة الواجهة النشطة. عند العودة، تُراجع الصلاحية وتُقرأ السجلات من DSH مجددًا.
+  </Text>;
 
   return <View testID="merchant-employees-directory" style={{ gap: 12, padding: 16, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, backgroundColor: theme.surface }}>
     <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>موظفو التاجر</Text>
