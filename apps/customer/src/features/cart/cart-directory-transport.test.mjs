@@ -343,13 +343,14 @@ test("directory shared admission distinguishes exact owner denial, stale proof a
   state = {enabled:true,session:{...session(),sessionExpiresAt:"invalid"}};
   await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:"UNAUTHORIZED"});
   state = {enabled:true,session:session()};
-  for (const bad of [
-    {value:{...page,actorId:"another"},expiresAt:Date.now()+10000},
-    {value:page,expiresAt:NaN},
-    {value:page,expiresAt:Date.now()-1},
+  for (const [bad, code] of [
+    [{value:{...page,actorId:"another"},expiresAt:Date.now()+10000},"OWNER_UNAVAILABLE"],
+    [{value:page,expiresAt:NaN},"OWNER_UNAVAILABLE"],
+    [{value:page,expiresAt:Infinity},"OWNER_UNAVAILABLE"],
+    [{value:page,expiresAt:Date.now()-1},"UNAUTHORIZED"],
   ]) {
     result=bad;
-    await assert.rejects(transport.readVerifiedCartDirectory(signal()), {code:"UNAUTHORIZED"});
+    await assert.rejects(transport.readVerifiedCartDirectory(signal()), {code});
   }
   const stopped = new AbortController();
   stopped.abort();
@@ -371,12 +372,15 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
       if(mode === "unavailable") return {kind:"unavailable"};
       const before = await readVerifiedIdentitySession(f.identity,token,current);
       assert.equal(before.actorId,expected);
-      const value = await read(token);
+      let outcome;
+      try { outcome = {value:await read(token)}; }
+      catch(error) { outcome = {error}; }
       const after = await readVerifiedIdentitySession(f.identity,token,current);
       readbacks++;
-      assert.equal(after.actorId,value.actorId);
       if(mode === "signed-out") return {kind:"signed-out"};
-      return {kind:"ready", value, expiresAt:Date.parse(after.sessionExpiresAt)};
+      if("error" in outcome) throw outcome.error;
+      assert.equal(after.actorId,outcome.value.actorId);
+      return {kind:"ready", value:outcome.value, expiresAt:Date.parse(after.sessionExpiresAt)};
     },
   };
   const transport = createNativeCartDirectoryTransport(binding);
@@ -418,6 +422,45 @@ test("directory route rejects malformed isolated configuration and body framing 
   const cancelled=new AbortController();
   cancelled.abort();
   assert.equal((await GET(new Request(request(),{signal:cancelled.signal}))).status,503);
+});
+
+test("directory route rechecks Identity after every failed commerce result", async t => {
+  const f = await owners(t);
+  for (const [status, value] of [[503, {error:"OWNER_UNAVAILABLE"}], [200, {...page, actorId:"foreign"}]]) {
+    f.setStatus(status);
+    f.setValue(value);
+    const count = f.identityCalls.length;
+    assert.equal((await GET(request())).status,503);
+    assert.equal(f.identityCalls.length,count+2);
+  }
+  f.setStatus(503);
+  f.revokeAfter();
+  assert.equal((await GET(request())).status,401);
+});
+
+test("browser rechecks Identity after malformed, unavailable and disconnected owner reads", async t => {
+  const state = browserSession(t);
+  let response;
+  let admissions = 0;
+  let revoked = false;
+  t.mock.method(globalThis,"fetch",async url => {
+    if(url === "/api/customer-auth") {
+      admissions++;
+      return state.state();
+    }
+    if(revoked) state.setSession(null);
+    if(response instanceof Error) throw response;
+    return response;
+  });
+  for(const failure of [json({error:"OWNER_UNAVAILABLE"},503),json({...page,actorId:"foreign"}),new Response("bad"),new TypeError("disconnected")]) {
+    response = failure;
+    const count = admissions;
+    await assert.rejects(readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+    assert.equal(admissions,count+2);
+  }
+  response = json({error:"OWNER_UNAVAILABLE"},503);
+  revoked = true;
+  await assert.rejects(readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
 });
 
 test("directory rejects an Identity outage and a changed principal on owner readback", async t => {

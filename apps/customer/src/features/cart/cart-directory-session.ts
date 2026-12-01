@@ -5,15 +5,12 @@ import type { createCustomerNativeSession } from "../access/customer-native-sess
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 type DirectoryResult = { value: CustomerCartDirectory; expiresAt: number };
-type Verify = (signal: AbortSignal, expected?: string) => Promise<VerifiedIdentitySession>;
+type VerifiedAdmission = { session: VerifiedIdentitySession; expiresAt: number };
+type Verify = (signal: AbortSignal, expected?: string) => Promise<VerifiedAdmission>;
 type Exchange = (before: VerifiedIdentitySession, after: string | undefined, signal: AbortSignal, verify: Verify) => Promise<DirectoryResult>;
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
-
-function expiry(session: VerifiedIdentitySession): number {
-  return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
-}
 
 async function withinRead<T>(caller: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
   caller.throwIfAborted();
@@ -51,9 +48,10 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       signal.throwIfAborted();
       if (!state.enabled) throw unavailable();
       if (state.session?.role !== "customer" ||
-          (expected !== undefined && state.session.actorId !== expected) ||
-          expiry(state.session) <= Date.now()) throw denied();
-      return state.session;
+          (expected !== undefined && state.session.actorId !== expected)) throw denied();
+      const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
+      if (expiresAt === null || expiresAt <= Date.now()) throw denied();
+      return { session: state.session, expiresAt };
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof IdentityClientError &&
@@ -64,17 +62,18 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
   };
 
   function verifyCartDirectorySession(signal: AbortSignal, actor?: string) {
-    return withinRead(signal, current => verify(current, actor));
+    return withinRead(signal, async current => (await verify(current, actor)).session);
   }
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string): Promise<DirectoryResult> {
     return withinRead(caller, async signal => {
       if (after !== undefined && !isCustomerCartStoreId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
       const before = await verify(signal, actor);
-      const result = await exchange(before, after, signal, verify);
-      const expiresAt = Math.min(expiry(before), result.expiresAt);
+      const result = await exchange(before.session, after, signal, verify);
+      const expiresAt = Math.min(before.expiresAt, result.expiresAt);
       signal.throwIfAborted();
-      if (result.value.actorId !== before.actorId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw denied();
+      if (result.value.actorId !== before.session.actorId || !Number.isFinite(result.expiresAt)) throw unavailable();
+      if (expiresAt <= Date.now()) throw denied();
       return { value: result.value, expiresAt };
     });
   }
@@ -82,7 +81,6 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
   return { verifyCartDirectorySession, readVerifiedCartDirectory };
 }
 
-type DirectoryReceipt = { actorId: string; value: CustomerCartDirectory | null };
 type NativeBinding = Readonly<{
   platform: string;
   physicalDevice: boolean;
@@ -110,19 +108,18 @@ export function createNativeCartDirectoryTransport(binding: NativeBinding) {
   // readback, so a commerce refusal cannot impersonate Identity sign-out.
   return createCartDirectoryTransport(readAdmission, async (before, after, signal) => {
     const origin = ownerOrigin();
-    const result = await withRead<DirectoryReceipt>(signal, async bearer => {
+    const result = await withRead(signal, async bearer => {
       signal.throwIfAborted();
       try {
-        const value = await listCurrentCustomerCarts(origin, bearer, before.actorId, after, signal);
-        return { actorId: value.actorId, value };
+        return await listCurrentCustomerCarts(origin, bearer, before.actorId, after, signal);
       } catch {
         signal.throwIfAborted();
-        return { actorId: before.actorId, value: null };
+        throw unavailable();
       }
     }, before.actorId);
     signal.throwIfAborted();
     if (result.kind === "signed-out") throw denied();
-    if (result.kind !== "ready" || !result.value.value) throw unavailable();
-    return { value: result.value.value, expiresAt: result.expiresAt };
+    if (result.kind !== "ready") throw unavailable();
+    return { value: result.value, expiresAt: result.expiresAt };
   });
 }

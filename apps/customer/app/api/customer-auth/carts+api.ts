@@ -1,4 +1,4 @@
-import { DshPublicError, isCustomerCartStoreId, listCurrentCustomerCarts } from "@bthwani/dsh";
+import { isCustomerCartStoreId, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
@@ -46,10 +46,9 @@ export async function GET(request: Request): Promise<Response> {
     let value: Awaited<ReturnType<typeof listCurrentCustomerCarts>> | undefined;
     try {
       value = await listCurrentCustomerCarts(origin, cookies.access, before.actorId, after ?? undefined, signal);
-    } catch (error) {
-      // A DSH denial is not an authoritative Identity denial. Only the
-      // current Identity readback may establish session loss.
-      if (!(error instanceof DshPublicError) || ![401, 403].includes(error.status)) return reject(503);
+    } catch {
+      // Only Identity can establish session loss, regardless of the owner outcome.
+      signal.throwIfAborted();
     }
     const current = await readCurrentCustomer(config, cookies.access, signal);
     signal.throwIfAborted();
