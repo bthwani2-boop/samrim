@@ -99,6 +99,38 @@ test("DSH employee Store paths use the canonical PublicId schema", () => {
   }
 });
 
+test("WLT Store identifiers use one local schema matching the DSH owner", () => {
+  const dsh = YAML.parse(readFileSync(path.join(root, "services/dsh/contracts/openapi/dsh.openapi.yaml"), "utf8"));
+  const folder = path.join(root, "services/wlt/contracts/openapi");
+  const wlt = YAML.parse(readFileSync(path.join(folder, "wlt.openapi.yaml"), "utf8"));
+  const owner = dsh.components.schemas.PublicId;
+  assert.deepEqual(wlt.components.schemas.StoreId, owner);
+  const documents = [["wlt.openapi.yaml", wlt], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+    ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+  let count = 0;
+  for (const [name, doc] of documents) {
+    const expected = (name.startsWith("paths/") ? "../wlt.openapi.yaml" : "") + "#/components/schemas/StoreId";
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      if (value !== wlt.components.schemas.StoreId) assert.notEqual(value.pattern, owner.pattern, name + ": inline Store ID grammar");
+      if (value.name === "storeID" && value.in === "path") {
+        assert.equal(value.required, true);
+        assert.deepEqual(value.schema, { $ref: expected });
+        count++;
+      }
+      for (const [key, child] of Object.entries(value)) {
+        if (key === "storeId" && child && typeof child === "object") {
+          assert.deepEqual(child, { $ref: expected });
+          count++;
+        }
+        visit(child);
+      }
+    };
+    visit(doc);
+  }
+  assert.ok(count > 0);
+});
+
 // Compatibility floor, not another source of current operations. New owner operations
 // need not change a count; deleting or changing a previously admitted endpoint
 // requires deliberate consumer migration and an explicit compatibility-test update.

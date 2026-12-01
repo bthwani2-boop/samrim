@@ -10,7 +10,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       responses:
         '200':
           description: Latest recorded proposal or explicit absence
@@ -52,7 +52,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       responses:
         '200':
           description: Latest owned Store proposal or explicit absence
@@ -95,7 +95,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:
@@ -155,7 +155,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:
@@ -206,7 +206,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:

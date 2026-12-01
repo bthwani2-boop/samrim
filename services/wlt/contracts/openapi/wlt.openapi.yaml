@@ -46,6 +46,12 @@ components:
             properties:
               error: { const: UNAUTHORIZED }
   schemas:
+    # DSH owns the Store identifier; this local projection is checked against PublicId.
+    StoreId:
+      type: string
+      pattern: '^[a-z0-9-]{1,64}$'
+      minLength: 1
+      maxLength: 64
     IdentityActorId:
       type: string
       minLength: 1
@@ -119,7 +125,7 @@ components:
       required: [storeId, method, totalYer, walletYer, cashYer, currency, state]
       description: Exact whole-YER owner allocation and release evidence, not a charge, a captured payment, an admitted order or an authorization to retry a write. Total equals wallet plus cash; COD is cash-only, WALLET wallet-only, MIXED requires both positive.
       properties:
-        storeId: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+        storeId: { $ref: '#/components/schemas/StoreId' }
         method: { type: string, enum: [COD, WALLET, MIXED] }
         totalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
         walletYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
@@ -131,7 +137,7 @@ components:
       additionalProperties: false
       required: [storeId, proposal]
       properties:
-        storeId: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+        storeId: { $ref: '#/components/schemas/StoreId' }
         proposal:
           oneOf:
             - { type: 'null' }
@@ -240,7 +246,7 @@ components:
       additionalProperties: false
       required: [storeId, version, operationId, state]
       properties:
-        storeId: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+        storeId: { $ref: '#/components/schemas/StoreId' }
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         state: { type: string, enum: [RECORDED, REPLAYED] }
@@ -270,7 +276,7 @@ components:
       required: [storeId, version, proposalOperationId, operationId, state]
       description: Exact recorded or replayed review decision identity, not effective terms or authorization of money or an Order.
       properties:
-        storeId: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+        storeId: { $ref: '#/components/schemas/StoreId' }
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         proposalOperationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
