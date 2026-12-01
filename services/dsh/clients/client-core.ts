@@ -105,47 +105,57 @@ export function isDateTime(value: unknown): value is string {
 
 const bodyDeadlineMs = 5_000;
 
-// A response body has its own established byte and read budget. Header
-// acquisition must also settle even when a native fetch ignores cancellation.
+// Header acquisition and the separately documented body-read phase retain
+// distinct budgets. A timer wakes stalled I/O; the monotonic deadline is the
+// admission authority even when a ready microtask runs before that timer.
 const headerDeadlineMs = 10_000;
 
 export async function fetchOwnerHeaders(input: string | URL, init: RequestInit): Promise<Response> {
   const caller = init.signal;
   const stale = () => new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  const expired = () => new Error("DSH owner header deadline exceeded");
   if (caller?.aborted) throw stale();
 
+  const expires = performance.now() + headerDeadlineMs;
   const transport = new AbortController();
-  let interrupted = false;
   let rejectStopped!: (error: Error) => void;
   const stopped = new Promise<never>((_, reject) => { rejectStopped = reject; });
+  const current = () => !transport.signal.aborted && !caller?.aborted && performance.now() < expires;
+  const failure = () => caller?.aborted ? stale() : expired();
+
   function interrupt(error: Error): void {
-    if (interrupted) return;
-    interrupted = true;
+    if (transport.signal.aborted) return;
     rejectStopped(error);
     transport.abort();
   }
+  function admit(response: Response): Response {
+    if (current()) return response;
+    discardResponse(response);
+    const error = failure();
+    interrupt(error);
+    throw error;
+  }
+
   const onAbort = () => interrupt(stale());
   caller?.addEventListener("abort", onAbort, { once: true });
-  const deadline = setTimeout(() => interrupt(new Error("DSH owner header deadline exceeded")), headerDeadlineMs);
+  const deadline = setTimeout(() => interrupt(failure()), headerDeadlineMs);
 
   try {
     const pending = (async () => {
-      const response = await fetch(input, { ...init, signal: transport.signal });
-      if (interrupted) {
-        discardResponse(response);
-        throw stale();
+      if (!current()) {
+        const error = failure();
+        interrupt(error);
+        throw error;
       }
-      return response;
+      return admit(await fetch(input, { ...init, signal: transport.signal }));
     })();
-    const response = await Promise.race([pending, stopped]);
-    if (caller?.aborted) {
-      discardResponse(response);
-      throw stale();
-    }
-    return response;
+    return admit(await Promise.race([pending, stopped]));
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", onAbort);
+    // A rejected native fetch can settle after the elapsed boundary before
+    // the timer fires. Retire that transport too, without aborting its caller.
+    if (!current() && !transport.signal.aborted) transport.abort();
   }
 }
 

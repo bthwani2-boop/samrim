@@ -218,3 +218,46 @@ test("unrecognised route and unavailable error body cannot confer definitive rej
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 503, "OWNER_UNAVAILABLE");
   assert.equal(mock.mock.callCount(), 4);
 });
+
+test("DSH rejects header delivery at or beyond the elapsed deadline before its timer", async t => {
+  for (const method of ["GET", "PATCH"]) {
+    for (const delay of [10000, 10001]) {
+      for (const status of [200, 409]) {
+        await t.test(method + "/" + delay + "/" + status, async t => {
+          let elapsed = 0, cancelled = 0, calls = 0, reads = 0;
+          let transport;
+          const caller = new AbortController();
+          t.mock.method(performance, "now", () => elapsed);
+          t.mock.method(globalThis, "fetch", async (_url, init) => {
+            calls++;
+            transport = init.signal;
+            elapsed = delay;
+            return new Response(new ReadableStream({
+              pull(stream) {
+                reads++;
+                stream.enqueue(new TextEncoder().encode(JSON.stringify(status === 200 ?
+                  { storeId: "store-a" } : { code: "STORE_AVAILABILITY_VERSION_CONFLICT" })));
+                stream.close();
+              },
+              cancel() { cancelled++; },
+            }, { highWaterMark: 0 }), {
+              status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            });
+          });
+          await errorCode(() => privateOwnerRequest(origin, path, bearer, method,
+            method === "PATCH" ? change : undefined, caller.signal),
+            0, method === "PATCH" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
+          assert.equal(transport.aborted, true);
+          assert.equal(caller.signal.aborted, false);
+          assert.equal(cancelled, 1);
+          assert.equal(reads, 0);
+          assert.equal(calls, 1);
+          t.mock.restoreAll();
+          t.mock.method(globalThis, "fetch", async () => json({ recovered: true }));
+          assert.deepEqual(await privateOwnerRequest(origin, path, bearer, method,
+            method === "PATCH" ? change : undefined, caller.signal), { recovered: true });
+        });
+      }
+    }
+  }
+});
