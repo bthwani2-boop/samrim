@@ -41,6 +41,9 @@ const captainRead: FailurePolicy = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 503: ["OWNER_UNAVAILABLE"],
 } };
 const captainDetail: FailurePolicy = { field: "error", statuses: { ...captainRead.statuses, 404: ["NOT_FOUND"] } };
+const captainSelfStanding: FailurePolicy = { field: "error", failureByteLimit: 4096, statuses: {
+  401: ["UNAUTHORIZED"], 403: ["FORBIDDEN", "CAPTAIN_NOT_ELIGIBLE"], 503: ["OWNER_UNAVAILABLE"],
+} };
 
 // The owner handlers define the permitted status/code pairs. Bind them to
 // generated route identities, never to free-form text from an intermediary.
@@ -60,6 +63,10 @@ const failurePolicies = {
   listOperatorStoreRegistrationPolicyHistory: registrationRead,
   changeOperatorStoreRegistrationPolicy: { field: "code", statuses: { ...registrationRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorStorePublicationReview: storeRead,
+  listCurrentMerchantStores: { field: "code", statuses: {
+    401: ["UNAUTHENTICATED"], 403: ["STORE_OPERATION_FORBIDDEN"],
+    503: ["IDENTITY_OWNER_UNAVAILABLE", "STORE_OWNER_UNAVAILABLE"],
+  } },
   listCurrentMerchantStoreCatalog: storeRead,
   createCurrentMerchantCatalogDraft: catalogWrite,
   updateCurrentMerchantCatalogDraft: { field: "code", statuses: { ...catalogWrite.statuses, 409: ["CATALOG_DRAFT_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
@@ -90,6 +97,10 @@ const failurePolicies = {
   listCurrentCustomerFavoriteStores: customerRead,
   getCurrentCustomerFavoriteStore: customerRead,
   setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"], 503: customerWrite.statuses[503] } },
+  getCurrentCaptainStanding: captainSelfStanding,
+  getCurrentCustomerCaptainEligibility: captainSelfStanding,
+  getCurrentCustomerCaptainApplication: { ...captainSelfStanding, statuses: { ...captainSelfStanding.statuses, 404: ["NOT_FOUND"] } },
+  applyCurrentCustomerForCaptainStanding: { ...captainSelfStanding, statuses: { ...captainSelfStanding.statuses, 400: ["INVALID_REQUEST"] } },
   listOperatorCaptainStandings: captainRead,
   getOperatorCaptainStanding: captainDetail,
   changeCaptainStandingByAuthorizedOperator: { field: "error", statuses: { ...captainDetail.statuses, 409: ["CAPTAIN_STANDING_VERSION_CONFLICT"] } },
@@ -131,6 +142,7 @@ export async function privateOwnerRequest(
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const mutating = method !== "GET";
+  const hasBody = mutating && change !== undefined;
   const stale = () => {
     if (signal?.aborted) {
       throw new DshPublicError(0, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
@@ -146,9 +158,9 @@ export async function privateOwnerRequest(
       method, signal: signal ?? null, redirect: "error", credentials: "omit", cache: "no-store",
       headers: {
         Authorization: "Bearer " + bearer, Accept: "application/json",
-        ...(mutating ? { "Content-Type": "application/json" } : {}),
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
       },
-      ...(mutating ? { body: JSON.stringify(change) } : {}),
+      ...(hasBody ? { body: JSON.stringify(change) } : {}),
     });
   } catch {
     stale();
