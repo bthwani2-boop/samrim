@@ -7,7 +7,7 @@ Use [spec.md](spec.md) and [plan.md](plan.md). Reuse verified evidence; actual s
 - [ ] T01 — Current owner requirements, donor obligations, contracts, source/consumer inventory and native pre-edit evidence.
 - [ ] T02 — AC-01/02: owner visibility, publication/channel, eligibility, field allowlist, exact YER, pagination, stale/revoked scope and two Store/city negative cases.
 - [ ] T03 — AC-03: real Store and Offer UI, filters, failure/recovery, stale context, RTL, accessibility, deep links, Web/Android; no invented checkout.
-- [ ] T04 — AC-04/05: actual favorites owner/SDK/consumer, authorized scoped read and write, replay, withdrawn visibility, pagination, unknown outcome and isolation.
+- [ ] T04 — AC-04/05: actual favorites owner/SDK/consumer, authorized scoped read and write, replay, withdrawn visibility, pagination, unknown outcome, focused foreground lifetime, expiry, detached responses and isolation.
 - [ ] T05 — AC-06: cart clear confirmation/cancel, stale scope/version, owner readback and stable recovery on actual affected surfaces.
 - [ ] T06 — AC-07: preserve independent checkout, money and orderability boundaries; applicable real PostgreSQL/HTTP, contracts, native tests, technical risk assessment and exact runtime evidence.
 - [ ] T07 — Verify source/consumer reconciliation, required regressions, owned delivery and exact CI; keep every unmet criterion at the actual owner.
