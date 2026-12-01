@@ -1,5 +1,6 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type CustomerAddress = Readonly<{
@@ -37,21 +38,6 @@ const pageLimit = 20;
 const changeKeys = ["cityId", "label", "details", "latitude", "longitude", "expectedVersion"] as const;
 const addressKeys = ["id", "cityId", "label", "details", "latitude", "longitude", "version"] as const;
 
-// Admit only data fields. Do not execute getters, inherited serializers or
-// hidden members while constructing an immutable owner-bound projection.
-function record(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  try {
-    if (!record(value)) return false;
-    const fields = Object.getOwnPropertyDescriptors(value);
-    return Reflect.ownKeys(fields).length === keys.length && keys.every(key =>
-      Object.hasOwn(fields, key) && fields[key]?.enumerable === true && Object.hasOwn(fields[key], "value"));
-  } catch { return false; }
-}
 function resource(value: unknown): value is string {
   return typeof value === "string" && resourceRule.test(value);
 }
@@ -67,14 +53,15 @@ function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): va
 function normalizedText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || /\p{Cs}/u.test(value)) return undefined;
   // The Go owner trims Unicode White_Space before bounding its rune count.
-  const text = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const text = trimOwnerWhitespace(value);
   return text.length > 0 && [...text].length <= max && !/\p{Cc}/u.test(text) ? text : undefined;
 }
 function canonicalText(value: unknown, max: number): value is string {
   return typeof value === "string" && normalizedText(value, max) === value;
 }
-export function normalizeCustomerAddressChange(value: unknown): CustomerAddressChange | undefined {
-  if (!exact(value, changeKeys)) return undefined;
+export function normalizeCustomerAddressChange(raw: unknown): CustomerAddressChange | undefined {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, changeKeys)) return undefined;
   const { cityId, label, details, latitude, longitude, expectedVersion } = value;
   const canonicalLabel = normalizedText(label, 80);
   const canonicalDetails = normalizedText(details, 300);
@@ -87,8 +74,9 @@ export function normalizeCustomerAddressChange(value: unknown): CustomerAddressC
 export function validCustomerAddressChange(value: unknown): value is CustomerAddressChange {
   return normalizeCustomerAddressChange(value) !== undefined;
 }
-function addressFrom(value: unknown): CustomerAddress | undefined {
-  if (!exact(value, addressKeys)) return undefined;
+function addressFrom(raw: unknown): CustomerAddress | undefined {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, addressKeys)) return undefined;
   const { id, cityId, label, details, latitude, longitude, version } = value;
   if (!isCustomerAddressId(id) || !resource(cityId) || !canonicalText(label, 80) || !canonicalText(details, 300) ||
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(version, 1)) return undefined;
@@ -112,14 +100,17 @@ function ensureCurrent(signal: AbortSignal | undefined, mutating = false): void 
   if (signal?.aborted) throw new DshPublicError(0, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
 }
 
-export function parseCustomerAddressPage(value: unknown, actor: string, after = ""): CustomerAddressPage {
-  if (!validOwnerActorId(actor) || (after !== "" && !isCustomerAddressId(after)) || !record(value)) invalidResponse();
+export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""): CustomerAddressPage {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || (after !== "" && !isCustomerAddressId(after)) || !value) invalidResponse();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exact(value, hasCursor ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) ||
-    value.actorId !== actor || !Array.isArray(value.items) || value.items.length > pageLimit) invalidResponse();
+  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) ||
+    value.actorId !== actor) invalidResponse();
+  const rows = ownerList(value.items, pageLimit);
+  if (!rows) invalidResponse();
   const items: CustomerAddress[] = [];
   let previous = after;
-  for (const raw of value.items) {
+  for (const raw of rows) {
     const item = addressFrom(raw);
     if (!item || item.id <= previous) invalidResponse();
     items.push(item);
@@ -129,9 +120,10 @@ export function parseCustomerAddressPage(value: unknown, actor: string, after = 
   if (items.length !== pageLimit || value.nextCursor !== previous) invalidResponse();
   return { actorId: actor, items, nextCursor: previous };
 }
-export function parseCustomerAddress(value: unknown, actor: string, id: string): CustomerAddressRead {
+export function parseCustomerAddress(raw: unknown, actor: string, id: string): CustomerAddressRead {
+  const value = ownerRecord(raw);
   if (!validOwnerActorId(actor) || !isCustomerAddressId(id) ||
-    !exact(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
+    !value || !exactOwnerKeys(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
   const address = addressFrom(value.address);
   if (!address || address.id !== id) invalidResponse();
   return { actorId: actor, address };
@@ -148,9 +140,10 @@ function matchingAddress(value: unknown, id: string, change: CustomerAddressChan
 export function matchesCustomerAddressChange(value: unknown, id: string, change: CustomerAddressChange): value is CustomerAddress {
   return matchingAddress(value, id, change) !== undefined;
 }
-export function parseCustomerAddressResult(value: unknown, actor: string, id: string, change: CustomerAddressChange): CustomerAddressResult {
+export function parseCustomerAddressResult(raw: unknown, actor: string, id: string, change: CustomerAddressChange): CustomerAddressResult {
+  const value = ownerRecord(raw);
   if (!validOwnerActorId(actor) || !isCustomerAddressId(id) ||
-    !exact(value, ["actorId", "address", "replay"]) || value.actorId !== actor ||
+    !value || !exactOwnerKeys(value, ["actorId", "address", "replay"]) || value.actorId !== actor ||
     typeof value.replay !== "boolean") unknownResult();
   const address = matchingAddress(value.address, id, change);
   if (!address) unknownResult();
@@ -182,18 +175,19 @@ export async function saveCustomerAddress(origin: string, bearer: string, actor:
   ensureCurrent(signal, true);
   return parseCustomerAddressResult(value, actor, id, command);
 }
-export function parseDeliveryServiceability(value: unknown, actor: string, store: string, address: string): DeliveryServiceability {
-  if (!validOwnerActorId(actor) || !resource(store) || !isCustomerAddressId(address) || !record(value)) invalidResponse();
+export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || !resource(store) || !isCustomerAddressId(address) || !value) invalidResponse();
   const hasEvidence = Object.hasOwn(value, "evidence");
-  if (!exact(value, hasEvidence ? ["actorId", "storeId", "addressId", "status", "evidence"] : ["actorId", "storeId", "addressId", "status"]) ||
+  if (!exactOwnerKeys(value, hasEvidence ? ["actorId", "storeId", "addressId", "status", "evidence"] : ["actorId", "storeId", "addressId", "status"]) ||
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();
   if (value.status === "UNAVAILABLE") {
     if (hasEvidence) invalidResponse();
     return { actorId: actor, storeId: store, addressId: address, status: value.status };
   }
   if (!hasEvidence || (value.status !== "SERVICEABLE" && value.status !== "UNSERVICEABLE")) invalidResponse();
-  const evidence = value.evidence;
-  if (!exact(evidence, ["storeCityId", "addressCityId", "addressVersion", "policyVersion", "radiusMetres", "distanceMetres"]) ||
+  const evidence = ownerRecord(value.evidence);
+  if (!evidence || !exactOwnerKeys(evidence, ["storeCityId", "addressCityId", "addressVersion", "policyVersion", "radiusMetres", "distanceMetres"]) ||
     !resource(evidence.storeCityId) || !resource(evidence.addressCityId) ||
     !integer(evidence.addressVersion, 1) || !integer(evidence.policyVersion, 1) || !integer(evidence.radiusMetres, 1, 2147483647) ||
     typeof evidence.distanceMetres !== "number" || !Number.isFinite(evidence.distanceMetres) || evidence.distanceMetres < 0) invalidResponse();

@@ -1,35 +1,54 @@
 "use client";
-import { themes } from "@bthwani/design-system/theme";
-import { theme as antTheme, ConfigProvider, Segmented } from "antd";
+import { isThemePreference, resolveThemeName, type ThemePreference, themePreferences, themes } from "@bthwani/design-system/theme";
+import { theme as antTheme, Button, ConfigProvider, Segmented } from "antd";
 import arEG from "antd/locale/ar_EG";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 
-export type AppearancePreference = "system" | "light" | "dark";
+type StoredAppearance = {
+  actorId: string;
+  value: ThemePreference;
+  error: "restore" | "save" | null;
+};
 type AppearanceContextValue = {
-  preference: AppearancePreference;
-  onChange: (value: AppearancePreference) => void;
+  preference: ThemePreference;
+  ready: boolean;
+  error: StoredAppearance["error"];
+  onChange: (value: unknown) => void;
+  onRestore: () => void;
 };
 
 const AppearanceContext = createContext<AppearanceContextValue | null>(null);
 const preferenceKey = (actorId: string) => `bthwani.stage4.operator.theme:${actorId}`;
-const isPreference = (value: string | null): value is AppearancePreference =>
-  value === "system" || value === "light" || value === "dark";
+const labels: Record<ThemePreference, string> = { system: "النظام", light: "فاتح", dark: "داكن" };
+const options = themePreferences.map(value => ({ label: labels[value], value }));
 
-// The shell displays the existing preference writer; it must not create another one.
+function restoreAppearance(actorId: string): StoredAppearance {
+  try {
+    const value = window.localStorage.getItem(preferenceKey(actorId));
+    return { actorId, value: isThemePreference(value) ? value : "system", error: null };
+  } catch {
+    return { actorId, value: "system", error: "restore" };
+  }
+}
+
 export function OperatorAppearanceControl() {
   const appearance = useContext(AppearanceContext);
   if (!appearance) return null;
   return (
-    <Segmented
-      aria-label="اختيار المظهر"
-      value={appearance.preference}
-      onChange={value => appearance.onChange(value as AppearancePreference)}
-      options={[
-        { label: "النظام", value: "system" },
-        { label: "فاتح", value: "light" },
-        { label: "داكن", value: "dark" },
-      ]}
-    />
+    <>
+      <Segmented
+        aria-label="اختيار المظهر"
+        value={appearance.preference}
+        disabled={!appearance.ready}
+        onChange={appearance.onChange}
+        options={options}
+      />
+      {appearance.error === "restore" && <>
+        <div role="alert">تعذر استعادة تفضيل المظهر.</div>
+        <Button onClick={appearance.onRestore}>إعادة المحاولة</Button>
+      </>}
+      {appearance.error === "save" && <div role="alert">تعذر حفظ تفضيل المظهر. اختر المظهر المطلوب مرة أخرى.</div>}
+    </>
   );
 }
 
@@ -38,50 +57,56 @@ export function Providers({ children, cspNonce, operatorActorId }: Readonly<{
   cspNonce: string;
   operatorActorId: string | null;
 }>) {
-  const [storedPreference, setStoredPreference] = useState<{ actorId: string | null; value: AppearancePreference }>({
-    actorId: operatorActorId, value: operatorActorId ? "light" : "system",
-  });
-  // An actor change cannot project another actor's stale visual preference.
-  const pref = storedPreference.actorId === operatorActorId ? storedPreference.value : (operatorActorId ? "light" : "system");
+  const [stored, setStored] = useState<StoredAppearance | null>(null);
+  // Never project another actor's preference or storage error.
+  const current = stored?.actorId === operatorActorId ? stored : null;
+  const pref = current?.value ?? "system";
   const [systemDark, setSystemDark] = useState(false);
+
   useEffect(() => {
-    if (!operatorActorId) {
-      setStoredPreference({ actorId: null, value: "system" });
-      return;
-    }
-    try {
-      const stored = window.localStorage.getItem(preferenceKey(operatorActorId));
-      setStoredPreference({ actorId: operatorActorId, value: isPreference(stored) ? stored : "light" });
-    } catch {
-      // Keep the system default when browser storage is unavailable.
-      setStoredPreference({ actorId: operatorActorId, value: "light" });
-    }
+    setStored(operatorActorId ? restoreAppearance(operatorActorId) : null);
   }, [operatorActorId]);
-  const selectPreference = (value: AppearancePreference) => {
-    if (!operatorActorId) return;
-    setStoredPreference({ actorId: operatorActorId, value });
+
+  function selectPreference(value: unknown) {
+    if (!operatorActorId || !current || !isThemePreference(value)) return;
     try {
       window.localStorage.setItem(preferenceKey(operatorActorId), value);
+      setStored({ actorId: operatorActorId, value, error: null });
     } catch {
-      // Persisting a visual preference must never block Operator rendering.
+      // Keep the last confirmed selection and expose the failed save.
+      setStored(previous => previous?.actorId === operatorActorId
+        ? { ...previous, error: "save" }
+        : previous);
     }
-  };
+  }
+
+  function retryRestore() {
+    if (operatorActorId && current?.error === "restore") {
+      setStored(restoreAppearance(operatorActorId));
+    }
+  }
+
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const update = () => setSystemDark(media.matches);
-    update(); media.addEventListener("change", update);
+    update();
+    media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const dark = pref === "dark" || (pref === "system" && systemDark);
-  const colors = dark ? themes.dark : themes.light;
+
+  const themeName = resolveThemeName(pref, systemDark ? "dark" : "light");
+  const colors = themes[themeName];
   useEffect(() => {
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-  }, [dark]);
+    document.documentElement.dataset.theme = themeName;
+  }, [themeName]);
+
   return <ConfigProvider direction="rtl" locale={arEG} csp={{ nonce: cspNonce }} theme={{
-    algorithm: dark ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
+    algorithm: themeName === "dark" ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
     token: { colorPrimary: colors.actionBackground, colorText: colors.color, colorBgBase: colors.background, colorBorder: colors.borderColor },
   }}>
-    <AppearanceContext.Provider value={{ preference: pref, onChange: selectPreference }}>
+    <AppearanceContext.Provider value={operatorActorId ? {
+      preference: pref, ready: current !== null, error: current?.error ?? null, onChange: selectPreference, onRestore: retryRestore,
+    } : null}>
       <section data-theme-preference={pref} style={{
         minHeight: "100dvh", background: "var(--surface-warm)", color: "var(--color-primary)", fontFamily: "system-ui",
       }}>

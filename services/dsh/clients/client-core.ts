@@ -65,6 +65,19 @@ export function utf8Within(value: string, maxBytes: number): boolean {
   return true;
 }
 
+/** Match Go strings.TrimSpace (Unicode White_Space, including NEL but not BOM).
+ * Scan each edge once; never rescan interior whitespace or normalize the body.
+ * Callers retain their own scalar limits and forbidden-character rules.
+ */
+export function trimOwnerWhitespace(value: string): string {
+  const whitespace = /\p{White_Space}/u;
+  let start = 0;
+  let end = value.length;
+  while (start < end && whitespace.test(value.charAt(start))) start++;
+  while (end > start && whitespace.test(value.charAt(end - 1))) end--;
+  return value.slice(start, end);
+}
+
 /** Reference to an Identity actor, matching the existing DSH Go owner:
  * nonempty valid UTF-8, at most 128 bytes, no edge whitespace or controls.
  * An actor reference binds a response; it does not confer authorization.

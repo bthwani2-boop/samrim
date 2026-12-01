@@ -161,3 +161,69 @@ test("operational command admission rejects accessors and serializer substitutio
   });
   assert.deepEqual(await replaceCityStoreOperationalPolicy(origin, "sanaa", bearer, admitted), { policy, replay: true });
 });
+
+test("all city policy operations reject coercible scope and cursor values before transport", async t => {
+  const api = await import("./city-policies.ts");
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not dispatch"); });
+  let coercions = 0;
+  const deceptive = { toString() { coercions++; return "sanaa"; } };
+  const store = {operationId:"city-store-001",expectedVersion:1,maxPauseSeconds:900,maxPreparationMinutes:30,reason:"reviewed"};
+  const delivery = {operationId:"city-delivery-001",expectedVersion:1,radiusMetres:20000,distanceBands:[{upToMeters:null,ratePerKmMinor:100}],reason:"reviewed"};
+  const preview = {expectedVersion:1,radiusMetres:20000,distanceMetres:1000,distanceBands:delivery.distanceBands};
+  const fulfillment = {operationId:"city-fulfillment-001",expectedVersion:0,allowedModes:["CUSTOMER_PICKUP"],reason:"reviewed"};
+  const operations = [
+    [city => api.getCityStoreOperationalPolicy(origin,city,bearer), {status:0,code:"CITY_ID_INVALID"}],
+    [city => api.replaceCityStoreOperationalPolicy(origin,city,bearer,store), {status:0,code:"CITY_ID_INVALID"}],
+    [city => api.getCityDeliveryPolicy(origin,city,bearer), {code:"CITY_ID_INVALID"}],
+    [city => api.listCityStoreOperationalPolicyHistory(origin,city,bearer), {status:400,code:"INVALID_OPERATIONAL_CHANGE"}],
+    [city => api.replaceCityDeliveryPolicy(origin,city,bearer,delivery), {status:400,code:"INVALID_OPERATIONAL_CHANGE"}],
+    [city => api.previewCityDeliveryPolicy(origin,city,bearer,preview), {status:400,code:"INVALID_OPERATIONAL_CHANGE"}],
+    [city => api.getCityFulfillmentPolicy(origin,city,"DIRECT",bearer), {status:400,code:"INVALID_OPERATIONAL_CHANGE"}],
+    [city => api.replaceCityFulfillmentPolicy(origin,city,"DIRECT",bearer,fulfillment), {status:400,code:"INVALID_OPERATIONAL_CHANGE"}],
+  ];
+  for (const city of [["sanaa"], new String("sanaa"), deceptive, null, Symbol("sanaa"), "bad scope"]) {
+    for (const [operation,error] of operations) await assert.rejects(operation(city),error);
+  }
+  for (const cursor of [4, ["4"], new String("4"), {toString(){coercions++;return "4";}}, Symbol("4")]) {
+    await assert.rejects(api.listCityStoreOperationalPolicyHistory(origin,"sanaa",bearer,2,cursor),{status:400,code:"INVALID_OPERATIONAL_CHANGE"});
+    assert.equal(api.isCityStoreOperationalPolicyHistoryPage(page,"sanaa",2,cursor),false);
+  }
+  assert.equal(api.isCityStoreOperationalPolicyHistoryPage({cityId:"bad scope",entries:[]},"bad scope",2),false);
+  assert.equal(api.isCityDeliveryPolicyState({cityId:"bad scope",version:0},"bad scope"),false);
+  assert.equal(api.isCityDeliveryPolicy({cityId:"bad scope",version:2,radiusMetres:30000,updatedAt:policy.updatedAt},"bad scope"),false);
+  assert.equal(api.isCityDeliveryPolicyPreview({cityId:"bad scope",version:1,radiusMetres:20000,distanceMetres:1000,feeYer:"100",payable:false},"bad scope",preview),false);
+  assert.equal(fetch.mock.callCount(),0);
+  assert.equal(coercions,0);
+});
+
+test("all city command inputs admit only own enumerable data fields without invoking accessors", async t => {
+  const api = await import("./city-policies.ts");
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("must not dispatch"); });
+  let invoked = 0;
+  const bands = [{ upToMeters: null, ratePerKmMinor: 100 }];
+  const delivery = { operationId: "city-delivery-001", expectedVersion: 1, radiusMetres: 20000, distanceBands: bands, reason: "reviewed" };
+  const preview = { expectedVersion: 1, radiusMetres: 20000, distanceMetres: 1000, distanceBands: bands };
+  const fulfillment = { operationId: "city-fulfillment-001", expectedVersion: 0, allowedModes: ["CUSTOMER_PICKUP"], reason: "reviewed" };
+  const accessor = (value, key) => Object.defineProperty({ ...value }, key, {
+    enumerable: true, get() { invoked++; return value[key]; },
+  });
+  const indexed = value => Object.defineProperty([...value], "0", {
+    enumerable: true, get() { invoked++; return value[0]; },
+  });
+  const cases = [
+    [api.isCityDeliveryPolicyChange, input => api.replaceCityDeliveryPolicy(origin, "sanaa", bearer, input),
+      [accessor(delivery, "reason"), {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
+    [api.isCityDeliveryPolicyPreviewInput, input => api.previewCityDeliveryPolicy(origin, "sanaa", bearer, input),
+      [accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
+    [api.isCityFulfillmentPolicyChange, input => api.replaceCityFulfillmentPolicy(origin, "sanaa", "DIRECT", bearer, input),
+      [accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
+  ];
+  for (const [valid, send, inputs] of cases) {
+    for (const input of inputs) {
+      assert.equal(valid(input), false);
+      await assert.rejects(send(input), { status: 400, code: "INVALID_OPERATIONAL_CHANGE" });
+    }
+  }
+  assert.equal(invoked, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});

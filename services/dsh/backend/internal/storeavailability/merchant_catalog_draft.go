@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -38,7 +37,7 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 		!utf8.ValidString(input.Name) || len([]rune(input.Name)) < 1 || len([]rune(input.Name)) > 160 ||
 		strings.ContainsFunc(input.Name, unicode.IsControl) ||
 		len(input.PriceYER) < 1 || len(input.PriceYER) > 19 || (len(input.PriceYER) > 1 && input.PriceYER[0] == '0') ||
-		input.StockUnits < 0 || input.StockUnits > math.MaxInt32 {
+		input.StockUnits < 0 || input.StockUnits > maxCatalogStockUnits {
 		return input, 0, ErrRegistrationInvalid
 	}
 	for _, digit := range input.PriceYER {
@@ -64,7 +63,7 @@ func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *s
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
 			&item.RequiredAttributesValid, &item.Published, &item.Available)
-	if err != nil {
+	if err != nil || !validCatalogDraftNumbers(item.DraftVersion, item.StockUnits) {
 		return MerchantCatalogOffer{}, ErrStoreOwnerUnavailable
 	}
 	return item, nil

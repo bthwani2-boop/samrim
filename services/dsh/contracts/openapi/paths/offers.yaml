@@ -38,6 +38,34 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StaleCursor'
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
+  /v1/public/stores/{id}/offers/{offerId}:
+    get:
+      operationId: getPublicOffer
+      summary: Read a single currently visible Offer in its published Store
+      description: Rechecks the same publication, Product, Variant, availability, price and stock predicates as listing. The result is not a quote or checkout authorization.
+      security: []
+      parameters:
+        - $ref: '../dsh.openapi.yaml#/components/parameters/StoreId'
+        - name: offerId
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+      responses:
+        '200':
+          description: Current public Offer
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicOffer' }
+        '400':
+          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
+        '404':
+          $ref: '../dsh.openapi.yaml#/components/responses/NotFound'
+        '503':
+          $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
   /v1/public/stores/{id}/offers/{offerId}/estimate:
     get:
       operationId: estimatePublicOffer

@@ -18,12 +18,13 @@ FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_store_registration_terms_rewrite
 CREATE TABLE __SCHEMA__.store_registration_policies (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     relation text NOT NULL CHECK (relation IN ('MARKETPLACE','DIRECT')),
-    version bigint NOT NULL CHECK (version > 0),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     enabled boolean NOT NULL DEFAULT false,
     terms_version text NOT NULL REFERENCES __SCHEMA__.store_registration_terms(version) ON DELETE RESTRICT,
     changed_by_actor text NOT NULL CHECK (char_length(trim(changed_by_actor)) BETWEEN 1 AND 128),
     updated_at timestamptz NOT NULL DEFAULT now(),
     change_reason text NOT NULL DEFAULT '' CHECK (char_length(trim(change_reason)) <= 300),
+    CONSTRAINT registration_policy_closable CHECK (NOT enabled OR version < 9007199254740991),
     PRIMARY KEY (city_id,relation)
 );
 
@@ -32,7 +33,7 @@ CREATE TABLE __SCHEMA__.store_registration_commands (
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL UNIQUE REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
-    policy_version bigint NOT NULL CHECK (policy_version > 0),
+    policy_version bigint NOT NULL CHECK (policy_version BETWEEN 1 AND 9007199254740990),
     terms_version text NOT NULL CHECK (terms_version ~ '^[a-z0-9._-]{3,80}$'),
     accepted_terms_at timestamptz NOT NULL DEFAULT now(),
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -55,11 +56,12 @@ CREATE TABLE __SCHEMA__.store_registration_policy_commands (
   request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
   city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
   relation text NOT NULL CHECK (relation IN ('MARKETPLACE','DIRECT')),
-  result_version bigint NOT NULL CHECK (result_version > 0),
+  result_version bigint NOT NULL CHECK (result_version BETWEEN 1 AND 9007199254740991),
   enabled boolean NOT NULL,
   terms_version text NOT NULL REFERENCES __SCHEMA__.store_registration_terms(version) ON DELETE RESTRICT,
   change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
   applied_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT registration_policy_command_closable CHECK (NOT enabled OR result_version < 9007199254740991),
   PRIMARY KEY (actor_id,operation_id)
 );
 CREATE FUNCTION __SCHEMA__.reject_store_registration_policy_command_rewrite()

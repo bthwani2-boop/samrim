@@ -24,11 +24,25 @@ export const emptyWalletView: WalletView = {
 const readBudget = 12_000;
 const pollInterval = 30_000;
 
+// A continuation belongs to the exact first-page projection, not merely
+// the actor or cursor. Journal entries are immutable at WLT.
+function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
+  return a.actorId === b.actorId && a.currency === b.currency &&
+    a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
+    a.items.length === b.items.length && a.items.every((entry, index) => {
+      const other = b.items[index];
+      return other !== undefined && entry.fundingId === other.fundingId &&
+        entry.amountYer === other.amountYer && entry.postedAt === other.postedAt &&
+        entry.reversesFundingId === other.reversesFundingId;
+    });
+}
+
 // One request-local display owner for both platforms. Only the owner readers
 // supply financial values. A deadline releases the display lease even when a
 // transport ignores cancellation; a detached result cannot publish anything.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
   let view = emptyWalletView;
+  let firstPage: CustomerFundingHistory | undefined;
   let stopped = false;
   let refreshWork: Work | undefined;
   let moreWork: Work | undefined;
@@ -55,6 +69,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     const previousRefresh = refreshWork;
     const previousMore = moreWork;
     refreshWork = moreWork = undefined;
+    firstPage = undefined;
     clearExpiry();
     cancel(previousRefresh);
     cancel(previousMore);
@@ -119,8 +134,17 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           hide("signed-out");
           return;
         }
-        update({ balance, history, loadingMore: false, moreError: false });
-        scheduleExpiry(until);
+        const previous = view.history;
+        const retain = silent && firstPage !== undefined && previous?.kind === "ready" &&
+          (previous.history.items.length > firstPage.items.length ||
+            previous.history.nextCursor !== firstPage.nextCursor) &&
+          sameFirstPage(firstPage, history.history);
+        const confirmed = retain
+          ? { ...previous, expiresAt: Math.min(previous.expiresAt, history.expiresAt) }
+          : history;
+        firstPage = history.history;
+        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
+        scheduleExpiry(Math.min(balance.expiresAt, confirmed.expiresAt));
       } catch {
         if (current()) hide("unavailable");
       } finally {

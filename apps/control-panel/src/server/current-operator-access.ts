@@ -2,7 +2,7 @@ import "server-only";
 import { IdentityClientError, reviewOriginalOperatorPermissions } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { cache } from "react";
-import { type OperatorAccessState, readOperatorAccessState } from "./operator-passkey-access";
+import { type OperatorAccessState, type OriginalOperatorPermissionState, readOperatorAccessState, readOriginalOperatorPermissionState } from "./operator-passkey-access";
 import { OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "./operator-passkey-config";
 
 // React cache is scoped to one server render/request, not a shared actor cache.
@@ -24,23 +24,21 @@ export async function currentOperatorAccess() {
   return result.status === "verified" ? result.access : null;
 }
 
-export const currentOriginalOperatorPermissions = cache(async () => {
-  const [connection, access] = await Promise.all([currentOperatorConnection(), currentOperatorAccess()]);
-  if (!connection || !access) return null;
-  try {
-    const permissions = await reviewOriginalOperatorPermissions(connection.config.identityOrigin,
-      connection.bearer, access.actorId, AbortSignal.timeout(4000));
-    return { actorId: access.actorId, permissions };
-  } catch {
-    return null;
-  }
+export const currentOriginalOperatorPermissionState = cache(async (): Promise<OriginalOperatorPermissionState> => {
+  const [connection, state] = await Promise.all([currentOperatorConnection(), currentOperatorAccessState()]);
+  if (state.status !== "verified") return { status: state.status };
+  if (!connection) return { status: "unavailable" };
+  return readOriginalOperatorPermissionState(connection.config, connection.bearer, state.access.actorId);
 });
 
 export async function reviewOperatorPermissions(actorId: string) {
   const [connection, original] = await Promise.all([
-    currentOperatorConnection(), currentOriginalOperatorPermissions(),
+    currentOperatorConnection(), currentOriginalOperatorPermissionState(),
   ]);
-  if (!connection || !original) return { status: "denied" } as const;
+  if (original.status !== "verified") return {
+    status: original.status === "unavailable" ? "unavailable" : "denied",
+  } as const;
+  if (!connection) return { status: "unavailable" } as const;
   if (actorId === original.actorId) {
     return { status: "available", originalActorId: original.actorId, permissions: original.permissions } as const;
   }
@@ -50,8 +48,9 @@ export async function reviewOperatorPermissions(actorId: string) {
     return { status: "available", originalActorId: original.actorId, permissions } as const;
   } catch (error) {
     if (error instanceof IdentityClientError) {
-      if (error.status === 404) return { status: "notFound" } as const;
-      if (error.status === 401 || error.status === 403) return { status: "denied" } as const;
+      if (error.status === 404 && error.code === "NOT_FOUND") return { status: "notFound" } as const;
+      if ((error.status === 401 && error.code === "UNAUTHORIZED") ||
+          (error.status === 403 && error.code === "FORBIDDEN")) return { status: "denied" } as const;
     }
     return { status: "unavailable" } as const;
   }

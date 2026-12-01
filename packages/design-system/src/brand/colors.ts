@@ -8,31 +8,16 @@ export const brandRoots = {
 
 export type BrandRoot = keyof typeof brandRoots;
 
+// Convert only the opaque sRGB hex tokens authored by this design authority.
 export function alpha(color: string, opacity: number): string {
-  if (!color) return `rgba(0, 0, 0, ${opacity})`;
-  const rgbMatch = /^rgba?\((\d+),\s*(\d+),\s*(\d+)/i.exec(color);
-  if (rgbMatch) {
-    const [, r, g, b] = rgbMatch;
-    return `rgba(${r}, ${g}, ${b}, ${opacity})`;
+  if (typeof color !== "string" || color.length !== 7 || !/^#[0-9a-f]{6}$/i.test(color)) {
+    throw new Error("Expected a six-digit sRGB hex color");
   }
-  const normalized = color.replace("#", "");
-  const expanded =
-    normalized.length === 3
-      ? normalized
-          .split("")
-          .map((value) => `${value}${value}`)
-          .join("")
-      : normalized;
-
-  if (expanded.length !== 6) {
-    throw new Error(`Invalid hex color: ${color}`);
+  if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+    throw new Error("Expected a finite opacity between zero and one");
   }
-
-  const red = Number.parseInt(expanded.slice(0, 2), 16);
-  const green = Number.parseInt(expanded.slice(2, 4), 16);
-  const blue = Number.parseInt(expanded.slice(4, 6), 16);
-
-  return `rgba(${red}, ${green}, ${blue}, ${opacity})`;
+  const rgb = Number.parseInt(color.slice(1), 16);
+  return `rgba(${(rgb >> 16) & 255}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${opacity})`;
 }
 
 export const brandScale = {

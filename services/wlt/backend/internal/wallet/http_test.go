@@ -70,6 +70,10 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 		{"revoked", "no-store", "", 401, 401},
 		{"unknown owner", "no-store", "", 503, 503},
 		{"cached", "max-age=60", session, 200, 503},
+		{"unknown role", "no-store", strings.Replace(session, `"customer"`, `"administrator"`, 1), 200, 503},
+		{"case altered role", "no-store", strings.Replace(session, `"customer"`, `"Customer"`, 1), 200, 503},
+		{"captain role", "no-store", strings.Replace(session, `"customer"`, `"captain"`, 1), 200, 403},
+		{"operator role", "no-store", strings.Replace(session, `"customer"`, `"operator"`, 1), 200, 403},
 		{"merchant role", "no-store", strings.Replace(session, `"customer"`, `"merchant"`, 1), 200, 403},
 		{"duplicate actor", "no-store", `{"actorId":"other","actorId":"verified-customer","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 503},
 		{"case variant role", "no-store", `{"actorId":"verified-customer","Role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 503},
@@ -135,6 +139,7 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 		{"revoked", "", http.StatusUnauthorized, http.StatusUnauthorized},
 		{"owner unavailable", "", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
 		{"different actor", strings.Replace(session, "verified-customer", "other-customer", 1), http.StatusOK, http.StatusUnauthorized},
+		{"invalid role after read", strings.Replace(session, `"customer"`, `"administrator"`, 1), http.StatusOK, http.StatusServiceUnavailable},
 		{"role changed", strings.Replace(session, `"customer"`, `"merchant"`, 1), http.StatusOK, http.StatusForbidden},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -445,6 +450,9 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 		{"revoked session", 401, 200, 401, ""},
 		{"revoked permission", 200, 403, 403, ""},
 		{"foreign actor", 200, 200, 403, `{"actorId":"other","permission":"finance"}`},
+		{"unregistered permission", 200, 200, 503, `{"actorId":"operator-a","permission":"administrator"}`},
+		{"empty permission", 200, 200, 503, `{"actorId":"operator-a","permission":""}`},
+		{"invalid grant actor", 200, 200, 503, `{"actorId":"","permission":"finance"}`},
 		{"wrong permission", 200, 200, 403, `{"actorId":"operator-a","permission":"operations"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -551,6 +559,42 @@ func TestOwnerJSONWireAdmission(t *testing.T) {
 			}
 			if status != want {
 				t.Fatalf("encoding %q: status=%d want=%d", encoding, status, want)
+			}
+		})
+	}
+}
+
+func TestOwnerJSONMediaAdmission(t *testing.T) {
+	const body = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, media string
+		want        int
+	}{
+		{"plain", "application/json", 200},
+		{"quoted utf8", "Application/JSON; Charset=\"UTF-8\"", 200},
+		{"duplicate charset", "application/json; charset=utf-8; charset=utf-8", 503},
+		{"extended charset", "application/json; charset*=utf-8''utf-8", 503},
+		{"trailing separator", "application/json;", 503},
+		{"non HTTP whitespace", "\u00a0application/json", 503},
+		{"Unicode whitespace after equals", "application/json; charset=\u00a0utf-8", 503},
+		{"Unicode whitespace at end", "application/json; charset=utf-8\u00a0", 503},
+		{"ASCII OWS", "Application/JSON \t;\tCharset \t=\t\"UTF-8\" ", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.media)
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			reader, err := newIdentityReader(server.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, status := reader.read(t.Context(), token)
+			if status != tc.want {
+				t.Fatalf("status=%d want=%d", status, tc.want)
 			}
 		})
 	}
@@ -801,7 +845,7 @@ func TestFinanceStoreStandingRequiresExactOwnerFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 			if status != tc.want || calls.Load() != 1 {
 				t.Fatalf("standing status=%d calls=%d", status, calls.Load())
 			}
@@ -916,7 +960,7 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
 				t.Errorf("Identity admission status=%d want=%d", status, want)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 			if status != want || (tc.admitted && standing.OwnerActorID != tc.actor) || (!tc.admitted && standing != (financialStanding{})) {
 				t.Errorf("DSH standing admission status=%d want=%d", status, want)
 			}
@@ -966,6 +1010,9 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 				{"cached", body, "public", "application/json", "", validChallenge, 503},
 				{"wrong media", body, "no-store", "text/html", "", validChallenge, 503},
 				{"wrong charset", body, "no-store", "application/json; charset=iso-8859-1", "", validChallenge, 503},
+				{"duplicate charset", body, "no-store", "application/json; charset=utf-8; charset=utf-8", "", validChallenge, 503},
+				{"extended charset", body, "no-store", "application/json; charset*=utf-8''utf-8", "", validChallenge, 503},
+				{"trailing separator", body, "no-store", "application/json;", "", validChallenge, 503},
 				{"unknown media parameter", body, "no-store", "application/json; profile=unknown", "", validChallenge, 503},
 				{"wrong encoding", body, "no-store", "application/json", "gzip", validChallenge, 503},
 				{"oversize", strings.Repeat(" ", int(maxOwnerReplyLimit)) + body, "no-store", "application/json", "", validChallenge, 503},
@@ -1018,7 +1065,7 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 							t.Fatal("rejection disclosed relation")
 						}
 					case "financial standing":
-						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 						got = result
 						if standing != (financialStanding{}) {
 							t.Fatal("rejection disclosed standing")
@@ -1097,4 +1144,121 @@ func writeIdentityRejectionFixture(w http.ResponseWriter, status int) bool {
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, "{\"error\":%q}", code)
 	return true
+}
+
+func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
+	const actor = "wallet-one"
+	const path = "/v1/wallets/me/transactions"
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
+	stamp := time.Date(2026, 11, 20, 0, 0, 0, 123456000, time.UTC)
+	first := fundingTransaction{FundingID: "funding-0099", AmountYER: "9223372036854775807", PostedAt: stamp}
+	boundary := fundingTransaction{FundingID: "funding-0100", AmountYER: "1", PostedAt: stamp}
+	cursor := makeHistoryCursor(boundary)
+	original := "funding-0001"
+	cases := []struct {
+		name   string
+		query  string
+		change func(*fundingHistory)
+		want   int
+	}{
+		{"exact maximum", "", func(*fundingHistory) {}, 200},
+		{"empty", "", func(p *fundingHistory) { p.Items = []fundingTransaction{} }, 200},
+		{"reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"equal instant lower ID", cursor, func(*fundingHistory) {}, 200},
+		{"full continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+			next := makeHistoryCursor(p.Items[9])
+			p.NextCursor = &next
+		}, 200},
+		{"foreign actor", "", func(p *fundingHistory) { p.ActorID = "wallet-two" }, 503},
+		{"foreign empty", "", func(p *fundingHistory) { p.ActorID = "wallet-two"; p.Items = []fundingTransaction{} }, 503},
+		{"wrong currency", "", func(p *fundingHistory) { p.Currency = "USD" }, 503},
+		{"null items", "", func(p *fundingHistory) { p.Items = nil }, 503},
+		{"invalid ID", "", func(p *fundingHistory) { p.Items[0].FundingID = "bad" }, 503},
+		{"zero amount", "", func(p *fundingHistory) { p.Items[0].AmountYER = "0" }, 503},
+		{"leading zero", "", func(p *fundingHistory) { p.Items[0].AmountYER = "01" }, 503},
+		{"negative", "", func(p *fundingHistory) { p.Items[0].AmountYER = "-1" }, 503},
+		{"overflow", "", func(p *fundingHistory) { p.Items[0].AmountYER = "9223372036854775808" }, 503},
+		{"zero time", "", func(p *fundingHistory) { p.Items[0].PostedAt = time.Time{} }, 503},
+		{"submicrosecond", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.Add(time.Nanosecond) }, 503},
+		{"non UTC", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.In(time.FixedZone("offset", 3600)) }, 503},
+		{"self reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &p.Items[0].FundingID }, 503},
+		{"invalid reversal ID", "", func(p *fundingHistory) { bad := "bad"; p.Items[0].ReversesFundingID = &bad }, 503},
+		{"duplicate ID", "", func(p *fundingHistory) {
+			row := first
+			row.PostedAt = stamp.Add(-time.Second)
+			p.Items = append(p.Items, row)
+		}, 503},
+		{"ascending key", "", func(p *fundingHistory) { p.Items = append(p.Items, boundary) }, 503},
+		{"repeated boundary", cursor, func(p *fundingHistory) { p.Items[0] = boundary }, 503},
+		{"boundary ID older instant", cursor, func(p *fundingHistory) { p.Items[0] = boundary; p.Items[0].PostedAt = stamp.Add(-time.Second) }, 503},
+		{"newer than boundary", cursor, func(p *fundingHistory) { p.Items[0].PostedAt = stamp.Add(time.Second) }, 503},
+		{"short continuation", "", func(p *fundingHistory) { p.HasMore = true; next := makeHistoryCursor(first); p.NextCursor = &next }, 503},
+		{"terminal cursor", "", func(p *fundingHistory) { next := makeHistoryCursor(first); p.NextCursor = &next }, 503},
+		{"oversize page", "", func(p *fundingHistory) {
+			for n := 98; n >= 89; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+		}, 503},
+		{"wrong continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+			next := makeHistoryCursor(first)
+			p.NextCursor = &next
+		}, 503},
+		{"missing continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+		}, 503},
+	}
+	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`)
+	}))
+	defer identity.Close()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{first}}
+			tc.change(&page)
+			h, err := newHandlerWithHistory(identity.URL, nil, func(_ context.Context, a string, c *historyCursor) (fundingHistory, error) {
+				if a != actor || (tc.query == "") != (c == nil) {
+					t.Error("incorrect requested owner scope")
+				}
+				return page, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			url := path
+			if tc.query != "" {
+				url += "?cursor=" + tc.query
+			}
+			req := httptest.NewRequest(http.MethodGet, url, nil)
+			req.Header.Set("Authorization", token)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == 503 && strings.TrimSpace(rec.Body.String()) != `{"error":"OWNER_UNAVAILABLE"}` {
+				t.Fatal("invalid financial evidence disclosed")
+			}
+		})
+	}
 }

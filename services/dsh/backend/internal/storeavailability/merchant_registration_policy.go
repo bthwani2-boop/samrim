@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -46,6 +45,15 @@ type StoreRegistrationPolicyResult struct {
 	Replay bool                    `json:"replay"`
 }
 
+// Registration revisions are JSON numbers shared by the Go owner, SQL and
+// JavaScript consumers. An enabled policy must retain one closing transition.
+const maxRegistrationRevision int64 = 9007199254740991
+
+func validRegistrationRevision(version int64, enabled bool) bool {
+	return version >= 1 && version <= maxRegistrationRevision &&
+		(!enabled || version < maxRegistrationRevision)
+}
+
 func validRegistrationRelation(relation string) bool {
 	return relation == "MARKETPLACE" || relation == "DIRECT"
 }
@@ -54,7 +62,7 @@ func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bo
 	text := strings.TrimSpace(change.TermsText)
 	return registrationPublicID.MatchString(change.CityID) && validRegistrationRelation(change.Relation) &&
 		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 &&
-		change.ExpectedVersion < math.MaxInt64 &&
+		change.ExpectedVersion < maxRegistrationRevision && validRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
 		termsVersionRule.MatchString(change.TermsVersion) &&
 		utf8.ValidString(change.TermsText) && len([]rune(text)) >= 1 && len([]rune(text)) <= 4000 &&
 		!strings.ContainsRune(change.TermsText, 0) &&
@@ -80,6 +88,9 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicy(
 		return StoreRegistrationPolicy{}, ErrStoreOwnerUnavailable
 	}
 	if err == nil {
+		if !validRegistrationRevision(policy.Version, policy.Enabled) {
+			return StoreRegistrationPolicy{}, ErrStoreOwnerUnavailable
+		}
 		changedAt = changedAt.UTC()
 		policy.UpdatedAt = &changedAt
 	}
@@ -147,6 +158,9 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 	if err == nil {
 		if savedHash != fingerprint {
 			return StoreRegistrationPolicyResult{}, ErrOperationConflict
+		}
+		if !validRegistrationRevision(policy.Version, policy.Enabled) {
+			return StoreRegistrationPolicyResult{}, ErrStoreOwnerUnavailable
 		}
 		timestamp = timestamp.UTC()
 		policy.UpdatedAt = &timestamp

@@ -269,21 +269,40 @@ until the actual owner procedure and serving proof succeed.
 
 ## Native commands
 
-Use the approved private file as `$runtimeEnvFile` (not the blank example).
-Supply verified owner-specific image source SHAs through that file or the
-effective shell environment. Compose interpolates the whole model before
-selecting services, including the disabled payment profile.
+Use the approved private **fresh-project** file as `$runtimeEnvFile` (not
+the blank example or the retained project's configuration). Supply verified
+owner-specific image source SHAs through that file or the effective shell
+environment. Compose interpolates the whole model before selecting services,
+including the disabled payment profile.
+
+The commands below target the canonical fresh `bthwani-dev` project only.
+The explicit project-name flag takes precedence over the file's top-level
+`name` and `COMPOSE_PROJECT_NAME`; never substitute `bthwani`, which resolves
+to the retained data and trust volumes. See [Compose project naming](https://docs.docker.com/compose/how-tos/project-name/).
+Before any change, resolve the model with all profiles for inspection only
+(including optional trust volumes), and verify the project and volume names.
+Do not print the resolved configuration or credentials. Do not enable the
+optional profiles for normal startup.
 
 ```powershell
-$compose = @('--context', 'bthwani-lenovo', 'compose', '--project-name', 'bthwani',
+$compose = @('--context', 'bthwani-lenovo', 'compose', '--project-name', 'bthwani-dev',
              '--env-file', $runtimeEnvFile, '-f', 'infra/compose.yaml')
+$model = docker @compose --profile '*' config --format json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Compose configuration failed' }
+$expected = @('bthwani-dev_dsh-trust', 'bthwani-dev_identity-trust',
+              'bthwani-dev_mailpit-trust', 'bthwani-dev_postgres-data')
+$actual = @($model.volumes.PSObject.Properties.Value.name | Sort-Object)
+if ($model.name -cne 'bthwani-dev' -or ($actual -join ',') -cne ($expected -join ',')) {
+    throw 'Unexpected project or volume identity; stop before mutation'
+}
 docker @compose config --quiet
 docker @compose config --hash '*'
 docker @compose ps --all
 ```
 
 For the explicitly authorized, verified fresh PostgreSQL startup, after
-image admission and configuration preparation:
+image admission, project/volume identity verification and configuration
+preparation:
 
 ```powershell
 docker @compose --dry-run up -d --no-build --no-deps --pull never postgres
@@ -411,7 +430,10 @@ The probe uses native curl and Docker exec in a disposable network-none
 container. It checks nine synthetic cases, rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
-fixture checks and local image admission remain separate.
+fixture checks and local image admission remain separate. Hosted owner
+integration reuses the same upstream image pin and tracked mappings
+through the existing disposable PostgreSQL test stage; it does not build
+the local Payment Mock image or admit it for development.
 
 ## Local Docker verification and CI
 
@@ -432,16 +454,30 @@ For isolated fresh baselines, DSH restore and restricted fixture roles:
 pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bthwani-lenovo
 ```
 
-These proofs do not accept the persistent serving environment. The existing
-The current GitHub CI workflow is Docker-free: it runs source, contract,
-security, quality and Go checks, while `tools/dev/check-go.mjs` reports
-`database_integration=NOT_RUN`. The owner PostgreSQL and restore scripts are
-separate native local proofs; their success is not a CI result. Do not add
-Docker/PostgreSQL jobs or image scans to CI, remove owner integration
-coverage without an accepted replacement, or add Graphify to CI. Native
-BuildKit, image/source provenance, vulnerability scanning and runtime
-admission remain local obligations. Reuse verified unaffected evidence, run
-changed and mandatory direct checks, and keep blocked evidence scoped.
+The local proofs establish only their own synthetic model, database,
+isolation and restore scope, not acceptance of the persistent serving
+project. They are separate from hosted CI evidence.
+
+The current [GitHub CI workflow](../.github/workflows/ci.yml) runs on pushes
+to `main` and pull requests targeting `main`. In addition to source,
+contract, security and quality checks, its Go job executes the existing
+isolated PostgreSQL owner tests and WLT restore proof through
+[`verify-owner-postgres-ci.sh`](../tests/infra/verify-owner-postgres-ci.sh)
+using the pinned PostGIS image. Its exact-candidate Go coverage artifact
+includes owner integration profiles for Sonar; the quick Go check alone
+still reports `database_integration=NOT_RUN`. Do not remove that coverage
+producer without an evidenced equivalent replacement. See [GitHub Actions
+workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
+
+Keep deployment and development image builds, image/source provenance,
+HIGH/CRITICAL image vulnerability scans, the standalone WireMock provider
+probe and persistent-runtime admission in the authorized local environment,
+under [engineering policy](../governance/engineering.md). Do not add those
+image-admission jobs, duplicate owner tests or Graphify to CI. Hosted
+isolated database integration does not certify local images, authenticated
+application journeys or financial-rail activation. Reuse verified unaffected
+evidence, run changed and mandatory direct checks, and keep blocked evidence
+scoped.
 
 ## Acceptance boundary
 

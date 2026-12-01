@@ -1,6 +1,7 @@
 /** DSH current standing is separate from the Identity Captain role. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
   actorId: string;
@@ -55,47 +56,12 @@ async function currentStanding(
     throw new CaptainStandingError(401, "UNAUTHORIZED");
   }
 
-  let url: URL;
   try {
-    url = endpoint(origin, operation.path);
+    return await privateOwnerRequest(origin, operation.path, bearer, operation.method, undefined, signal, [200], 4096);
   } catch (error) {
     if (!(error instanceof DshPublicError)) throw error;
-    throw new CaptainStandingError(0, error.code === "DSH_ENDPOINT_NOT_CONFIGURED" ? "DSH_ENDPOINT_INVALID" : error.code);
+    throw new CaptainStandingError(error.status, error.code === "DSH_ENDPOINT_NOT_CONFIGURED" ? "DSH_ENDPOINT_INVALID" : error.code);
   }
-
-  const mutation = operation.method === "POST";
-  const cancelledCode = mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE";
-  const invalidCode = mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID";
-  let response: Response;
-  try {
-    response = await fetchOwnerHeaders(url, {
-      method: operation.method, redirect: "error", cache: "no-store", credentials: "omit",
-      headers: { Authorization: "Bearer " + bearer, Accept: "application/json" }, signal: signal ?? null,
-    });
-  } catch {
-    throw new CaptainStandingError(0, mutation ? "OPERATION_RESULT_UNKNOWN" :
-      signal?.aborted ? "OWNER_RESPONSE_STALE" : "OWNER_NETWORK_UNAVAILABLE");
-  }
-
-  return consumeOwnerResponse(response, async () => {
-    if (signal?.aborted) throw new CaptainStandingError(0, cancelledCode);
-    if (!response.ok) {
-      const code = response.status === 403 ? "CAPTAIN_NOT_ELIGIBLE" :
-        response.status === 401 ? "UNAUTHORIZED" : response.status >= 500 ?
-          (mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE") : "OWNER_REQUEST_FAILED";
-      throw new CaptainStandingError(response.status, code);
-    }
-    if (response.status !== 200) throw new CaptainStandingError(502, invalidCode);
-    let body: unknown;
-    try {
-      body = await readBoundedOwnerJSON(response, 4096, 4096, signal, "private-json");
-    } catch {
-      if (signal?.aborted) throw new CaptainStandingError(0, cancelledCode);
-      throw new CaptainStandingError(502, invalidCode);
-    }
-    if (signal?.aborted) throw new CaptainStandingError(0, cancelledCode);
-    return body;
-  });
 }
 
 export async function readApprovedCaptainStanding(

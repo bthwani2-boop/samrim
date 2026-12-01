@@ -3,9 +3,7 @@
   "workspaces": {
     ".": {
       // verify-app-identity resolves the exact locked Expo from each app, not from root.
-      "ignoreDependencies": ["expo"],
-      // Go is independently pinned; CI invokes app-owned Expo and build scripts.
-      "ignoreBinaries": ["go", "expo", "build"]
+      "ignoreDependencies": ["expo"]
     },
     // Expo evaluates these native config plugins only when a Maps key is supplied.
     // Both app manifests and key-enabled config are covered by verify-native-config.test.mjs.

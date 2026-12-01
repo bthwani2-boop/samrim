@@ -1,6 +1,6 @@
 import { DshPublicError, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { cookies } from "next/headers";
-import { currentOperatorAccess } from "../../../../../../src/server/current-operator-access";
+import { currentOperatorAccessState } from "../../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin, isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders } from "../../../../../../src/server/request-security";
@@ -36,8 +36,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ st
   }
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
   if (!bearer) return failure(401, "UNAUTHENTICATED");
-  const access = await currentOperatorAccess();
-  if (!access) return failure(401, "UNAUTHENTICATED");
+  const state = await currentOperatorAccessState();
+  if (state.status !== "verified") {
+    return state.status === "signed-out" ? failure(401, "UNAUTHENTICATED") : failure(503, "OWNER_UNAVAILABLE");
+  }
+  const { access } = state;
   if (!access.grants.includes("operations") ||
       request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) {
     return failure(403, "FORBIDDEN");

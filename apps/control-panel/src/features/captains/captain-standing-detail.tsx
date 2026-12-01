@@ -153,7 +153,9 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
                   }
                 }}
                 options={[
-                  ...(standing.status !== "APPROVED" ? [{ value: "APPROVED", label: "اعتماد" }] : []),
+                  ...(standing.status !== "APPROVED" ? [{
+                    value: "APPROVED", label: standing.status === "SUSPENDED" ? "رفع الإيقاف" : "اعتماد",
+                  }] : []),
                   ...(standing.status === "APPROVED" ? [{ value: "SUSPENDED", label: "إيقاف" }] : []),
                   { value: "REVOKED", label: "إلغاء نهائي" },
                 ]} />

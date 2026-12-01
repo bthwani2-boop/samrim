@@ -4,63 +4,77 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+// The disposable owner runner supplies the pinned simulator inside its
+// network-none namespace. This address is never a serving provider.
+const isolatedProviderOrigin = "http://127.0.0.1:8080"
+
+func setProviderDelay(t *testing.T, ctx context.Context, delay int) {
+	t.Helper()
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		Timeout:       3 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, isolatedProviderOrigin+"/__admin/settings",
+		strings.NewReader(fmt.Sprintf(`{"fixedDelay":%d}`, delay)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("isolated WireMock settings unavailable: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("isolated WireMock rejected delay: %d", res.StatusCode)
+	}
+}
+
+// Lose the actual CLI receipt for the unique posting, not for its replays.
+type providerReceipt struct{ strings.Builder }
+
+func (w *providerReceipt) Write(p []byte) (int, error) {
+	if string(p) == "POSTED\n" {
+		return lostConfirmation{}.Write(p)
+	}
+	return w.Builder.Write(p)
+}
 
 func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner *sql.DB,
 	sandboxDSN, identityOrigin, walletOrigin, customerToken, revokedToken, merchantToken string,
 ) {
 	t.Helper()
-	type providerState struct {
-		actor, amount, currency, status string
-		httpStatus                      int
+	if os.Getenv("WLT_OWNER_TEST_PROVIDER_ORIGIN") != isolatedProviderOrigin {
+		t.Fatal("disposable owner stage must supply the isolated WireMock provider")
 	}
-	providerCases := map[string]providerState{
-		"cash-in-accepted-01":    {"wallet-two", "17", "YER", "SUCCEEDED", 200},
-		"cash-in-actor-change":   {"wallet-two", "17", "YER", "SUCCEEDED", 200},
-		"cash-in-pending-01":     {"wallet-two", "11", "YER", "PENDING", 200},
-		"cash-in-failed-01":      {"wallet-two", "11", "YER", "FAILED", 200},
-		"cash-in-wrong-actor":    {"wallet-one", "11", "YER", "SUCCEEDED", 200},
-		"cash-in-wrong-amount":   {"wallet-two", "12", "YER", "SUCCEEDED", 200},
-		"cash-in-wrong-currency": {"wallet-two", "11", "USD", "SUCCEEDED", 200},
-		"cash-in-server-error":   {"wallet-two", "11", "YER", "SUCCEEDED", 503},
-	}
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/sandbox/v1/funding/") {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		ref := strings.TrimPrefix(r.URL.Path, "/sandbox/v1/funding/")
-		c, exists := providerCases[ref]
-		if !exists {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(c.httpStatus)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"reference": ref, "actorId": c.actor, "amountYer": c.amount,
-			"currency": c.currency, "status": c.status,
-		})
-	}))
-	defer provider.Close()
+	// All static provider responses belong to the existing payment-mock
+	// mappings. There is no duplicate Go provider fixture.
 	env := map[string]string{
 		"BTHWANI_ISOLATED_TEST_MODE":  "true",
 		"WLT_SANDBOX_DATABASE_URL":    sandboxDSN,
 		"WLT_IDENTITY_ORIGIN":         identityOrigin,
-		"WLT_SANDBOX_PROVIDER_ORIGIN": provider.URL,
+		"WLT_SANDBOX_PROVIDER_ORIGIN": isolatedProviderOrigin,
 	}
 	run := func(token, reference, amount string, output io.Writer) error {
 		return runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{reference, amount},
 			strings.NewReader(token+"\n"), output, func(key string) string { return env[key] })
 	}
+	const reference = "cash-in-accepted-01"
 	for _, tc := range []struct{ token, ref, amount string }{
 		{customerToken, "cash-in-pending-01", "11"},
 		{customerToken, "cash-in-failed-01", "11"},
@@ -68,19 +82,21 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		{customerToken, "cash-in-wrong-amount", "11"},
 		{customerToken, "cash-in-wrong-currency", "11"},
 		{customerToken, "cash-in-server-error", "11"},
+		{customerToken, "cash-in-redirect-01", "11"},
+		{customerToken, "cash-in-delayed-01", "11"},
 		{customerToken, "cash-in-missing-01", "11"},
-		{revokedToken, "cash-in-accepted-01", "17"},
-		{merchantToken, "cash-in-accepted-01", "17"},
+		{revokedToken, reference, "17"},
+		{merchantToken, reference, "17"},
 	} {
 		if err := run(tc.token, tc.ref, tc.amount, io.Discard); err == nil {
 			t.Errorf("unverified or unauthorized sandbox funding succeeded: %s", tc.ref)
 		}
 	}
-	// Fault-inject an inconsistent Identity response while keeping the real
-	// sandbox database and provider evidence. A different actor must never
-	// receive an otherwise valid provider credit.
+
+	// Fault-inject inconsistent Identity with the real database and canonical
+	// provider record. No other actor may receive the credit.
 	var identityReads atomic.Int32
-	changedIdentity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	changedIdentity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		actor := "wallet-two"
 		if identityReads.Add(1) > 1 {
 			actor = "wallet-one"
@@ -92,7 +108,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		})
 	}))
 	defer changedIdentity.Close()
-	err := runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{"cash-in-actor-change", "17"},
+	err := runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{reference, "17"},
 		strings.NewReader(customerToken+"\n"), io.Discard, func(key string) string {
 			if key == "WLT_IDENTITY_ORIGIN" {
 				return changedIdentity.URL
@@ -102,18 +118,54 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	if err == nil || !strings.Contains(err.Error(), "provider actor changed") || identityReads.Load() != 2 {
 		t.Fatalf("provider funding accepted inconsistent Identity actor or failed for another reason: %v", err)
 	}
-	var before int
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference LIKE 'cash-in-%'").Scan(&before); err != nil || before != 0 {
-		t.Fatalf("unconfirmed provider attempts posted funds: %d %v", before, err)
+
+	assertBalance := func(want string) {
+		t.Helper()
+		body := readWallet(t, ctx, walletOrigin, customerToken, "/v1/wallets/me", 200)
+		var balance map[string]string
+		if err := json.Unmarshal(body, &balance); err != nil || balance["balanceYer"] != want {
+			t.Fatalf("provider-confirmed WLT balance=%s want=%s err=%v", body, want, err)
+		}
 	}
+	assertJournal := func(want int) {
+		t.Helper()
+		var count int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference LIKE 'cash-in-%'").Scan(&count); err != nil || count != want {
+			t.Fatalf("provider journal count=%d want=%d err=%v", count, want, err)
+		}
+	}
+	assertJournal(0)
+	assertBalance("41")
+
+	// Force a real provider response deadline on the original reference,
+	// then restore availability. No alternate reference or rail is used.
+	unknown := func() {
+		t.Helper()
+		setProviderDelay(t, ctx, 2500)
+		start := time.Now()
+		err := run(customerToken, reference, "17", io.Discard)
+		elapsed := time.Since(start)
+		setProviderDelay(t, ctx, 0)
+		if err == nil || !strings.Contains(err.Error(), "sandbox provider response unconfirmed") || elapsed < time.Second {
+			t.Fatalf("expected provider deadline, got elapsed=%s err=%v", elapsed, err)
+		}
+	}
+	unknown()
+	assertJournal(0)
+	assertBalance("41")
 
 	const attempts = 8
 	results := make(chan string, attempts)
 	var group sync.WaitGroup
 	for range attempts {
 		group.Go(func() {
-			var output strings.Builder
-			if err := run(customerToken, "cash-in-accepted-01", "17", &output); err != nil {
+			var output providerReceipt
+			err := run(customerToken, reference, "17", &output)
+			if errors.Is(err, io.ErrClosedPipe) && output.Len() == 0 {
+				results <- "LOST_POSTED"
+				return
+			}
+			if err != nil {
 				t.Errorf("confirmed provider credit failed: %v", err)
 			}
 			results <- strings.TrimSpace(output.String())
@@ -121,22 +173,34 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	}
 	group.Wait()
 	close(results)
-	posted, replayed := 0, 0
+	lost, replayed := 0, 0
 	for state := range results {
 		switch state {
-		case "POSTED":
-			posted++
+		case "LOST_POSTED":
+			lost++
 		case "REPLAYED":
 			replayed++
 		default:
 			t.Errorf("unexpected sandbox provider outcome %q", state)
 		}
 	}
-	if posted != 1 || replayed != attempts-1 {
-		t.Fatalf("expected one journal posting and %d replays, got %d and %d", attempts-1, posted, replayed)
+	if lost != 1 || replayed != attempts-1 {
+		t.Fatalf("expected one lost posting receipt and %d replays, got %d and %d", attempts-1, lost, replayed)
 	}
-	if err := run(customerToken, "cash-in-accepted-01", "18", io.Discard); err == nil {
+	if err := run(customerToken, reference, "18", io.Discard); err == nil {
 		t.Fatal("changed amount was accepted for existing provider reference")
+	}
+	assertJournal(1)
+	assertBalance("58")
+
+	// Outage after a committed but lost receipt cannot invent success or
+	// create another journal when the same provider becomes available.
+	unknown()
+	assertJournal(1)
+	assertBalance("58")
+	var recovered strings.Builder
+	if err := run(customerToken, reference, "17", &recovered); err != nil || recovered.String() != "REPLAYED\n" {
+		t.Fatalf("same-reference provider recovery failed: %q %v", recovered.String(), err)
 	}
 
 	var count, unbalanced int
@@ -152,22 +216,11 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		) checks`).Scan(&count, &unbalanced); err != nil || count != 1 || unbalanced != 0 {
 		t.Fatalf("synthetic provider posting count=%d unbalanced=%d err=%v", count, unbalanced, err)
 	}
-	body := readWallet(t, ctx, walletOrigin, customerToken, "/v1/wallets/me", 200)
-	var balance map[string]string
-	if err := json.Unmarshal(body, &balance); err != nil || balance["balanceYer"] != "58" {
-		t.Fatalf("provider-confirmed WLT balance did not increase exactly once: %s, %v", body, err)
-	}
+	assertJournal(1)
+	assertBalance("58")
 	history := string(readWallet(t, ctx, walletOrigin, customerToken, "/v1/wallets/me/transactions", 200))
 	if strings.Count(history, `"fundingId":"sandbox-cash-in-accepted-01"`) != 1 {
 		t.Fatalf("provider confirmation not present once in Customer history: %s", history)
 	}
-	// Unknown outcome after credit is not converted to another credit or a new rail identity.
-	provider.Close()
-	if err := run(customerToken, "cash-in-accepted-01", "17", io.Discard); err == nil {
-		t.Fatal("unreachable simulator was treated as a new confirmed provider result")
-	}
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference='cash-in-accepted-01'").Scan(&count); err != nil || count != 1 {
-		t.Fatalf("provider outage corrupted committed funding: count=%d err=%v", count, err)
-	}
-	t.Log(fmt.Sprintf("verified synthetic cash-in: one balanced %d YER journal, %d replayed callbacks, owner HTTP readback", 17, replayed))
+	t.Logf("WLT_WIREMOCK_RECOVERY_PASS reference=%s credit=17 YER lost_receipt=1 concurrent_replays=%d journal=1 balance=58", reference, replayed)
 }

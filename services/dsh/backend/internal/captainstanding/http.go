@@ -6,11 +6,11 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 const (
@@ -57,22 +57,8 @@ func errorReply(w http.ResponseWriter, err error) {
 // Native JSON v2 rejects duplicate names, malformed Unicode and case-mismatched
 // members. Presence and null are checked separately from Go zero values.
 func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, dst any, required ...string) error {
-	media := r.Header.Values("Content-Type")
-	if len(media) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil || r.ContentLength > limit {
-		return ErrInvalidChange
-	}
-	kind, params, err := mime.ParseMediaType(media[0])
-	if err != nil || kind != "application/json" {
-		return ErrInvalidChange
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return ErrInvalidChange
-		}
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-	if err != nil {
+	body, ok := jsonwire.ReadCommand(w, r, limit)
+	if !ok {
 		return ErrInvalidChange
 	}
 	var members map[string]jsontext.Value

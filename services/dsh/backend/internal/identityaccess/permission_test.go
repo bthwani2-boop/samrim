@@ -32,7 +32,11 @@ func TestCurrentGrantLifecycle(t *testing.T) {
 			actor = "operator-b"
 		default:
 			t.Error("unexpected credential")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"UNAUTHORIZED"}`)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -42,15 +46,21 @@ func TestCurrentGrantLifecycle(t *testing.T) {
 		case "/v1/operators/me/permissions/platform_policies":
 			if actor == "operator-b" {
 				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
 				return
 			}
 			if actor == "operator-a" {
 				switch state {
 				case 1:
 					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
 					return
 				case 2:
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 					w.WriteHeader(http.StatusUnauthorized)
+					fmt.Fprint(w, `{"error":"UNAUTHORIZED"}`)
 					return
 				case 3:
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -60,6 +70,7 @@ func TestCurrentGrantLifecycle(t *testing.T) {
 		case "/v1/operators/me/permissions/operations":
 			if actor == "operator-a" {
 				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
 				return
 			}
 		default:

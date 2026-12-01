@@ -11,3 +11,5 @@ Derived decomposition of [spec.md](spec.md) and [plan.md](plan.md). Reconcile ac
 - [ ] T007 — Verify Inventory and Products navigation/modes, actor/Store switching, eligible edit/recovery and absence of creation/publication controls in Inventory (AC-12/13).
 - [ ] T008 — Run affected owner Go, isolated PostgreSQL, SDK/UI, uncached type and quality checks; actual authenticated Web/Android owner readback, exact source and CI. Preserve missing proof at the owner. No blanket data/schema transition or full journey claim.
 - [ ] T009 — Deliver each owned tested foundation and reconcile its acceptance with the current engineering law. Published/bulk edits and related inventory reservation and import rights remain governed by the catalog owner.
+
+- [ ] T010 — Verify Store-scoped report shortcuts, status drill-through, return destinations, actor/Store revocation and existing owner read paths (AC-14); actual Web/Android proof remains required.

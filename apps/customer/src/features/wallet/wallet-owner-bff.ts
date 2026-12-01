@@ -31,17 +31,26 @@ export async function handleWalletOwnerRead(request: Request, history: boolean):
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    const value = history ? await readCurrentCustomerWalletTransactions(origin, cookies.access, signal, cursor ?? undefined)
-      : await readCurrentCustomerWallet(origin, cookies.access, signal);
+    // WLT owns the financial read, never session admission. Keep its outcome
+    // separate until the current Identity Customer has been verified again.
+    let value: Awaited<ReturnType<typeof readCurrentCustomerWallet | typeof readCurrentCustomerWalletTransactions>> | null = null;
+    let invalidRequest = false;
+    try {
+      value = history ? await readCurrentCustomerWalletTransactions(origin, cookies.access, signal, cursor ?? undefined)
+        : await readCurrentCustomerWallet(origin, cookies.access, signal);
+    } catch (cause) {
+      invalidRequest = cause instanceof WltReadError && cause.status === 400;
+    }
+    signal.throwIfAborted();
     const after = await readCurrentCustomer(config, cookies.access, signal);
-    if (value.actorId !== before.actorId || after.actorId !== before.actorId ||
+    if (after.actorId !== before.actorId ||
       !(Math.min(Date.parse(before.sessionExpiresAt), Date.parse(after.sessionExpiresAt)) > Date.now())) return reject(401);
     signal.throwIfAborted();
+    if (invalidRequest) return reject(400);
+    if (!value || value.actorId !== before.actorId) return reject(503);
     return Response.json(value, { headers });
   } catch (cause) {
-    if (cause instanceof IdentityClientError || cause instanceof WltReadError) {
-      if ([400, 401, 403].includes(cause.status)) return reject(cause.status);
-    }
+    if (cause instanceof IdentityClientError && [400, 401, 403].includes(cause.status)) return reject(cause.status);
     return reject(503);
   }
 }

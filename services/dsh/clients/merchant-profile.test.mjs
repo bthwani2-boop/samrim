@@ -159,16 +159,24 @@ test("mutation during actual HTTP cannot substitute a receipt or reject the genu
 
 test("known owner rejection and ambiguous HTTP failure preserve distinct outcomes", async t => {
   let status = 409;
+  let code = "STORE_PROFILE_VERSION_CONFLICT";
   const { origin, calls } = await ownerFixture(t, () => ({
     status,
-    body: { code: "STORE_PROFILE_VERSION_CONFLICT" },
+    body: { code },
   }));
   await assert.rejects(changeMerchantStoreProfile(origin, storeId, actorId, bearer, command),
     { status: 409, code: "STORE_PROFILE_VERSION_CONFLICT" });
+  status = 403;
+  code = "STORE_PROFILE_PUBLISHED";
+  await assert.rejects(changeMerchantStoreProfile(origin, storeId, actorId, bearer, command),
+    { status: 403, code: "STORE_PROFILE_PUBLISHED" });
+  code = "STORE_OPERATION_FORBIDDEN";
+  await assert.rejects(changeMerchantStoreProfile(origin, storeId, actorId, bearer, command),
+    { status: 403, code: "STORE_OPERATION_FORBIDDEN" });
   status = 503;
   await assert.rejects(changeMerchantStoreProfile(origin, storeId, actorId, bearer, command),
     { status: 503, code: "OPERATION_RESULT_UNKNOWN" });
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
 });
 
 

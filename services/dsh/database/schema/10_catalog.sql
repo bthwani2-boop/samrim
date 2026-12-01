@@ -23,7 +23,7 @@ CREATE TABLE __SCHEMA__.offers (
     available boolean NOT NULL DEFAULT false,
     price_yer bigint NOT NULL CHECK (price_yer >= 0),
     stock_units integer NOT NULL CHECK (stock_units >= 0),
-    draft_version bigint NOT NULL DEFAULT 1 CHECK (draft_version >= 1),
+    draft_version bigint NOT NULL DEFAULT 1 CHECK (draft_version BETWEEN 1 AND 9007199254740991),
     FOREIGN KEY (product_id,store_id) REFERENCES __SCHEMA__.products(id,store_id),
     FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id)
 );
@@ -58,8 +58,8 @@ CREATE TABLE __SCHEMA__.catalog_draft_edit_commands (
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
     offer_id text NOT NULL,
-    expected_version bigint NOT NULL CHECK (expected_version >= 1),
-    result_version bigint NOT NULL CHECK (result_version = expected_version + 1),
+    expected_version bigint NOT NULL CHECK (expected_version BETWEEN 1 AND 9007199254740990),
+    result_version bigint NOT NULL CHECK (result_version BETWEEN 2 AND 9007199254740991 AND result_version = expected_version + 1),
     old_name text NOT NULL CHECK (char_length(trim(old_name)) BETWEEN 1 AND 160),
     old_price_yer bigint NOT NULL CHECK (old_price_yer >= 0),
     old_stock_units integer NOT NULL CHECK (old_stock_units >= 0),
@@ -110,7 +110,7 @@ CREATE TABLE __SCHEMA__.catalog_import_outcomes (
     PRIMARY KEY (actor_id,run_id,row_number),
     FOREIGN KEY (actor_id,run_id,store_id) REFERENCES __SCHEMA__.catalog_import_runs(actor_id,run_id,store_id) ON DELETE RESTRICT,
     FOREIGN KEY (actor_id,store_id,offer_id,result_version) REFERENCES __SCHEMA__.catalog_draft_edit_commands(actor_id,store_id,offer_id,result_version) ON DELETE RESTRICT,
-    CHECK ((status='ACCEPTED' AND reason='UPDATED' AND offer_id IS NOT NULL AND result_version IS NOT NULL AND result_version >= 2)
+    CHECK ((status='ACCEPTED' AND reason='UPDATED' AND offer_id IS NOT NULL AND result_version IS NOT NULL AND result_version BETWEEN 2 AND 9007199254740991)
         OR (status='FAILED' AND reason='OPERATION_CONFLICT' AND offer_id IS NULL AND result_version IS NULL)
         OR (status='HELD' AND reason NOT IN ('UPDATED','OPERATION_CONFLICT') AND offer_id IS NULL AND result_version IS NULL))
 );

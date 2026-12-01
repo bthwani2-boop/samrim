@@ -118,7 +118,7 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
             if(current.processed!==current.total)throw new Error("INCOMPLETE");
             await write(key,null);
             signal.throwIfAborted();setRecovery({key,attempt:null});setResult(null);setSelected(new Set());
-            setMessage("تم إغلاق متابعة الدفعة المكتملة. اختر الملف من جديد قبل أي تعديل آخر.");onChanged?.();
+            setMessage("تم إغلاق متابعة الدفعة المكتملة. أعد التحقق من الملف أو اختر ملفًا قبل أي تعديل آخر.");onChanged?.();
           }else if(action==="read"){
             const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,offset);
             signal.throwIfAborted();setResult(current);
@@ -130,7 +130,7 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
             while(current.processed<current.total){
               const next=await requestCatalogImport(actorId,storeId,attempt.runId,"PATCH",signal);
               signal.throwIfAborted();
-              if(next.total!==current.total||next.sourceSha256!==current.sourceSha256||next.processed<=current.processed)throw new Error("PROGRESS_INVALID");
+              if(next.total!==current.total||next.sourceSha256!==current.sourceSha256||next.processed<=current.processed||next.accepted<current.accepted||next.held<current.held||next.failed<current.failed)throw new Error("PROGRESS_INVALID");
               current=next;setResult(current);
             }
             setMessage("اكتملت معالجة الدفعة لدى DSH. راجع النتائج؛ الصفوف المحجوزة لم تُعدّل.");onChanged?.();
@@ -176,6 +176,7 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
     </View>:null}
     {result?<View style={{gap:6}}>
       <Text accessibilityLiveRegion="polite" style={{color:theme.color}}>تمت معالجة {result.processed} من {result.total}</Text>
+      <Text style={{color:theme.colorSecondary}}>المعدّلة: {result.accepted} · الموقوفة دون تعديل: {result.held} · الفاشلة: {result.failed} · المتبقية: {result.total-result.processed}</Text>
       {result.outcomes.map(o=><Text key={o.row} style={{color:theme.colorSecondary}}>السجل {o.row}: {reasons[o.reason]??o.reason}{o.resultVersion?" · نسخة "+o.resultVersion:""}</Text>)}
       <Pressable accessibilityRole="button" disabled={disabled||result.offset===0} style={button} onPress={()=>void execute("read",Math.max(0,result.offset-25))}><Text style={{color:theme.interactiveText}}>نتائج سابقة</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={disabled||result.offset+result.outcomes.length>=result.processed} style={button} onPress={()=>void execute("read",result.offset+result.outcomes.length)}><Text style={{color:theme.interactiveText}}>نتائج تالية</Text></Pressable>

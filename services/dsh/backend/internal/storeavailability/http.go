@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 // NewHandler exposes owner-guarded availability reads and updates.
@@ -130,23 +130,9 @@ func NewMerchantStandingHandler(identity IdentitySessions, reader MerchantStoreL
 
 // Decode a single bounded JSON object using the native strict decoder.
 func decodeUniqueJSON(w http.ResponseWriter, r *http.Request, limit int64, target any) error {
-	values := r.Header.Values("Content-Type")
-	if len(values) != 1 || len(r.Header.Values("Content-Encoding")) != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil || r.ContentLength > limit {
-		return ErrInvalidChange
-	}
-	media, params, err := mime.ParseMediaType(values[0])
-	if err != nil || media != "application/json" {
-		return ErrInvalidChange
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return ErrInvalidChange
-		}
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	body, err := io.ReadAll(r.Body)
+	body, ok := jsonwire.ReadCommand(w, r, limit)
 	body = bytes.Trim(body, " \t\r\n")
-	if err != nil || len(body) == 0 || body[0] != '{' || jsonv2.Unmarshal(body, target, jsonv2.RejectUnknownMembers(true)) != nil {
+	if !ok || len(body) == 0 || body[0] != '{' || jsonv2.Unmarshal(body, target, jsonv2.RejectUnknownMembers(true)) != nil {
 		return ErrInvalidChange
 	}
 	return nil

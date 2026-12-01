@@ -1,6 +1,7 @@
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { consumeOwnerResponse, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, onlyKeys, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isPublicId } from "./public-discovery.ts";
 
 export interface MerchantOwnedStore {
@@ -64,50 +65,23 @@ export function standingFrom(body: unknown): MerchantDSHStanding {
   return { actorId: value.actorId, stores };
 }
 
-function assertCurrent(signal?: AbortSignal): void {
-  if (signal?.aborted) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
-}
-
 export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal): Promise<MerchantDSHStanding> {
   if (typeof bearer !== "string" || !opaqueBearer.test(bearer)) {
     throw new MerchantStandingError(401, "UNAUTHENTICATED");
   }
-  let url: URL;
+  const operation = dshOperations.listCurrentMerchantStores;
+  let body: unknown;
   try {
-    url = endpoint(origin, dshOperations.listCurrentMerchantStores.path);
-  } catch {
+    body = await privateOwnerRequest(origin, operation.path, bearer, operation.method, undefined, signal, [200], maxResponseBytes);
+  } catch (error) {
+    if (!(error instanceof DshPublicError)) throw error;
+    if (error.code === "OWNER_RESPONSE_STALE" || error.code === "OWNER_RESPONSE_INVALID") {
+      throw new MerchantStandingError(error.status, error.code);
+    }
+    if (error.status === 401 || error.status === 403) {
+      throw new MerchantStandingError(error.status, "STORE_ACCESS_DENIED");
+    }
     throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   }
-
-  let response: Response;
-  try {
-    response = await fetchOwnerHeaders(url.href, {
-      method: "GET", redirect: "error", cache: "no-store", credentials: "omit",
-      signal: signal ?? null,
-      headers: { Accept: "application/json", Authorization: "Bearer " + bearer },
-    });
-  } catch {
-    assertCurrent(signal);
-    throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
-  }
-
-  return consumeOwnerResponse(response, async () => {
-    assertCurrent(signal);
-    if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        throw new MerchantStandingError(response.status, "STORE_ACCESS_DENIED");
-      }
-      throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
-    }
-    if (response.status !== 200) throw invalidStanding();
-    let body: unknown;
-    try {
-      body = await readBoundedOwnerJSON(response, maxResponseBytes, maxResponseBytes, signal, "private-json");
-    } catch {
-      assertCurrent(signal);
-      throw invalidStanding();
-    }
-    assertCurrent(signal);
-    return standingFrom(body);
-  });
+  return standingFrom(body);
 }

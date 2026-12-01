@@ -2,11 +2,10 @@ package session
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -40,6 +39,10 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
+	if finish && !admitJSONRequest(r, 65536) {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
 	if h == nil || h.owner == nil {
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
@@ -59,65 +62,23 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusOK, options)
 		return
 	}
-	if r.ContentLength > 65536 || r.ContentLength == 0 {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
-	if strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))) != "application/json" {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, 65536)
-	// Reject duplicate / unknown top-level request keys, never allow a
-	// client-asserted actor or role. The WebAuthn library validates the
-	// contained authenticator assertion (COSE signature + ceremony binding).
-	dec := json.NewDecoder(r.Body)
-	first, err := dec.Token()
-	if err != nil || first != json.Delim('{') {
+	// Decode the full bounded document with the native strict decoder, including
+	// nested credential JSON. Preserve its exact bytes for WebAuthn verification.
+	var body struct {
+		CeremonyID string         `json:"ceremonyId"`
+		Credential jsontext.Value `json:"credential"`
+	}
+	if err := jsonv2.UnmarshalRead(r.Body, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		body.Credential.Kind() != '{' {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	var ceremonyID string
-	var assertion json.RawMessage
-	seen := map[string]bool{}
-	for dec.More() {
-		name, err := dec.Token()
-		if err != nil {
-			break
-		}
-		key, ok := name.(string)
-		if !ok || seen[key] {
-			err = ErrUnauthorized
-			break
-		}
-		seen[key] = true
-		switch key {
-		case "ceremonyId":
-			err = dec.Decode(&ceremonyID)
-		case "credential":
-			err = dec.Decode(&assertion)
-		default:
-			err = ErrUnauthorized
-		}
-		if err != nil {
-			break
-		}
-	}
-	if err != nil {
+	if _, ok := decodeInitialProof(body.CeremonyID); !ok {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	closing, err := dec.Token()
-	if err != nil || closing != json.Delim('}') || !seen["ceremonyId"] ||
-		!seen["credential"] || len(assertion) == 0 {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
-	if err = dec.Decode(new(any)); err != io.EOF {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
-	issued, err := h.owner.Finish(ctx, ceremonyID, assertion)
+	issued, err := h.owner.Finish(ctx, body.CeremonyID, body.Credential)
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})

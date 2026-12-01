@@ -1,10 +1,13 @@
-import { getPublicStore, publicStorefrontUrl } from "@bthwani/dsh";
+import { publicStorefrontUrl } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Clipboard from "expo-clipboard";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Share, Text, View } from "react-native";
+import { Linking, Platform, Pressable, Share, Text, View } from "react-native";
 
-type SharingAction = "copy" | "share";
+import { verifyMerchantPublicLink } from "./merchant-public-link-proof";
+import { readStoreProfile } from "./store-profile-transport";
+
+type SharingAction = "open" | "copy" | "share";
 type SharingContext = {
   actorId: string;
   storeId: string;
@@ -17,11 +20,18 @@ type SharingContext = {
 type SharingView = { context: SharingContext | null; busy: boolean; notice: string };
 const idle: SharingView = { context: null, busy: false, notice: "" };
 
-
-
 // The OS owns its share sheet and clipboard. A handoff is not evidence that
 // a recipient received a message. Both actions require the same live proof.
 async function deliverPublicLink(action: SharingAction, link: string): Promise<string> {
+  if (action === "open") {
+    try {
+      if (Platform.OS === "web") window.location.assign(link);
+      else await Linking.openURL(link);
+      return "";
+    } catch {
+      return "تعذّر فتح صفحة المتجر. أعد المحاولة.";
+    }
+  }
   if (action === "share") {
     try {
       const result = await Share.share({ message: link });
@@ -78,12 +88,16 @@ export default function MerchantPublicLink({ actorId, storeId, published }: Read
     setView({ context, busy: true, notice: "" });
     let notice = "";
     try {
-      const current = await getPublicStore(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "", context.storeId, request.signal);
+      const verifiedLink = await verifyMerchantPublicLink({
+        actorId: context.actorId, storeId: context.storeId,
+        customerOrigin: process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN,
+        dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "",
+      }, readStoreProfile, request.signal);
       if (!currentRequest()) return;
-      if (current.id !== context.storeId) throw new Error("Unexpected Store projection");
-      notice = await deliverPublicLink(action, context.link);
+      if (verifiedLink !== context.link) throw new Error("Unexpected public link");
+      notice = await deliverPublicLink(action, verifiedLink);
     } catch {
-      notice = "تعذّر تأكيد نشر المتجر لدى DSH. لم تتم مشاركة رابط غير متحقق منه.";
+      notice = "تعذّر تأكيد نشر المتجر وصلاحية حسابك لدى DSH. لم يُفتح الرابط أو يُشارك.";
     } finally {
       if (currentRequest()) {
         context.request = null;
@@ -103,11 +117,16 @@ export default function MerchantPublicLink({ actorId, storeId, published }: Read
     }}>
       <Text style={{ color: theme.color, fontWeight: "700" }}>رابط المتجر للعميل</Text>
       <Text style={{ color: theme.colorSecondary }}>
-        {published ? "يتحقق بثواني من نشر المتجر لدى DSH قبل نسخ رابطه العام أو مشاركته." :
+        {published ? "يتحقق بثواني من نشر المتجر وصلاحية حسابك قبل فتح صفحة العميل أو نسخ رابطها أو مشاركتها." :
           "هذا المتجر غير منشور؛ لا يمكن مشاركة رابط عام له."}
       </Text>
       {published && actorId && link ? (
         <>
+          <Pressable accessibilityRole="button" accessibilityLabel="فتح صفحة المتجر العامة"
+            accessibilityState={{ disabled: visible.busy, busy: visible.busy }}
+            disabled={visible.busy} onPress={() => void act("open")} style={button}>
+            <Text style={{ color: theme.interactiveText }}>فتح صفحة المتجر للعميل</Text>
+          </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="نسخ رابط المتجر العام"
             accessibilityState={{ disabled: visible.busy, busy: visible.busy }}
             disabled={visible.busy} onPress={() => void act("copy")} style={button}>

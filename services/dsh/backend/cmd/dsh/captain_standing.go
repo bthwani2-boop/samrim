@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 )
 
 // This owner-backed API is unavailable unless a separately isolated local
@@ -39,6 +41,17 @@ func isolatedCaptainStandingHandler(db *sql.DB, schema string, next http.Handler
 	handler := captainstanding.NewHTTPHandler(captainstanding.NewService(identity, repo))
 	private := privateOwnerCORS(handler, origins)
 	mux := http.NewServeMux()
+	notificationIdentity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
+	if err != nil {
+		return nil, err
+	}
+	notificationStore, err := notifications.NewRepository(db, schema)
+	if err != nil {
+		return nil, err
+	}
+	inbox := privateOwnerCORS(notifications.NewHandler(notificationIdentity, notificationStore), origins)
+	mux.Handle(notifications.InboxPath, inbox)
+	mux.Handle(notifications.InboxPath+"/", inbox)
 	// One-way public intake is an independent, explicit isolated opt-in.
 	// Existing authenticated Captain standing must not expose it implicitly.
 	if os.Getenv("DSH_ENABLE_ISOLATED_CAPTAIN_INTEREST") == "true" {

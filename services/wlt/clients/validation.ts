@@ -1,13 +1,48 @@
 import { WltReadError } from "./errors.ts";
 
-// A financial projection is an exact JSON object: every required field must
-// be an enumerable own field and no undeclared fields may substitute for it.
+// Admit one detached record of exact own enumerable data fields. Reading a
+// financial value never calls an accessor or inherits an optional field.
 export function exactRecord(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new WltReadError(502);
-  const keys = Object.keys(value);
-  if (!required.every(key => keys.includes(key)) ||
-      !keys.every(key => required.includes(key) || optional.includes(key))) throw new WltReadError(502);
-  return value as Record<string, unknown>;
+  try {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const record: Record<string, unknown> = Object.create(null);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      if (typeof key !== "string" || (!required.includes(key) && !optional.includes(key))) throw new Error();
+      const field = descriptors[key];
+      if (!field?.enumerable || !Object.hasOwn(field, "value")) throw new Error();
+      record[key] = field.value;
+    }
+    if (!required.every(key => Object.hasOwn(record, key))) throw new Error();
+    return record;
+  } catch {
+    throw new WltReadError(502);
+  }
+}
+
+// JSON arrays contain exactly their indexed data fields, not executable
+// iterators, accessors, inherited elements or auxiliary properties.
+// Bound length before capturing own data and detach the sequence.
+export function exactArray(value: unknown, min: number, max: number): unknown[] {
+  try {
+    if (!Array.isArray(value)) throw new Error();
+    const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (!Number.isSafeInteger(length) || length < min || length > max) throw new Error();
+    const descriptors = Object.getOwnPropertyDescriptors(value as object);
+    if (Reflect.ownKeys(descriptors).length !== length + 1 ||
+      descriptors.length?.value !== length) throw new Error();
+    const result: unknown[] = [];
+    for (let index = 0; index < length; index++) {
+      const key = String(index);
+      const field = descriptors[key];
+      if (!Object.hasOwn(descriptors, key) || !field?.enumerable ||
+        !Object.hasOwn(field, "value")) throw new Error();
+      result.push(field.value);
+    }
+    return result;
+  } catch {
+    throw new WltReadError(502);
+  }
 }
 
 // Identity owns the opaque actor reference. Bound its UTF-8 bytes, not

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { identityOperations } from "@bthwani/identity";
+import { IdentityClientError, identityOperations } from "@bthwani/identity";
 import { GET, PUT } from "../../../app/api/customer-auth/addresses+api.ts";
 import { GET as serviceability } from "../../../app/api/customer-auth/serviceability+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
-import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, writeVerifiedAddress } from "./address-transport.web.ts";
+import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
 const browser = "http://localhost:18102";
 const path = "/api/customer-auth/addresses";
@@ -40,6 +40,7 @@ async function listen(t, handler) {
 async function owners(t) {
   let identity = session();
   let revoked = false;
+  let identityFailure, changeAfterExchange;
   let revokeAfterWrite = false;
   let nextFailure = null;
   let row = null;
@@ -48,11 +49,13 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, identity);
   });
   const dshOrigin = await listen(t, async (req, res) => {
     assert.equal(req.headers.authorization, "Bearer " + token);
     calls.push([req.method, req.url]);
+    if (changeAfterExchange) identity = changeAfterExchange;
     if (nextFailure) {
       const { status, code } = nextFailure;
       nextFailure = null;
@@ -90,6 +93,8 @@ async function owners(t) {
   t.after(() => { for (const [key,value] of Object.entries(old)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   return { calls, identityOrigin, dshOrigin, row: () => row,
     changeIdentity: value => { identity = value; },
+    changeAfterExchange: value => { changeAfterExchange = value; },
+    failIdentity: (status, code) => { identityFailure = { status, code }; },
     revokeAfterWrite: () => { revokeAfterWrite = true; },
     failNext: (status, code) => { nextFailure = { status, code }; },
     badReceipt: () => { badReceipt = true; },
@@ -214,9 +219,13 @@ test("native adapter uses original SDK with isolated emulator admission and reje
     readAdmission: async () => ({ enabled: true, session: current }),
     async withRead(lifetime, run, expected) {
       if (current.actorId !== expected) return { kind: "signed-out" };
-      const value = await run(token);
+      let outcome;
+      try { outcome = { value: await run(token) }; } catch (error) { outcome = { error }; }
       lifetime.throwIfAborted();
-      return denyAfter ? { kind: "signed-out" } : { kind: "ready", value, expiresAt: expireAfter ? 0 : Date.parse(current.sessionExpiresAt) };
+      if (denyAfter) return { kind: "signed-out" };
+      if (expireAfter) return { kind: "unavailable" };
+      if ("error" in outcome) throw outcome.error;
+      return { kind: "ready", value: outcome.value, expiresAt: Date.parse(current.sessionExpiresAt) };
     },
   };
   const api = createNativeAddressTransport(binding);
@@ -256,11 +265,186 @@ test("native adapter uses original SDK with isolated emulator admission and reje
 test("abandoning the view after dispatch returns an unknown write without trusting delayed data", async () => {
   const controller = new AbortController();
   let dispatches = 0;
-  const result = runAddressOperation(controller.signal, true, async (_signal, dispatch) => {
+  const result = runAddressOperation(controller.signal, "save", async (_signal, dispatch) => {
     dispatch(); dispatches++;
     controller.abort();
     return "delayed-success";
   });
   await assert.rejects(result, { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(dispatches, 1);
+});
+
+test("Web address reads require independent current Identity after any owner response or failure", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  let current = session(), reply, reads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      reads++;
+      return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+  const response = (status, error) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
+  for (const failure of [response(401, "UNAUTHORIZED"), response(403, "FORBIDDEN"), response(503, "OWNER_UNAVAILABLE"),
+    Response.json({ actorId: actor, items: [] }), new Error("network failure")]) {
+    reply = failure;
+    const before = reads;
+    await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(reads - before, 2);
+  }
+  reply = response(404, "ADDRESS_NOT_FOUND");
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  reply = response(404, "ADDRESS_NOT_FOUND");
+  await assert.rejects(readVerifiedAddress(signal(), actor, id), { status: 404, code: "ADDRESS_NOT_FOUND" });
+  reply = response(409, "ADDRESS_VERSION_CONFLICT");
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal()), { status: 409, code: "ADDRESS_VERSION_CONFLICT" });
+});
+
+test("native address reads distinguish Commerce refusal from actual Identity denial", async t => {
+  const f = await owners(t);
+  const originalFetch = globalThis.fetch;
+  const identityOrigin = `http://10.0.2.2:${new URL(f.identityOrigin).port}`;
+  const dshOrigin = `http://10.0.2.2:${new URL(f.dshOrigin).port}`;
+  let revoked = false, readbacks = 0;
+  const api = createNativeAddressTransport({
+    platform: "android", isDevice: false, identityOrigin, dshOrigin,
+    readAdmission: async () => ({ enabled: true, session: session() }),
+    async withRead(lifetime, run) {
+      let outcome;
+      try { outcome = { value: await run(token) }; } catch (error) { outcome = { error }; }
+      lifetime.throwIfAborted();
+      readbacks++;
+      if (revoked) return { kind: "signed-out" };
+      if ("error" in outcome) throw outcome.error;
+      return { kind: "ready", value: outcome.value, expiresAt: Date.now() + 5000 };
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, dshOrigin);
+    return originalFetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
+  });
+  for (const status of [401, 403]) {
+    f.failNext(status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
+    await assert.rejects(api.readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  }
+  await assert.rejects(api.readVerifiedAddress(signal(), actor, id), { status: 404, code: "ADDRESS_NOT_FOUND" });
+  f.failNext(409, "ADDRESS_VERSION_CONFLICT");
+  await assert.rejects(api.writeVerifiedAddress(actor, id, change, signal()), { code: "ADDRESS_VERSION_CONFLICT" });
+  revoked = true;
+  f.failNext(401, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
+  await assert.rejects(api.readVerifiedAddresses(signal(), actor), { code: "UNAUTHORIZED" });
+  assert.equal(readbacks, 5);
+});
+
+test("address BFF keeps Identity and operation-specific Commerce refusals separate", async t => {
+  const f = await owners(t);
+  for (const origin of [undefined, "https://127.0.0.1:18102", "http://127.0.0.1:99999", "http://127.0.0.1:18102"]) {
+    if (origin === undefined) delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+    else process.env.BTHWANI_ISOLATED_DSH_ORIGIN = origin;
+    assert.equal((await GET(request())).status, 503);
+  }
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.dshOrigin;
+  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request(path, "", "GET", undefined, { "Content-Length": "1" }))).status, 400);
+  assert.equal((await PUT(request(path, "?addressId=bad", "PUT", change))).status, 400);
+  assert.equal(f.calls.length, 0);
+  for (const status of [401, 403]) {
+    f.failNext(status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
+    assert.deepEqual(await (await GET(request())).json(), { error: "OWNER_UNAVAILABLE" });
+  }
+  f.failNext(400, "INVALID_REQUEST");
+  assert.deepEqual(await (await GET(request())).json(), { error: "INVALID_REQUEST" });
+  f.failNext(404, "ADDRESS_NOT_FOUND");
+  assert.deepEqual(await (await GET(request())).json(), { error: "OWNER_UNAVAILABLE" });
+  f.changeAfterExchange(session("foreign"));
+  assert.deepEqual(await (await GET(request())).json(), { error: "UNAUTHORIZED" });
+  f.failIdentity(401, "UNRELATED");
+  assert.deepEqual(await (await GET(request())).json(), { error: "OWNER_UNAVAILABLE" });
+  f.failIdentity(401, "UNAUTHORIZED");
+  assert.deepEqual(await (await GET(request())).json(), { error: "UNAUTHORIZED" });
+});
+
+test("native address operation admission rejects detached results and invalid inputs without dispatch", async () => {
+  let current = session(), enabled = true, failure, result = { kind: "unavailable" }, calls = 0;
+  const config = { platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18121", dshOrigin: "http://10.0.2.2:18122",
+    readAdmission: async () => {
+      if (failure) throw failure;
+      return { enabled, session: current };
+    },
+    withRead: async () => { calls++; return result; },
+  };
+  const api = createNativeAddressTransport(config);
+  for (const error of [new IdentityClientError(401, "UNAUTHORIZED"), new IdentityClientError(403, "FORBIDDEN")]) {
+    failure = error;
+    await assert.rejects(api.verifyAddressSession(signal()), { code: "UNAUTHORIZED" });
+  }
+  for (const error of [new IdentityClientError(401, "OTHER"), new Error("transport")]) {
+    failure = error;
+    await assert.rejects(api.verifyAddressSession(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
+  failure = undefined;
+  enabled = false;
+  await assert.rejects(api.verifyAddressSession(signal()), { code: "OWNER_UNAVAILABLE" });
+  enabled = true;
+  for (const invalid of [null, { ...session(), role: "merchant" }, { ...session(), sessionExpiresAt: new Date(0).toISOString() }]) {
+    current = invalid;
+    await assert.rejects(api.verifyAddressSession(signal()), { code: "UNAUTHORIZED" });
+  }
+  current = session();
+  assert.equal((await api.verifyAddressSession(signal(), actor)).actorId, actor);
+  await assert.rejects(api.readVerifiedAddresses(signal(), actor, "bad"), { code: "INVALID_REQUEST" });
+  await assert.rejects(api.writeVerifiedAddress(actor, "bad", change, signal()), { code: "INVALID_REQUEST" });
+  await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, latitude: 100 }, signal()), { code: "INVALID_REQUEST" });
+  await assert.rejects(api.readVerifiedDeliveryServiceability(actor, "UPPER", id, signal()), { code: "INVALID_REQUEST" });
+  await assert.rejects(api.readVerifiedDeliveryServiceability(actor, store, "bad", signal()), { code: "INVALID_REQUEST" });
+  const malformed = createNativeAddressTransport({ ...config, identityOrigin: "http://10.0.2.2:99999" });
+  await assert.rejects(malformed.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(calls, 0);
+  await assert.rejects(api.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  result = { kind: "ready", value: { actorId: actor, items: [] }, expiresAt: 0 };
+  await assert.rejects(api.readVerifiedAddresses(signal()), { code: "UNAUTHORIZED" });
+  result = { kind: "ready", value: { actorId: "foreign", items: [] }, expiresAt: Date.now() + 5000 };
+  await assert.rejects(api.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(calls, 3);
+});
+
+test("Web address admission preserves only verified operation-specific receipts", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  let current = session(), reply, calls = 0;
+  const response = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return response({ enabled: true, session: current, renewalRequired: false });
+    calls++;
+    return reply;
+  });
+  assert.equal((await verifyAddressSession(signal(), actor)).actorId, actor);
+  await assert.rejects(readVerifiedAddresses(signal(), actor, "bad"), { code: "INVALID_REQUEST" });
+  await assert.rejects(readVerifiedAddress(signal(), actor, "bad"), { code: "INVALID_REQUEST" });
+  await assert.rejects(writeVerifiedAddress(actor, id, { ...change, latitude: 100 }, signal()), { code: "INVALID_REQUEST" });
+  await assert.rejects(readVerifiedDeliveryServiceability(actor, "UPPER", id, signal()), { code: "INVALID_REQUEST" });
+  await assert.rejects(readVerifiedDeliveryServiceability(actor, store, "bad", signal()), { code: "INVALID_REQUEST" });
+  assert.equal(calls, 0);
+  reply = response({ actorId: actor, items: [] });
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor, id)).page.items, []);
+  for (const body of [null, [], { error: "INVALID_REQUEST", extra: true }, { error: 1 }]) {
+    reply = response(body, 400);
+    await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  }
+  reply = response({ error: "INVALID_REQUEST" }, 400);
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "INVALID_REQUEST" });
+  reply = response({ actorId: "foreign", items: [] });
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  reply = response({ error: "CITY_UNAVAILABLE" }, 404);
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal()), { code: "CITY_UNAVAILABLE" });
+  reply = response({ error: "UNAUTHORIZED" }, 401);
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  current = null;
+  await assert.rejects(verifyAddressSession(signal()), { code: "UNAUTHORIZED" });
+  assert.equal(calls, 9);
 });

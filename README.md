@@ -33,7 +33,7 @@ Use Git's original hook interface with the two tracked entrypoints in tools/dev/
     git hook run pre-commit
     node --test tools/dev/git-hooks.test.mjs
 
-Pre-commit checks the actual commit index, including Git's alternate index for path-specific commits, and uses Git write-tree plus the existing security guard to scan immutable candidate bytes. Pre-push uses one security-owner invocation per Push: every distinct outgoing tree receives path checks, each unique immutable blob is read and verified once, and each outgoing commit receives Git's native diff check. It admits existing-branch fast-forwards only; new refs, ref deletion and other publication flows require their separate authorized validation. Neither hook requires a globally clean checkout, uses Graphify or owns product acceptance. The canonical [delivery and acceptance law](governance/engineering.md#exact-candidate-delivery-and-independent-ci) separates development publication from broader integration and operational acceptance; all applicable checks remain mandatory at their own boundary. These local hooks are early structural and secret-marker rejection, not independent authorization or a guarantee against all defects. A clone does not inherit local Git configuration. Do not use --no-verify to defeat the checks.
+Pre-commit checks the actual commit index, including Git's alternate index for path-specific commits, and uses Git write-tree plus the existing security guard to scan immutable candidate bytes. Pre-push checks every distinct outgoing tree and each unique immutable blob once, and applies Git's native diff check to every outgoing commit. For a new branch, it uses the actual push destination's existing branch tips to identify unpublished history and also scans the new tip tree. It accepts authorized branch creation and fast-forwards. Ref deletion, history rewriting and other ref types require separate validation. Neither hook requires a globally clean checkout. The [delivery and acceptance law](governance/engineering.md#exact-candidate-delivery-and-independent-ci) governs publication and acceptance. A clone does not inherit local Git configuration. Keep native checks active during delivery.
 
 ## Applications and design
 
@@ -49,6 +49,8 @@ The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and applicatio
     node tools/dev/verify-operator-http.mjs
 
 These commands prove only their actual build/loopback scope, not browser hydration, native binaries or owner journeys. Test affected Chrome and Android surfaces directly. Use the actual registered manifests and app identity verifier. Registered identities, EAS configuration and signing are governed by [platform](governance/platform.md) and [engineering](governance/engineering.md). The [donor manifest inventory](https://github.com/bthwani2-boop/samrim/blob/1a50fce55cc0eacca61152ac86b5621f344c92db/docs/reference/MOBILE-FOUNDATION-SOURCE-MANIFESTS.json) is historical provenance.
+
+Run `pnpm --dir apps/control-panel dev` on Surface and open `http://localhost:13000`. The loopback IP at the same port redirects to the canonical `localhost` origin for Passkey. Sign-in requires a separately admitted Identity runtime and an enrolled Operator credential under [Identity law](governance/identity.md).
 
 ### Application owner endpoints
 

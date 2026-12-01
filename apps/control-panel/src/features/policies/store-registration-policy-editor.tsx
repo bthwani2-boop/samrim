@@ -1,9 +1,10 @@
 "use client";
 
-import type {
-  OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy,
-  OperatorStoreRegistrationPolicyHistoryPage,
-  StoreRegistrationRelation,
+import {
+  type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy,
+  type OperatorStoreRegistrationPolicyHistoryPage,
+  type StoreRegistrationRelation,
+  validOperatorStoreRegistrationChange,
 } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
@@ -72,10 +73,10 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     : null;
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
   const canWrite = recoveryReady && !!endpoint && !needsRead && !busy && !overviewBusy && !historyBusy && policy !== null &&
-    /^[a-z0-9._-]{3,80}$/.test(termsVersion) &&
-    termsText.trim().length >= 1 && [...termsText].length <= 4000 &&
-    reason.trim().length >= 1 && [...reason].length <= 300 &&
-    (!enabled || reviewed);
+    validOperatorStoreRegistrationChange({
+      operationId: "registration-form-validation", expectedVersion: policy.version,
+      enabled, termsVersion, termsText, reason,
+    }) && (!enabled || reviewed);
 
   function resetScope() {
     setHistory(null);

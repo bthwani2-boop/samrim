@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	_ "github.com/lib/pq"
 )
@@ -224,11 +225,15 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	}
 
 	type ownerReply struct {
-		ActorID     string `json:"actorId"`
-		Status      string `json:"status"`
-		Version     int64  `json:"version"`
-		AccessToken string `json:"accessToken"`
-		Role        string `json:"role"`
+		ActorID     string               `json:"actorId"`
+		Status      string               `json:"status"`
+		Version     int64                `json:"version"`
+		AccessToken string               `json:"accessToken"`
+		Role        string               `json:"role"`
+		Items       []notifications.Item `json:"items"`
+		UnreadCount int64                `json:"unreadCount"`
+		ID          string               `json:"id"`
+		Read        bool                 `json:"read"`
 	}
 	send := func(method, path, bearer, payload string, expect int) ownerReply {
 		t.Helper()
@@ -396,6 +401,27 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		approvedReadback.Status != "APPROVED" || approvedReadback.Version != 2 {
 		t.Fatalf("DSH Customer readback did not reflect Operator-approved standing: %+v", approvedReadback)
 	}
+	inboxPath := dshURL + notifications.InboxPath
+	ackPath := inboxPath + "/captain-standing-2/read"
+	send("GET", inboxPath, "", "", 401)
+	send("GET", inboxPath, operatorBearer, "", 403)
+	send("GET", inboxPath+"?actorId="+secondCustomer, customerBearer, "", 400)
+	if page := send("GET", inboxPath, anotherBearer, "", 200); page.ActorID != secondCustomer || page.Items == nil || len(page.Items) != 0 || page.UnreadCount != 0 {
+		t.Fatal("foreign recipient received notification")
+	}
+	send("POST", ackPath, anotherBearer, "", 404)
+	if page := send("GET", inboxPath, customerBearer, "", 200); page.ActorID != customer || len(page.Items) != 1 || page.UnreadCount != 1 ||
+		page.Items[0].ID != "captain-standing-2" || page.Items[0].Kind != "CAPTAIN_STANDING_APPROVED" || page.Items[0].Read {
+		t.Fatal("actual committed approval notification missing")
+	}
+	for _, token := range []string{customerBearer, secondDeviceBearer} {
+		if ack := send("POST", ackPath, token, "", 200); ack.ActorID != customer || ack.ID != "captain-standing-2" || !ack.Read {
+			t.Fatal("same recipient acknowledgement did not recover confirmed result")
+		}
+	}
+	if page := send("GET", inboxPath, secondDeviceBearer, "", 200); page.ActorID != customer || len(page.Items) != 1 || !page.Items[0].Read || page.UnreadCount != 0 {
+		t.Fatal("second device did not recover durable read state")
+	}
 	approvedReview := queue("?status=APPROVED", operatorBearer, 200)
 	if len(approvedReview.Items) != 1 || approvedReview.Items[0].ActorID != customer || approvedReview.Items[0].Version != 2 {
 		t.Fatalf("approved queue stale after existing PATCH: %+v", approvedReview)
@@ -424,12 +450,17 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if standing.ActorID != customer || standing.Version != 2 {
 		t.Fatalf("Captain current DSH standing incorrect: %+v", standing)
 	}
+	if page := send("GET", inboxPath, captain, "", 200); page.ActorID != customer || len(page.Items) != 1 ||
+		page.Items[0].ID != "captain-standing-2" || !page.Items[0].Read || page.UnreadCount != 0 {
+		t.Fatal("Captain session did not recover the same recipient receipt")
+	}
 	send("POST", admit, customerBearer, "", 409)
 	refreshed := send("POST", resume, customerBearer, "", 200)
 	if len(refreshed.AccessToken) != 43 || refreshed.AccessToken == captain {
 		t.Fatal("Captain re-entry did not rotate credential")
 	}
 	send("GET", identityURL+"/v1/sessions/current", captain, "", 401)
+	send("GET", inboxPath, captain, "", 401)
 	send("GET", dshURL+"/v1/captains/me/standing", refreshed.AccessToken, "", 200)
 
 	suspension := `{"status":"SUSPENDED","expectedVersion":2,"operationId":"cap-joined-suspend-01","reason":"synthetic suspension"}`
@@ -445,6 +476,13 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	oldReplay := send("PATCH", operatorStanding, operatorBearer, approval, 200)
 	if oldReplay.Status != "APPROVED" || oldReplay.Version != 2 {
 		t.Fatalf("old operation replay returned newer result: %+v", oldReplay)
+	}
+	// Standing suspension denies delivery authority, not the actor's ability
+	// to read its own committed account notification using a Customer session.
+	if page := send("GET", inboxPath, customerBearer, "", 200); page.ActorID != customer || len(page.Items) != 2 || page.UnreadCount != 1 ||
+		page.Items[0].ID != "captain-standing-3" || page.Items[0].Kind != "CAPTAIN_STANDING_SUSPENDED" || page.Items[0].Read ||
+		page.Items[1].ID != "captain-standing-2" || !page.Items[1].Read {
+		t.Fatal("suspension or replay produced wrong notification state")
 	}
 	if current := send("GET", operatorStanding, operatorBearer, "", 200); current.Version != 3 || current.Status != "SUSPENDED" {
 		t.Fatal("historical PATCH replay changed current review detail")
@@ -480,6 +518,10 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	var auditCount int
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".captain_standing_audit WHERE actor_id=$1", customer).Scan(&auditCount); err != nil || auditCount != 2 {
 		t.Fatalf("durable DSH audit count=%d err=%v", auditCount, err)
+	}
+	var notificationCount, readCount int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*),count(read_at) FROM "+dshSchema+".actor_notifications WHERE recipient_actor_id=$1", customer).Scan(&notificationCount, &readCount); err != nil || notificationCount != 2 || readCount != 1 {
+		t.Fatalf("independent notification readback count=%d read=%d err=%v", notificationCount, readCount, err)
 	}
 	var roleCount int
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+roles+" WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'", customer).Scan(&roleCount); err != nil || roleCount != 1 {

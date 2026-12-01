@@ -37,6 +37,7 @@ const publicOperations = new Map(Object.entries({
     ["GET", "/v1/public/stores", "listPublicStores"],
     ["GET", "/v1/public/stores/{id}", "getPublicStore"],
     ["GET", "/v1/public/stores/{id}/offers", "listPublicOffers"],
+    ["GET", "/v1/public/stores/{id}/offers/{offerId}", "getPublicOffer"],
     ["GET", "/v1/public/stores/{id}/offers/{offerId}/estimate", "estimatePublicOffer"],
     ["POST", "/v1/captain-interest", "submitPublicCaptainInterest"],
   ],

@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry";
-import { notifyOperatorSessionChanged, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
+import { endOperatorBrowserSession, notifyOperatorSessionChanged, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
 import { OperatorIcon, type OperatorIconName } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
@@ -155,29 +155,17 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(verifiedGrants ?? [], item.href));
 
   async function signOut() {
-    if (signOutState !== "idle" || signingOut.current || !verifiedActorId) return;
+    if (signOutState === "pending" || signingOut.current || !verifiedActorId) return;
     signingOut.current = true;
     setSignOutState("pending");
     try {
-      const response = await withOperatorBrowserSession(async () => {
-        const current = await fetch("/api/auth/session", {
-          method: "GET", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(45_000),
-        });
-        if (current.status === 401) return null;
-        if (!current.ok) throw new Error("Identity unavailable");
-        const actor = await current.json() as { authenticated?: boolean; role?: string; actorId?: string };
-        // Never let an old tab sign out the newly signed-in different actor.
-        if (actor.authenticated !== true || actor.role !== "operator" || actor.actorId !== verifiedActorId) return null;
-        return fetch("/api/auth/session", {
-          method: "POST", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(45_000),
-        });
-      });
-      if (response === null || response.status === 204) {
+      if (await endOperatorBrowserSession(verifiedActorId) === "settled") {
         notifyOperatorSessionChanged();
         window.location.replace("/");
         return;
       }
-    } catch { /* Unknown revocation outcome: keep the previous actor concealed. */ }
+    } catch { /* Keep the previous actor concealed if navigation fails. */ }
+    signingOut.current = false;
     setSignOutState("unconfirmed");
   }
   const navigationLink = ({ href, label }: { href: string; label: string }, selectedHref: string | null | undefined) => (
@@ -208,7 +196,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           <p>{signOutState === "pending"
             ? "جارٍ طلب إبطال الجلسة لدى Identity…"
             : "لم يتم تأكيد إبطال الجلسة لدى Identity. أُخفيت محتويات مساحة العمل؛ لا تعتبر الجلسة منتهية على الخادم."}</p>
-          {signOutState === "unconfirmed" && <a href="/">العودة إلى صفحة الدخول</a>}
+          {signOutState === "unconfirmed" && <button type="button" onClick={() => void signOut()}>إعادة محاولة تسجيل الخروج</button>}
         </main>
       ) : <>
         {!sessionVisible && verifiedActorId && <main role="status" className={styles.signOutStatus} style={{ gridColumn: "1 / -1" }}>

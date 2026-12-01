@@ -97,6 +97,17 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
 });
 
+test("hosted PostgreSQL owner integration does not build development images", () => {
+  const ownerRunner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const buildImage = /^\s*docker\s+(?:(?:image|buildx|compose)\s+)?build(?:\s|$)/m;
+  assert.doesNotMatch(ownerRunner, buildImage);
+  for (const job of Object.values(workflow.jobs)) {
+    for (const item of job.steps ?? []) {
+      if (typeof item.run === "string") assert.doesNotMatch(item.run, buildImage);
+    }
+  }
+});
+
 test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

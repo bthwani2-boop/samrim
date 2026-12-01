@@ -4,10 +4,11 @@ import type { Pressable } from "react-native";
 type Value = string | boolean | undefined;
 type RadioHost = ComponentRef<typeof Pressable>;
 type RadioKeyEvent = { nativeEvent: { key: string }; preventDefault(): void };
+type HostBinding = { host: RadioHost | null };
 export type RadioKeyboardSelection = Readonly<{ target: RadioHost }>;
 
-// Each rendered group owns its current host registry and presentation only.
-// Selection admission and asynchronous outcomes belong to the consumer's owner.
+// A rendered group owns presentation and live option bindings, never the
+// consumer's selection authority or asynchronous outcome.
 export function createRadioGroup<T extends Value>({ values, selected, disabled = false, web, onSelect, canSelect = () => true }: Readonly<{
   values: readonly T[];
   selected: NoInfer<T> | null;
@@ -16,47 +17,63 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
   onSelect: (value: NoInfer<T>, keyboard?: RadioKeyboardSelection) => void;
   canSelect?: () => boolean;
 }>) {
-  const hosts = new Map<T, RadioHost>();
-  const selectedIndex = values.findIndex(value => value === selected);
+  const order = [...values];
+  const bindings = new Map<T, HostBinding>();
+  const selectedIndex = order.indexOf(selected as T);
   const tabStop = selectedIndex < 0 ? 0 : selectedIndex;
   const allowed = () => !disabled && canSelect();
+  const isCurrent = (value: T, binding: HostBinding) =>
+    binding.host !== null && bindings.get(value) === binding;
 
   function restoreFocus(target: RadioHost) {
-    // Use the committed group's selection, not the superseded pre-intent host.
-    // Do not take focus from another surface or a detached/replaced target.
-    if (!web || !allowed() || !Array.from(hosts.values()).includes(target)) return;
+    if (!web || !allowed() || ![...bindings.values()].some(binding => binding.host === target)) return;
     const document = target.ownerDocument;
     if (!document || !("activeElement" in document) || document.activeElement !== target) return;
-    hosts.get(values[tabStop] as T)?.focus();
+    bindings.get(order[tabStop] as T)?.host?.focus();
   }
 
   function option(value: T) {
-    const index = values.indexOf(value);
+    const index = order.indexOf(value);
     const checked = index >= 0 && index === selectedIndex;
+    const binding: HostBinding = { host: null };
+
+    function attach(host: RadioHost | null) {
+      binding.host = host;
+      if (host && index >= 0) bindings.set(value, binding);
+      else if (bindings.get(value) === binding) bindings.delete(value);
+    }
+
+    function admitted() {
+      return index >= 0 && isCurrent(value, binding) && allowed();
+    }
+
     const webProps = web ? {
       tabIndex: (index >= 0 && !disabled && index === tabStop ? 0 : -1) as 0 | -1,
-      ref: (host: RadioHost | null) => {
-        if (host) hosts.set(value, host);
-        else hosts.delete(value);
-      },
       onKeyDown(event: RadioKeyEvent) {
         const { key } = event.nativeEvent;
         const step = key === "ArrowRight" || key === "ArrowDown" ? 1 :
           key === "ArrowLeft" || key === "ArrowUp" ? -1 : 0;
         if (!step) return;
         event.preventDefault();
-        if (!allowed() || index < 0 || !hosts.has(value) || values.length < 2) return;
-        const nextIndex = (index + step + values.length) % values.length;
-        const next = values[nextIndex] as T;
-        const target = hosts.get(next);
-        if (!target) return;
+        if (!admitted() || order.length < 2) return;
+        const next = order[(index + step + order.length) % order.length] as T;
+        const destination = bindings.get(next);
+        const target = destination?.host;
+        if (!destination || !target) return;
         target.focus();
-        onSelect(next, { target });
+        // Moving focus can synchronously detach a host or revoke admission.
+        // Do not dispatch an intent belonging to the superseded render.
+        if (admitted() && isCurrent(next, destination) && destination.host === target) {
+          onSelect(next, { target });
+        }
       },
     } : {};
-    return { accessibilityRole: "radio" as const, "aria-checked": checked,
-      accessibilityState: { checked, disabled }, disabled,
-      onPress: () => { if (index >= 0 && allowed()) return onSelect(value); }, ...webProps };
+    return {
+      accessibilityRole: "radio" as const, "aria-checked": checked,
+      accessibilityState: { checked, disabled }, disabled, ref: attach,
+      onPress: () => { if (admitted()) return onSelect(value); },
+      ...webProps,
+    };
   }
 
   return Object.assign(option, { restoreFocus });

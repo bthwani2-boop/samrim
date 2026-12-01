@@ -24,6 +24,7 @@ test("Registration options accept only exact, bounded DSH policy and displayed t
     { ...opts, choices: [{ ...opts.choices[0], termsText: "" }] },
     { ...opts, choices: [{ ...opts.choices[0], termsVersion: "../x" }] },
     { ...opts, choices: [{ ...opts.choices[0], policyVersion: 0 }] },
+    { ...opts, choices: [{ ...opts.choices[0], policyVersion: Number.MAX_SAFE_INTEGER }] },
     { ...opts, choices: [...opts.choices, ...opts.choices] },
     { ...opts, verticals: ["grocery", "grocery"] },
     { ...opts, additional: "private" },
@@ -136,7 +137,7 @@ test("registration rejects malformed envelopes, invalid choices and out-of-range
     {store:{...store,name:"\u0085"},replay:false},{store:{...store,relation:"UNKNOWN"},replay:false}]){
     assert.throws(()=>parseMerchantRegistrationResult(value),{code:"OPERATION_RESULT_UNKNOWN"});
   }
-  for(const value of [{...request,latitude:"15.3694"},{...request,latitude:91},{...request,policyVersion:0},
+  for(const value of [{...request,latitude:"15.3694"},{...request,latitude:91},{...request,policyVersion:0},{...request,policyVersion:Number.MAX_SAFE_INTEGER},
     {...request,policyVersion:1.5},{...request,relation:"OTHER"},{...request,name:"x".repeat(121)},
     {...request,name:"\u00a0"},{...request,verticalId:42}])assert.equal(validMerchantStoreRegistration(value),false);
 });

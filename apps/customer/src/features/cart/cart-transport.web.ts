@@ -7,6 +7,8 @@ import { createCartTransport } from "./cart-transport-core.ts";
 
 export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core.ts";
 
+const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
+
 async function request<T>(path: string, actor: string, signal: AbortSignal,
   parse: (body: unknown) => T, change?: CustomerCartChange, dispatch?: () => void): Promise<T> {
   signal.throwIfAborted();
@@ -18,15 +20,18 @@ async function request<T>(path: string, actor: string, signal: AbortSignal,
   });
   try {
     signal.throwIfAborted();
-    if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new DshCartError(503, "OWNER_UNAVAILABLE");
-    const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: 65536, timeoutMs: 2000 });
+    if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw unavailable();
+    // Read failures are revalidated by the admission boundary, not interpreted
+    // as Identity errors. Only exact mutation receipts can resolve a command.
+    if (reply.status !== 200 && !change) throw unavailable();
+    const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: reply.status === 200 ? 65536 : 4096, timeoutMs: 2000 });
     signal.throwIfAborted();
     if (reply.status === 200) return parse(body);
     if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 ||
-        !("error" in body) || typeof body.error !== "string") throw new DshCartError(503, "OWNER_UNAVAILABLE");
+        !("error" in body) || typeof body.error !== "string") throw unavailable();
     const error = new DshCartError(reply.status, body.error);
-    if (([401, 403].includes(error.status) && ["UNAUTHORIZED", "FORBIDDEN"].includes(error.code)) || isDefinitiveCustomerCartRejection(error)) throw error;
-    throw new DshCartError(503, "OWNER_UNAVAILABLE");
+    if (isDefinitiveCustomerCartRejection(error)) throw error;
+    throw unavailable();
   } finally { discardResponse(reply); }
 }
 const path = (store: string) => "/api/customer-auth/cart?storeId=" + encodeURIComponent(store);

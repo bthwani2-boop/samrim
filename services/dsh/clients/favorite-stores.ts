@@ -1,5 +1,6 @@
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; favorite: boolean }>;
@@ -12,14 +13,6 @@ export function isFavoriteStoreId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
@@ -30,22 +23,25 @@ function requireContext(bearer: string, actor: string): void {
   }
 }
 
-export function parseFavoriteStoreState(value: unknown, actor: string, id: string, expected?: boolean): FavoriteStoreState {
-  if (!validOwnerActorId(actor) || !isFavoriteStoreId(id) || !record(value) ||
-      !exact(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
+export function parseFavoriteStoreState(raw: unknown, actor: string, id: string, expected?: boolean): FavoriteStoreState {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || !isFavoriteStoreId(id) || !value ||
+      !exactOwnerKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
       value.storeId !== id || typeof value.favorite !== "boolean" ||
       (expected !== undefined && value.favorite !== expected)) return invalid();
   return { actorId: actor, storeId: id, favorite: value.favorite };
 }
 
-export function parseFavoriteStorePage(value: unknown, actor: string, after = ""): FavoriteStorePage {
-  if (!validOwnerActorId(actor) || (after !== "" && !isFavoriteStoreId(after)) || !record(value)) return invalid();
+export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""): FavoriteStorePage {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || (after !== "" && !isFavoriteStoreId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exact(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||
-      value.actorId !== actor || !Array.isArray(value.storeIds) || value.storeIds.length > pageLimit) return invalid();
+  const received = ownerList(value.storeIds, pageLimit);
+  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||
+      value.actorId !== actor || !received) return invalid();
   const storeIds: string[] = [];
   let previous = after;
-  for (const id of value.storeIds) {
+  for (const id of received) {
     if (!isFavoriteStoreId(id) || id <= previous) return invalid();
     storeIds.push(id);
     previous = id;

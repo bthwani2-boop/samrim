@@ -1,4 +1,4 @@
-import { DshPublicError, onlyKeys, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -47,26 +47,20 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** The Go owner uses strings.TrimSpace (Unicode White_Space), not ECMAScript
- * trim, which treats U+FEFF and U+0085 differently. Stored rows are canonical.
- */
-function ownerText(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 
 export type EmployeeRegistrationDraft = Omit<EmployeeRegistration, "operationId">;
 
 export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDraft): EmployeeRegistrationDraft {
   return {
-    displayName: ownerText(draft.displayName),
-    department: ownerText(draft.department),
-    jobTitle: ownerText(draft.jobTitle),
+    displayName: trimOwnerWhitespace(draft.displayName),
+    department: trimOwnerWhitespace(draft.department),
+    jobTitle: trimOwnerWhitespace(draft.jobTitle),
     startDate: draft.startDate.trim(),
   };
 }
 
 function validText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length > 0 && value === ownerText(value) &&
+  return typeof value === "string" && value.length > 0 && value === trimOwnerWhitespace(value) &&
     !/[\p{Cc}\p{Cs}\uFFFD]/u.test(value) && [...value].length <= max;
 }
 

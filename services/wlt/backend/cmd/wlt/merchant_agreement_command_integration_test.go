@@ -93,7 +93,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		return wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: "proposal-" + store, OperationID: "decision-" + store, Decision: "ACCEPTED", Reason: "synthetic consent"}
 	}
 	run := func(db *sql.DB, token string, d wallet.AgreementDecision) (string, error) {
-		return wallet.RecordMerchantAgreementDecision(ctx, db, origin, dshOrigin, token, d)
+		return wallet.RecordMerchantAgreementDecision(ctx, db, origin, dshOrigin, token, d, false)
 	}
 	assert := func(db *sql.DB, token string, d wallet.AgreementDecision, want string, wantErr error) {
 		t.Helper()

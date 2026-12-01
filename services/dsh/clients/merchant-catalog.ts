@@ -47,7 +47,7 @@ function validOffer(value: unknown, storeId: string): value is MerchantCatalogOf
     [...v.name].length <= 160 &&
     typeof v.priceYer === "string" && money.test(v.priceYer) &&
     BigInt(v.priceYer) <= 9223372036854775807n &&
-    typeof v.stockUnits === "number" && Number.isSafeInteger(v.stockUnits) && v.stockUnits >= 0 &&
+    typeof v.stockUnits === "number" && Number.isInteger(v.stockUnits) && v.stockUnits >= 0 && v.stockUnits <= 2147483647 &&
     typeof v.draftVersion === "number" && Number.isSafeInteger(v.draftVersion) && v.draftVersion >= 1 &&
     ["productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
       .every(k => typeof v[k] === "boolean");

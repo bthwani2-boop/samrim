@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  endOperatorBrowserSession,
   notifyOperatorSessionChanged,
   subscribeOperatorSessionChanged,
   withOperatorBrowserSession,
@@ -102,4 +103,45 @@ test("missing or unavailable broadcast support cannot turn an advisory notificat
     const unsubscribe = subscribeOperatorSessionChanged(() => assert.fail("unexpected notification"));
     assert.doesNotThrow(unsubscribe);
   }
+});
+
+test("explicit logout retry re-verifies the actor and never treats unknown owner results as settled", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  let replies = [];
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, "/api/auth/session");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.cache, "no-store");
+    assert.ok(init.signal instanceof AbortSignal);
+    const held = (await navigator.locks.query()).held.filter(lock => lock.name === sessionLock);
+    assert.equal(held.length, 1, "actor read and logout must share exclusive browser ownership");
+    calls.push(init.method);
+    assert.ok(replies.length, "unexpected request");
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  const json = (body, status = 200) => Response.json(body, { status });
+  const current = (actorId = "operator-a") => json({ authenticated: true, role: "operator", actorId });
+  const unavailable = () => json({ code: "OWNER_UNAVAILABLE" }, 503);
+  async function attempt(receipts, expected, methods) {
+    replies = receipts;
+    calls.length = 0;
+    assert.equal(await endOperatorBrowserSession("operator-a"), expected);
+    assert.deepEqual(calls, methods);
+    assert.equal(replies.length, 0);
+  }
+  await attempt([current(), unavailable()], "unconfirmed", ["GET", "POST"]);
+  await attempt([unavailable()], "unconfirmed", ["GET"]);
+  await attempt([json({ authenticated: true, role: "operator" })], "unconfirmed", ["GET"]);
+  await attempt([json({ code: "OWNER_UNAVAILABLE" }, 401)], "unconfirmed", ["GET"]);
+  await attempt([new Error("connection interrupted")], "unconfirmed", ["GET"]);
+  await attempt([current("operator-b")], "settled", ["GET"]);
+  await attempt([json({ code: "UNAUTHORIZED" }, 401)], "settled", ["GET"]);
+  await attempt([current(), new Response(null, { status: 204 })], "settled", ["GET", "POST"]);
+  await attempt([current(), new Error("unknown mutation result")], "unconfirmed", ["GET", "POST"]);
+  await attempt([current(), new Response(null, { status: 204 })], "settled", ["GET", "POST"]);
+  assert.equal(await endOperatorBrowserSession(""), "unconfirmed");
 });

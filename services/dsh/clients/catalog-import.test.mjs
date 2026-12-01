@@ -5,8 +5,8 @@ import {merchantCatalogImport,parseMerchantCatalogImportResult,validMerchantCata
 
 const actor="merchant-a",store="store-a",run="run-0001",sourceSha256="a".repeat(64);
 const change={sourceSha256,rows:[{row:2,name:"Milk",priceYer:"9223372036854775807",stockUnits:"0",offerId:"of-draft",expectedVersion:4},{row:3,name:"Other",priceYer:"",stockUnits:"0"}]};
-const initial={actorId:actor,storeId:store,runId:run,sourceSha256,total:2,processed:0,offset:0,outcomes:[]};
-const complete={...initial,processed:2,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-draft",resultVersion:5},{row:3,status:"HELD",reason:"INVALID_VALUES"}]};
+const initial={actorId:actor,storeId:store,runId:run,sourceSha256,total:2,processed:0,accepted:0,held:0,failed:0,offset:0,outcomes:[]};
+const complete={...initial,processed:2,accepted:1,held:1,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-draft",resultVersion:5},{row:3,status:"HELD",reason:"INVALID_VALUES"}]};
 test("cold SDK import and catalog UTF-8 admission need no global TextEncoder", () => {
   const script = `
     import assert from 'node:assert/strict';
@@ -100,7 +100,7 @@ test("import outcome pages bind the requested offset to the current durable rece
   const outcomes = Array.from({ length: 26 }, (_, index) => ({
     row: index + 2, status: "HELD", reason: "UNSELECTED",
   }));
-  const result = { ...initial, total: 26, processed: 26 };
+  const result = { ...initial, total: 26, processed: 26, held: 26 };
   const offsets = [];
   let forged = false;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -138,7 +138,7 @@ test("import outcome pages bind the requested offset to the current durable rece
 test("import receipt pages reject invalid progress and noncontiguous row identities", () => {
   const held = { row: 2, status: "HELD", reason: "UNSELECTED" };
   const failed = { row: 3, status: "FAILED", reason: "OPERATION_CONFLICT" };
-  const result = { ...complete, outcomes: [held, failed] };
+  const result = { ...complete, accepted: 0, held: 1, failed: 1, outcomes: [held, failed] };
   assert.deepEqual(parseMerchantCatalogImportResult(result, actor, store, run), result);
   for (const invalid of [
     { ...result, processed: 3 },
@@ -205,4 +205,28 @@ test("receipt admission rejects malformed structures and mismatched start commit
     reply = wrong;
     await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, change), { code: "OPERATION_RESULT_UNKNOWN" });
   }
+});
+
+test("receipt totals cover all durable outcomes and reject contradictory counts", () => {
+  const { accepted: _missing, ...missing } = complete;
+  for (const invalid of [missing, { ...complete, accepted: -1 }, { ...complete, held: 0.5 },
+    { ...complete, failed: 1 }, { ...complete, accepted: 0, held: 2 }]) {
+    assert.throws(() => parseMerchantCatalogImportResult(invalid, actor, store, run), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  const last = { ...initial, total: 26, processed: 26, accepted: 25, held: 1, offset: 25,
+    outcomes: [{ row: 27, status: "HELD", reason: "UNSELECTED" }] };
+  assert.deepEqual(parseMerchantCatalogImportResult(last, actor, store, run), last);
+});
+
+test("advance acknowledges the actual committed chunk, including completed retry", async t => {
+  const result = { ...initial, total: 26, processed: 26, held: 26, offset: 25,
+    outcomes: [{ row: 27, status: "HELD", reason: "UNSELECTED" }] };
+  let reply = result;
+  t.mock.method(globalThis, "fetch", async () => Response.json(reply, { headers: { "Cache-Control": "no-store" } }));
+  const advance = () => merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PATCH", new AbortController().signal);
+  assert.deepEqual(await advance(), result);
+  reply = { ...result, offset: 26, outcomes: [] };
+  assert.deepEqual(await advance(), reply);
+  reply = { ...result, offset: 24, outcomes: [{ row: 26, status: "HELD", reason: "UNSELECTED" }, ...result.outcomes] };
+  await assert.rejects(advance(), { code: "OPERATION_RESULT_UNKNOWN" });
 });

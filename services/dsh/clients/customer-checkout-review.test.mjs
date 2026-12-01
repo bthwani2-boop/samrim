@@ -9,6 +9,7 @@ const result = { actorId: "customer-a", storeId: "store-a", cartVersion: 4,
     lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }],
     merchandiseSubtotalYer: "1100", checkoutReady: false },
   storeSchedule: { status: "OPEN_BY_SCHEDULE", version: 3 },
+  cityFulfillmentPolicy: { storeRelation: "DIRECT", status: "UNCONFIGURED" },
   checkoutReady: false, blockers: ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"] };
 const origin = "http://127.0.0.1:3202";
 const bearer = Buffer.alloc(32, 14).toString("base64url");
@@ -63,6 +64,12 @@ test("checkout accepts an exact UTC expiry only for a paused Store", () => {
     { ...pause, pausedUntil: null },
     { ...pause, reason: "internal" },
   ]) assert.throws(() => parseSchedule(schedule), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("checkout rejects a receipt missing the owner's city fulfillment evidence", () => {
+  const { cityFulfillmentPolicy: _policy, ...missing } = result;
+  assert.throws(() => parseCustomerCheckoutReview(missing, "store-a", "customer-a", input),
+    { status: 502, code: "OWNER_RESPONSE_INVALID" });
 });
 
 test("checkout keeps the city policy separate from the sales channel and overall eligibility", () => {
@@ -132,4 +139,35 @@ test("checkout rejects malformed actor context before transport or nested readba
     await assert.rejects(reviewCurrentCustomerCheckout(origin,bearer,actorId,"store-a",input),{status:400,code:"INVALID_REQUEST"});
   }
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test("checkout admits only own enumerable data fields without invoking accessors", async t => {
+  let reads=0;
+  const accessor=(value,key)=>Object.defineProperty({...value},key,{enumerable:true,get(){reads++;return value[key]}});
+  const hidden=value=>Object.defineProperty({...value},"hidden",{value:true});
+  const symbol=value=>({...value,[Symbol("extra")]:true});
+  const invalid={status:502,code:"OWNER_RESPONSE_INVALID"};
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid input must not dispatch"));
+  for(const command of [accessor(input,"expectedCartVersion"),hidden(input),symbol(input)]) {
+    assert.equal(validCustomerCheckoutReviewInput(command),false);
+    await assert.rejects(read(command),{status:400,code:"INVALID_REQUEST"});
+  }
+  for(const value of [accessor(result,"cartVersion"),hidden(result),symbol(result),
+    {...result,storeSchedule:accessor(result.storeSchedule,"status")},
+    {...result,cityFulfillmentPolicy:hidden(result.cityFulfillmentPolicy)},
+    {...result,blockers:Object.assign([...result.blockers],{extra:true})},
+    {...result,merchandise:{...result.merchandise,lines:[accessor(result.merchandise.lines[0],"quantity")]}}]) {
+    assert.throws(()=>parseCustomerCheckoutReview(value,"store-a","customer-a",input),invalid);
+  }
+  assert.equal(reads,0);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("checkout rejects oversized recipient text before scanning whitespace", () => {
+  const command={...input,recipientPurpose:"OTHER",recipientName:"a"+" ".repeat(100000)+"b",recipientPhone:"+967770000001"};
+  const started=performance.now();
+  assert.equal(validCustomerCheckoutReviewInput(command),false);
+  assert.ok(performance.now()-started<1000,"recipient admission must be bounded before whitespace scanning");
+  assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(100)}),true);
+  assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(101)}),false);
 });

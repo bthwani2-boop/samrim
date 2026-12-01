@@ -89,3 +89,32 @@ func TestInitialOperatorBootstrapStrictRequestAndNoOwnerFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorRegistrationStrictNestedWire(t *testing.T) {
+	proof := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x77}, 32))
+	ceremony := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x88}, 32))
+	for _, tc := range []struct {
+		name, credential string
+		valid            bool
+	}{
+		{"duplicate nested member", `{"response":{"id":"a","id":"b"}}`, false},
+		{"escaped duplicate nested member", `{"response":{"id":"a","\u0069d":"b"}}`, false},
+		{"unpaired surrogate", `{"extension":"\ud800"}`, false},
+		{"invalid utf8", "{\"extension\":\"" + string([]byte{0xff}) + "\"}", false},
+		{"null credential", "null", false},
+		{"array credential", "[]", false},
+		{"scalar credential", "42", false},
+		{"valid extension unicode", `{"extension":"\u0627\ufffd\ud83d\ude00"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"proof":"%s","ceremonyId":"%s","credential":%s}`, proof, ceremony, tc.credential)
+			gotProof, gotCeremony, raw, err := parseInitialRegistrationBody(strings.NewReader(body), true)
+			if (err == nil) != tc.valid {
+				t.Fatalf("accepted=%v want=%v", err == nil, tc.valid)
+			}
+			if tc.valid && (gotProof != proof || gotCeremony != ceremony || string(raw) != tc.credential) {
+				t.Fatal("credential or proof changed during parsing")
+			}
+		})
+	}
+}

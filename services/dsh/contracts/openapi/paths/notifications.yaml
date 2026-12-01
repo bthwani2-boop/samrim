@@ -1,0 +1,126 @@
+paths:
+  /v1/actors/me/notifications:
+    get:
+      operationId: listCurrentActorNotifications
+      summary: Read the current actor's committed notification inbox
+      description: Requires a current Customer or Captain session. Only the authenticated recipient's committed Captain standing decisions are admitted in this isolated-development slice. Ordered by occurrence time and event ID descending, with the full unread total in the same snapshot. A cursor must identify an existing event of this recipient. Never returns audit reasons or grants privileges.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: after
+          in: query
+          schema: { $ref: '#/components/schemas/EventID' }
+      responses:
+        '200':
+          description: Recipient-scoped page
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Page' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/actors/me/notifications/{eventId}/read:
+    post:
+      operationId: markCurrentActorNotificationRead
+      summary: Acknowledge one notification
+      description: Bodyless and queryless. Only the authenticated recipient may acknowledge an existing event. A repeated acknowledgement returns the same confirmed read state. Uncertain results must be recovered using the same event ID. No delivery, financial or operational authority is conferred.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/EventID' }
+      responses:
+        '200':
+          description: Confirmed read receipt
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipt' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Event not found for recipient
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  schemas:
+    EventID:
+      type: string
+      pattern: '^captain-standing-[1-9][0-9]{0,18}$'
+      description: Captain standing version from 2 through signed int64 maximum; opaque to recipient.
+    ActorID:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Canonical verified Identity actor ID, bounded to 128 UTF-8 bytes, without control characters or edge whitespace.
+    Item:
+      type: object
+      additionalProperties: false
+      required: [id, kind, occurredAt, read]
+      properties:
+        id: { $ref: '#/components/schemas/EventID' }
+        kind:
+          type: string
+          enum: [CAPTAIN_STANDING_APPROVED, CAPTAIN_STANDING_SUSPENDED, CAPTAIN_STANDING_REVOKED]
+        occurredAt:
+          type: string
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$'
+        read: { type: boolean }
+    Page:
+      type: object
+      additionalProperties: false
+      required: [actorId, items, unreadCount]
+      properties:
+        actorId: { $ref: '#/components/schemas/ActorID' }
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/Item' }
+        unreadCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { $ref: '#/components/schemas/EventID' }
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, id, read]
+      properties:
+        actorId: { $ref: '#/components/schemas/ActorID' }
+        id: { $ref: '#/components/schemas/EventID' }
+        read: { const: true }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN]
+  responses:
+    Invalid:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: No current authenticated session
+      headers: { WWW-Authenticate: { schema: { type: string, const: 'Bearer realm="dsh"' } } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Session role or recipient context not admitted
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: Owner unavailable or acknowledgement result unknown
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }

@@ -114,7 +114,7 @@ test("native retains checked and disabled semantics without Web handlers", () =>
   const f = fixture([true, false], false, { web: false });
   assert.deepEqual(f.options.map(p => p.accessibilityState.checked), [false, true]);
   assert.ok(f.options.every(p =>
-    p.accessibilityRole === "radio" && !("tabIndex" in p) && !("onKeyDown" in p) && !("ref" in p)
+    p.accessibilityRole === "radio" && !("tabIndex" in p) && !("onKeyDown" in p)
   ));
   f.options[0].onPress();
   assert.deepEqual(f.calls, [[true]]);
@@ -181,4 +181,37 @@ test("failure recovery uses the current rendered selection and never the previou
   recovered.radio.restoreFocus(noDocument);
   recovered.options[1].ref({ ownerDocument: {}, focus() { throw new Error("unexpected focus"); } });
   recovered.radio.restoreFocus({ ownerDocument: {} });
+});
+
+
+test("detached or replaced option callbacks cannot submit on either platform", () => {
+  for (const web of [true, false]) {
+    const f = fixture(["a", "b"], "a", { web });
+    const previous = f.options[1];
+    const next = f.radio("b");
+    next.ref(f.hosts[1]);
+    previous.onPress();
+    previous.ref(null);
+    previous.onPress();
+    next.onPress();
+    next.ref(null);
+    next.onPress();
+    assert.deepEqual(f.calls, [["b"]]);
+  }
+});
+
+test("keyboard selection rechecks source, destination and owner after focus", () => {
+  for (const invalidate of ["source", "destination", "owner", "replacement"]) {
+    let allowed = true;
+    const f = fixture(["a", "b"], "a", { canSelect: () => allowed });
+    const target = { focus() {
+      if (invalidate === "source") f.options[0].ref(null);
+      if (invalidate === "destination") f.options[1].ref(null);
+      if (invalidate === "owner") allowed = false;
+      if (invalidate === "replacement") f.radio("b").ref(f.hosts[1]);
+    } };
+    f.options[1].ref(target);
+    assert.equal(f.key(f.options[0], "ArrowRight"), true);
+    assert.deepEqual(f.calls, []);
+  }
 });

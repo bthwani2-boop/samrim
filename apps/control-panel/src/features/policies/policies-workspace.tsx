@@ -9,6 +9,7 @@ import {
 } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
+import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { requestPolicyOwner } from "./policy-owner-web.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
@@ -260,7 +261,8 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
             أزمنة مراحل الطلبات لم تُوصل بعد إلى مالك تنفيذي. رسوم التوصيل
             وطريقة الإسناد ليستا جزءًا من سياسة تسجيل المتجر.
           </Typography.Paragraph>
-          <Link href="/policies/stage-sla">حالة توفر سياسات أزمنة مراحل الطلبات</Link>
+          <Link href="#city-fulfillment-policy">إدارة طرق الاستلام والتوصيل حسب المدينة</Link>
+          <Typography.Paragraph><Link href="/policies/stage-sla">حالة توفر سياسات أزمنة مراحل الطلبات</Link></Typography.Paragraph>
         </Card>
         <Card title="المالية والاتفاقيات" extra={<Typography.Text type="warning">غير متاح للتحرير</Typography.Text>}>
           <Typography.Paragraph>
@@ -343,6 +345,19 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           </section>
         )}
       </Card>
+      {recoveryReady && endpoint && (
+        <section id="city-fulfillment-policy" aria-label="طرق الاستلام والتوصيل حسب المدينة" style={{ marginBlockEnd: 16 }}>
+          <Typography.Title level={3}>طرق الاستلام والتوصيل — DSH</Typography.Title>
+          <Typography.Paragraph type="secondary">
+            هذه سياسة المدينة لكل علاقة متجر، وليست تفويضًا للتوصيل أو قبولًا لاتفاقية مالية أو تفعيلًا للدفع.
+          </Typography.Paragraph>
+          <Space direction="vertical" style={{ width: "100%" }}>
+            {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
+              <FulfillmentPolicyEditor key={JSON.stringify([actorId, city, relation])}
+                actorId={actorId} city={city} relation={relation} disabled={draftLocked} />)}
+          </Space>
+        </section>
+      )}
       {recoveryReady && endpoint && !draftLocked && <CityPolicyHistory key={actorId + ":" + city + ":" + (policy?.version ?? 0)}
         actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
         onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}

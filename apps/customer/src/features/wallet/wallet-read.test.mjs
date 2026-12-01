@@ -41,6 +41,7 @@ async function owners(t) {
   let value = balance;
   let revoked = false;
   let revokeOnRead = false;
+  let refusal = null;
   const identityCalls = [];
   const walletCalls = [];
   const identityOrigin = await listen(t, (req, res) => {
@@ -53,6 +54,7 @@ async function owners(t) {
     walletCalls.push([req.method, req.url, req.headers.authorization]);
     if (req.headers.authorization !== "Bearer " + token) return json(res, 401, { error: "UNAUTHORIZED" });
     if (revokeOnRead) revoked = true;
+    if (refusal) return json(res, refusal, { error: refusal === 401 ? "UNAUTHORIZED" : "FORBIDDEN" });
     if (req.url.startsWith("/v1/wallets/me/transactions")) return json(res, 200, history);
     assert.equal(req.url, "/v1/wallets/me");
     return json(res, 200, value);
@@ -68,6 +70,7 @@ async function owners(t) {
     wrongRole: () => { identity = { ...session(), role: "merchant" }; },
     wrongActor: () => { value = { ...balance, actorId: "other-customer" }; },
     revokeOnRead: () => { revokeOnRead = true; },
+    refuse: status => { refusal = status; },
   };
 }
 
@@ -112,7 +115,7 @@ test("wallet routes reject foreign requests, missing cookies and invalid query b
 test("wallet owner actor mismatch and revocation after read never expose data", async t => {
   const f = await owners(t);
   f.wrongActor();
-  assert.equal((await balanceRoute(request())).status, 401);
+  assert.equal((await balanceRoute(request())).status, 503);
   f.revokeOnRead();
   const response = await historyRoute(request(historyPath));
   assert.equal(response.status, 401);
@@ -166,7 +169,7 @@ test("browser cancellation cannot publish or dispatch after noncooperative admis
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(fetch.mock.callCount(), 0);
 });
-test("browser denial requires the exact private same-origin rejection document on both financial reads", async t => {
+test("no financial denial document alone establishes Identity session loss",  async t => {
   const cases = [
     ["401 HTML", 401, "text/html", "no-store", "<html>unavailable</html>", "unavailable"],
     ["contradictory code", 403, "application/json", "no-store", '{"error":"UNAUTHORIZED"}', "unavailable"],
@@ -176,8 +179,8 @@ test("browser denial requires the exact private same-origin rejection document o
     ["wrong charset", 401, "application/json; charset=latin1", "no-store", '{"error":"UNAUTHORIZED"}', "unavailable"],
     ["BOM", 401, "application/json", "no-store", '\ufeff{"error":"UNAUTHORIZED"}', "unavailable"],
     ["empty", 403, "application/json", "no-store", "", "unavailable"],
-    ["canonical 401", 401, "application/json", "no-store", '{"error":"UNAUTHORIZED"}', "signed-out"],
-    ["canonical 403", 403, "application/json; charset=UTF-8", "no-store", '{"error":"FORBIDDEN"}', "signed-out"],
+    ["canonical 401", 401, "application/json", "no-store", '{"error":"UNAUTHORIZED"}', "unavailable"],
+    ["canonical 403", 403, "application/json; charset=UTF-8", "no-store", '{"error":"FORBIDDEN"}', "unavailable"],
   ];
   let current = cases[0];
   const seen = [];
@@ -235,15 +238,62 @@ test("browser financial reads reject unavailable owners and changed admission wi
     assert.deepEqual(await readVerifiedWallet(admit, signal()), { kind: "unavailable" });
   }
   response = () => new Response(JSON.stringify({ ...balance, actorId: "different-customer" }), { headers });
-  assert.deepEqual(await readVerifiedWallet(admit, signal()), { kind: "signed-out" });
+  assert.deepEqual(await readVerifiedWallet(admit, signal()), { kind: "unavailable" });
   response = () => new Response(JSON.stringify(balance), { headers });
-  for (const after of [
-    { enabled: false, session: session() },
-    { enabled: true, session: null },
-    { enabled: true, session: { ...session(), sessionExpiresAt: "2000-01-01T00:00:00Z" } },
+  for (const [after, kind] of [
+    [{ enabled: false, session: session() }, "unavailable"],
+    [{ enabled: true, session: null }, "signed-out"],
+    [{ enabled: true, session: { ...session(), sessionExpiresAt: "2000-01-01T00:00:00Z" } }, "signed-out"],
   ]) {
     let count = 0;
-    assert.deepEqual(await readVerifiedWallet(async () => count++ ? after : admit(), signal()), { kind: "signed-out" });
+    assert.deepEqual(await readVerifiedWallet(async () => count++ ? after : admit(), signal()), { kind });
   }
   assert.equal((await readVerifiedWallet(admit, signal())).kind, "ready");
+});
+
+test("WLT denial does not establish Identity denial; retry the same verified customer", async t => {
+  const f = await owners(t);
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (typeof url === "string" && url.startsWith("/api/customer-auth/")) {
+      return url.startsWith(historyPath) ? historyRoute(request(url)) : balanceRoute(request(url));
+    }
+    return realFetch(url, init);
+  });
+  let admissions = 0;
+  const current = async () => { admissions++; return admit(); };
+  for (const status of [401, 403]) {
+    f.refuse(status);
+    assert.equal((await balanceRoute(request())).status, 503);
+    assert.equal((await historyRoute(request(historyPath))).status, 503);
+    for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+      assert.deepEqual(await read(current, signal()), { kind: "unavailable" });
+    }
+  }
+  assert.equal(admissions, 8);
+  f.refuse(null);
+  assert.equal((await readVerifiedWallet(current, signal())).kind, "ready");
+  assert.equal((await readVerifiedWalletTransactions(current, signal())).kind, "ready");
+});
+
+test("owner failure still rechecks Identity and does not expose another customer's data", async t => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply());
+  const headers = { "Cache-Control": "no-store", "Content-Type": "application/json" };
+  for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+    const value = read === readVerifiedWallet ? balance : history;
+    for (const make of [
+      () => Response.json({ error: "UNAUTHORIZED" }, { status: 401, headers }),
+      () => Response.json({ ...value, actorId: "other-customer" }, { headers }),
+      () => { throw new Error("owner unavailable"); },
+    ]) {
+      reply = make;
+      let checks = 0;
+      assert.deepEqual(await read(async () => { checks++; return admit(); }, signal()), { kind: "unavailable" });
+      assert.equal(checks, 2);
+      checks = 0;
+      assert.deepEqual(await read(async () => checks++ ? { enabled: true, session: null } : admit(), signal()), { kind: "signed-out" });
+      assert.equal(checks, 2);
+    }
+  }
 });

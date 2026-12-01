@@ -752,14 +752,50 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
-	for _, name := range []string{"customer_funding_immutable", "customer_funding_reversal_matches_original", "customer_funding_reservation_guard"} {
-		t.Run(name, func(t *testing.T) {
-			executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DISABLE TRIGGER "+name)
-			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ENABLE TRIGGER "+name)
+	for _, trigger := range []struct{ relation, name string }{
+		{"customer_funding_journal", "customer_funding_immutable"},
+		{"customer_funding_journal", "customer_funding_reversal_matches_original"},
+		{"customer_funding_journal", "customer_funding_reservation_guard"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_immutable"},
+		{"store_commercial_agreement_decisions", "commercial_decision_immutable"},
+		{"order_payment_allocations", "order_payment_allocations_immutable"},
+		{"order_payment_releases", "order_payment_releases_immutable"},
+	} {
+		table := "wlt." + trigger.relation
+		name := trigger.name
+		t.Run(name+" disabled", func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DISABLE TRIGGER "+name)
+			defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ENABLE TRIGGER "+name)
 			if err := checkDatabase(ctx, reader); err == nil {
-				t.Fatal("reader admitted without required enabled journal trigger")
+				t.Fatal("reader admitted without required enabled financial trigger")
 			}
 		})
+		t.Run(name+" absent", func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER TRIGGER "+name+" ON "+table+" RENAME TO fixture_missing_trigger")
+			defer executeFixture(t, ctx, owner, "ALTER TRIGGER fixture_missing_trigger ON "+table+" RENAME TO "+name)
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted without required financial trigger")
+			}
+		})
+	}
+	for _, trigger := range []struct{ name, function string }{
+		{"customer_funding_reversal_matches_original", "wlt.verify_funding_reversal()"},
+		{"customer_funding_reservation_guard", "wlt.guard_reserved_funding_reversal()"},
+	} {
+		t.Run(trigger.name+" wrong predicate", func(t *testing.T) {
+			const table = "wlt.customer_funding_journal"
+			executeFixture(t, ctx, owner, "ALTER TRIGGER "+trigger.name+" ON "+table+" RENAME TO fixture_original_trigger")
+			defer executeFixture(t, ctx, owner, "ALTER TRIGGER fixture_original_trigger ON "+table+" RENAME TO "+trigger.name)
+			executeFixture(t, ctx, owner, "CREATE TRIGGER "+trigger.name+" BEFORE INSERT ON "+table+
+				" FOR EACH ROW WHEN (false) EXECUTE FUNCTION "+trigger.function)
+			defer executeFixture(t, ctx, owner, "DROP TRIGGER "+trigger.name+" ON "+table)
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted a reversal trigger with an ineffective predicate")
+			}
+		})
+	}
+	if err := checkDatabase(ctx, reader); err != nil {
+		t.Fatal("restored financial trigger baseline refused", err)
 	}
 	t.Run("funding timestamp domain", func(t *testing.T) {
 		const insert = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at) VALUES('core-proof-time','core-proof-time-actor','synthetic','core-proof-time',19,$1::timestamptz)"

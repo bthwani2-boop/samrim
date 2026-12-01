@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -331,4 +332,34 @@ test("native Expo evaluation fails closed and recovers when its required source 
     }
   }, ["pnpm-lock.yaml", "package.json", ".node-version",
     "tools/mobile/define-bthwani-expo-app.cjs", theme, app + "eas.json"]);
+});
+
+test("Merchant legacy entry URLs use native redirects, never render an unscoped registration component", () => {
+  const require = createRequire(import.meta.url);
+  const { defineBthwaniExpoApp } = require("./define-bthwani-expo-app.cjs");
+  const config = defineBthwaniExpoApp("merchant", { cameraMode: "barcode", maps: true, web: true });
+  const router = config.plugins.filter(plugin => Array.isArray(plugin) && plugin[0] === "expo-router");
+  assert.equal(router.length, 1);
+  const redirects = router[0][1].redirects;
+  assert.deepEqual(redirects, [
+    { source: "/activate", destination: "/", methods: ["GET", "HEAD"] },
+    { source: "/setup", destination: "/", methods: ["GET", "HEAD"] },
+  ]);
+  const app = join(root, "apps/merchant/app");
+  for (const name of ["activate", "setup"]) assert.equal(existsSync(join(app, name + ".tsx")), false);
+  const keys = readdirSync(app, { recursive: true }).filter(name => /[.]tsx?$/.test(name))
+    .map(name => "./" + name.replaceAll("\\", "/"));
+  const context = Object.assign(() => { throw new Error("Route modules must not be evaluated"); }, { keys: () => [...keys] });
+  const appRequire = createRequire(join(root, "apps/merchant/package.json"));
+  const { getRoutes } = appRequire("expo-router/build/getRoutes");
+  for (const platform of ["android", "web"]) {
+    const tree = getRoutes(context, { platform, redirects, preserveRedirectAndRewrites: true,
+      ignoreEntryPoints: true, internal_stripLoadRoute: true });
+    for (const name of ["activate", "setup"]) {
+      const node = tree.children.find(route => route.route === name);
+      assert.equal(node?.type, "redirect");
+      assert.equal(node.destinationContextKey, "./index.tsx");
+    }
+    assert.ok(tree.children.some(route => route.route === "index" && route.type === "route"));
+  }
 });

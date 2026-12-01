@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: c1a488486fb6ea51e8b361b23c9601beeae4b40837cd3acd6ffca96b86bbd66e
+// Normalized OpenAPI SHA-256: 7f7fa5843d0e995dac2e44c69c3956449b3ebf00e912f6ab761fd70796029dd2
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -32,10 +32,12 @@ export const dshOperations = {
   getOperatorCaptainStanding: { method: "GET", path: "/v1/operators/captains/{actorId}/standing" },
   getOperatorStoreFinancialStanding: { method: "GET", path: "/v1/operators/stores/{storeID}/financial-standing" },
   getOperatorStoreRegistrationPolicy: { method: "GET", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
+  getPublicOffer: { method: "GET", path: "/v1/public/stores/{id}/offers/{offerId}" },
   getPublicStore: { method: "GET", path: "/v1/public/stores/{id}" },
   getStoreOperationalAvailability: { method: "GET", path: "/v1/stores/{storeID}/availability" },
   listCityStoreOperationalPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-availability-policy/history" },
   listCompanyEmployees: { method: "GET", path: "/v1/operators/employees" },
+  listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
   listCurrentCustomerCarts: { method: "GET", path: "/v1/carts" },
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
@@ -50,6 +52,7 @@ export const dshOperations = {
   listPublicOffers: { method: "GET", path: "/v1/public/stores/{id}/offers" },
   listPublicStores: { method: "GET", path: "/v1/public/stores" },
   listPublicVerticals: { method: "GET", path: "/v1/public/verticals" },
+  markCurrentActorNotificationRead: { method: "POST", path: "/v1/actors/me/notifications/{eventId}/read" },
   markOperatorCaptainInterestContacted: { method: "PATCH", path: "/v1/operators/captain-interest/{id}/contact" },
   previewCityDeliveryPolicy: { method: "POST", path: "/v1/operators/cities/{cityID}/delivery-policy/preview" },
   readCurrentMerchantCatalogDraftHistory: { method: "GET", path: "/v1/stores/{storeID}/catalog/{offerID}/draft-history" },

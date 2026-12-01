@@ -8,8 +8,7 @@ const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
 const reject = (status: number, code = status === 400 ? "INVALID_REQUEST" :
   status === 401 ? "UNAUTHORIZED" : status === 403 ? "FORBIDDEN" : "OWNER_UNAVAILABLE") =>
   Response.json({ error: code }, { status, headers });
-const conflicts = new Set(["CART_VERSION_CONFLICT", "SALES_CHANNEL_NOT_ELIGIBLE",
-  "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"]);
+
 
 // Server-side cookie boundary only. DSH owns the non-mutating review.
 export async function POST(request: Request): Promise<Response> {
@@ -50,7 +49,8 @@ export async function POST(request: Request): Promise<Response> {
     if (outcome.review === null) {
       const error = outcome.error;
       if (error instanceof DshPublicError) {
-        if (error.status === 409 && conflicts.has(error.code)) return reject(409, error.code);
+        // The SDK has already admitted the exact operation-specific conflict code.
+        if (error.status === 409) return reject(409, error.code);
         if ([400, 401, 403].includes(error.status)) return reject(error.status);
       }
       return reject(503);

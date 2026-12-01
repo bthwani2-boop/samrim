@@ -250,3 +250,37 @@ test("exact wire integer command receipts cannot confirm a rounded version", asy
     }
   }
 });
+
+test("agreement commands reject non-JSON own properties before transport", async t => {
+  let reads = 0;
+  const request = t.mock.method(globalThis, "fetch", async () => reply(proposed));
+  const accessor = { ...proposal, get reason() { reads++; return proposal.reason; } };
+  const hidden = Object.defineProperty({ ...proposal }, "hidden", { value: true });
+  const symbolic = { ...input, [Symbol("hidden")]: true };
+  for (const terms of [accessor, hidden]) {
+    await assert.rejects(sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, terms, AbortSignal.timeout(2000)),
+      { outcome: "NOT_SENT", status: 400 });
+  }
+  await assert.rejects(sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, symbolic, AbortSignal.timeout(2000)),
+    { outcome: "NOT_SENT", status: 400 });
+  assert.equal(reads, 0);
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test("proposal refuses non-JSON fulfillment arrays before sending financial terms", async t => {
+  let invoked = 0;
+  const iterator = ["CUSTOMER_PICKUP"];
+  iterator[Symbol.iterator] = function* () { invoked++; yield "PARTNER_CAPTAIN"; };
+  const accessor = ["CUSTOMER_PICKUP"];
+  Object.defineProperty(accessor, "0", { get() { invoked++; return "PARTNER_CAPTAIN"; } });
+  const inherited = Array(1);
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 0: "CUSTOMER_PICKUP" }));
+  const request = t.mock.method(globalThis, "fetch", async () => reply(proposed));
+  for (const fulfillmentModes of [iterator, accessor, inherited, Object.assign(["CUSTOMER_PICKUP"], { extra: true })]) {
+    await assert.rejects(sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, { ...proposal, fulfillmentModes }, AbortSignal.timeout(2000)), { outcome: "NOT_SENT", status: 400 });
+  }
+  assert.equal(invoked, 0);
+  assert.equal(request.mock.callCount(), 0);
+  assert.deepEqual(await sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, proposal, AbortSignal.timeout(2000)), proposed);
+  assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), proposal);
+});

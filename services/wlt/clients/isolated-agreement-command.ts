@@ -92,20 +92,9 @@ function validReason(value: unknown): value is string {
     !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
 }
 
-// The contract validator checks own enumerable keys. Snapshot exactly those
-// fields into a prototype-free record before reading optional values, so
-// inherited properties can never supply or override financial terms.
-function ownCommandFields(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  const fields: Record<string, unknown> = Object.create(null);
-  for (const [key, field] of Object.entries(exactRecord(value, required, optional))) {
-    fields[key] = field;
-  }
-  return fields;
-}
-
 function admitDecision<D extends Decision>(input: AgreementDecisionInput<D>, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
-    const { version, proposalOperationId, operationId, decision, reason } = ownCommandFields(
+    const { version, proposalOperationId, operationId, decision, reason } = exactRecord(
       input, ["version", "proposalOperationId", "operationId", "decision", "reason"],
     );
     if (typeof version === "number" && Number.isSafeInteger(version) && version >= 1 &&
@@ -124,7 +113,7 @@ function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
     const {
       expectedVersion, operationId, feeModel, collector, fulfillmentModes, proposedEffectiveAt, reason,
       commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays,
-    } = ownCommandFields(
+    } = exactRecord(
       input,
       ["expectedVersion", "operationId", "feeModel", "collector", "fulfillmentModes", "proposedEffectiveAt", "reason"],
       ["commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"],
@@ -180,14 +169,14 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
     );
 
     if (status === 200) {
-      const receipt = ownCommandFields(value, [...Object.keys(expected), "state"]);
+      const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
       if (Object.entries(expected).every(([key, field]) => receipt[key] === field) &&
         (receipt.state === "RECORDED" || receipt.state === "REPLAYED")) {
         return Object.freeze({ ...expected, state: receipt.state });
       }
     } else {
       const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
-      if (code && ownCommandFields(value, ["error"]).error === code) {
+      if (code && exactRecord(value, ["error"]).error === code) {
         throw new ErrorType("REJECTED", status);
       }
     }

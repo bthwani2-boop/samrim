@@ -7,7 +7,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -117,7 +116,13 @@ func (identity identityReader) readRole(ctx context.Context, auth, role string) 
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) || actor.Role == "" {
+	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) {
+		return principal{}, http.StatusServiceUnavailable
+	}
+	// An unknown role is invalid owner evidence, not a verified denial.
+	switch actor.Role {
+	case "customer", "merchant", "captain", "operator":
+	default:
 		return principal{}, http.StatusServiceUnavailable
 	}
 	if actor.Role != role {
@@ -134,17 +139,23 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 		return principal{}, status
 	}
 	var grant struct {
-		ActorID    *string `json:"actorId"`
-		Permission *string `json:"permission"`
+		ActorID    string `json:"actorId"`
+		Permission string `json:"permission"`
 	}
 	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + financePermissionPath
 	if status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit, identityFinanceDocument); status != http.StatusOK {
 		return principal{}, status
 	}
-	if grant.ActorID == nil || grant.Permission == nil {
+	if !validActorID(grant.ActorID) {
 		return principal{}, http.StatusServiceUnavailable
 	}
-	if *grant.ActorID != before.ActorID || *grant.Permission != "finance" {
+	// Validate the owner contract before classifying a scope mismatch.
+	switch grant.Permission {
+	case "operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies":
+	default:
+		return principal{}, http.StatusServiceUnavailable
+	}
+	if grant.ActorID != before.ActorID || grant.Permission != "finance" {
 		return principal{}, http.StatusForbidden
 	}
 	after, status := identity.readRole(ctx, auth, "operator")
@@ -271,6 +282,27 @@ func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, 
 	return nil
 }
 
+// admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
+// one media value, ASCII whitespace and at most one explicit UTF-8 charset.
+func admitsJSONMedia(values []string) bool {
+	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
+		return r != '\t' && (r < ' ' || r > '~')
+	}) {
+		return false
+	}
+	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
+	if strings.Trim(media, " \t") != "application/json" {
+		return false
+	}
+	if !found {
+		return true
+	}
+	name, value, assigned := strings.Cut(parameter, "=")
+	value = strings.Trim(value, " \t")
+	return assigned && strings.Trim(name, " \t") == "charset" &&
+		(value == "utf-8" || value == `"utf-8"`)
+}
+
 // net/http owns HTTP framing. Admit one complete bounded JSON object and
 // its initial metadata, never a late redefinition of response controls.
 func decodeBoundedOwnerReply(response *http.Response, destination any, limit int64) error {
@@ -287,17 +319,8 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 			(len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || length != -1)) {
 		return errors.New("invalid owner response representation")
 	}
-	if len(contentTypes) != 1 {
-		return errors.New("invalid owner response metadata")
-	}
-	media, params, err := mime.ParseMediaType(contentTypes[0])
-	if err != nil || media != "application/json" {
+	if !admitsJSONMedia(contentTypes) {
 		return errors.New("invalid owner response media type")
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return errors.New("invalid owner response media parameter")
-		}
 	}
 	ceiling := limit
 	if length >= 0 {

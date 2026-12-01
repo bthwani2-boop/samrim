@@ -136,69 +136,85 @@ export function isExecutableScriptEntry(element) {
   return element.childNodes.some(node => node.value.trim().length > 0);
 }
 
-// RFC 9110 sections 5.6.2-5.6.6 and 8.3.1. A monotonic cursor keeps parsing linear.
-const tokenSpecials = "!#$%&'*+-.^_`|~";
-const mediaTypeEssence = value => {
-  let index = 0;
-  const skipOws = () => {
-    while (index < value.length && (value.charCodeAt(index) === 0x09 || value.charCodeAt(index) === 0x20)) index++;
-  };
-  const token = () => {
-    const start = index;
-    while (index < value.length) {
-      const code = value.charCodeAt(index);
-      if (!((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) ||
-        (code >= 0x61 && code <= 0x7a) || tokenSpecials.includes(value[index]))) break;
-      index++;
-    }
-    return index > start;
-  };
-  const quotedString = () => {
-    index++;
-    while (index < value.length) {
-      const code = value.charCodeAt(index++);
-      if (code === 0x22) return true;
-      if (code === 0x5c) {
-        const escaped = value.charCodeAt(index++);
-        if (!(escaped === 0x09 || escaped === 0x20 ||
-          (escaped >= 0x21 && escaped <= 0x7e) || (escaped >= 0x80 && escaped <= 0xff))) return false;
-      } else if (!(code === 0x09 || code === 0x20 || code === 0x21 ||
-        (code >= 0x23 && code <= 0x5b) || (code >= 0x5d && code <= 0x7e) ||
-        (code >= 0x80 && code <= 0xff))) return false;
-    }
+// The isolated applications serve UTF-8. Admit one strict RFC 9110
+// media representation, retaining the charset evidence needed for HTML.
+function isUtf8(label) {
+  try {
+    return new TextDecoder(label).encoding === "utf-8";
+  } catch {
     return false;
-  };
-
-  skipOws();
-  const typeStart = index;
-  if (!token() || value[index++] !== "/") return null;
-  const type = value.slice(typeStart, index - 1).toLowerCase();
-  const subtypeStart = index;
-  if (!token()) return null;
-  const subtype = value.slice(subtypeStart, index).toLowerCase();
-
-  while (index < value.length) {
-    skipOws();
-    if (index === value.length) break;
-    if (value[index++] !== ";") return null;
-    skipOws();
-    if (index === value.length || value[index] === ";") continue; // Empty parameter slots are valid.
-    if (!token() || value[index++] !== "=") return null;
-    if (value[index] === '"') {
-      if (!quotedString()) return null;
-    } else if (!token()) return null;
   }
-  return `${type}/${subtype}`;
-};
-
-export function mimeEssence(response) {
-  const header = response.headers.get("content-type");
-  if (header === null) return "";
-  const essence = mediaTypeEssence(header);
-  assert.ok(essence, "Invalid or combined Content-Type (MIME)");
-  return essence;
 }
 
+function mediaType(value) {
+  const token = /[!#$%&'*+.^_\x60|~0-9A-Za-z-]+/y;
+  const whitespace = /[\t ]*/y;
+  const quoted = /"(?:[\t\x20\x21\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t\x20-\x7e\x80-\xff])*"/y;
+  let cursor = 0;
+  function read(pattern) {
+    pattern.lastIndex = cursor;
+    const match = pattern.exec(value);
+    if (!match) return null;
+    cursor = pattern.lastIndex;
+    return match[0];
+  }
+
+  read(whitespace);
+  const type = read(token);
+  if (!type || value[cursor++] !== "/") return null;
+  const subtype = read(token);
+  if (!subtype) return null;
+  const parameters = new Map();
+
+  while (cursor < value.length) {
+    read(whitespace);
+    if (cursor === value.length) break;
+    if (value[cursor++] !== ";") return null;
+    read(whitespace);
+    if (cursor === value.length || value[cursor] === ";") continue;
+    const name = read(token)?.toLowerCase();
+    if (!name || parameters.has(name) || value[cursor++] !== "=") return null;
+    const raw = read(quoted) ?? read(token);
+    if (!raw) return null;
+    parameters.set(name, raw.startsWith('"') ? raw.slice(1, -1).replace(/\\([\s\S])/g, "$1") : raw);
+  }
+  const charset = parameters.get("charset");
+  if (charset !== undefined && !isUtf8(charset)) return null;
+  return { essence: (type + "/" + subtype).toLowerCase(), explicitUtf8: charset !== undefined };
+}
+
+function admittedMedia(response) {
+  const header = response.headers.get("content-type");
+  if (header === null) return { essence: "", explicitUtf8: false };
+  const media = mediaType(header);
+  assert.ok(media, "Invalid or combined Content-Type (MIME or UTF-8 charset)");
+  return media;
+}
+
+export function mimeEssence(response) {
+  return admittedMedia(response).essence;
+}
+
+// HTML transport metadata takes precedence over in-document declarations,
+// except a BOM. Expo's native server omits the transport charset: its actual
+// root documents declare a canonical early UTF-8 meta in the head. Require
+// that structural evidence within HTML's first 1024 bytes, not guessed
+// encoding or a permissive browser-default emulation.
+function assertHtmlEncoding(bytes, explicitUtf8) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf || explicitUtf8) return;
+  const prefix = bytes.subarray(0, 1024).toString("utf8");
+  const doc = child(parseDocument(prefix), "html");
+  const head = doc && child(doc, "head");
+  const declarations = doc ? [...elements(doc)].filter(node => htmlElement(node, "meta") &&
+    (attr(node, "charset") !== undefined || attr(node, "http-equiv")?.toLowerCase() === "content-type")) : [];
+  const [meta] = declarations;
+  const tag = meta?.sourceCodeLocation?.startTag;
+  assert.ok(declarations.length === 1 && meta.parentNode === head &&
+    head?.sourceCodeLocation?.startTag && tag &&
+    attr(meta, "http-equiv") === undefined && isUtf8(attr(meta, "charset")) &&
+    /^[\t\n\f\r ]*$/.test(prefix.slice(head.sourceCodeLocation.startTag.endOffset, tag.startOffset)),
+  "SSR HTML requires an explicit UTF-8 transport charset, BOM, or canonical early head declaration");
+}
 // Presentation-only smoke hosts must never inherit owner credentials, activation,
 // proxy, Node preload, or other application configuration from the invoking shell.
 const hostEnvironment = new Set([
@@ -289,7 +305,16 @@ export async function requestSsr(reference, {
     const status = message.statusCode;
     const body = method === "HEAD" || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks, size);
     const response = new Response(body, { status, headers: normalized });
-    mimeEssence(response);
+    const media = admittedMedia(response);
+    // Reject invalid bytes before any consumer can silently replace them.
+    if (body && (media.essence === "text/html" || media.essence === "application/json")) {
+      try {
+        new TextDecoder("utf-8", { fatal: true }).decode(body);
+      } catch {
+        throw new Error("Invalid SSR UTF-8 response bytes");
+      }
+      if (media.essence === "text/html") assertHtmlEncoding(body, media.explicitUtf8);
+    }
     return response;
   } finally {
     message.destroy();

@@ -16,6 +16,8 @@ import (
 	"testing"
 )
 
+const standingBearer = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 const standingDocument = "{\"actorId\":\"fixture-actor\",\"status\":\"APPROVED\",\"version\":1}"
 
 func assertStandingOwnerRequest(t *testing.T, r *http.Request) {
@@ -24,7 +26,7 @@ func assertStandingOwnerRequest(t *testing.T, r *http.Request) {
 		t.Errorf("unexpected owner request: %s %s", r.Method, r.URL.RequestURI())
 	}
 	for name, want := range map[string]string{
-		"Authorization":   "Bearer fixture-bearer",
+		"Authorization":   "Bearer " + standingBearer,
 		"Accept":          "application/json",
 		"Accept-Encoding": "identity",
 		"Cache-Control":   "no-store",
@@ -61,37 +63,49 @@ func TestCaptainStandingOwnerRepresentation(t *testing.T) {
 		{"same actor approved", standingDocument, 200, nil, nil},
 		{"utf8 media", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, nil},
 		{"exact byte limit", standingDocument + strings.Repeat(" ", 4096-len(standingDocument)), 200, nil, nil},
-		{"foreign actor", replace("fixture-actor", "other-actor"), 200, nil, denied},
-		{"pending", replace("APPROVED", "PENDING"), 200, nil, denied},
-		{"suspended", replace("APPROVED", "SUSPENDED"), 200, nil, denied},
-		{"revoked", replace("APPROVED", "REVOKED"), 200, nil, denied},
-		{"zero version", replace("\"version\":1", "\"version\":0"), 200, nil, denied},
-		{"negative version", replace("\"version\":1", "\"version\":-1"), 200, nil, denied},
-		{"null version", replace("\"version\":1", "\"version\":null"), 200, nil, denied},
-		{"string version", replace("\"version\":1", "\"version\":\"1\""), 200, nil, denied},
-		{"overflow version", replace("\"version\":1", "\"version\":9223372036854775808"), 200, nil, denied},
-		{"missing version", replace(",\"version\":1", ""), 200, nil, denied},
-		{"duplicate status", replace("\"status\":", "\"status\":\"REVOKED\",\"status\":"), 200, nil, denied},
-		{"duplicate actor", replace("\"actorId\":", "\"actorId\":\"other-actor\",\"actorId\":"), 200, nil, denied},
-		{"duplicate version", replace("\"version\":1", "\"version\":0,\"version\":1"), 200, nil, denied},
-		{"wrong member case", replace("\"actorId\"", "\"ActorId\""), 200, nil, denied},
-		{"unknown member", strings.TrimSuffix(standingDocument, "}") + ",\"extra\":true}", 200, nil, denied},
-		{"trailing JSON", standingDocument + "{}", 200, nil, denied},
-		{"invalid UTF8", standingDocument + string([]byte{0xff}), 200, nil, denied},
-		{"empty body", "", 200, nil, denied},
-		{"oversize body", standingDocument + strings.Repeat(" ", 4097-len(standingDocument)), 200, nil, denied},
-		{"oversize length", standingDocument, 200, http.Header{"Content-Length": {"4097"}}, denied},
+		{"foreign actor", replace("fixture-actor", "other-actor"), 200, nil, unavailable},
+		{"pending", replace("APPROVED", "PENDING"), 200, nil, unavailable},
+		{"suspended", replace("APPROVED", "SUSPENDED"), 200, nil, unavailable},
+		{"revoked", replace("APPROVED", "REVOKED"), 200, nil, unavailable},
+		{"zero version", replace("\"version\":1", "\"version\":0"), 200, nil, unavailable},
+		{"negative version", replace("\"version\":1", "\"version\":-1"), 200, nil, unavailable},
+		{"null version", replace("\"version\":1", "\"version\":null"), 200, nil, unavailable},
+		{"string version", replace("\"version\":1", "\"version\":\"1\""), 200, nil, unavailable},
+		{"overflow version", replace("\"version\":1", "\"version\":9223372036854775808"), 200, nil, unavailable},
+		{"missing version", replace(",\"version\":1", ""), 200, nil, unavailable},
+		{"duplicate status", replace("\"status\":", "\"status\":\"REVOKED\",\"status\":"), 200, nil, unavailable},
+		{"duplicate actor", replace("\"actorId\":", "\"actorId\":\"other-actor\",\"actorId\":"), 200, nil, unavailable},
+		{"duplicate version", replace("\"version\":1", "\"version\":0,\"version\":1"), 200, nil, unavailable},
+		{"wrong member case", replace("\"actorId\"", "\"ActorId\""), 200, nil, unavailable},
+		{"unknown member", strings.TrimSuffix(standingDocument, "}") + ",\"extra\":true}", 200, nil, unavailable},
+		{"trailing JSON", standingDocument + "{}", 200, nil, unavailable},
+		{"invalid UTF8", standingDocument + string([]byte{0xff}), 200, nil, unavailable},
+		{"empty body", "", 200, nil, unavailable},
+		{"oversize body", standingDocument + strings.Repeat(" ", 4097-len(standingDocument)), 200, nil, unavailable},
+		{"oversize length", standingDocument, 200, http.Header{"Content-Length": {"4097"}}, unavailable},
 		{"truncated body", standingDocument, 200, http.Header{"Content-Length": {"100"}}, unavailable},
-		{"duplicate media", standingDocument, 200, http.Header{"Content-Type": {"application/json", "application/json"}}, denied},
-		{"non JSON media", standingDocument, 200, http.Header{"Content-Type": {"text/html"}}, denied},
-		{"wrong charset", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=latin1"}}, denied},
-		{"unexpected media parameter", standingDocument, 200, http.Header{"Content-Type": {"application/json; boundary=other"}}, denied},
-		{"missing cache control", standingDocument, 200, http.Header{"Cache-Control": nil}, denied},
-		{"cacheable", standingDocument, 200, http.Header{"Cache-Control": {"public"}}, denied},
-		{"duplicate cache control", standingDocument, 200, http.Header{"Cache-Control": {"no-store", "no-store"}}, denied},
-		{"encoded", standingDocument, 200, http.Header{"Content-Encoding": {"gzip"}}, denied},
-		{"owner denial", standingDocument, 403, nil, denied},
-		{"owner not found", standingDocument, 404, nil, denied},
+		{"duplicate media", standingDocument, 200, http.Header{"Content-Type": {"application/json", "application/json"}}, unavailable},
+		{"non JSON media", standingDocument, 200, http.Header{"Content-Type": {"text/html"}}, unavailable},
+		{"wrong charset", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=latin1"}}, unavailable},
+		{"duplicate charset", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=utf-8; charset=utf-8"}}, unavailable},
+		{"extended charset", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset*=utf-8''utf-8"}}, unavailable},
+		{"trailing separator", standingDocument, 200, http.Header{"Content-Type": {"application/json;"}}, unavailable},
+		{"ambiguous denial", `{"error":"FORBIDDEN"}`, 403, http.Header{"Content-Type": {"application/json; charset=utf-8; charset=utf-8"}}, unavailable},
+		{"unexpected media parameter", standingDocument, 200, http.Header{"Content-Type": {"application/json; boundary=other"}}, unavailable},
+		{"missing cache control", standingDocument, 200, http.Header{"Cache-Control": nil}, unavailable},
+		{"cacheable", standingDocument, 200, http.Header{"Cache-Control": {"public"}}, unavailable},
+		{"duplicate cache control", standingDocument, 200, http.Header{"Cache-Control": {"no-store", "no-store"}}, unavailable},
+		{"encoded", standingDocument, 200, http.Header{"Content-Encoding": {"gzip"}}, unavailable},
+		{"owner not eligible", `{"error":"CAPTAIN_NOT_ELIGIBLE"}`, 403, nil, denied},
+		{"owner forbidden", `{"error":"FORBIDDEN"}`, 403, nil, denied},
+		{"malformed owner denial", standingDocument, 403, nil, unavailable},
+		{"bare denial", "", 403, nil, unavailable},
+		{"wrong denial code", `{"error":"OWNER_UNAVAILABLE"}`, 403, nil, unavailable},
+		{"duplicate denial code", `{"error":"FORBIDDEN","error":"FORBIDDEN"}`, 403, nil, unavailable},
+		{"extra denial member", `{"error":"FORBIDDEN","extra":true}`, 403, nil, unavailable},
+		{"cacheable denial", `{"error":"CAPTAIN_NOT_ELIGIBLE"}`, 403, http.Header{"Cache-Control": {"public"}}, unavailable},
+		{"wrong denial media", `{"error":"FORBIDDEN"}`, 403, http.Header{"Content-Type": {"text/plain"}}, unavailable},
+		{"owner not found", standingDocument, 404, nil, unavailable},
 		{"owner unauthorized", standingDocument, 401, nil, unavailable},
 		{"owner outage", standingDocument, 503, nil, unavailable},
 		{"redirect refused", standingDocument, 302, http.Header{"Location": {"/redirected"}}, unavailable},
@@ -110,7 +124,7 @@ func TestCaptainStandingOwnerRepresentation(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = io.WriteString(w, tc.body)
 			})
-			if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, tc.want) {
+			if got := peer.Approved(t.Context(), standingBearer, "fixture-actor"); !errors.Is(got, tc.want) {
 				t.Fatalf("approval error = %v; want %v", got, tc.want)
 			}
 			if calls.Load() != 1 {
@@ -146,9 +160,9 @@ func TestCaptainStandingOwnerTrailers(t *testing.T) {
 				})
 				var want error
 				if field != "X-Owner-Diagnostic" {
-					want = ErrCaptainStandingNotApproved
+					want = ErrCaptainStandingOwnerUnavailable
 				}
-				if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, want) {
+				if got := peer.Approved(t.Context(), standingBearer, "fixture-actor"); !errors.Is(got, want) {
 					t.Fatalf("approval error = %v; want %v", got, want)
 				}
 			})
@@ -161,14 +175,14 @@ func TestCaptainStandingInvalidInputsAndOrigins(t *testing.T) {
 	peer := newStandingFixture(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
 	for _, tc := range []struct{ bearer, actor string }{
 		{"", "fixture-actor"}, {" fixture-bearer", "fixture-actor"}, {"fixture bearer", "fixture-actor"},
-		{"fixture\tbearer", "fixture-actor"}, {"fixture-bearer", ""},
+		{"fixture\tbearer", "fixture-actor"}, {"fixture-bearer", "fixture-actor"}, {standingBearer, ""},
 	} {
 		if err := peer.Approved(t.Context(), tc.bearer, tc.actor); !errors.Is(err, ErrCaptainStandingNotApproved) {
 			t.Fatalf("invalid input admitted: %v", err)
 		}
 	}
 	var missing *CaptainStandingHTTP
-	if err := missing.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(err, ErrCaptainStandingNotApproved) {
+	if err := missing.Approved(t.Context(), standingBearer, "fixture-actor"); !errors.Is(err, ErrCaptainStandingOwnerUnavailable) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 0 {
@@ -236,7 +250,7 @@ func TestCaptainStandingOwnerTLS(t *testing.T) {
 				t.Fatal(e)
 			}
 			t.Cleanup(p.client.CloseIdleConnections)
-			if e = p.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(e, want) {
+			if e = p.Approved(t.Context(), standingBearer, "fixture-actor"); !errors.Is(e, want) {
 				t.Fatalf("TLS approval error = %v; want %v", e, want)
 			}
 		})
@@ -253,11 +267,11 @@ func TestCaptainStandingOwnerCancellationAndDisconnect(t *testing.T) {
 	t.Cleanup(peer.client.CloseIdleConnections)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := peer.Approved(ctx, "fixture-bearer", "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
+	if got := peer.Approved(ctx, standingBearer, "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
 		t.Fatalf("cancelled owner read = %v", got)
 	}
 	server.Close()
-	if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
+	if got := peer.Approved(t.Context(), standingBearer, "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
 		t.Fatalf("disconnected owner read = %v", got)
 	}
 }

@@ -543,6 +543,49 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
 		assertCartStatus(t, status, 200, body)
 	})
+	t.Run("SessionWithdrawnAfterCommit", func(t *testing.T) {
+		// The other synthetic customer can clear its own draft even when the
+		// Store is closed. Keep this separate from the main cart fixture.
+		var before int64
+		err := db.QueryRowContext(ctx, "SELECT version FROM "+schema+".customer_carts WHERE actor_id='customer-b' AND store_id='store-a'").Scan(&before)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		input := map[string]any{"operationId": "cart-session-withdrawn-01", "expectedVersion": before, "lines": []map[string]any{}}
+		for _, operation := range []string{"new", "replay"} {
+			t.Run(operation, func(t *testing.T) {
+				// First admission and precommit admission succeed. The
+				// next admission, after the native commit, is withdrawn.
+				identity := &cartReceiptTestIdentity{remaining: 2}
+				withdrawn, err := NewHandler(db, schema, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, body := runCart(t, withdrawn, "PUT", "store-a", "customer-b", input)
+				assertCartStatus(t, status, 503, body)
+				if string(body) != "{\"error\":\"OPERATION_RESULT_UNKNOWN\"}\n" {
+					t.Fatalf("withdrawn session exposed a private receipt: %s", body)
+				}
+				var version int64
+				var count int
+				if err := db.QueryRowContext(ctx, "SELECT version FROM "+schema+".customer_carts WHERE actor_id='customer-b' AND store_id='store-a'").Scan(&version); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".customer_cart_commands WHERE actor_id='customer-b' AND store_id='store-a' AND operation_id='cart-session-withdrawn-01'").Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if version != before+1 || count != 1 {
+					t.Fatalf("operation not conserved: version=%d commands=%d", version, count)
+				}
+				status, body = runCart(t, handler, "PUT", "store-a", "customer-b", input)
+				assertCartStatus(t, status, 200, body)
+				var recovered ChangeResult
+				if err := json.Unmarshal(body, &recovered); err != nil || !recovered.Replay || recovered.Cart.ActorID != "customer-b" || recovered.Cart.Version != before+1 {
+					t.Fatalf("same identity did not recover its exact operation: %s (%v)", body, err)
+				}
+			})
+		}
+	})
 	sessions.mu.Lock()
 	sessions.revoked = true
 	sessions.mu.Unlock()
@@ -679,6 +722,62 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 		var count int
 		if err = db.QueryRow("SELECT count(*) FROM pg_temp." + relation).Scan(&count); err != nil || count != 0 {
 			t.Errorf("unexpected temporary %s write: rows=%d error=%v", relation, count, err)
+		}
+	}
+}
+
+// Synthetic Identity only: the integration above still uses real PostgreSQL.
+type cartReceiptTestIdentity struct {
+	remaining int
+}
+
+func (i *cartReceiptTestIdentity) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+	if i.remaining == 0 {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	i.remaining--
+	return (&testSession{}).ResolveCurrentSession(ctx, token)
+}
+
+func TestCartCompletionRevalidatesReceipt(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		for _, tc := range []struct {
+			name       string
+			before     bool
+			after      bool
+			failCommit bool
+			status     int
+			commits    int
+		}{
+			{"current", true, true, false, 200, 1},
+			{"withdrawn before commit", false, false, false, 401, 0},
+			{"withdrawn after commit", true, false, false, 503, 1},
+			{"commit result unknown", true, true, true, 503, 1},
+		} {
+			t.Run(tc.name+"/replay="+strconv.FormatBool(replay), func(t *testing.T) {
+				identity := &testSession{revoked: !tc.before}
+				h := &Handler{identity: identity}
+				receipt := ChangeResult{Cart: testEstimateCart("100", 1, true), Replay: replay}
+				commits := 0
+				got, status := h.completeChange(t.Context(), "customer-a", cartTestBearer("customer-a"), receipt, func() error {
+					commits++
+					identity.revoked = !tc.after
+					if tc.failCommit {
+						return errors.New("synthetic lost commit acknowledgement")
+					}
+					return nil
+				})
+				if status != tc.status || commits != tc.commits {
+					t.Fatalf("status=%d commits=%d want %d/%d", status, commits, tc.status, tc.commits)
+				}
+				if status == 200 {
+					if got.Cart.ActorID != receipt.Cart.ActorID || got.Cart.Version != receipt.Cart.Version || got.Replay != replay {
+						t.Fatalf("admitted receipt changed: %#v", got)
+					}
+				} else if got.Cart.ActorID != "" || got.Cart.Version != 0 || got.Cart.Lines != nil || got.Replay {
+					t.Fatalf("unverified receipt escaped: %#v", got)
+				}
+			})
 		}
 	}
 }

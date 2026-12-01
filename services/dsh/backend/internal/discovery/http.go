@@ -121,6 +121,7 @@ const (
 	publicStores
 	publicStoreDetail
 	publicOffers
+	publicOfferDetail
 	publicEstimate
 )
 
@@ -153,6 +154,8 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 		route.kind = publicStoreDetail
 	case len(parts) == 6 && parts[5] == "offers":
 		route.kind = publicOffers
+	case len(parts) == 7 && parts[5] == "offers" && validID(parts[6]):
+		route.kind, route.offerID = publicOfferDetail, parts[6]
 	case len(parts) == 8 && parts[5] == "offers" && validID(parts[6]) && parts[7] == "estimate":
 		route.kind, route.offerID = publicEstimate, parts[6]
 	default:
@@ -171,7 +174,7 @@ func (s *Server) publicOrigin(r *http.Request) string {
 
 func publicReadEnvelope(r *http.Request, route publicRoute) bool {
 	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && !r.URL.ForceQuery &&
-		(route.kind != publicStoreDetail || r.URL.RawQuery == "")
+		((route.kind != publicStoreDetail && route.kind != publicOfferDetail) || r.URL.RawQuery == "")
 }
 
 // Preflight describes only an admitted public GET and its supported headers;
@@ -254,6 +257,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.storeDetail(ctx, w, route.storeID)
 	case publicOffers:
 		s.listOffers(ctx, w, r, route.storeID)
+	case publicOfferDetail:
+		s.offerDetail(ctx, w, route.storeID, route.offerID)
 	case publicEstimate:
 		s.estimateOffer(ctx, w, r, route.storeID, route.offerID)
 	}

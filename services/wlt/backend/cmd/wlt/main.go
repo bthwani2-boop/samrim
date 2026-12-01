@@ -121,16 +121,20 @@ WITH
       ('wlt.release_order_payment(text,text,text,text)'),
       ('wlt.available_order_wallet_yer(text)'),
       ('wlt.valid_actor_id(text)'),
-      ('wlt.valid_agreement_reason(text)'),
-      ('wlt.reject_funding_rewrite()'),
-      ('wlt.verify_funding_reversal()'),
-      ('wlt.guard_reserved_funding_reversal()')
+      ('wlt.valid_agreement_reason(text)')
   ),
-  required_journal_triggers(name, signature, event_mask) AS (
+  -- Every immutable financial history and reversal guard belongs to the
+  -- baseline, not just the funding journal. PostgreSQL deparses both row
+  -- predicates identically on the pinned major version.
+  required_triggers(relation, name, signature, event_mask, when_clause) AS (
     VALUES
-      ('customer_funding_immutable','wlt.reject_funding_rewrite()',58),
-      ('customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7),
-      ('customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7)
+      ('customer_funding_journal','customer_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('customer_funding_journal','customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
+      ('customer_funding_journal','customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
+      ('store_commercial_agreement_proposals','commercial_proposal_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
+      ('store_commercial_agreement_decisions','commercial_decision_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
+      ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL)
   ),
   required_owner_checks(relation, name) AS (
     VALUES
@@ -165,12 +169,16 @@ SELECT
     SELECT 1 FROM required_commands r WHERE to_regprocedure(r.signature) IS NULL
   )
   AND NOT EXISTS (
-    SELECT 1 FROM required_journal_triggers r
+    SELECT 1 FROM required_triggers r
     WHERE NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_trigger t JOIN owner_objects o ON o.oid=t.tgrelid
-      WHERE o.relname='customer_funding_journal' AND o.kind='r'
+      WHERE o.relname=r.relation AND o.kind='r'
         AND t.tgname=r.name AND t.tgfoid=to_regprocedure(r.signature)
         AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgtype=r.event_mask
+        AND t.tgconstraint=0 AND t.tgnargs=0 AND t.tgattr=''::int2vector
+        AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+        AND CASE WHEN r.when_clause IS NULL THEN t.tgqual IS NULL
+          ELSE t.tgqual IS NOT NULL AND strpos(pg_get_triggerdef(t.oid,false),r.when_clause)>0 END
     )
   )
   AND NOT EXISTS (

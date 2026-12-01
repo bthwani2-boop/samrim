@@ -283,7 +283,7 @@ AND expires_at>clock_timestamp() FOR UPDATE`, digest[:], ceremony[:]).
 		data.GetRelyingPartyID(s.rpID) != s.rpID {
 		return ErrUnauthorized
 	}
-	parsed, err := protocol.ParseCredentialCreationResponseBytes(credentialJSON)
+	parsed, err := parseOperatorPasskeyRegistration(credentialJSON)
 	if err != nil {
 		return ErrUnauthorized
 	}

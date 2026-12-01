@@ -1,8 +1,9 @@
 import type { CustomerAddress, DeliveryServiceability } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession } from "../addresses/address-transport";
 import { serviceCityLabel } from "../location/serviceability";
 
@@ -52,16 +53,13 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
     },15000);
     return ()=>{clearInterval(timer);clear();};
   },[actorId,storeId,acceptExpiry,clear,retry]));
-  useEffect(()=>{
-    if(Platform.OS==="web"){
-      const visibility=()=>{if(document.visibilityState==="hidden")clear();else reload();};
-      window.addEventListener("blur",clear);window.addEventListener("focus",reload);
-      document.addEventListener("visibilitychange",visibility);
-      return ()=>{window.removeEventListener("blur",clear);window.removeEventListener("focus",reload);document.removeEventListener("visibilitychange",visibility);};
-    }
-    const listener=AppState.addEventListener("change",state=>{if(state==="active")reload();else clear();});
-    return ()=>listener.remove();
-  },[clear,reload]);
+  useFocusEffect(useCallback(()=>bindCustomerForeground(Platform.OS,AppState,foreground=>{
+    return {
+      sync:()=>{if(foreground()&&!scope.current)reload();},
+      hide:clear,
+      stop:clear,
+    };
+  }),[clear,reload]));
   async function select(address:CustomerAddress){
     if(!scope.current||scope.current.signal.aborted||expiresAt.current===undefined)return;
     if(expiresAt.current<=Date.now()){clear();setError(true);return;}

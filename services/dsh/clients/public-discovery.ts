@@ -2,7 +2,7 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
+import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
@@ -77,6 +77,15 @@ export function publicStorefrontUrl(storeId: unknown, origin?: unknown): string 
     return null;
   }
 }
+/** A public Offer link contains only owner identifiers, never a quote or private context. */
+export function publicStorefrontOfferUrl(storeId: unknown, offerId: unknown, origin?: unknown): string | null {
+  if (!isPublicId(offerId)) return null;
+  const storefront = publicStorefrontUrl(storeId, origin);
+  if (!storefront) return null;
+  const url = new URL(storefront);
+  url.searchParams.set("offer", offerId);
+  return url.href;
+}
 // Public owner text is bounded in Unicode scalars, not UTF-16 units.
 // PostgreSQL UTF-8 text cannot contain NUL or isolated surrogate halves.
 // Apply the same representation boundary to queries and projected names.
@@ -94,12 +103,8 @@ function validPublicText(value: unknown, maximum: number): value is string {
 export const publicSearchScalarLimit = 80;
 export const publicSearchInputPattern = String.raw`[^\u0000\uD800-\uDFFF]{0,${publicSearchScalarLimit}}`;
 
-// Go strings.TrimSpace follows Unicode White_Space (includes NEL, excludes BOM).
-const ownerWhitespace = String.raw`[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
-const ownerWhitespaceEdges = new RegExp(`^${ownerWhitespace}+|${ownerWhitespace}+$`, "g");
-
 export function normalizePublicSearch(value: unknown): string | null {
-  return validPublicText(value, publicSearchScalarLimit) ? value.replace(ownerWhitespaceEdges, "") : null;
+  return validPublicText(value, publicSearchScalarLimit) ? trimOwnerWhitespace(value) : null;
 }
 
 function isPublicName(value: unknown, maximum: number): value is string {
@@ -122,7 +127,7 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
 }
 
 const publicResponseByteLimit = 65536;
-type PublicReadKind = "page" | "detail" | "estimate";
+type PublicReadKind = "page" | "detail" | "offer" | "estimate";
 
 function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
   // Withdrawal is authoritative even when a gateway replaces the error body.
@@ -165,7 +170,7 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       throw publicFailure(response.status, kind, code);
     }
     if (response.status !== 200 || mediaType !== "application/json" ||
-      (kind === "estimate" && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
+      ((kind === "estimate" || kind === "offer") && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
       throw invalidReceipt();
     }
     let value: unknown;
@@ -205,18 +210,32 @@ function readPage<T>(
   value: unknown, options: Paging, validate: (v: unknown) => v is T,
   identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
 ): PublicPage<T> {
-  const v = record(value);
-  if (!v || !onlyKeys(v, ["items", "revision", "nextCursor"]) ||
-    !Array.isArray(v.items) || v.items.length > (options.limit ?? 20) ||
-    typeof v.revision !== "number" || !Number.isSafeInteger(v.revision) || v.revision < 0 ||
-    !v.items.every(validate)) throw invalidReceipt();
-  const items: T[] = v.items;
-  const ids = items.map(identity);
-  const next = v.nextCursor;
-  if (new Set(ids).size !== ids.length || !items.every(inScope) ||
-    (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
-      items.length === 0 || next === options.cursor))) throw invalidReceipt();
-  return { items, revision: v.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
+  const page = record(value);
+  const limit = options.limit ?? 20;
+  if (!page || !onlyKeys(page, ["items", "revision", "nextCursor"]) ||
+      !Array.isArray(page.items) || page.items.length > limit ||
+      typeof page.revision !== "number" || !Number.isSafeInteger(page.revision) || page.revision < 0) {
+    throw invalidReceipt();
+  }
+  // The owner issues a continuation only after LIMIT + 1 proves more rows
+  // in this revision. An issued cursor cannot lead to an empty same-revision
+  // page or refer to revision zero (the owner rejects such cursor tokens).
+  const next = page.nextCursor;
+  if ((options.cursor !== undefined && (page.items.length === 0 || page.revision === 0)) ||
+      (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
+        next === options.cursor || page.items.length !== limit || page.revision === 0))) {
+    throw invalidReceipt();
+  }
+  const items: T[] = [];
+  const seen = new Set<string>();
+  for (const item of page.items) {
+    if (!validate(item) || !inScope(item)) throw invalidReceipt();
+    const id = identity(item);
+    if (seen.has(id)) throw invalidReceipt();
+    seen.add(id);
+    items.push(item);
+  }
+  return { items, revision: page.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
 }
 
 function validatePublicPaging(options: Paging): void {
@@ -291,6 +310,17 @@ export async function getPublicStore(baseUrl: string, storeId: string, signal?: 
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
   const value = await ownerRead(url, "detail", signal);
   if (!isStore(value) || value.id !== storeId) throw invalidReceipt();
+  return value;
+}
+
+export async function getPublicOffer(
+  baseUrl: string, storeId: string, offerId: string, signal?: AbortSignal,
+): Promise<PublicOffer> {
+  validateStoreId(storeId);
+  if (!isPublicId(offerId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const path = dshOperations.getPublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
+  const value = await ownerRead(endpoint(baseUrl, path), "offer", signal);
+  if (!isOffer(value) || value.storeId !== storeId || value.id !== offerId) throw invalidReceipt();
   return value;
 }
 

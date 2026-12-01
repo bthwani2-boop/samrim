@@ -97,6 +97,9 @@ type MerchantCatalogImportResult struct {
 	SourceSHA256 string                         `json:"sourceSha256"`
 	Total        int                            `json:"total"`
 	Processed    int                            `json:"processed"`
+	Accepted     int                            `json:"accepted"`
+	Held         int                            `json:"held"`
+	Failed       int                            `json:"failed"`
 	Offset       int                            `json:"offset"`
 	Outcomes     []MerchantCatalogImportOutcome `json:"outcomes"`
 }
@@ -120,7 +123,7 @@ func validateCatalogImport(runID string, change MerchantCatalogImportChange) err
 			if row.ExpectedVersion != 0 {
 				return ErrRegistrationInvalid
 			}
-		} else if !registrationPublicID.MatchString(row.OfferID) || row.ExpectedVersion < 1 || row.ExpectedVersion >= 9007199254740991 {
+		} else if !registrationPublicID.MatchString(row.OfferID) || !validCatalogExpectedVersion(row.ExpectedVersion) {
 			return ErrRegistrationInvalid
 		}
 	}
@@ -270,16 +273,55 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 			result.Outcomes = append(result.Outcomes, out)
 		}
 	}
+	if err = result.projectPage(offset, change.Rows); err != nil {
+		return MerchantCatalogImportResult{}, err
+	}
 	if err = s.commitCatalogCommand(ctx, tx, token, actor); err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
-	result.Processed = len(result.Outcomes)
-	if offset > result.Processed {
-		offset = result.Processed
-	}
-	result.Offset = offset
-	result.Outcomes = result.Outcomes[offset:min(offset+catalogImportChunk, result.Processed)]
 	return result, nil
+}
+
+// projectPage derives whole-run counters before pagination.
+func (result *MerchantCatalogImportResult) projectPage(offset int, rows []MerchantCatalogImportRow) error {
+	if offset < 0 || len(result.Outcomes) > result.Total || len(rows) != result.Total {
+		return ErrStoreOwnerUnavailable
+	}
+	result.Processed = len(result.Outcomes)
+	result.Accepted, result.Held, result.Failed = 0, 0, 0
+	for i, outcome := range result.Outcomes {
+		if outcome.Row != i+2 || rows[i].Row != i+2 || !validCatalogImportOutcome(outcome, rows[i]) {
+			return ErrStoreOwnerUnavailable
+		}
+		switch outcome.Status {
+		case "ACCEPTED":
+			result.Accepted++
+		case "HELD":
+			result.Held++
+		case "FAILED":
+			result.Failed++
+		default:
+			return ErrStoreOwnerUnavailable
+		}
+	}
+	result.Offset = min(offset, result.Processed)
+	result.Outcomes = result.Outcomes[result.Offset:min(result.Offset+catalogImportChunk, result.Processed)]
+	return nil
+}
+
+func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row MerchantCatalogImportRow) bool {
+	switch outcome.Status {
+	case "ACCEPTED":
+		return outcome.Reason == "UPDATED" && row.OfferID != "" && outcome.OfferID == row.OfferID &&
+			validCatalogExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1 &&
+			outcome.ResultVersion >= 2 && outcome.ResultVersion <= maxCatalogVersion
+	case "FAILED":
+		return outcome.Reason == "OPERATION_CONFLICT" && outcome.OfferID == "" && outcome.ResultVersion == 0
+	case "HELD":
+		return outcome.Reason != "UPDATED" && outcome.Reason != "OPERATION_CONFLICT" && outcome.OfferID == "" && outcome.ResultVersion == 0
+	default:
+		return false
+	}
 }
 
 func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {

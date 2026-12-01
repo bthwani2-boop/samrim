@@ -24,6 +24,36 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
+// admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
+// one media value, ASCII whitespace and at most one explicit UTF-8 charset.
+func admitsJSONMedia(values []string) bool {
+	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
+		return r != '\t' && (r < ' ' || r > '~')
+	}) {
+		return false
+	}
+	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
+	if strings.Trim(media, " \t") != "application/json" {
+		return false
+	}
+	if !found {
+		return true
+	}
+	name, value, assigned := strings.Cut(parameter, "=")
+	value = strings.Trim(value, " \t")
+	return assigned && strings.Trim(name, " \t") == "charset" &&
+		(value == "utf-8" || value == `"utf-8"`)
+}
+
+// admitJSONRequest is the shared HTTP representation boundary for Identity
+// commands. Go net/http owns transfer framing and native JSON owns syntax.
+func admitJSONRequest(r *http.Request, maxBody int64) bool {
+	return admitsJSONMedia(r.Header.Values("Content-Type")) &&
+		len(r.Header.Values("Content-Encoding")) == 0 &&
+		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		r.Body != nil && r.ContentLength != 0 && r.ContentLength >= -1 && r.ContentLength <= maxBody
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	const permissionPath = "/v1/operators/me/permissions/"

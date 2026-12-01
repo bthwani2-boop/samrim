@@ -12,6 +12,25 @@ func TestOwnerBackedOfferEstimate(t *testing.T) {
 		t.Helper()
 		readDiscoveryJSON(t, server, path, status, target)
 	}
+	const detail = "/v1/public/stores/market-sanaa/offers/of-flour"
+	var current publicOffer
+	read(detail, 200, &current)
+	if current.ID != "of-flour" || current.StoreID != "market-sanaa" || current.PriceYER != 1200 || !current.Available {
+		t.Fatalf("wrong public Offer: %+v", current)
+	}
+	for _, path := range []string{
+		"/v1/public/stores/direct-sanaa/offers/of-flour",
+		"/v1/public/stores/market-sanaa/offers/of-draft",
+		"/v1/public/stores/market-sanaa/offers/of-empty",
+	} {
+		var hidden map[string]string
+		read(path, 404, &hidden)
+		if len(hidden) != 1 || hidden["error"] != "NOT_FOUND" {
+			t.Fatalf("hidden Offer exposed: %v", hidden)
+		}
+	}
+	var invalid map[string]string
+	read(detail+"?quantity=1", 400, &invalid)
 	var got offerEstimate
 	read(route+"?quantity=2", 200, &got)
 	if want := (offerEstimate{"market-sanaa", "of-flour", "v-p-flour", 2, "1200", "2400"}); got != want {
@@ -67,6 +86,11 @@ func TestOwnerBackedOfferEstimate(t *testing.T) {
 	if string(listed) != `"9223372036854775807"` {
 		t.Fatalf("the same Offer price is not exact in the list: %s", listed)
 	}
+	var exact map[string]json.RawMessage
+	read(detail, 200, &exact)
+	if string(exact["priceYer"]) != string(listed) || len(exact) != 6 {
+		t.Fatalf("detail differs from list or exposes extra data: %v", exact)
+	}
 	var unavailable map[string]string
 	read(route+"?quantity=3", 409, &unavailable)
 	if _, err := owner.DB.ExecContext(t.Context(), "UPDATE "+owner.Schema+
@@ -74,6 +98,7 @@ func TestOwnerBackedOfferEstimate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hidden map[string]string
+	read(detail, 404, &hidden)
 	read(route+"?quantity=1", 404, &hidden)
 	if len(hidden) != 1 || hidden["error"] != "NOT_FOUND" {
 		t.Fatalf("unpublished Store disclosed an estimate: %v", hidden)

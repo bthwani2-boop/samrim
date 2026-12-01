@@ -350,3 +350,95 @@ test("a late receipt cannot update a new mounted directory, but original metadat
   assert.equal(f.view().outcome, null);
   assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
 });
+
+test("backgrounding withdraws private employee data and resumes with a fresh owner read", async t => {
+  const f = await fixture(t);
+  await f.c.selectFilter(f.view(), "NO_END_DATE");
+  await f.c.openDetail(f.view(), id);
+  f.edit();
+  const stale = f.view();
+  f.c.suspend();
+  assert.equal(f.view().foreground,false);
+  assert.equal(f.view().ready,false);
+  assert.deepEqual(f.view().items,[]);
+  assert.equal(f.view().detail,null);
+  assert.equal(f.view().draft.displayName,"");
+  assert.equal(f.view().recovery,null);
+  assert.equal(f.c.canSave(stale),false);
+  await f.c.save(stale);
+  const count=f.calls.length;
+  await f.c.refresh();
+  assert.equal(f.calls.length,count);
+  await f.c.resume();
+  assert.equal(f.view().foreground,true);
+  assert.equal(f.view().ready,true);
+  assert.equal(f.view().endState,"NO_END_DATE");
+  assert.deepEqual(f.calls.at(-1),{cursor:undefined,filter:"NO_END_DATE"});
+  assert.ok(f.view().recovery);
+  assert.equal(f.view().detail,null);
+  assert.equal(f.view().draft.displayName,"");
+});
+
+test("an older page cannot disclose records after background and a denied resume", async t => {
+  const entered=Promise.withResolvers(), delayed=Promise.withResolvers();
+  let count=0, oldSignal;
+  const f=await fixture(t,{readEmployees:async(_a,_s,signal)=>{
+    count++;
+    if(count===1)return {items:[employee],nextCursor:null};
+    if(count===2){oldSignal=signal;entered.resolve();return delayed.promise;}
+    throw new DshPublicError(403,"EMPLOYEE_SCOPE_FORBIDDEN");
+  }});
+  const pending=f.c.refresh();
+  await entered.promise;
+  f.c.suspend();
+  assert.equal(oldSignal.aborted,true);
+  await f.c.resume();
+  assert.equal(f.view().ready,false);
+  assert.equal(f.view().recovery,null);
+  delayed.resolve({items:[employee],nextCursor:null});
+  await pending;
+  assert.deepEqual(f.view().items,[]);
+  assert.equal(f.view().busy,false);
+});
+
+test("backgrounding a dispatched registration preserves opaque recovery and cannot reveal a late receipt", async t => {
+  const started=Promise.withResolvers(), receipt=Promise.withResolvers();
+  let signal;
+  const f=await fixture(t,{saveEmployee:async(_a,_s,_i,s)=>{signal=s;started.resolve();return receipt.promise;}});
+  f.edit();
+  const saving=f.c.save(f.view());
+  await started.promise;
+  const before=[...f.stored.values()][0];
+  f.c.suspend();
+  assert.equal(signal.aborted,true);
+  assert.equal(f.view().foreground,false);
+  assert.equal(f.view().draft.displayName,"");
+  assert.equal(f.view().recovery,null);
+  assert.equal(JSON.parse(before).settled,undefined);
+  receipt.resolve(id);
+  await saving;
+  assert.equal(f.view().outcome,null);
+  assert.deepEqual(f.view().items,[]);
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled,true);
+  await f.c.resume();
+  assert.equal(f.view().ready,true);
+  assert.ok(f.view().recovery);
+  assert.equal(f.view().draft.displayName,"");
+});
+
+test("mounting while inactive performs no private read before foreground admission", async t => {
+  const f=await fixture(t);
+  f.unmount();
+  const count=f.calls.length;
+  const cleanup=f.c.mount(false);
+  t.after(cleanup);
+  await turn();
+  assert.equal(f.view().foreground,false);
+  assert.equal(f.calls.length,count);
+  assert.throws(()=>f.c.mount(),/already mounted/);
+  await f.c.resume();
+  assert.equal(f.calls.length,count+1);
+  assert.equal(f.view().ready,true);
+  await f.c.resume();
+  assert.equal(f.calls.length,count+1);
+});

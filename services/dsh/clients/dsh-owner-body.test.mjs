@@ -548,7 +548,7 @@ test("Captain POST 503/500 and lost owner response are unknown, GET failure stay
     await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", failStatus);
   }
   await expectCode(() => readApprovedCaptainStanding(origin, bearer, "customer", actor),
-    "OWNER_UNAVAILABLE", 504);
+    "OWNER_UNAVAILABLE", 503);
   assert.equal(calls, 4, "reads and writes never retry automatically");
 });
 
@@ -608,6 +608,28 @@ test("DSH confirmed rejection stays a rejection, confirmed PENDING/APPROVED stay
   assert.equal(await requestCaptainApplication(origin, bearer, actor), "PENDING");
   response = ownerResponse({ ...standing, status: "APPROVED", version: 2 });
   assert.equal(await requestCaptainApplication(origin, bearer, actor), "APPROVED");
+});
+
+test("Captain eligibility admits only exact owner rejection evidence before application", async t => {
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  const read = () => readApprovedCaptainStanding(origin, bearer, "customer", actor);
+  for (const [status, body, headers] of [
+    [403, {}, {}],
+    [403, { error: "CAPTAIN_NOT_ELIGIBLE", actorId: actor }, {}],
+    [403, { error: "CAPTAIN_NOT_ELIGIBLE" }, { "Cache-Control": "public" }],
+    [401, { error: "CAPTAIN_NOT_ELIGIBLE" }, {}],
+    [404, { error: "NOT_FOUND" }, {}],
+  ]) {
+    response = ownerResponse(body, status, headers);
+    await expectCode(read, "OWNER_RESPONSE_INVALID", 502);
+  }
+  response = ownerResponse({ error: "FORBIDDEN" }, 403);
+  await expectCode(read, "FORBIDDEN", 403);
+  response = ownerResponse({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403);
+  await expectCode(read, "CAPTAIN_NOT_ELIGIBLE", 403);
+  response = ownerResponse({ error: "UNAUTHORIZED" }, 401);
+  await expectCode(read, "UNAUTHORIZED", 401);
 });
 
 test("a failing GET does not inherit POST unknown-outcome classification", async t => {
@@ -813,7 +835,7 @@ test("Operator Captain reads honor caller cancellation before dispatch and prese
 test("Captain selects exact generated owner operations for valid primitive context", async t => {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    calls.push([new URL(url).pathname, options.method, options.headers.Authorization, options.body]);
+    calls.push([new URL(url).pathname, options.method, options.headers.Authorization, options.body, options.headers["Content-Type"]]);
     return ownerResponse({ ...standing, status: "APPROVED" });
   });
   for (const role of ["customer", "captain"]) {
@@ -822,10 +844,10 @@ test("Captain selects exact generated owner operations for valid primitive conte
   assert.equal(await readCaptainApplication(origin, bearer, actor), "APPROVED");
   assert.equal(await requestCaptainApplication(origin, bearer, actor), "APPROVED");
   assert.deepEqual(calls, [
-    ["/v1/actors/me/captain-eligibility", "GET", "Bearer " + bearer, undefined],
-    ["/v1/captains/me/standing", "GET", "Bearer " + bearer, undefined],
-    ["/v1/actors/me/captain-application", "GET", "Bearer " + bearer, undefined],
-    ["/v1/actors/me/captain-application", "POST", "Bearer " + bearer, undefined],
+    ["/v1/actors/me/captain-eligibility", "GET", "Bearer " + bearer, undefined, undefined],
+    ["/v1/captains/me/standing", "GET", "Bearer " + bearer, undefined, undefined],
+    ["/v1/actors/me/captain-application", "GET", "Bearer " + bearer, undefined, undefined],
+    ["/v1/actors/me/captain-application", "POST", "Bearer " + bearer, undefined, undefined],
   ]);
 });
 
@@ -842,12 +864,18 @@ test("Captain distinguishes nonstandard owner statuses and network failure for r
     if (offline) throw new Error("disconnected");
     return response;
   });
-  for (const [status, code] of [[400, "OWNER_REQUEST_FAILED"], [404, "OWNER_REQUEST_FAILED"], [401, "UNAUTHORIZED"], [403, "CAPTAIN_NOT_ELIGIBLE"]]) {
+  for (const status of [400, 404, 401, 403]) {
     response = ownerResponse({}, status);
-    await expectCode(() => readCaptainApplication(origin, bearer, actor), code, status);
+    await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
     response = ownerResponse({}, status);
-    await expectCode(() => requestCaptainApplication(origin, bearer, actor), code, status);
+    await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
   }
+  response = ownerResponse({ error: "NOT_FOUND" }, 404);
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "NOT_FOUND", 404);
+  response = ownerResponse({ error: "NOT_FOUND" }, 404);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+  response = ownerResponse({ error: "INVALID_REQUEST" }, 400);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "INVALID_REQUEST", 400);
   response = ownerResponse(standing, 201);
   await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
   response = ownerResponse(standing, 201);

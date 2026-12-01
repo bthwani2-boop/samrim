@@ -32,9 +32,13 @@ function bindingFor(operatorId: string): string {
   if (typeof operatorId !== "string" || !operatorId) throw invalidScope();
   try { return encodeURIComponent(operatorId); } catch { throw invalidScope(); }
 }
+export function captainProfilePath(actorId: unknown): string | undefined {
+  return isCaptainStandingActorId(actorId) ? `/captains/${encodeURIComponent(actorId)}` : undefined;
+}
 function detailPath(actorId: string): string {
-  if (!isCaptainStandingActorId(actorId)) throw invalidScope();
-  return "/api/captains/" + encodeURIComponent(actorId) + "/standing";
+  const profile = captainProfilePath(actorId);
+  if (!profile) throw invalidScope();
+  return `/api${profile}/standing`;
 }
 function admitsPrivateJSON(response: Response): boolean {
   return !response.redirected &&
@@ -79,12 +83,11 @@ function readDocument(reply: PrivateReply): unknown {
 export async function readCaptainPage(
   status: CaptainStandingStatus, cursor: string | undefined, operatorId: string, signal: AbortSignal,
 ): Promise<OperatorCaptainStandingPage> {
-  if (!captainStandingStatuses.includes(status) || (cursor !== undefined && !isOperatorCaptainCursor(cursor))) throw invalidScope();
+  if (!captainStandingStatuses.includes(status) || (cursor !== undefined && !isOperatorCaptainCursor(cursor, status))) throw invalidScope();
   const query = new URLSearchParams({ status, limit: String(pageLimit) });
   if (cursor !== undefined) query.set("cursor", cursor);
   const document = readDocument(await exchange("/api/captains?" + query, operatorId, signal));
-  if (!isOperatorCaptainStandingPage(document, status, pageLimit) ||
-      (cursor !== undefined && document.nextCursor === cursor)) throw unavailable();
+  if (!isOperatorCaptainStandingPage(document, status, pageLimit, cursor)) throw unavailable();
   signal.throwIfAborted();
   return document;
 }

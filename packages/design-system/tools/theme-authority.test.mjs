@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { brandRoots } from "../src/brand/colors.ts";
+import { alpha, brandRoots } from "../src/brand/colors.ts";
 import {
   darkThemeColors, isThemePreference, lightThemeColors, resolveTheme,
   resolveThemeName, themePreferences, themes,
@@ -26,6 +26,21 @@ test("the authored brand anchors and semantic roles remain stable", () => {
     for (const role of ["brandAction", "brandStructure", "brandTurquoise", "brandBurgundy"]) {
       assert.equal(colors[role], brandRoots[role]);
     }
+  }
+});
+
+test("authored opaque sRGB tokens convert to exact rgba values", () => {
+  assert.equal(alpha("#F36B21", 0.12), "rgba(243, 107, 33, 0.12)");
+  assert.equal(alpha("#abcdef", 1), "rgba(171, 205, 239, 1)");
+  assert.equal(alpha("#000000", 0), "rgba(0, 0, 0, 0)");
+});
+
+test("alpha rejects invalid or unsupported color and opacity inputs", () => {
+  for (const color of [undefined, null, 123456, "", "123456", "#abc", "#12345678", "#12zz56", "#123456\n", "rgb(1, 2, 3)", "rgba(1, 2, 3, 0.5)"]) {
+    assert.throws(() => alpha(color, 0.5), /six-digit sRGB/);
+  }
+  for (const opacity of [undefined, null, "0.5", NaN, Infinity, -Infinity, -0.01, 1.01]) {
+    assert.throws(() => alpha("#123456", opacity), /finite opacity/);
   }
 });
 
@@ -110,4 +125,11 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
     assert.equal(pkg.dependencies["@bthwani/tamagui-config"], "workspace:*");
     assert.equal(pkg.dependencies["@bthwani/design-system"], undefined);
   }
+});
+
+test("Operator delegates preference admission and resolution to the semantic owner", () => {
+  const provider = read("apps/control-panel/app/providers.tsx");
+  assert.match(provider, /import\s*\{[^}]*\bisThemePreference\b[^}]*\}\s*from "@bthwani\/design-system\/theme"/s);
+  assert.match(provider, /\bresolveThemeName\(pref,/);
+  assert.doesNotMatch(provider, /\?\s*"light"\s*:\s*"system"|:\s*"light"\s*\}\)|as\s+AppearancePreference/);
 });

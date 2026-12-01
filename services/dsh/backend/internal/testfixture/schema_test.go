@@ -37,7 +37,7 @@ func TestPrepareFixtureReadsBothCanonicalOwners(t *testing.T) {
 		owner, path string
 		count       int
 	}{
-		{"dsh", "../../../database/schema", 8},
+		{"dsh", "../../../database/schema", 9},
 		{"identity", "../../../../identity/database/schema", 5},
 	} {
 		t.Run(tc.owner, func(t *testing.T) {

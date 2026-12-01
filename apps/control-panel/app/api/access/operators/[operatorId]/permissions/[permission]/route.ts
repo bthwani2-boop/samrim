@@ -1,7 +1,7 @@
 import { changeOriginalOperatorPermission, IdentityClientError, isOperatorActorId } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { isOperatorPermission } from "../../../../../../../src/features/session/operator-permissions";
-import { currentOriginalOperatorPermissions } from "../../../../../../../src/server/current-operator-access";
+import { currentOriginalOperatorPermissionState } from "../../../../../../../src/server/current-operator-access";
 import { isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedOperatorPermissionCommand } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
@@ -25,8 +25,12 @@ export async function PATCH(request: Request, { params }: {
 
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
   if (!bearer) return failure(401, "UNAUTHORIZED");
-  const original = await currentOriginalOperatorPermissions();
-  if (!original || original.actorId === operatorId ||
+  const original = await currentOriginalOperatorPermissionState();
+  if (original.status !== "verified") {
+    if (original.status === "signed-out") return failure(401, "UNAUTHORIZED");
+    return original.status === "denied" ? failure(403, "FORBIDDEN") : failure(503, "OWNER_UNAVAILABLE");
+  }
+  if (original.actorId === operatorId ||
       request.headers.get("x-bthwani-operator") !== encodeURIComponent(original.actorId)) {
     return failure(403, "FORBIDDEN");
   }

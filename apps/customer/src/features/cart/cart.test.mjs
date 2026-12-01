@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
-import { pendingCartChange, withPendingCartChange } from "./cart-session.ts";
+import { createCartDisplayLifetime, pendingCartChange, withPendingCartChange } from "./cart-session.ts";
 
 const command = () => ({
   operationId: "cart-original-001",
@@ -133,4 +133,76 @@ test("pre-dispatch failure cannot reserve a fresh command or release an uncertai
   assert.deepEqual(pendingCartChange(actor, store), change);
   await withPendingCartChange(actor, store, change, async (_payload, dispatch) => { dispatch(); });
   assert.equal(pendingCartChange(actor, store), undefined);
+});
+
+test("private cart lifetime hides and cancels at the earliest owner expiry before renewing", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let visible = false;
+  const scopes = [];
+  const stopped = [];
+  const lifetime = createCartDisplayLifetime(() => visible, scope => {
+    const index = scopes.push(scope) - 1;
+    return () => stopped.push(index);
+  });
+  lifetime.sync();
+  assert.equal(scopes.length, 0);
+  visible = true;
+  lifetime.sync();
+  lifetime.sync();
+  const first = scopes[0];
+  assert.equal(first.isCurrent(), true);
+  assert.equal(first.admitExpiry(2000), true);
+  assert.equal(first.admitExpiry(1600), true);
+  assert.equal(first.admitExpiry(2500), true);
+  t.mock.timers.tick(599);
+  assert.equal(first.isCurrent(), true);
+  t.mock.timers.tick(1);
+  assert.deepEqual(stopped, [0]);
+  assert.equal(scopes.length, 2);
+  assert.equal(first.isCurrent(), false);
+  assert.equal(first.admitExpiry(9000), false);
+  const next = scopes[1];
+  assert.equal(next.admitExpiry(2400), true);
+  visible = false;
+  lifetime.sync();
+  assert.equal(next.isCurrent(), false);
+  assert.deepEqual(stopped, [0, 1]);
+  t.mock.timers.tick(1000);
+  assert.equal(scopes.length, 2);
+  visible = true;
+  lifetime.sync();
+  assert.equal(scopes.length, 3);
+  const last = scopes[2];
+  assert.equal(last.admitExpiry(2700), true);
+  lifetime.dispose();
+  assert.equal(last.isCurrent(), false);
+  t.mock.timers.tick(1000);
+  lifetime.sync();
+  assert.deepEqual(stopped, [0, 1, 2]);
+  assert.equal(scopes.length, 3);
+});
+
+test("expired or hidden receipts cannot publish a cart snapshot", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let visible = true;
+  const scopes = [];
+  let stopped = 0;
+  const lifetime = createCartDisplayLifetime(() => visible, scope => {
+    scopes.push(scope);
+    return () => { stopped++; };
+  });
+  lifetime.sync();
+  assert.equal(scopes[0].admitExpiry(999), false);
+  assert.equal(scopes[0].isCurrent(), false);
+  t.mock.timers.tick(1);
+  assert.equal(stopped, 1);
+  assert.equal(scopes.length, 2);
+  visible = false;
+  assert.equal(scopes[1].admitExpiry(3000), false);
+  assert.equal(stopped, 2);
+  visible = true;
+  lifetime.sync();
+  assert.equal(scopes[2].admitExpiry(NaN), false);
+  assert.equal(stopped, 3);
+  lifetime.dispose();
 });

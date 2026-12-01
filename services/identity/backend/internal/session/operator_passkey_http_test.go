@@ -81,3 +81,32 @@ func TestOperatorPasskeyHTTPRejectsMaliciousRequestBeforeOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestOperatorPasskeyStrictNestedWire(t *testing.T) {
+	owner := NewOperatorPasskeyHandler(&OperatorPasskeyAuth{})
+	ceremony := strings.Repeat("A", 43)
+	for _, tc := range []struct {
+		name, credential string
+		want             int
+	}{
+		{"duplicate nested member", `{"response":{"id":"a","id":"b"}}`, 400},
+		{"escaped duplicate nested member", `{"response":{"id":"a","\u0069d":"b"}}`, 400},
+		{"unpaired surrogate", `{"extension":"\ud800"}`, 400},
+		{"invalid utf8", "{\"extension\":\"" + string([]byte{0xff}) + "\"}", 400},
+		{"null credential", "null", 400},
+		{"array credential", "[]", 400},
+		{"scalar credential", "42", 400},
+		{"valid extension unicode", `{"extension":"\u0627\ufffd\ud83d\ude00"}`, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"ceremonyId":"` + ceremony + `","credential":` + tc.credential + `}`
+			req := httptest.NewRequest("POST", OperatorPasskeyFinishPath, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			owner.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d want=%d", rec.Code, tc.want)
+			}
+		})
+	}
+}

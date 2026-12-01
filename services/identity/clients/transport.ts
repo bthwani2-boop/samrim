@@ -276,21 +276,17 @@ function parseOwnerJSON(text: string): unknown {
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
-  const frame = ownerFrame(reply.headers, representation);
-  if (!frame) {
-    discardReply(reply);
-    throw new Error("Invalid owner representation");
-  }
-  const body = reply.body;
-  // Browser fetch uses null for an empty response; Expo fetch exposes a stream.
-  if (representation === "empty" && body === null) return undefined;
-  if (!body?.getReader) {
-    discardReply(reply);
-    throw new Error("Missing owner byte stream");
-  }
-  const reader = body.getReader();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let ended = false;
   try {
+    const frame = ownerFrame(reply.headers, representation);
+    if (!frame) throw new Error("Invalid owner representation");
+    const body = reply.body;
+    // Browser fetch uses null for an empty response; Expo fetch exposes a stream.
+    if (representation === "empty" && body === null) return undefined;
+    if (!body?.getReader) throw new Error("Missing owner byte stream");
+    reader = body.getReader();
+    const source = reader;
     const expires = performance.now() + responseBodyBudget;
     const bytes = await within(signal, async () => {
       const buffer = new Uint8Array(frame.ceiling);
@@ -300,7 +296,7 @@ async function receive(reply: Response, representation: Representation, signal: 
       };
       for (;;) {
         assertCurrent();
-        const chunk = await reader.read();
+        const chunk = await source.read();
         assertCurrent();
         if (chunk.done) {
           ended = true;
@@ -321,8 +317,18 @@ async function receive(reply: Response, representation: Representation, signal: 
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     return parseOwnerJSON(text);
   } finally {
-    if (!ended) void discard(() => reader);
-    reader.releaseLock();
+    if (reader) {
+      const acquired = reader;
+      if (!ended) void discard(() => acquired);
+      try {
+        acquired.releaseLock();
+      } catch {
+        // Adapter cleanup cannot change admitted or rejected owner evidence.
+      }
+    } else {
+      // Acquisition failed or was not needed; only discard an unlocked body.
+      discardReply(reply);
+    }
   }
 }
 

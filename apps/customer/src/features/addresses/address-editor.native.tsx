@@ -4,12 +4,7 @@ import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, SafeAreaView, Text, View } from "react-native";
 import MapView, { type MapPressEvent, Marker, PROVIDER_GOOGLE } from "react-native-maps";
 
-type Coordinate = Readonly<{ latitude: number; longitude: number }>;
-type Selection =
-  | { kind: "idle" }
-  | { kind: "locating"; timer: ReturnType<typeof setTimeout> }
-  | { kind: "selected"; pin: Coordinate }
-  | { kind: "failed"; message: string };
+import { type Coordinate, createAddressLocationSelection } from "./address-location-selection";
 
 const SANAA_REGION = {
   latitude: 15.3694,
@@ -17,79 +12,41 @@ const SANAA_REGION = {
   latitudeDelta: 0.025,
   longitudeDelta: 0.025,
 } as const;
-const LOCATION_DEADLINE_MS = 15000;
 
-function validCoordinate(coordinate: Coordinate) {
-  return Number.isFinite(coordinate.latitude) && Number.isFinite(coordinate.longitude)
-    && Math.abs(coordinate.latitude) <= 90 && Math.abs(coordinate.longitude) <= 180;
-}
-
-export default function AddressEditor({ onSelect }: Readonly<{ onSelect?: (pin: Coordinate) => void }> = {}) {
+export default function AddressEditor({ initialPin = null, onSelect }: Readonly<{ initialPin?: Coordinate | null; onSelect?: (pin: Coordinate) => void }> = {}) {
   const { theme } = useMobileAppearance();
   const map = React.useRef<MapView>(null);
-  const mounted = React.useRef(true);
-  const current = React.useRef<Selection>({ kind: "idle" });
-  const [selection, setSelection] = React.useState<Selection>(current.current);
-
-  React.useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      if (current.current.kind === "locating") clearTimeout(current.current.timer);
-      current.current = { kind: "idle" };
-    };
-  }, []);
-
-  function transition(next: Selection) {
-    if (!mounted.current) return;
-    if (current.current.kind === "locating") clearTimeout(current.current.timer);
-    current.current = next;
-    setSelection(next);
-  }
+  const [model] = React.useState(() => createAddressLocationSelection(initialPin));
+  const selection = React.useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  React.useEffect(() => model.attach(), [model]);
 
   function chooseOnMap(event: MapPressEvent) {
     const { latitude, longitude } = event.nativeEvent.coordinate;
-    const coordinate = { latitude, longitude };
-    if (validCoordinate(coordinate)) transition({ kind: "selected", pin: coordinate });
+    model.choose({ latitude, longitude });
   }
 
   async function locate() {
-    if (!mounted.current || current.current.kind === "locating") return;
-    const attempt: Selection = {
-      kind: "locating",
-      timer: setTimeout(() => {
-        if (current.current === attempt) {
-          transition({ kind: "failed", message: "انتهت مهلة تحديد الموقع. حاول مجددًا أو اختر النقطة يدويًا." });
-        }
-      }, LOCATION_DEADLINE_MS),
-    };
-    transition(attempt);
-    const isCurrent = () => mounted.current && current.current === attempt;
-    const fail = (message: string) => {
-      if (isCurrent()) transition({ kind: "failed", message });
-    };
+    const attempt = model.begin("انتهت مهلة تحديد الموقع. حاول مجددًا أو اختر النقطة يدويًا.");
+    if (!attempt) return;
+    const fail = (message: string) => model.fail(attempt, message);
     try {
       const enabled = await Location.hasServicesEnabledAsync();
-      if (!isCurrent()) return;
+      if (!model.isCurrent(attempt)) return;
       if (!enabled) {
         fail("خدمات الموقع متوقفة على الجهاز. فعّلها ثم حاول مجددًا.");
         return;
       }
       const permission = await Location.requestForegroundPermissionsAsync();
-      if (!isCurrent()) return;
+      if (!model.isCurrent(attempt)) return;
       if (permission.status !== "granted") {
         fail("لم يتم منح إذن الموقع. يمكنك اختيار النقطة يدويًا على الخريطة.");
         return;
       }
       const result = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      if (!isCurrent()) return;
       const pin = { latitude: result.coords.latitude, longitude: result.coords.longitude };
-      if (!validCoordinate(pin)) {
-        fail("تعذر تحديد موقع صالح. اختر النقطة يدويًا.");
-        return;
+      if (model.resolve(attempt, pin, "تعذر تحديد موقع صالح. اختر النقطة يدويًا.")) {
+        map.current?.animateToRegion({ ...pin, latitudeDelta: 0.01, longitudeDelta: 0.01 }, 300);
       }
-      transition({ kind: "selected", pin });
-      map.current?.animateToRegion({ ...pin, latitudeDelta: 0.01, longitudeDelta: 0.01 }, 300);
     } catch {
       fail("تعذر قراءة GPS حاليًا. تحقق من الإذن وإشارة الموقع أو اختر النقطة يدويًا.");
     }
@@ -109,7 +66,7 @@ export default function AddressEditor({ onSelect }: Readonly<{ onSelect?: (pin: 
           testID="address-location-map"
           provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
           style={{ flex: 1, minHeight: 240, borderRadius: 12 }}
-          initialRegion={SANAA_REGION}
+          initialRegion={initialPin ? { ...initialPin, latitudeDelta: 0.025, longitudeDelta: 0.025 } : SANAA_REGION}
           showsUserLocation={false}
           onPress={chooseOnMap}
           accessibilityLabel="خريطة اختيار نقطة العنوان"
@@ -131,7 +88,7 @@ export default function AddressEditor({ onSelect }: Readonly<{ onSelect?: (pin: 
           {busy ? <ActivityIndicator color={theme.interactiveText} /> : <Text style={{ color: theme.interactiveText }}>استخدام موقعي الحالي</Text>}
         </Pressable>
         {onSelect && pin ? <Pressable accessibilityRole="button" testID="address-location-confirm"
-          onPress={() => { if (mounted.current && current.current === selection) onSelect(pin); }}
+          onPress={() => { const confirmed = model.confirm(selection); if (confirmed) onSelect(confirmed); }}
           style={{ minHeight: 44, padding: 12, backgroundColor: theme.actionSoft }}>
           <Text style={{ color: theme.interactiveText }}>استخدام النقطة المحددة</Text>
         </Pressable> : null}

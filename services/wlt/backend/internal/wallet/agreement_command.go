@@ -116,9 +116,9 @@ type financialStanding struct {
 
 // Shared DSH authority read for isolated proposal and decision commands.
 // An unpublished Store is eligible for review but conveys no checkout rights.
-func financeStoreStanding(ctx context.Context, identity identityReader, origin, auth, actorID, storeID string) (financialStanding, int) {
+func financeStoreStanding(ctx context.Context, identity identityReader, origin, auth, actorID, storeID string, containerMode bool) (financialStanding, int) {
 	var standing financialStanding
-	if !validLoopbackOwnerOrigin(origin) || !storeIDRule.MatchString(storeID) {
+	if admitted, err := admitDSHOrigin(containerMode, []string{origin}); err != nil || admitted == "" || !storeIDRule.MatchString(storeID) {
 		return standing, http.StatusServiceUnavailable
 	}
 	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
@@ -133,13 +133,31 @@ func financeStoreStanding(ctx context.Context, identity identityReader, origin, 
 	return standing, http.StatusOK
 }
 
+type agreementPeers struct {
+	identity         identityReader
+	dshOrigin        string
+	merchantEndpoint string
+	containerMode    bool
+}
+
+// Admit both peers under the explicitly selected execution mode.
+func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (agreementPeers, error) {
+	identity, err := newIdentityReader(identityOrigin, containerMode)
+	if err != nil {
+		return agreementPeers{}, ErrAgreementUnconfirmed
+	}
+	origin, err := admitDSHOrigin(containerMode, []string{dshOrigin})
+	if err != nil || origin == "" {
+		return agreementPeers{}, ErrAgreementUnconfirmed
+	}
+	return agreementPeers{identity: identity, dshOrigin: origin, merchantEndpoint: origin + merchantStandingPath, containerMode: containerMode}, nil
+}
+
 type decisionAuthority struct {
-	identity    identityReader
-	stage       decisionStage
-	dshOrigin   string
-	dshEndpoint string
-	auth        string
-	store       string
+	agreementPeers
+	stage decisionStage
+	auth  string
+	store string
 }
 
 func (a decisionAuthority) current(ctx context.Context) (principal, financialStanding, error) {
@@ -151,14 +169,14 @@ func (a decisionAuthority) current(ctx context.Context) (principal, financialSta
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
-		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, a.auth, actor.ActorID, a.store)
+		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, a.auth, actor.ActorID, a.store, a.containerMode)
 	} else {
 		actor, status = a.identity.readRole(ctx, a.auth, "merchant")
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
 		var relation string
-		relation, status = ownedStoreRelation(ctx, a.identity, a.dshEndpoint, a.auth, actor.ActorID, a.store)
+		relation, status = ownedStoreRelation(ctx, a.identity, a.merchantEndpoint, a.auth, actor.ActorID, a.store)
 		standing = financialStanding{ActorID: actor.ActorID, StoreID: a.store, Relation: relation, OwnerActorID: actor.ActorID}
 	}
 	if status != http.StatusOK {
@@ -182,38 +200,34 @@ func (a decisionAuthority) current(ctx context.Context) (principal, financialSta
 
 // RecordMerchantAgreementDecision requires current Store ownership and relation.
 // It cannot approve on behalf of Finance or activate terms.
-func RecordMerchantAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision) (string, error) {
-	return recordAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d, merchantStage)
+func RecordMerchantAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision, containerMode bool) (string, error) {
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	if err != nil {
+		return "", err
+	}
+	return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
 }
 
 // RecordFinanceAgreementDecision requires the current explicit Finance grant,
 // actual DSH Store standing and distinct accepted consent on the exact proposal.
 // Review approval is not activation, a payment authorization or a ledger write.
-func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision) (string, error) {
-	return recordAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d, financeStage)
+func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision, containerMode bool) (string, error) {
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	if err != nil {
+		return "", err
+	}
+	return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
 }
 
 // Both stages share the same isolated command principal, owner lock, durable
 // operation identity and authority recheck. Unknown commit results are retried
 // only using the original operation ID and identical payload.
-func agreementCommandAuthority(identityOrigin, dshOrigin, token, store string, stage decisionStage) (decisionAuthority, error) {
+func agreementCommandAuthority(peers agreementPeers, token, store string, stage decisionStage) (decisionAuthority, error) {
 	auth := "Bearer " + token
 	if !validBearer(auth) {
 		return decisionAuthority{}, ErrAgreementUnauthorized
 	}
-	identity, err := newIdentityReader(identityOrigin, false)
-	if err != nil || !validLoopbackOwnerOrigin(dshOrigin) {
-		return decisionAuthority{}, ErrAgreementUnconfirmed
-	}
-	authority := decisionAuthority{identity: identity, stage: stage, dshOrigin: dshOrigin, auth: auth, store: store}
-	if stage == merchantStage {
-		endpoint, err := merchantStandingEndpoint(false, []string{dshOrigin})
-		if err != nil || endpoint == "" {
-			return decisionAuthority{}, ErrAgreementUnconfirmed
-		}
-		authority.dshEndpoint = endpoint
-	}
-	return authority, nil
+	return decisionAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store}, nil
 }
 
 func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority decisionAuthority,
@@ -271,11 +285,11 @@ func agreementWriteError(err error) error {
 	return ErrAgreementUnconfirmed
 }
 
-func recordAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision, stage decisionStage) (string, error) {
+func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPeers, token string, d AgreementDecision, stage decisionStage) (string, error) {
 	if db == nil || !validAgreementDecision(d, stage) {
 		return "", ErrAgreementInvalid
 	}
-	authority, err := agreementCommandAuthority(identityOrigin, dshOrigin, token, d.StoreID, stage)
+	authority, err := agreementCommandAuthority(peers, token, d.StoreID, stage)
 	if err != nil {
 		return "", err
 	}

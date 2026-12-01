@@ -6,8 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 )
@@ -32,41 +32,44 @@ type agreementDecisionReceipt struct {
 
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
 
-// NewIsolatedAgreementCommandHandler is the authenticated transport of the
-// existing WLT command owner. It is NOT mounted by the read-only serving
-// binary. The owner independently admits the database principal on every
-// transaction; constructing this handler grants no database permission.
-func NewIsolatedAgreementCommandHandler(db *sql.DB, identityOrigin, dshOrigin string) (http.Handler, error) {
-	if db == nil || !validLoopbackOwnerOrigin(identityOrigin) || !validLoopbackOwnerOrigin(dshOrigin) {
-		return nil, errors.New("isolated agreement command dependencies unavailable")
+// NewIsolatedServingHandler mounts the existing reader and command owner on
+// one native mux. Separate credentials remain subject to their own admission.
+func NewIsolatedServingHandler(reader, command *sql.DB, identityOrigin, dshOrigin string, containerMode bool) (http.Handler, error) {
+	if command == nil {
+		return nil, errors.New("isolated agreement command database unavailable")
 	}
-	return agreementCommandRoutes(
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	if err != nil {
+		return nil, err
+	}
+	mux, err := newWalletHandler(reader, identityOrigin, containerMode, dshOrigin)
+	if err != nil {
+		return nil, err
+	}
+	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return RecordMerchantAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d)
+			return recordAgreementDecision(ctx, command, peers, token, d, merchantStage)
 		},
 		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return RecordFinanceAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d)
+			return recordAgreementDecision(ctx, command, peers, token, d, financeStage)
 		},
 		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
-			return RecordFinanceAgreementProposal(ctx, db, identityOrigin, dshOrigin, token, p)
+			return recordAgreementProposal(ctx, command, peers, token, p)
 		},
-	), nil
+	)
+	return canonicalWalletPaths(mux), nil
 }
 
-func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) http.Handler {
-	mux := http.NewServeMux()
+func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
 	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(merchantStage, merchant))
 	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(financeStage, finance))
 	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/proposals", agreementProposalHandler(propose))
-	// Do not let ServeMux normalize alternate paths or redirect a command.
+}
+
+// Validate before ServeMux can normalize or redirect an alternate path.
+func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		parts := strings.Split(r.URL.Path, "/")
-		if r.URL.RawPath != "" || len(parts) != 7 || parts[0] != "" || parts[1] != "v1" ||
-			(parts[2] != "merchants" && parts[2] != "operators") || parts[3] != "stores" ||
-			!storeIDRule.MatchString(parts[4]) || parts[5] != "commercial-agreement" ||
-			(parts[6] != "decisions" && !(parts[2] == "operators" && parts[6] == "proposals")) {
+		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
@@ -76,19 +79,10 @@ func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose
 
 func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
 	types := r.Header.Values("Content-Type")
-	if len(types) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
+	if !admitsJSONMedia(types) || len(r.Header.Values("Content-Encoding")) != 0 ||
 		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil ||
 		r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody {
 		return false
-	}
-	media, params, err := mime.ParseMediaType(types[0])
-	if err != nil || media != "application/json" {
-		return false
-	}
-	for name, value := range params {
-		if name != "charset" || !strings.EqualFold(value, "utf-8") {
-			return false
-		}
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
 	if err != nil || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
@@ -133,6 +127,10 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 	decode func(http.ResponseWriter, *http.Request) (I, bool),
 	execute func(context.Context, string, I) (R, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !storeIDRule.MatchString(r.PathValue("storeID")) {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")

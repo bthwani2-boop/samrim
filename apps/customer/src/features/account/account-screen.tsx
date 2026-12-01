@@ -18,7 +18,7 @@ export default function AccountScreen() {
           <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>
             تسجيل الدخول
           </Text>
-          <Link href="/login" asChild>
+          <Link href={{ pathname: "/login", params: { returnTo: "/account" } }} asChild>
             <Pressable accessibilityRole="link" style={{
               backgroundColor: theme.actionBackground, borderRadius: 10,
               minHeight: 44, paddingHorizontal: 14, justifyContent: "center",

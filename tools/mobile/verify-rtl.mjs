@@ -17,14 +17,6 @@ const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"])
 const readonlyNames = new Set(["isRTL", "doLeftAndRightSwapInRTL"]);
 const functions = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
 const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
-const allowedValues = new Map([
-  ["textAlign", new Set(["auto", "center", "start", "end", "justify"])],
-  ["flexDirection", new Set(["row", "column", "column-reverse"])],
-  ["direction", new Set(["auto", "inherit", "initial", "unset"])],
-  ["writingDirection", new Set(["auto", "inherit", "initial", "unset"])],
-  ["dir", new Set(["auto"])],
-]);
-
 function ast(source, filename) {
   const extension = extname(filename).toLowerCase();
   const typescript = [".ts", ".tsx", ".mts", ".cts"].includes(extension);
@@ -39,28 +31,51 @@ function unwrap(node) {
   return node;
 }
 
-// An authored directional value is admitted only when all its literal
-// alternatives are known and allowed. Unknown values are not guessed.
+// Analyze only authored string expressions. Opaque values remain unknown;
+// exhausting the finite-domain budget is a distinct, rejecting outcome.
+const domainLimit = 32;
+const exhausted = Symbol("exhausted string domain");
+
+function union(left, right) {
+  const values = [...new Set([...left, ...right])];
+  return values.includes(exhausted) || values.length > domainLimit ? [exhausted] : values;
+}
+
+function concatenate(left, right) {
+  if (left.includes(exhausted) || right.includes(exhausted) ||
+      left.length * right.length > domainLimit) return [exhausted];
+  return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
+}
+
 function strings(value) {
   const node = unwrap(value);
-  if (!node) return null;
+  if (!node) return [null];
   if (node.type === "StringLiteral") return [node.value];
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) return [node.quasis[0].value.cooked];
+  if (node.type === "TemplateLiteral") {
+    let domain = [node.quasis[0].value.cooked];
+    for (let index = 0; index < node.expressions.length; index++) {
+      domain = concatenate(concatenate(domain, strings(node.expressions[index])),
+        [node.quasis[index + 1].value.cooked]);
+    }
+    return domain;
+  }
   if (node.type === "ConditionalExpression") {
-    const left = strings(node.consequent), right = strings(node.alternate);
-    return left && right && left.length + right.length <= 32 ? [...left, ...right] : null;
+    return union(strings(node.consequent), strings(node.alternate));
   }
   if (node.type === "BinaryExpression" && node.operator === "+") {
-    const left = strings(node.left), right = strings(node.right);
-    return left && right && left.length * right.length <= 32 ? left.flatMap(a => right.map(b => a + b)) : null;
+    return concatenate(strings(node.left), strings(node.right));
   }
-  return null;
+  return [null];
+}
+
+function propertyNames(node, computed = false) {
+  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return [node.name];
+  return strings(node);
 }
 
 function propertyName(node, computed = false) {
-  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return node.name;
-  const values = strings(node);
-  return values?.length === 1 ? values[0] : null;
+  const names = propertyNames(node, computed);
+  return names.length === 1 && typeof names[0] === "string" ? names[0] : null;
 }
 
 function documentRoot(program) {
@@ -86,36 +101,42 @@ function documentRoot(program) {
 }
 
 function rootAttributesValid(opening) {
-  const attributes = opening.attributes;
-  for (const [name, value] of [["lang", "ar"], ["dir", "rtl"]]) {
-    const entries = attributes.filter(attr => attr.type === "JSXAttribute" && propertyName(attr.name) === name);
-    const literal = unwrap(entries[0]?.value);
-    if (entries.length !== 1 || literal?.type !== "StringLiteral" || literal.value !== value) return false;
-    if (attributes.slice(attributes.indexOf(entries[0]) + 1).some(attr => attr.type === "JSXSpreadAttribute")) return false;
+  const required = new Map([["lang", "ar"], ["dir", "rtl"]]);
+  const admitted = new Set();
+  for (const attribute of opening.attributes) {
+    if (attribute.type === "JSXSpreadAttribute") {
+      if (admitted.size > 0) return false;
+      continue;
+    }
+    const name = propertyName(attribute.name);
+    if (!required.has(name)) continue;
+    const literal = unwrap(attribute.value);
+    if (admitted.has(name) || literal?.type !== "StringLiteral" || literal.value !== required.get(name)) return false;
+    admitted.add(name);
   }
-  return true;
+  return admitted.size === required.size;
 }
 
-function authorityName(node, parent) {
-  if (memberTypes.has(node.type)) return propertyName(node.property, node.computed);
+function authorityNames(node, parent) {
+  if (memberTypes.has(node.type)) return propertyNames(node.property, node.computed);
   if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return propertyName(node.key, node.computed);
+    return propertyNames(node.key, node.computed);
   }
-  if (node.type === "ImportSpecifier") return propertyName(node.imported);
-  if (node.type === "Identifier" || node.type === "JSXIdentifier") return node.name;
-  return null;
+  if (node.type === "ImportSpecifier") return propertyNames(node.imported);
+  if (node.type === "Identifier" || node.type === "JSXIdentifier") return [node.name];
+  return [];
 }
 
 // Classify assignment targets using their grammar, never their immediate parent.
 // A known RHS belongs only to a simple "=" write; destructuring, iteration,
 // compound writes and removal cannot prove the resulting directional value.
 function writeTargets(tree) {
-  const targets = new Map();
-  function mark(value, directValue = null) {
+  const targets = new Set();
+  function mark(value) {
     const node = unwrap(value);
     if (!node) return;
     if (memberTypes.has(node.type)) {
-      targets.set(node, directValue);
+      targets.add(node);
     } else if (node.type === "ObjectPattern") {
       for (const property of node.properties) {
         mark(property.type === "RestElement" ? property.argument : property.value);
@@ -131,7 +152,7 @@ function writeTargets(tree) {
   traverse(tree, {
     noScope: true,
     AssignmentExpression({ node }) {
-      mark(node.left, node.operator === "=" ? node.right : null);
+      mark(node.left);
     },
     "ForInStatement|ForOfStatement"({ node }) {
       mark(node.left);
@@ -146,51 +167,91 @@ function writeTargets(tree) {
   return targets;
 }
 
-function nativeAuthorityIssue(node, parent, managers, writes) {
-  const name = authorityName(node, parent);
+function nativeAuthorityIssue(node, parent, managers, writes, names) {
   if (node.type === "ImportSpecifier") {
     // A named manager import is admitted solely for readonly property access.
-    return mutationNames.has(name);
+    return names.some(name => mutationNames.has(name));
   }
   if (memberTypes.has(node.type)) {
     const object = unwrap(node.object);
     if (object?.type === "Identifier" && managers.has(object.name)) {
       const invoked = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
-      return !readonlyNames.has(name) || writes.has(node) || invoked;
+      return names.some(name => !readonlyNames.has(name)) || writes.has(node) || invoked;
     }
-    return name === "I18nManager" || mutationNames.has(name);
+    return names.some(name => name === "I18nManager" || mutationNames.has(name));
   }
   if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return name === "I18nManager" || mutationNames.has(name);
+    return names.some(name => name === "I18nManager" || mutationNames.has(name));
   }
-  if (node.type !== "Identifier" || !managers.has(name)) return false;
+  if (node.type !== "Identifier" || !managers.has(node.name)) return false;
   // Bare manager references, aliases, destructuring and passing the mutable
   // manager elsewhere are not admitted.
   if (parent?.type === "ImportSpecifier") return false;
   return !(memberTypes.has(parent?.type) && parent.object === node);
 }
 
-// The HTTP owner uses direction for message framing, not presentation.
-// Prove its actual lexical binding and immediate literal options argument;
-// ambiguous options or a different binding remain subject to the guard.
-function httpMessageOptions(path) {
-  const object = path.parentPath;
-  const call = object.parentPath;
-  if (!call?.isCallExpression() || call.node.arguments[1] !== object.node ||
-      call.node.arguments.length !== 2 || call.node.arguments[0].type === "SpreadElement" ||
-      call.node.callee.type !== "Identifier") return false;
-  const binding = call.scope.getBinding(call.node.callee.name);
-  if (!binding?.constant || !binding.path.isImportSpecifier() ||
-      binding.path.node.importKind === "type" ||
-      propertyName(binding.path.node.imported) !== "readBoundedJSON") return false;
-  const declaration = binding.path.parentPath.node;
-  if (declaration.source.value !== "@bthwani/http-json" || declaration.importKind === "type") return false;
-  const names = object.node.properties.map(property =>
-    property.type === "ObjectProperty" ? propertyName(property.key, property.computed) : null);
-  return !names.includes(null) && names.filter(name => name === "direction").length === 1;
+// Presentation styles and message payloads are not direction authorities.
+// Inspect only the document-wide DOM mutation surface; platform typing and
+// actual rendering own component-level text and layout semantics.
+function lexicalValue(path) {
+  const seen = new Set();
+  while (path.node && !seen.has(path.node)) {
+    seen.add(path.node);
+    const next = unwrap(path.node) !== path.node ? path.get("expression") : path.resolve();
+    if (next === path) break;
+    path = next;
+  }
+  return path;
 }
 
-const httpDirectionValues = new Set(["request", "response"]);
+// Classify only the finite DOM authority chain, using Babel's lexical bindings.
+// Arbitrary runtime data flow is not established by this source guard.
+function browserAuthority(path, depth = 0) {
+  if (depth > 3) return null;
+  const value = lexicalValue(path);
+  if (value.isIdentifier() && !value.scope.getBinding(value.node.name)) {
+    if (value.node.name === "document") return "document";
+    if (["window", "globalThis", "self"].includes(value.node.name)) return "global";
+  }
+  if (!memberTypes.has(value.node?.type)) return null;
+  const owner = browserAuthority(value.get("object"), depth + 1);
+  const names = propertyNames(value.node.property, value.node.computed);
+  if (owner === "global" && names.includes("document")) return "document";
+  if (owner === "document" && names.some(name => name === "documentElement" || name === "body")) return "root";
+  if (owner === "root" && names.includes("style")) return "style";
+  return null;
+}
+
+const rootAttributes = new Set(["dir", "lang", "style"]);
+const rootStyles = new Set(["direction", "writingDirection", "writing-direction", "cssText"]);
+const rootMethods = new Map([
+  ["setAttribute", 0], ["removeAttribute", 0], ["toggleAttribute", 0],
+  ["setAttributeNS", 1], ["removeAttributeNS", 1],
+]);
+const styleMethods = new Map([["setProperty", 0], ["removeProperty", 0]]);
+
+function browserDirectionIssue(path, writes) {
+  const { node, parent } = path;
+  if (!memberTypes.has(node.type)) return false;
+  const authority = browserAuthority(path.get("object"));
+  if (authority !== "root" && authority !== "style") return false;
+  const forbidden = authority === "root" ? rootAttributes : rootStyles;
+  const names = propertyNames(node.property, node.computed);
+  if (writes.has(node)) return names.some(name => name === null || name === exhausted || forbidden.has(name));
+  if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
+  const methods = authority === "root" ? rootMethods : styleMethods;
+  return names.some(name => methods.has(name) && strings(parent.arguments[methods.get(name)]).some(key =>
+    key === null || key === exhausted || forbidden.has(key.toLowerCase()) || forbidden.has(key)));
+}
+
+function documentStyleIssue(attribute) {
+  const name = propertyName(attribute.name);
+  if (name === "direction" || name === "writingDirection") return true;
+  if (name !== "style") return false;
+  const value = unwrap(attribute.value);
+  return value?.type === "ObjectExpression" && value.properties.some(property =>
+    propertyNames(property.key, property.computed).some(key => rootStyles.has(key)));
+}
 
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
@@ -211,35 +272,27 @@ export function sourceViolations(source, filename) {
       if (propertyName(node.imported) === "I18nManager") managers.add(node.local.name);
     },
   });
-  function checkValue(name, value, node, messageDirection = false) {
-    const permitted = messageDirection ? httpDirectionValues : allowedValues.get(name);
-    if (!permitted) return;
-    const values = strings(value);
-    if (!values?.length || values.some(literal => !permitted.has(literal))) {
-      issue(node, messageDirection ? "unverified HTTP message direction" : "physical or unverified layout direction: " + name);
-    }
-  }
   const writes = writeTargets(tree);
   try {
     traverse(tree, {
       enter(path) {
         const { node, parent } = path;
-        if (nativeAuthorityIssue(node, parent, managers, writes)) issue(node, "runtime native RTL override or unverified native manager access");
-        if (authorityName(node, parent) === "LocaleProvider") issue(node, "Expo Router manual LocaleProvider");
-        if (path.isJSXOpeningElement()) {
-          if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
-          for (const attr of node.attributes) {
-            if (attr.type !== "JSXAttribute") continue;
-            const name = propertyName(attr.name);
-            if (node === root && name === "dir") continue;
-            checkValue(name, attr.value, attr);
+        const names = authorityNames(node, parent);
+        if (names.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
+        if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
+        if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
+        if (browserDirectionIssue(path, writes)) issue(node, "runtime Web document direction override");
+        if (!path.isJSXOpeningElement()) return;
+        const tag = propertyName(node.name);
+        if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
+        if (tag !== "html" && tag !== "body") return;
+        for (const attribute of node.attributes) {
+          if (attribute.type !== "JSXAttribute") continue;
+          const name = propertyName(attribute.name);
+          if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {
+            issue(attribute, "noncanonical document direction override");
           }
         }
-        if (path.isObjectProperty() && path.parentPath.isObjectExpression()) {
-          const name = propertyName(node.key, node.computed);
-          checkValue(name, node.value, node, name === "direction" && httpMessageOptions(path));
-        }
-        if (writes.has(node)) checkValue(propertyName(node.property, node.computed), writes.get(node), node);
       },
     });
   } catch (error) {

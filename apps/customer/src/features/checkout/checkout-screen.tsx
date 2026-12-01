@@ -1,11 +1,13 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Link, useLocalSearchParams } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
+import type { CartDisplayScope } from "../cart/cart-session";
 import { type CartReadState, type MerchandiseEstimateReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
+import { useCartForeground } from "../cart/use-cart-foreground";
 import { readCheckoutFunding } from "./checkout-funding";
 import type { CheckoutFundingState } from "./checkout-funding-state";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
@@ -13,9 +15,9 @@ import DeliveryAddressReview from "./delivery-address-review";
 
 const storeRule = /^[a-z0-9-]{1,64}$/;
 
-type CurrentCart = Readonly<{ storeId: string; view: CartReadState }>;
-type CurrentFunding = Readonly<{ storeId: string; actorId: string; proof: CheckoutFundingState }>;
-type CurrentMerchandise = Readonly<{ storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
+type CurrentCart = Readonly<{ scope: CartDisplayScope; storeId: string; view: CartReadState }>;
+type CurrentFunding = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
+type CurrentMerchandise = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
 
 /**
  * Read-only review of the current DSH-owned Store Cart.
@@ -31,6 +33,7 @@ export default function CheckoutScreen() {
   const [merchandise, setMerchandise] = useState<CurrentMerchandise | null>(null);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
+  const displayScope = useRef<CartDisplayScope | null>(null);
   // Only unsubmitted input, never an authorization, quote or payment proof.
   const draftCache = useRef<{ scope: string; storeId: string; active: boolean; draft?: CheckoutInputDraft } | null>(null);
   const rememberDraft = useCallback((scope: string, draft: CheckoutInputDraft | null) => {
@@ -40,31 +43,20 @@ export default function CheckoutScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    const reload = () => setRetry(value => value + 1);
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => window.removeEventListener("focus", reload);
-    }
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active") reload();
-    });
-    return () => listener.remove();
-  }, []);
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry deliberately refreshes the same DSH Store review.
-  useFocusEffect(useCallback(() => {
+  useCartForeground(useCallback(scope => {
+    displayScope.current = scope;
     const epoch = ++generation.current;
     if (draftCache.current?.storeId !== storeId) draftCache.current = null;
     else if (draftCache.current) draftCache.current.active = false;
     const controller = new AbortController();
-    let expires: ReturnType<typeof setTimeout> | undefined;
     setResult(null);
     setFunding(null);
     setMerchandise(null);
     if (storeId) {
       void readVerifiedCart(storeId, controller.signal).then(view => {
-        if (controller.signal.aborted || generation.current !== epoch) return;
+        if (controller.signal.aborted || generation.current !== epoch ||
+            (view.kind === "ready" && !scope.admitExpiry(view.expiresAt))) return;
         if (view.kind === "signed-out") draftCache.current = null;
         if (view.kind === "ready") {
           const scope = JSON.stringify([view.cart.actorId, view.cart.storeId, view.cart.version]);
@@ -75,7 +67,7 @@ export default function CheckoutScreen() {
             draftCache.current = { scope, storeId, active: true, ...(draft ? { draft } : {}) };
           }
         }
-        setResult({ storeId, view });
+        setResult({ scope, storeId, view });
         if (view.kind !== "ready") return;
         const actorId = view.cart.actorId;
         const cartVersion = view.cart.version;
@@ -85,8 +77,9 @@ export default function CheckoutScreen() {
           .then(read => {
             if (controller.signal.aborted || generation.current !== epoch) return;
             if (read.kind === "signed-out") {
+              controller.abort();
               draftCache.current = null;
-              setResult({ storeId, view: { kind: "signed-out" } });
+              setResult({ scope, storeId, view: { kind: "signed-out" } });
               setFunding(null);
               setMerchandise(null);
               return;
@@ -94,11 +87,12 @@ export default function CheckoutScreen() {
             const valid = read.kind !== "ready" ||
               (read.estimate.actorId === actorId && read.estimate.storeId === storeId &&
                 read.estimate.cartVersion === cartVersion && read.estimate.checkoutReady === false);
-            setMerchandise({ storeId, actorId, cartVersion,
+            if (read.kind === "ready" && valid && !scope.admitExpiry(read.expiresAt)) return;
+            setMerchandise({ scope, storeId, actorId, cartVersion,
               read: valid ? read : { kind: "unavailable" } });
           }).catch(() => {
             if (!controller.signal.aborted && generation.current === epoch) {
-              setMerchandise({ storeId, actorId, cartVersion, read: { kind: "unavailable" } });
+              setMerchandise({ scope, storeId, actorId, cartVersion, read: { kind: "unavailable" } });
             }
           });
         // WLT must independently verify this exact Customer before any
@@ -106,37 +100,29 @@ export default function CheckoutScreen() {
         void readCheckoutFunding(actorId, controller.signal).then(proof => {
           if (controller.signal.aborted || generation.current !== epoch) return;
           if (proof.kind === "signed-out") {
+            controller.abort();
             draftCache.current = null;
-            setResult({ storeId, view: { kind: "signed-out" } });
+            setResult({ scope, storeId, view: { kind: "signed-out" } });
             setFunding(null);
             setMerchandise(null);
             return;
           }
-          setFunding({ storeId, actorId, proof });
-          if (proof.kind === "ready") {
-            expires = setTimeout(() => {
-              if (!controller.signal.aborted && generation.current === epoch) {
-                if (draftCache.current) draftCache.current.active = false;
-                setFunding(null);
-                setResult(null);
-                setRetry(value => value + 1);
-              }
-            }, Math.max(0, proof.expiresAt - Date.now()));
-          }
+          if (proof.kind === "ready" && !scope.admitExpiry(proof.expiresAt)) return;
+          setFunding({ scope, storeId, actorId, proof });
         }).catch(() => {
           if (!controller.signal.aborted && generation.current === epoch) {
-            setFunding({ storeId, actorId, proof: { kind: "unavailable" } });
+            setFunding({ scope, storeId, actorId, proof: { kind: "unavailable" } });
           }
         });
       }).catch(() => {
         if (!controller.signal.aborted && generation.current === epoch) {
-          setResult({ storeId, view: { kind: "unavailable" } });
+          setResult({ scope, storeId, view: { kind: "unavailable" } });
         }
       });
     }
     return () => {
+      displayScope.current = null;
       controller.abort();
-      if (expires) clearTimeout(expires);
       generation.current++;
       if (draftCache.current) draftCache.current.active = false;
       setResult(null);
@@ -147,12 +133,12 @@ export default function CheckoutScreen() {
 
   // Never render an old Store's result while a new Store/account is loading.
   // readVerifiedCart independently verifies Identity before and after each DSH read.
-  const view = result?.storeId === storeId ? result.view : null;
-  const cart = view?.kind === "ready" && view.cart.storeId === storeId ? view.cart : null;
+  const view = result && result.scope === displayScope.current && result.storeId === storeId ? result.view : null;
+  const cart = view?.kind === "ready" && view.cart.storeId === storeId && displayScope.current?.isCurrent() ? view.cart : null;
   const preview = cart ? summarizeCartPreview(cart.lines) : null;
-  const currentFunding = cart && funding?.storeId === storeId && funding.actorId === cart.actorId
+  const currentFunding = cart && funding && funding.scope === displayScope.current && funding.storeId === storeId && funding.actorId === cart.actorId
     ? funding.proof : null;
-  const currentMerchandise = cart && merchandise?.storeId === storeId &&
+  const currentMerchandise = cart && merchandise && merchandise.scope === displayScope.current && merchandise.storeId === storeId &&
     merchandise.actorId === cart.actorId && merchandise.cartVersion === cart.version
     ? merchandise.read : null;
   const ownerMerchandise = cart && currentMerchandise?.kind === "ready" &&
@@ -191,7 +177,7 @@ export default function CheckoutScreen() {
             <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
               سجل الدخول بحساب العميل لعرض السلة الخاصة بك.
             </Text>
-            <Link href="/account" style={{ color: theme.interactiveText }}>الانتقال للحساب</Link>
+            <Link href={{ pathname: "/login", params: { returnTo: "/checkout", storeId } }} style={{ color: theme.interactiveText }}>تسجيل الدخول لمتابعة المراجعة</Link>
           </View>
         ) : view.kind === "unavailable" || !cart ? (
           <Text accessibilityRole="alert" style={{ color: theme.warningText }}>

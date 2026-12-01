@@ -1,21 +1,21 @@
 import { type CustomerCart, type CustomerCartChange, DshCartError, type PublicOffer } from "@bthwani/dsh";
 import { randomUUID } from "expo-crypto";
-import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform } from "react-native";
-import { pendingCartChange } from "./cart-session";
+import { useCallback, useRef, useState } from "react";
+import { type CartDisplayScope, pendingCartChange } from "./cart-session";
 import { readVerifiedCart, replaceVerifiedCart } from "./cart-transport";
+import { useCartForeground } from "./use-cart-foreground";
 
 type CartView = Readonly<{
   storeId: string | undefined;
   status: "idle" | "loading" | "ready" | "signed-out" | "unavailable";
   cart: CustomerCart | null;
+  expiresAt: number | null;
   busy: boolean;
   message: string;
 }>;
 
 function emptyView(storeId: string | undefined, status: CartView["status"], message = ""): CartView {
-  return { storeId, status, cart: null, busy: false, message };
+  return { storeId, status, cart: null, expiresAt: null, busy: false, message };
 }
 
 export function useStoreCart(storeId: string | undefined) {
@@ -24,7 +24,8 @@ export function useStoreCart(storeId: string | undefined) {
   const request = useRef<AbortController | null>(null);
   const read = useRef<AbortController | null>(null);
   const refresh = useRef<((message?: string) => void) | null>(null);
-  const view = snapshot.storeId === storeId ? snapshot : emptyView(storeId, storeId ? "loading" : "idle");
+  const displayScope = useRef<CartDisplayScope | null>(null);
+  const view = snapshot === current.current && snapshot.storeId === storeId && (snapshot.expiresAt === null || displayScope.current?.isCurrent()) ? snapshot : emptyView(storeId, storeId ? "loading" : "idle");
   const { cart, status, busy, message } = view;
   const pending = cart && pendingCartChange(cart.actorId, cart.storeId);
 
@@ -33,23 +34,12 @@ export function useStoreCart(storeId: string | undefined) {
     setSnapshot(next);
   }, []);
 
-  useEffect(() => {
-    const reload = () => refresh.current?.();
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => window.removeEventListener("focus", reload);
-    }
-    const listener = AppState.addEventListener("change", value => {
-      if (value === "active") reload();
-    });
-    return () => listener.remove();
-  }, []);
-
-  useFocusEffect(useCallback(() => {
+  useCartForeground(useCallback(scope => {
     if (!storeId) {
       publish(emptyView(undefined, "idle"));
-      return;
+      return () => {};
     }
+    displayScope.current = scope;
     const currentStoreId = storeId;
     function load(message = "") {
       read.current?.abort();
@@ -61,7 +51,7 @@ export function useStoreCart(storeId: string | undefined) {
       void readVerifiedCart(currentStoreId, controller.signal).then(result => {
         if (controller.signal.aborted || read.current !== controller) return;
         if (result.kind === "ready" && result.cart.storeId === currentStoreId) {
-          publish({ ...emptyView(currentStoreId, "ready"), cart: result.cart });
+          if (scope.admitExpiry(result.expiresAt)) publish({ ...emptyView(currentStoreId, "ready"), cart: result.cart, expiresAt: result.expiresAt });
         } else {
           publish(emptyView(currentStoreId, result.kind === "signed-out" ? "signed-out" : "unavailable"));
         }
@@ -75,6 +65,7 @@ export function useStoreCart(storeId: string | undefined) {
     refresh.current = load;
     load();
     return () => {
+      displayScope.current = null;
       refresh.current = null;
       read.current?.abort();
       read.current = null;
@@ -85,15 +76,15 @@ export function useStoreCart(storeId: string | undefined) {
   }, [storeId, publish]));
 
   async function send(change: CustomerCartChange) {
-    if (!cart || current.current !== view || request.current || read.current) return;
+    if (!cart || current.current !== view || !displayScope.current?.isCurrent() || request.current || read.current) return;
     const controller = new AbortController();
     request.current = controller;
     const sending = { ...view, busy: true, message: "" };
     publish(sending);
     try {
       const result = await replaceVerifiedCart(cart.storeId, change, cart.actorId, controller.signal);
-      if (!controller.signal.aborted && request.current === controller) {
-        publish({ ...sending, cart: result.cart, busy: false });
+      if (!controller.signal.aborted && request.current === controller && displayScope.current?.admitExpiry(result.expiresAt)) {
+        publish({ ...sending, cart: result.cart, expiresAt: result.expiresAt, busy: false });
       }
     } catch (reason) {
       if (controller.signal.aborted || request.current !== controller) return;

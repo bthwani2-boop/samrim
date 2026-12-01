@@ -102,7 +102,7 @@ func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 		v.Latitude == nil || v.Longitude == nil || math.IsNaN(*v.Latitude) || math.IsInf(*v.Latitude, 0) ||
 		math.IsNaN(*v.Longitude) || math.IsInf(*v.Longitude, 0) ||
 		*v.Latitude < -90 || *v.Latitude > 90 || *v.Longitude < -180 || *v.Longitude > 180 ||
-		v.PolicyVersion < 1 || !termsVersionRule.MatchString(v.TermsVersion) || !v.AcceptedTerms {
+		!validRegistrationRevision(v.PolicyVersion, true) || !termsVersionRule.MatchString(v.TermsVersion) || !v.AcceptedTerms {
 		return ErrRegistrationInvalid
 	}
 	return nil
@@ -136,6 +136,10 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 		if err = rows.Scan(&choice.CityID, &choice.Relation, &choice.PolicyVersion, &choice.TermsVersion, &choice.TermsText); err != nil {
 			rows.Close()
 			return result, ErrStoreOwnerUnavailable
+		}
+		if !validRegistrationRevision(choice.PolicyVersion, true) {
+			rows.Close()
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
 		result.Choices = append(result.Choices, choice)
 	}
@@ -267,6 +271,9 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	}
 	if !enabled {
 		return MerchantRegistrationResult{}, ErrRegistrationClosed
+	}
+	if !validRegistrationRevision(policyVersion, true) {
+		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	if policyVersion != input.PolicyVersion || termsVersion != input.TermsVersion {
 		return MerchantRegistrationResult{}, ErrRegistrationPolicyChanged

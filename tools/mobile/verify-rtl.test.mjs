@@ -40,24 +40,27 @@ test("every runtime native direction mutation and alias is rejected", () => {
   ]) rejected(source);
 });
 
-test("physical layout values are rejected structurally in every supported property form", () => {
+test("platform-local styles and unrelated business data are not document authorities", () => {
   for (const source of [
     'const style={textAlign:"right"};',
-    'const style={"textAlign":"left"};',
-    'const style={["textAlign"]:"right"};',
+    'const style={textAlign:"left"};',
     'const style={textAlign: compact ? "center" : "right"};',
-    'const style={textAlign:"right" as const};',
-    'const style={textAlign:"ri"+"ght"};',
-    'const style={textAlign: unknown};',
     'const style={flexDirection:"row-reverse"};',
     'const style={writingDirection:"ltr"};',
     'const style={direction:"rtl"};',
     'style.textAlign="left";',
     '<Input textAlign={"left"} />;',
     '<View dir="rtl" />;',
-    '<View direction="ltr" />;',
     '<View dir={value} />;',
-  ]) rejected(source);
+    '<Text writingDirection="ltr">+967</Text>;',
+    'const message={direction:"incoming"};',
+    'const style={get direction(){return "rtl"}};',
+    'import {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(reply,{direction:"response"});',
+    'const payload={direction:unknown};',
+    'const layout={[compact?"textAlign":"color"]:"right"};',
+    `const layout={[\`text\${"Align"}\`]:"right"};`,
+    'const node={dir:"ltr"};node.dir="rtl";',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
 
 test("only the actual exported Arabic document root owns explicit direction", () => {
@@ -78,6 +81,15 @@ test("only the actual exported Arabic document root owns explicit direction", ()
   rejected(rootDocument, "apps/captain/app/+html.tsx");
 });
 
+test("canonical document attributes admit either order, but reject duplicates and late spreads", () => {
+  const wrap = attributes => 'export default function Document(){return <html ' + attributes + '><body /></html>;}';
+  for (const attributes of ['dir="rtl" lang="ar"', 'id="root" {...attrs} dir="rtl" lang="ar"', 'lang={"ar"} dir={"rtl"}']) {
+    assert.deepEqual(sourceViolations(wrap(attributes), document), []);
+  }
+  for (const attributes of ['lang="ar" lang="ar" dir="rtl"', 'dir="rtl" lang="ar" dir="rtl"', 'lang="ar" {...attrs} dir="rtl"', 'dir="rtl" {...attrs} lang="ar"', 'lang="ar" dir="rtl" {...attrs}', 'lang="ar" dir={direction}', 'lang dir="rtl"']) {
+    rejected(wrap(attributes), document);
+  }
+});
 test("invalid syntax fails closed, while valid JS, TS and JSX are admitted", () => {
   rejected('const x = {', screen);
   for (const file of ["screen.ts", "screen.mts", "screen.cts", "screen.js", "screen.mjs", "screen.cjs", "screen.jsx", "screen.tsx"]) {
@@ -104,10 +116,10 @@ function fixture(t) {
 test("source inventory covers all authored app and shared rendering formats but not isolated tests", t => {
   const {root,put}=fixture(t);
   put("apps/customer/app/index.tsx", "export default function Screen(){return null;}");
-  put("apps/merchant/src/build/layout.mts", 'export const style={textAlign:"right"};');
+  put("apps/merchant/src/build/layout.mts", 'I18nManager.forceRTL(false);');
   put("apps/captain/src/features/dispatch/layout.MJS", 'I18nManager.allowRTL(false);');
-  put("packages/tamagui-config/src/shared.tsx", '<View dir="rtl"/>;');
-  put("packages/design-system/src/shared.ts", 'const style={textAlign:"left"};');
+  put("packages/tamagui-config/src/shared.tsx", 'import {LocaleProvider} from "expo-router";');
+  put("packages/design-system/src/shared.ts", 'document.documentElement.dir="ltr";');
   put("apps/customer/src/features/layout.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
   assert.equal(result.filesChecked,7);
@@ -155,19 +167,7 @@ test("quoted and computed native direction imports cannot escape ownership", () 
   ]) rejected(source);
 });
 
-test("known direction expressions and document control flow are checked without execution", () => {
-  for (const source of [
-    'const style={textAlign: center ? "center" : "auto"};',
-    'const style={textAlign: center ? "center" : value};',
-    'const style={textAlign: "cent"+"er"};',
-    'const style={textAlign: "cen"+value};',
-    'const style={textAlign: (("center" as string)!)};',
-    'const style={textAlign: <string>"center"};',
-  ]) {
-    const file = source.includes('<string>') ? 'screen.ts' : screen;
-    if(source.includes('value')) rejected(source,file);
-    else assert.deepEqual(sourceViolations(source,file),[]);
-  }
+test("canonical document control flow must return the actual root", () => {
   assert.deepEqual(sourceViolations('export default () => <html lang="ar" dir="rtl"/>;',document),[]);
   assert.deepEqual(sourceViolations('export default function Doc(){const f=()=>{return null};return <html lang="ar" dir="rtl"/>;}',document),[]);
   for(const source of [
@@ -175,10 +175,7 @@ test("known direction expressions and document control flow are checked without 
     'export default function Doc(){if (x) return null;return <html lang="ar" dir="rtl"/>;}',
     'export default function Doc(){return <html lang="ar" dir="rtl"/>; x();}',
     'export default function Doc(){return <html lang="ar" dir="rtl" lang="en"/>;}',
-    'const style={textAlign: null};',
-    '<View textAlign/>;',
-    'const style={textAlign: unknown ? "center" : "auto"}; style["textAlign"]="left";',
-  ]) rejected(source,source.startsWith('export')?document:screen);
+  ]) rejected(source,document);
 });
 
 test("source inventory rejects wrong roots, generated trees and invalid bytes", t => {
@@ -212,71 +209,97 @@ test("direction writes are classified by complete assignment targets, not the im
     'for (I18nManager.isRTL in input) {}',
     'for ({x:I18nManager.isRTL} of input) {}',
     'import {I18nManager as Direction} from "react-native"; [Direction.isRTL]=input;',
-    '({x:style.textAlign}=input);',
-    '[style.textAlign]=input;',
-    '({nested:[style["textAlign"]="center"]}=input);',
-    '[...style.textAlign]=input;',
-    'for (style.textAlign of input) {}',
-    'for (style.textAlign in input) {}',
-    'for ([style.textAlign] of input) {}',
-    'style.textAlign += "center";',
-    'style.textAlign ||= "center";',
-    'style.textAlign ??= "center";',
-    'style.textAlign &&= "center";',
-    'style.textAlign++;',
-    '++style["textAlign"];',
-    'delete style.textAlign;',
   ]) rejected(source);
   for (const source of [
     'const rtl=I18nManager.isRTL;',
-    'style.textAlign="center";',
-    'style["textAlign"]=condition ? "center" : "auto";',
-    'const align=style.textAlign;',
     '({x:other.value=I18nManager.isRTL}=input);',
     '({[I18nManager.isRTL]:other.value}=input);',
     'for (other.value of [I18nManager.isRTL]) {}',
-    'for (const value of [style.textAlign]) {}',
     'other.value += "center";',
     'delete other.value;',
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
 
-test("HTTP framing options use the actual lexical owner, never presentation direction", () => {
-  const direct = 'import {readBoundedJSON} from "@bthwani/http-json";';
-  const aliased = 'import {readBoundedJSON as readJSON} from "@bthwani/http-json";';
+test("global Web direction mutations are rejected without banning local direction", () => {
   for (const source of [
-    direct + 'readBoundedJSON(message,{direction:"request",signal,maxBytes:512,timeoutMs:2000});',
-    aliased + 'readJSON(reply,{direction:"response",signal,maxBytes:4096,timeoutMs:2000});',
-    aliased + 'readJSON(request,{["direction"]:"request",signal,maxBytes:512,timeoutMs:2000});',
-    direct + 'async function load(){return await readBoundedJSON(message,{direction:incoming?"request":"response",signal,maxBytes:512,timeoutMs:2000});}',
-    aliased + 'function consume(){return readJSON(reply,{direction:"response"});}',
-    aliased + 'function unrelated(readJSON){return readJSON(reply,options);} readJSON(reply,{direction:"response"});',
-  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
-  for (const source of [
-    'const style={direction:"request"};',
-    '<View direction="response"/>;',
-    'readJSON(reply,{direction:"response"});',
-    'import {readBoundedJSON as readJSON} from "other";readJSON(reply,{direction:"response"});',
-    aliased + 'function consume(readJSON){return readJSON(reply,{direction:"response"});}',
-    aliased + 'function consume(){const readJSON=other;return readJSON(reply,{direction:"response"});}',
-    aliased + 'readJSON(reply,{direction:"rtl"});',
-    aliased + 'readJSON(reply,{direction:"auto"});',
-    aliased + 'readJSON(reply,{direction:unknown});',
-    aliased + 'readJSON(reply,{direction:"response",...other});',
-    aliased + 'readJSON(reply,{direction:"response",direction:"rtl"});',
-    aliased + 'readJSON(reply,{direction:"response",["direction"]:"request"});',
-    aliased + 'readJSON(reply,{direction:"response",[unknown]:"request"});',
-    aliased + 'readJSON(reply,{direction:"response",direction(){return "rtl";}});',
-    aliased + 'readJSON(...replies,{direction:"response"});',
-    aliased + 'const style={direction:"response"};readJSON(reply,style);',
-    aliased + 'readJSON(reply,{direction:"response",style:{direction:"rtl"}});',
-    aliased + 'readJSON(reply,{direction:"response",textAlign:"right"});',
-    aliased + 'readJSON({direction:"response"},{direction:"request"});',
-    aliased + 'const render=readJSON;render(reply,{direction:"response"});',
-    'import type {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
-    'import {type readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
+    'document.documentElement.dir="ltr";',
+    'document.body.lang="en";',
+    'document.body.style.direction="ltr";',
+    'document.documentElement.style.cssText="direction:ltr";',
+    'document.documentElement.setAttribute("dir","ltr");',
+    'document.body.setAttribute("LANG","en");',
+    'window.document.documentElement.removeAttribute("dir");',
+    'globalThis.document.body.toggleAttribute("dir");',
+    'self.document.body.setAttributeNS(null,"lang","en");',
+    'document.body.removeAttributeNS(null,"dir");',
+    'document.body.style.setProperty("direction","ltr");',
+    'document.documentElement.style.removeProperty("direction");',
+    'document.body.setAttribute(name,value);',
+    'document.body[unknown]=value;',
+    'delete document.body.dir;',
+    'document.body.dir++;',
+    'document.body["style"]={direction:"ltr"};',
+    'document.body.style.writingDirection="ltr";',
+    'document.body.style["direction"]="ltr";',
+    'document.body.setAttribute("d"+"ir","ltr");',
   ]) rejected(source);
-  const mixed = aliased +
-    'readJSON(reply,{direction:"response"}); function consume(readJSON){return readJSON(reply,{direction:"response"});}';
-  assert.equal(sourceViolations(mixed, screen).length, 1);
+  for (const source of [
+    'const current=document.documentElement.dir;',
+    'document.body.appendChild(link);',
+    'document.body.setAttribute("id","root");',
+    'document.body.style.setProperty("color","red");',
+    'const style=document.body.style.direction;',
+    'const document={body:{dir:"auto"}};document.body.dir="ltr";',
+    'const window={document:{body:{dir:"auto"}}};window.document.body.dir="ltr";',
+    'const node=document.createElement("span");node.dir="ltr";',
+    'const value=collection[unknown];',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+  for(const source of [
+    rootDocument.replace('<body />','<body dir="ltr" />'),
+    rootDocument.replace('<body />','<body style={{direction:"ltr"}} />'),
+    rootDocument.replace('<body />','<body writingDirection="ltr" />'),
+    rootDocument.replace('dir="rtl"','dir="rtl" style={{direction:"ltr"}}'),
+  ]) rejected(source,document);
+  assert.deepEqual(sourceViolations(rootDocument.replace('<body />','<body><span dir="ltr">+967</span></body>'),document),[]);
+});
+
+test("finite native authority references remain checked independently of presentation", () => {
+  for (const source of [
+    'Native[compact?"I18nManager":"View"];',
+    'Native[compact?"I18nManager":unknown];',
+    'Router[compact?"LocaleProvider":"Stack"];',
+    'const {[compact?"forceRTL":"isRTL"]:mutate}=native;',
+    'const {[compact?"LocaleProvider":"Stack"]:Provider}=Router;',
+    'I18nManager[compact?"isRTL":unknown];',
+    'I18nManager[compact?"isRTL":"doLeftAndRightSwapInRTL"]=false;',
+    `Native[\`I18n\${"Manager"}\`];`,
+    `Router[\`Locale\${"Provider"}\`];`,
+    `const {[\`force\${"RTL"}\`]:mutate}=Native;`,
+    `I18nManager[\`is\${unknown}\`];`,
+    'Native[(a?"I18n":b?"b":c?"c":d?"d":e?"e":"f")+(g?"Manager":h?"h":i?"i":j?"j":k?"k":"l")];',
+  ]) rejected(source);
+  for (const source of [
+    'I18nManager[compact?"isRTL":"doLeftAndRightSwapInRTL"];',
+    `I18nManager[\`is\${"RTL"}\`];`,
+    'const result=collection[unknown];',
+    'const item={get color(){return "red"}};',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
+
+test("lexical aliases retain global Web direction authority without capturing shadowed local values", () => {
+  for (const source of [
+    'const root=document.documentElement;root.dir="ltr";',
+    'const doc=window.document;const root=doc.body;root.setAttribute("lang","en");',
+    'const style=document.body.style;style.setProperty("direction","ltr");',
+    'const win=globalThis;const doc=win.document;const root=doc.body;delete root.dir;',
+    'const root=document.body;const alias=root;alias.style.direction="ltr";',
+    'const root=document.body;function f(document){root.dir="ltr";}',
+  ]) rejected(source);
+  for (const source of [
+    'const root=document.body;const current=root.dir;',
+    'const root=document.body;root.appendChild(link);',
+    'const style=document.body.style;style.setProperty("color","red");',
+    'const doc={body:{dir:"auto"}};const root=doc.body;root.dir="ltr";',
+    'const root=document.body;function f(root){root.dir="ltr";}',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });

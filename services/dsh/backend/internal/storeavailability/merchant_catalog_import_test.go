@@ -182,7 +182,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		}
 		return w.Code, result
 	}
-	if code, r := call("PUT", manifest); code != 200 || r.Total != 27 || len(r.Outcomes) != 0 {
+	if code, r := call("PUT", manifest); code != 200 || r.Total != 27 || r.Processed != 0 || r.Accepted != 0 || r.Held != 0 || r.Failed != 0 || len(r.Outcomes) != 0 {
 		t.Fatalf("start %d %+v", code, r)
 	}
 	changed := manifest
@@ -207,14 +207,14 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	if e := db.QueryRowContext(ctx, "SELECT draft_version FROM "+schema+".offers WHERE id=$1", a.ID).Scan(&versionAfterRevocation); e != nil || versionAfterRevocation != 1 {
 		t.Fatalf("revoked edit version=%d err=%v", versionAfterRevocation, e)
 	}
-	if code, r := call("PATCH", nil); code != 200 || len(r.Outcomes) != 25 {
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 25 || r.Accepted != 1 || r.Held != 24 || r.Failed != 0 || len(r.Outcomes) != 25 {
 		t.Fatalf("first chunk %d %+v", code, r)
 	}
 	if code, r := call("GET", nil); code != 200 || len(r.Outcomes) != 25 {
 		t.Fatalf("durable read %d %+v", code, r)
 	}
 	code, result := call("PATCH", nil)
-	if code != 200 || result.Processed != 27 || result.Offset != 25 || len(result.Outcomes) != 2 {
+	if code != 200 || result.Processed != 27 || result.Accepted != 2 || result.Held != 25 || result.Failed != 0 || result.Offset != 25 || len(result.Outcomes) != 2 {
 		t.Fatalf("second chunk %d %+v", code, result)
 	}
 	_, firstPage := call("GET", nil)
@@ -223,7 +223,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		firstPage.Outcomes[5].Status != "HELD" || firstPage.Outcomes[6].Reason != "INVALID_VALUES" || result.Outcomes[1].Status != "ACCEPTED" {
 		t.Fatalf("unexpected outcomes %+v", result.Outcomes)
 	}
-	if code, r := call("PATCH", nil); code != 200 || r.Processed != 27 || len(r.Outcomes) != 0 {
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 27 || r.Accepted != 2 || r.Held != 25 || r.Failed != 0 || len(r.Outcomes) != 0 {
 		t.Fatalf("completed retry %d %+v", code, r)
 	}
 	independent, err := sql.Open("postgres", dsn)
@@ -298,5 +298,55 @@ func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
 	}
 	if _, err := decodeCatalogImportManifest("import-0001", digest, manifest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCatalogImportWholeRunProjection(t *testing.T) {
+	outcomes := make([]MerchantCatalogImportOutcome, 27)
+	rows := make([]MerchantCatalogImportRow, 28)
+	for i := range rows {
+		rows[i].Row = i + 2
+	}
+	for i := range outcomes {
+		outcomes[i] = MerchantCatalogImportOutcome{Row: i + 2, Status: "HELD", Reason: "UNSELECTED"}
+	}
+	rows[0].OfferID = "of-a"
+	rows[0].ExpectedVersion = 1
+	outcomes[0] = MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 2}
+	outcomes[26] = MerchantCatalogImportOutcome{Row: 28, Status: "FAILED", Reason: "OPERATION_CONFLICT"}
+	for _, offset := range []int{0, 25, 27, 5000} {
+		result := MerchantCatalogImportResult{Total: 28, Outcomes: outcomes}
+		if err := result.projectPage(offset, rows); err != nil {
+			t.Fatal(err)
+		}
+		if result.Processed != 27 || result.Accepted != 1 || result.Held != 25 || result.Failed != 1 ||
+			result.Offset != min(offset, 27) || len(result.Outcomes) != min(25, 27-result.Offset) {
+			t.Fatalf("incorrect projection: %+v", result)
+		}
+	}
+	terminal := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{
+		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion,
+	}}}
+	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: maxCatalogVersion - 1}}
+	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != maxCatalogVersion {
+		t.Fatalf("maximum safe import result version rejected: %+v, %v", terminal, err)
+	}
+	for _, bad := range []MerchantCatalogImportResult{
+		{Total: 26, Outcomes: outcomes},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "UNKNOWN"}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 3, Status: "HELD"}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 3}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion + 1}}},
+	} {
+		badRows := make([]MerchantCatalogImportRow, bad.Total)
+		for i := range badRows {
+			badRows[i].Row = i + 2
+		}
+		if bad.Total == 1 && len(bad.Outcomes) == 1 && bad.Outcomes[0].Status == "ACCEPTED" {
+			badRows[0] = MerchantCatalogImportRow{Row: 2, OfferID: "of-a", ExpectedVersion: 1}
+		}
+		if err := bad.projectPage(0, badRows); !errors.Is(err, ErrStoreOwnerUnavailable) {
+			t.Fatalf("invalid durable receipt admitted: %+v, %v", bad, err)
+		}
 	}
 }

@@ -85,7 +85,11 @@ func TestOwnerWireAdmission(t *testing.T) {
 		}
 		cases := []reply{
 			{"valid", 200, []string{"no-store"}, []string{"application/json; charset=UTF-8"}, "", good, "", nil},
-			{"401", 401, nil, nil, "", "", "", ErrUnauthorized},
+			{"401", 401, []string{"no-store"}, []string{"application/json"}, "", `{"error":"UNAUTHORIZED"}`, "", ErrUnauthorized},
+			{"bare 401", 401, nil, nil, "", "", "", ErrIdentityUnavailable},
+			{"wrong 401 body", 401, []string{"no-store"}, []string{"application/json"}, "", `{"error":"FORBIDDEN"}`, "", ErrIdentityUnavailable},
+			{"missing 401 challenge", 401, []string{"no-store"}, []string{"application/json"}, "", `{"error":"UNAUTHORIZED"}`, "", ErrIdentityUnavailable},
+			{"late 401 challenge", 401, []string{"no-store"}, []string{"application/json"}, "", `{"error":"UNAUTHORIZED"}`, "WWW-Authenticate", ErrIdentityUnavailable},
 			{"503", 503, nil, nil, "", "", "", ErrIdentityUnavailable},
 			{"redirect", 302, nil, nil, "", "", "", ErrIdentityUnavailable},
 			{"missing cache", 200, nil, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
@@ -94,6 +98,11 @@ func TestOwnerWireAdmission(t *testing.T) {
 			{"duplicate media", 200, []string{"no-store"}, []string{"application/json", "application/json"}, "", good, "", ErrIdentityUnavailable},
 			{"wrong media", 200, []string{"no-store"}, []string{"text/plain"}, "", good, "", ErrIdentityUnavailable},
 			{"wrong charset", 200, []string{"no-store"}, []string{"application/json; charset=latin1"}, "", good, "", ErrIdentityUnavailable},
+			{"duplicate charset", 200, []string{"no-store"}, []string{"application/json; charset=utf-8; charset=utf-8"}, "", good, "", ErrIdentityUnavailable},
+			{"extended charset", 200, []string{"no-store"}, []string{"application/json; charset*=utf-8''utf-8"}, "", good, "", ErrIdentityUnavailable},
+			{"trailing separator", 200, []string{"no-store"}, []string{"application/json;"}, "", good, "", ErrIdentityUnavailable},
+			{"ambiguous denial", 401, []string{"no-store"}, []string{"application/json; charset=utf-8; charset=utf-8"}, "", `{"error":"UNAUTHORIZED"}`, "", ErrIdentityUnavailable},
+			{"ambiguous forbidden", 403, []string{"no-store"}, []string{"application/json; charset*=utf-8''utf-8"}, "", `{"error":"FORBIDDEN"}`, "", ErrIdentityUnavailable},
 			{"encoded", 200, []string{"no-store"}, []string{"application/json"}, "gzip", good, "", ErrIdentityUnavailable},
 			{"empty", 200, []string{"no-store"}, []string{"application/json"}, "", "", "", ErrIdentityUnavailable},
 			{"oversize", 200, []string{"no-store"}, []string{"application/json"}, "", good + strings.Repeat(" ", 4096), "", ErrIdentityUnavailable},
@@ -110,11 +119,14 @@ func TestOwnerWireAdmission(t *testing.T) {
 		if grant {
 			denied = ErrForbidden
 		}
-		cases = append(cases, reply{"403", 403, nil, nil, "", "", "", denied})
+		cases = append(cases, reply{"403", 403, []string{"no-store"}, []string{"application/json"}, "", `{"error":"FORBIDDEN"}`, "", denied}, reply{"bare 403", 403, nil, nil, "", "", "", ErrIdentityUnavailable}, reply{"wrong 403 body", 403, []string{"no-store"}, []string{"application/json"}, "", `{"error":"UNAUTHORIZED"}`, "", ErrIdentityUnavailable})
 		if grant {
-			cases = append(cases, reply{"wrong actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", "actor-2", 1), "", ErrForbidden}, reply{"wrong permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "finance", 1), "", ErrForbidden})
+			cases = append(cases, reply{"wrong actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", "actor-2", 1), "", ErrForbidden}, reply{"wrong permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "finance", 1), "", ErrForbidden},
+				reply{"unknown permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "administrator", 1), "", ErrIdentityUnavailable},
+				reply{"invalid grant actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable},
+				reply{"known non-DSH scope", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "catalog", 1), "", ErrForbidden})
 		} else {
-			cases = append(cases, reply{"expired", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "2099", "2000", 1), "", ErrUnauthorized}, reply{"unknown role", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operator", "administrator", 1), "", ErrUnauthorized}, reply{"bad actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrUnauthorized})
+			cases = append(cases, reply{"expired", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "2099", "2000", 1), "", ErrIdentityUnavailable}, reply{"unknown role", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operator", "administrator", 1), "", ErrIdentityUnavailable}, reply{"bad actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable})
 		}
 		for _, tc := range cases {
 			t.Run(fmt.Sprintf("grant=%t/%s", grant, tc.name), func(t *testing.T) {
@@ -137,6 +149,9 @@ func TestOwnerWireAdmission(t *testing.T) {
 					}
 					if tc.trailer != "" {
 						w.Header().Set("Trailer", tc.trailer)
+					}
+					if tc.status == 401 && tc.name != "missing 401 challenge" {
+						w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 					}
 					if tc.status == 302 {
 						w.Header().Set("Location", "/unexpected")
@@ -176,7 +191,11 @@ func TestOwnerLiveDecisions(t *testing.T) {
 	var revoked atomic.Bool
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if revoked.Load() {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":"UNAUTHORIZED"}`)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -205,7 +224,7 @@ func TestOwnerLiveDecisions(t *testing.T) {
 		t.Fatal(e)
 	}
 	var nilClient *IdentitySessionHTTP
-	if _, e = nilClient.ResolveCurrentSession(context.Background(), fixtureBearer()); e != ErrUnauthorized {
+	if _, e = nilClient.ResolveCurrentSession(context.Background(), fixtureBearer()); e != ErrIdentityUnavailable {
 		t.Fatal(e)
 	}
 	if e = nilClient.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", "operations"); e != ErrIdentityUnavailable {

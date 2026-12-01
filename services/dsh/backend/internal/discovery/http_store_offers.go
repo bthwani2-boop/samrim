@@ -47,18 +47,57 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	jsonResponse(w, 200, st)
 }
 
-// The public Offer projection also supplies the zero-row readiness probe.
-// Both paths use identical SQL and bound parameters.
-func (s *Server) publicOffersSQL() string {
-	return `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.offers o
+// All public Offer reads share one eligibility predicate. Store publication
+// is checked in the same read transaction before this projection is queried.
+func (s *Server) publicEligibleOffersSQL() string {
+	return ` FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.offers o
 		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.products p ON p.id=o.product_id AND p.store_id=o.store_id
 		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
 		WHERE o.store_id=$1 AND p.active AND v.sellable AND v.required_attributes_valid
-			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0
+			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0`
+}
+
+func (s *Server) publicOfferProjectionSQL() string {
+	return `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer` + s.publicEligibleOffersSQL()
+}
+
+// The list projection also supplies the zero-row readiness probe.
+func (s *Server) publicOffersSQL() string {
+	return s.publicOfferProjectionSQL() + `
 			AND o.id>$2
 			AND ($4='' OR strpos(translate(lower(normalize(p.name)), $5, $6),
 				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
 		ORDER BY o.id LIMIT $3`
+}
+
+func scanPublicOffer(scan func(...any) error) (publicOffer, error) {
+	var offer publicOffer
+	err := scan(&offer.ID, &offer.StoreID, &offer.Name, &offer.VariantID, &offer.PriceYER)
+	offer.Available = err == nil
+	return offer, err
+}
+
+func (s *Server) offerDetail(ctx context.Context, w http.ResponseWriter, storeID, offerID string) {
+	tx, err := s.Owner.viewTx(ctx)
+	if err != nil {
+		publicOfferReadError(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := s.visibleStore(ctx, tx.QueryContext, storeID); err != nil {
+		publicOfferReadError(w, err)
+		return
+	}
+	offer, err := scanPublicOffer(tx.QueryRowContext(ctx, s.publicOfferProjectionSQL()+" AND o.id=$2", storeID, offerID).Scan)
+	if err != nil {
+		publicOfferReadError(w, err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		publicOfferReadError(w, err)
+		return
+	}
+	jsonResponse(w, http.StatusOK, offer)
 }
 
 func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) {
@@ -114,12 +153,11 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	items := make([]publicOffer, 0, limit+1)
 	for rows.Next() {
-		var off publicOffer
-		if e := rows.Scan(&off.ID, &off.StoreID, &off.Name, &off.VariantID, &off.PriceYER); e != nil {
+		off, e := scanPublicOffer(rows.Scan)
+		if e != nil {
 			err = e
 			break
 		}
-		off.Available = true
 		items = append(items, off)
 	}
 	if err == nil {

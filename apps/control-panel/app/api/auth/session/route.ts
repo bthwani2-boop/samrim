@@ -1,15 +1,15 @@
 import {
   IdentityClientError,
-  identityOperations,
+  isIdentityCredential,
   readVerifiedIdentitySession,
-  reviewOriginalOperatorPermissions,
   revokePersistentIdentitySession,
+  revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession,
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
-import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
+import { readOperatorAccessState, readOriginalOperatorPermissionState } from "../../../../src/server/operator-passkey-access";
 import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, type OperatorPasskeyConfig, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
-import { isEmptyRequestBody, operatorIdentityRequest } from "../../../../src/server/operator-passkey-transport";
+import { isEmptyRequestBody } from "../../../../src/server/operator-passkey-transport";
 import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
 
@@ -24,7 +24,7 @@ type Access = Extract<Awaited<ReturnType<typeof readOperatorAccessState>>, {stat
 
 function credential(request: NextRequest, name: string): string | undefined {
   const value = request.cookies.get(name)?.value;
-  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
+  return isIdentityCredential(value) ? value : undefined;
 }
 
 function rejected(status: 400 | 401 | 503, clear = false): NextResponse {
@@ -54,30 +54,25 @@ function denied(error: unknown): boolean {
   return error instanceof IdentityClientError && [401, 403].includes(error.status);
 }
 
-async function originalAuthority(config: OperatorPasskeyConfig, bearer: string, actorId: string): Promise<boolean | null> {
-  try {
-    await reviewOriginalOperatorPermissions(config.identityOrigin, bearer, actorId, AbortSignal.timeout(4000));
-    return true;
-  } catch (error) {
-    return error instanceof IdentityClientError && [403, 404].includes(error.status) ? false : null;
-  }
-}
-
 async function admitted(config: OperatorPasskeyConfig, bearer: string, access: Access): Promise<NextResponse> {
-  const originalOperator = await originalAuthority(config, bearer, access.actorId);
-  return originalOperator === null ? rejected(503) : NextResponse.json({
-    authenticated: true, role: "operator", ...access, originalOperator,
+  const original = await readOriginalOperatorPermissionState(config, bearer, access.actorId);
+  if (original.status !== "verified" && original.status !== "denied") return rejected(503);
+  return NextResponse.json({
+    authenticated: true, role: "operator", ...access, originalOperator: original.status === "verified",
   }, {status: 200, headers: privateHeaders});
 }
 
 // Identity alone revokes a family. An unavailable owner does not confirm
 // revocation, but an unadmitted rotated credential must never reach cookies.
-async function revokeFamily(config: OperatorPasskeyConfig, refresh: string): Promise<boolean> {
+async function revokeCredential(
+  config: OperatorPasskeyConfig, token: string,
+  revoke: typeof revokePersistentIdentitySession,
+): Promise<boolean> {
   try {
-    await revokePersistentIdentitySession(config.identityOrigin, refresh, AbortSignal.timeout(5000));
+    await revoke(config.identityOrigin, token, AbortSignal.timeout(5000));
     return true;
   } catch (error) {
-    return error instanceof IdentityClientError && error.status === 401;
+    return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
   }
 }
 
@@ -112,7 +107,7 @@ async function restore(request: NextRequest, config: OperatorPasskeyConfig, expe
     // Rotation already consumed the previous refresh. Retire both browser
     // cookies and attempt cleanup of the actual received family, even when
     // verification or cleanup cannot be confirmed.
-    await revokeFamily(config, rotation.refreshToken);
+    await revokeCredential(config, rotation.refreshToken, revokePersistentIdentitySession);
     return rejected(denied(error) ? 401 : 503, true);
   }
 }
@@ -142,22 +137,14 @@ export async function POST(request: NextRequest) {
   if (!config) return unavailableSessionResponse();
   if (!isTrustedOperatorRequest(request, config) || !(await isEmptyRequestBody(request))) return rejected(400);
 
-  // Keep the existing retry boundary: when the refresh owner cannot confirm
-  // revocation, retain the browser credentials and do not report logout.
+  // Both credentials use Identity's canonical receipt validation. Preserve
+  // retry credentials until every presented credential is confirmed revoked
+  // or rejected by the owner; an unknown reply is not a logout.
   const refresh = credential(request, OPERATOR_REFRESH_COOKIE);
-  if (refresh && !await revokeFamily(config, refresh)) return rejected(503);
+  if (refresh && !await revokeCredential(config, refresh, revokePersistentIdentitySession)) return rejected(503);
 
   const bearer = credential(request, OPERATOR_COOKIE);
-  if (bearer) {
-    try {
-      const upstream = await operatorIdentityRequest(config, identityOperations.revokeCurrentIdentitySession, {
-        headers: {Authorization: "Bearer " + bearer},
-      });
-      if (![204, 401].includes(upstream.status)) return rejected(503, true);
-    } catch {
-      return rejected(503, true);
-    }
-  }
+  if (bearer && !await revokeCredential(config, bearer, revokeVerifiedIdentitySession)) return rejected(503);
   const response = new NextResponse(null, {status: 204, headers: privateHeaders});
   clearCookies(response);
   return response;

@@ -57,18 +57,24 @@ test("Merchant SDK reads the exact owner route, rejects denial and invalid succe
       { status: 401, code: "UNAUTHENTICATED" });
     assert.equal(calls.length, 0);
     assert.deepEqual(await read(), standing);
-    for (const [status, expected, code] of [
-      [401, 401, "STORE_ACCESS_DENIED"], [403, 403, "STORE_ACCESS_DENIED"],
-      [503, 503, "OWNER_UNAVAILABLE"], [201, 502, "OWNER_RESPONSE_INVALID"],
+    for (const [status, body, expected, code] of [
+      [401, { code: "UNAUTHENTICATED" }, 401, "STORE_ACCESS_DENIED"],
+      [403, { code: "STORE_OPERATION_FORBIDDEN" }, 403, "STORE_ACCESS_DENIED"],
+      [401, standing, 502, "OWNER_RESPONSE_INVALID"],
+      [403, { code: "STORE_ACCESS_DENIED" }, 502, "OWNER_RESPONSE_INVALID"],
+      [403, { code: "STORE_OPERATION_FORBIDDEN", actorId }, 502, "OWNER_RESPONSE_INVALID"],
+      [503, { code: "IDENTITY_OWNER_UNAVAILABLE" }, 503, "OWNER_UNAVAILABLE"],
+      [503, standing, 503, "OWNER_UNAVAILABLE"],
+      [201, standing, 502, "OWNER_RESPONSE_INVALID"],
     ]) {
-      reply = { status, body: standing };
+      reply = { status, body };
       await assert.rejects(read(), { status: expected, code });
     }
     reply = { status: 200, body: { actorId, stores: [store, store] } };
     await assert.rejects(read(), { status: 502, code: "OWNER_RESPONSE_INVALID" });
     reply = { status: 200, body: { actorId, stores: [] } };
     assert.deepEqual(await read(), reply.body);
-    assert.equal(calls.length, 7);
+    assert.equal(calls.length, 11);
     for (const call of calls) {
       assert.deepEqual(call, { method: "GET", url: "/v1/stores/mine", authorization: `Bearer ${bearer}` });
     }

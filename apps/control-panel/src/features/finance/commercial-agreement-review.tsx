@@ -1,9 +1,11 @@
-import { type CommercialAgreementReview, readOperatorCommercialAgreementReview } from "@bthwani/wlt";
+import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "@bthwani/dsh";
+import { type CommercialAgreementReview, readOperatorCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { cookies } from "next/headers";
 import { currentOperatorAccess } from "../../server/current-operator-access";
-import { OPERATOR_COOKIE } from "../../server/operator-passkey-config";
+import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 
 const states = {
   AWAITING_MERCHANT_CONSENT: "بانتظار موافقة التاجر",
@@ -13,6 +15,15 @@ const states = {
   REVIEW_APPROVED_PENDING_ACTIVATION: "تمت المراجعة — بانتظار التفعيل",
 } as const;
 const modes = { BTHWANI_CAPTAIN: "توصيل بثواني", PARTNER_CAPTAIN: "توصيل المتجر", CUSTOMER_PICKUP: "استلام من المتجر" } as const;
+const relations = { DIRECT: "مباشر", MARKETPLACE: "السوق" } as const;
+const standingMessages = {
+  absent: "لم يُعثر على متجر حالي بهذا المعرّف لدى DSH.",
+  unavailable: "تعذّر التحقق من وضع المتجر الحالي لدى DSH.",
+  denied: "رُفضت القراءة الحالية؛ لا تُعرض بيانات المتجر أو المقترح.",
+  invalid: "تعذّر إثبات مطابقة استجابة DSH للمشغّل والمتجر المطلوبين.",
+} as const;
+type StandingRead = { status: "ready"; relation: OperatorStoreFinancialStanding["relation"] } |
+  { status: keyof typeof standingMessages };
 type Query = Record<string, string | string[] | undefined>;
 
 export default async function CommercialAgreementReviewPage({ title, query }: Readonly<{ title: string; query: Query }>) {
@@ -20,23 +31,47 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
   if (!access?.grants.includes("finance")) {
     return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية finance الحالية." owner="Identity" />;
   }
-  const raw = query.storeId;
-  const valid = Object.keys(query).every(key => key === "storeId") &&
-    (raw === undefined || (typeof raw === "string" && /^[a-z0-9-]{1,64}$/.test(raw)));
-  const storeId = valid && typeof raw === "string" ? raw : "";
+  const admitted = admitsRouteQuery(query, ["storeId"]);
+  const raw = admitted && Object.hasOwn(query, "storeId") ? query.storeId : undefined;
+  const valid = admitted && (raw === undefined || isPublicId(raw));
+  const storeId = valid && isPublicId(raw) ? raw : "";
   let result: CommercialAgreementReview | null = null;
+  let standing: StandingRead | null = null;
   let message = valid ? "" : "معرّف المتجر أو معاملات البحث غير صالحة.";
   if (storeId) {
-    const origin = process.env.OPERATOR_FINANCE_WLT_ORIGIN;
+    const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+    const wltOrigin = isolatedOperatorOrigin(process.env.OPERATOR_FINANCE_WLT_ORIGIN);
     const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-    // Never forward an Operator bearer to the Android alias or an unconfigured owner.
-    if (!origin || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin) || !bearer) {
-      message = "اتصال WLT المعزول غير مهيأ؛ لا يمكن إثبات حالة الاتفاقية.";
+    if (!bearer) {
+      standing = { status: "denied" };
+    } else if (!dshOrigin) {
+      standing = { status: "unavailable" };
     } else {
       try {
-        result = await readOperatorCommercialAgreementReview(origin,bearer,storeId,AbortSignal.timeout(5000));
-      } catch {
-        message = "رفض المالك القراءة أو تعذر التحقق من الاتفاقية. لا تُعرض بيانات غير مؤكدة.";
+        const read = await readOperatorStoreFinancialStanding(dshOrigin, bearer, storeId, access.actorId, AbortSignal.timeout(5000));
+        standing = { status: "ready", relation: read.relation };
+      } catch (error) {
+        standing = { status: error instanceof DshPublicError
+          ? error.status === 401 || error.status === 403 ? "denied"
+            : error.status === 404 ? "absent"
+              : error.status === 502 ? "invalid" : "unavailable"
+          : "unavailable" };
+      }
+    }
+    // An independent WLT historical read remains meaningful when current Store
+    // facts are absent/unavailable, but never after a denial or scope mismatch.
+    if (standing.status !== "denied" && standing.status !== "invalid") {
+      if (!wltOrigin?.startsWith("http://127.0.0.1:") || !bearer) {
+        message = "اتصال WLT المعزول غير مهيأ؛ لا يمكن إثبات حالة الاتفاقية.";
+      } else {
+        try {
+          result = await readOperatorCommercialAgreementReview(wltOrigin, bearer, storeId, AbortSignal.timeout(5000));
+        } catch (error) {
+          if (error instanceof WltReadError && (error.status === 401 || error.status === 403)) {
+            standing = { status: "denied" };
+          }
+          message = "رفض المالك القراءة أو تعذر التحقق من الاتفاقية. لا تُعرض بيانات غير مؤكدة.";
+        }
       }
     }
   }
@@ -44,26 +79,35 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
   return (
     <main className={styles.workspace} aria-labelledby="agreement-heading">
       <h1 id="agreement-heading">{title}</h1>
-      <p>قراءة أحدث مقترح وشروطه من WLT. المراجعة لا تعني تفعيل اتفاقية أو استحقاق مبلغ أو السماح بالتحصيل.</p>
-      <form action="/finance/merchant-store-commissions" method="get" style={{ display:"flex",gap:"0.75rem",flexWrap:"wrap",alignItems:"end",marginBlock:"1rem" }}>
-        <label style={{ display:"grid",gap:"0.25rem",flex:"1 1 15rem" }}>
+      <p>قراءة وضع المتجر الحالي من DSH وأحدث مقترح مسجل من WLT. المراجعة لا تعني تفعيل اتفاقية أو استحقاق مبلغ أو السماح بالتحصيل.</p>
+      <form action="/finance/merchant-store-commissions" method="get" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "end", marginBlock: "1rem" }}>
+        <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
           معرّف المتجر
-          <input name="storeId" required maxLength={64} pattern="[a-z0-9\-]{1,64}" defaultValue={storeId} style={{minHeight:44,width:"100%"}} />
+          <input name="storeId" required maxLength={64} pattern="[a-z0-9\-]{1,64}" defaultValue={storeId} style={{ minHeight: 44, width: "100%" }} />
         </label>
-        <button type="submit" style={{minHeight:44,paddingInline:"1rem",cursor:"pointer"}}>قراءة الاتفاقية</button>
+        <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>قراءة الاتفاقية</button>
       </form>
       {!storeId && !message ? <p role="status">حدد معرّف متجر لمراجعة مقترحه المالي.</p> : null}
       {message ? <p role="alert">{message}</p> : null}
+      {standing && <section data-dsh-standing={standing.status} aria-labelledby="current-store-heading">
+        <h2 id="current-store-heading">وضع المتجر الحالي — DSH</h2>
+        {standing.status === "ready" ? <p>طريقة العمل الحالية: {relations[standing.relation]}</p>
+          : <p role={standing.status === "absent" ? "status" : "alert"}>{standingMessages[standing.status]}</p>}
+        {proposal && standing.status === "ready" && standing.relation !== proposal.storeRelation &&
+          <p role="alert" data-standing-mismatch="true">طريقة العمل الحالية تختلف عن المسجلة في المقترح. لا يُعد المقترح إثباتًا لأهلية المتجر الحالية.</p>}
+        {proposal && standing.status !== "ready" &&
+          <p>المقترح التالي سجل مالي مستقل، وليس تأكيدًا لوضع المتجر الحالي.</p>}
+      </section>}
       {result && !proposal ? <p role="status" data-owner-readback="absent">لا يوجد مقترح اتفاقية مسجل لهذا المعرّف لدى WLT.</p> : null}
       {proposal && <section data-owner-readback="ready" aria-labelledby="agreement-review-heading">
         <h2 id="agreement-review-heading">أحدث مقترح مسجل — الإصدار {proposal.version}</h2>
         <p role="status">{states[proposal.reviewState]}</p>
         <dl className={styles.sectionGrid}>
           <div className={styles.sectionCard}><dt>المتجر</dt><dd dir="ltr">{storeId}</dd></div>
-          <div className={styles.sectionCard}><dt>علاقة المتجر</dt><dd>{proposal.storeRelation === "MARKETPLACE" ? "السوق" : "مباشر"}</dd></div>
+          <div className={styles.sectionCard}><dt>علاقة المتجر في المقترح</dt><dd>{relations[proposal.storeRelation]}</dd></div>
           <div className={styles.sectionCard}><dt>المقابل المقترح</dt><dd>{proposal.feeModel === "COMMISSION" ? `${proposal.commissionBasisPoints / 100}% عمولة` : `${proposal.subscriptionAmountYer} ريال يمني لكل ${proposal.subscriptionPeriodDays} يومًا`}</dd></div>
           <div className={styles.sectionCard}><dt>مسؤولية التحصيل المقترحة</dt><dd>{proposal.collector === "PLATFORM_MANAGED" ? "المنصة" : "المتجر"}</dd></div>
-          <div className={styles.sectionCard}><dt>طرق التنفيذ المقترحة</dt><dd>{proposal.fulfillmentModes.map(mode=>modes[mode]).join("، ")}</dd></div>
+          <div className={styles.sectionCard}><dt>طرق التنفيذ المقترحة</dt><dd>{proposal.fulfillmentModes.map(mode => modes[mode]).join("، ")}</dd></div>
           <div className={styles.sectionCard}><dt>موعد النفاذ المقترح (UTC)</dt><dd dir="ltr">{proposal.proposedEffectiveAt}</dd></div>
         </dl>
         <p>هذه شروط مقترحة وليست اتفاقية مفعّلة؛ لا توجد عملية خصم أو إصدار فاتورة من هذه الصفحة.</p>

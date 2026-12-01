@@ -335,13 +335,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		if readErr != nil {
 			return ChangeResult{}, 503
 		}
-		if status := h.stillCurrent(ctx, token, actor); status != 200 {
-			return ChangeResult{}, status
-		}
-		if tx.Commit() != nil {
-			return ChangeResult{}, 503
-		}
-		return ChangeResult{Cart: result, Replay: true}, 200
+		return h.completeChange(ctx, actor, token, ChangeResult{Cart: result, Replay: true}, tx.Commit)
 	}
 	if current != *change.ExpectedVersion || current == maxJSONSafeInteger {
 		return ChangeResult{}, http.StatusConflict
@@ -402,11 +396,23 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	if err != nil {
 		return ChangeResult{}, 503
 	}
-	if status := h.stillCurrent(ctx, token, actor); status != 200 {
+	return h.completeChange(ctx, actor, token, ChangeResult{Cart: value, Replay: false}, tx.Commit)
+}
+
+// Both a new draft mutation and an exact replay publish a private receipt.
+// Check current Identity on both sides of the native transaction commit.
+// Once commit has been attempted, an unavailable or changed session must
+// never be represented as a definite rejection or expose the old receipt;
+// the Customer reconciles the original operation identity.
+func (h *Handler) completeChange(ctx context.Context, actor, token string, result ChangeResult, commit func() error) (ChangeResult, int) {
+	if status := h.stillCurrent(ctx, token, actor); status != http.StatusOK {
 		return ChangeResult{}, status
 	}
-	if err = tx.Commit(); err != nil {
-		return ChangeResult{}, 503
+	if commit() != nil {
+		return ChangeResult{}, http.StatusServiceUnavailable
 	}
-	return ChangeResult{Cart: value, Replay: false}, 200
+	if status := h.stillCurrent(ctx, token, actor); status != http.StatusOK {
+		return ChangeResult{}, http.StatusServiceUnavailable
+	}
+	return result, http.StatusOK
 }

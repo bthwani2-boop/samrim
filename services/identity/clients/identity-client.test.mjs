@@ -9,6 +9,7 @@ import {
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
+  parseCustomerPhoneChallenge,
   readPersistentIdentityRole,
   readVerifiedIdentitySession,
   resumeCurrentCustomerCaptainSession,
@@ -294,6 +295,15 @@ test("permission reason input normalizes only the Identity owner's Unicode white
   assert.equal(normalizeOperatorPermissionReason("🟢".repeat(501)), undefined);
 });
 
+test("permission reason normalization rejects oversized interior whitespace without quadratic work", () => {
+  const input = "synthetic" + " ".repeat(100_000) + "audit";
+  const start = performance.now();
+  assert.equal(normalizeOperatorPermissionReason(input), undefined);
+  assert.ok(performance.now() - start < 2500, "normalization must not rescan interior whitespace");
+  assert.equal(normalizeOperatorPermissionReason("\u0085".repeat(100_000) + "synthetic audit" + "\u3000".repeat(100_000)), "synthetic audit");
+  assert.equal(normalizeOperatorPermissionReason(" ".repeat(100_000)), undefined);
+});
+
 test("Operator permission commands reject invalid Unicode reasons before dispatch and preserve canonical scalar text", async () => {
   const target = "operator-123";
   const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-reason", reason: "synthetic audit" };
@@ -383,6 +393,38 @@ test("phone proof carries exact JSON without credentials and logout requires a n
   // DELETE may already have committed: keep the outcome unknown.
   await withFetch(async () => new Response(null, { status: 204 }),
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+});
+
+test("phone client rejects noncanonical input before any owner dispatch", async () => {
+  const ticket = "a".repeat(48);
+  await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {
+    for (const phone of [null, undefined, 770000001, [], {}, "", "770000001", "+967790000001",
+      " +967770000001", "+967770000001 ", "+967٧٧٠٠٠٠٠٠١", "+967770000001\n"]) {
+      await rejectsAs(() => issueCustomerPhoneChallenge(origin, phone), 400, "INVALID_REQUEST");
+    }
+    for (const bad of [null, undefined, 123, [], {}, "", "a".repeat(47), "a".repeat(49), "A".repeat(48),
+      ticket + "\n"]) {
+      await rejectsAs(() => verifyCustomerPhoneChallenge(origin, bad, "123456"), 400, "INVALID_REQUEST");
+    }
+    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n"]) {
+      await rejectsAs(() => verifyCustomerPhoneChallenge(origin, ticket, code), 400, "INVALID_REQUEST");
+    }
+  });
+  for (const value of [null, undefined, 1, [], {}]) assert.equal(normalizeYemeniMobile(value), undefined);
+});
+
+test("phone client admits only one own canonical ticket field", () => {
+  const ticket = "a".repeat(48);
+  assert.equal(parseCustomerPhoneChallenge({ ticket }), ticket);
+  const nullPrototype = Object.assign(Object.create(null), { ticket });
+  assert.equal(parseCustomerPhoneChallenge(nullPrototype), ticket);
+  const inherited = Object.assign(Object.create({ ticket }), { unrelated: true });
+  const array = Object.assign([], { ticket });
+  for (const bad of [null, undefined, [], {}, array, inherited, { ticket, extra: true },
+    { ticket: 1 }, { ticket: "" }, { ticket: "A".repeat(48) }, { ticket: ticket + "\n" }]) {
+    assert.throws(() => parseCustomerPhoneChallenge(bad), error => error instanceof IdentityClientError &&
+      error.status === 502 && error.code === "OPERATION_RESULT_UNKNOWN");
+  }
 });
 
 const roleOperations = [
@@ -1166,6 +1208,52 @@ test("Identity discard protects against a synchronous native bridge failure", as
     }; } },
   }), () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
   assert.equal(released, true);
+});
+
+test("Identity reader ownership preserves complete receipts and releases failed acquisition", async () => {
+  const current = principal();
+  const issued = admission();
+  const cases = [
+    { status: 200, body: JSON.stringify(current), run: () => readVerifiedIdentitySession(origin, bearer), expected: current },
+    { status: 201, body: JSON.stringify(issued), run: () => admitCurrentCustomerAsMerchant(origin, bearer), expected: issued },
+    { status: 204, body: "", run: () => revokeVerifiedIdentitySession(origin, bearer), expected: undefined },
+    { status: 401, body: '{"error":"UNAUTHORIZED"}', run: () => readVerifiedIdentitySession(origin, bearer), denial: true },
+    { status: 200, body: "{", run: () => readVerifiedIdentitySession(origin, bearer), invalid: true },
+  ];
+  for (const entry of cases) {
+    let releases = 0;
+    let cancellations = 0;
+    let reads = 0;
+    const bytes = new TextEncoder().encode(entry.body);
+    const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
+      "WWW-Authenticate": 'Bearer realm="identity"' });
+    await withFetch(async () => ({
+      status: entry.status, ok: entry.status < 300, headers,
+      body: { getReader() { return {
+        read: async () => reads++ === 0 && bytes.length > 0
+          ? { done: false, value: bytes } : { done: true },
+        cancel() { cancellations++; return Promise.resolve(); },
+        releaseLock() { releases++; throw new Error("native release failed"); },
+      }; } },
+    }), async () => {
+      if (entry.denial) await rejectsAs(entry.run, 401, "UNAUTHORIZED");
+      else if (entry.invalid) await rejectsAs(entry.run, 502, "OWNER_RESPONSE_INVALID");
+      else assert.deepEqual(await entry.run(), entry.expected);
+    });
+    assert.equal(releases, 1);
+    assert.equal(cancellations, 0, "complete byte stream is not cancelled");
+  }
+  let cancelled = 0;
+  await withFetch(async () => ({
+    status: 200, ok: true,
+    headers: new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" }),
+    body: {
+      locked: false,
+      getReader() { throw new Error("native acquisition failed"); },
+      cancel() { cancelled++; return Promise.resolve(); },
+    },
+  }), () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
+  assert.equal(cancelled, 1, "failed acquisition must discard the unowned body");
 });
 
 test("optional persistent enrollment has a finite header deadline and does not publish a late grant", async t => {

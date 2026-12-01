@@ -228,7 +228,7 @@ test("native persistent enrollment, cold read, rotation, stale owner result and 
   assert.equal((await cold.read(signal())).session.actorId, actor);
   assert.equal(local.values.get(accessKey), nextAccess);
   assert.equal(local.values.get(refreshKey), nextRefresh);
-  assert.deepEqual(await cold.withRead(signal(), async () => ({ actorId: "fixture-other" })), { kind: "signed-out" });
+  assert.deepEqual(await cold.withRead(signal(), async () => ({ actorId: "fixture-other" })), { kind: "unavailable" });
   let resolve;
   let entered;
   const started = new Promise(done => { entered = done; });
@@ -351,7 +351,7 @@ test("native rejects malformed expected context before Identity or DSH reads", a
   const local = storage({ [accessKey]: access, [refreshKey]: refresh, [bindingKey]: JSON.stringify({origin:f.origin, actorId:actor}) });
   const native = createCustomerNativeSession(local.store, f.origin);
   for (const invalid of ["", "a\u0000b", "\u0634".repeat(65), "a ", "\ud800"]) {
-    assert.deepEqual(await native.withRead(signal(), () => assert.fail("unexpected dispatch"), invalid), {kind:"signed-out"});
+    assert.deepEqual(await native.withRead(signal(), () => assert.fail("unexpected dispatch"), invalid), {kind:"unavailable"});
   }
   assert.equal(f.calls.length, 0);
 });
@@ -415,7 +415,7 @@ test("native verified read returns an exact current result and withholds it afte
   assert.deepEqual(result.value,{actorId:actor});
   assert.ok(result.expiresAt > Date.now());
   const rotated = await native.withRead(signal(), async () => {f.short();return {actorId:actor};},actor);
-  assert.deepEqual(rotated,{kind:"signed-out"});
+  assert.deepEqual(rotated,{kind:"unavailable"});
   assert.equal(local.values.get(accessKey),nextAccess);
   f.retire();
   assert.equal((await native.read(signal())).session,null);
@@ -503,4 +503,23 @@ test("native storage acknowledgements resolve reported failures only by exact re
   await native.signOut(signal());
   assert.equal(local.values.size,0);
   assert.equal(f.family(),null);
+});
+
+test("native owner failure is retained only after current Identity readback", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store, f.origin);
+  await native.verify(ticket, "123456", signal());
+  const failure = new Error("synthetic owner denial or unknown operation outcome");
+  const count = () => f.calls.filter(call => call.path === ops.getVerifiedIdentitySession.path && call.method === "GET").length;
+  const before = count();
+  await assert.rejects(native.withRead(signal(), async () => { throw failure; }, actor), error => error === failure);
+  assert.ok(count() >= before + 2);
+  assert.equal((await native.withRead(signal(), async () => ({ actorId: actor }), actor)).kind, "ready");
+  assert.deepEqual(await native.withRead(signal(), async () => ({ actorId: "other" }), actor), { kind: "unavailable" });
+  assert.deepEqual(await native.withRead(signal(), async () => {
+    f.retire();
+    throw failure;
+  }, actor), { kind: "signed-out" });
+  assert.equal(local.values.size, 0);
 });

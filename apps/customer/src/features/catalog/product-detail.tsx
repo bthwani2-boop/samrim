@@ -1,10 +1,12 @@
 import type { PublicOffer } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Pressable, Text, View } from "react-native";
-import ProductVariantPrice from "./product-variants";
+import StoreShareButton from "../sharing/store-share-button";
 
-export default function ProductDetail({ offer, quantity, disabled, onAdjust }: Readonly<{
+export default function ProductDetail({ offer, ownerOrigin, priceText, quantity, disabled, onAdjust }: Readonly<{
   offer: PublicOffer;
+  ownerOrigin: string;
+  priceText: string;
   quantity: number;
   disabled: boolean;
   onAdjust?: (direction: -1 | 1) => void;
@@ -19,8 +21,9 @@ export default function ProductDetail({ offer, quantity, disabled, onAdjust }: R
   }}>
     <View style={{ gap: 4, flexShrink: 1 }}>
       <Text style={{ color: theme.color, fontWeight: "600", fontSize: 17 }}>{offer.name}</Text>
-      <ProductVariantPrice priceYer={offer.priceYer} />
+      <Text style={{ color: theme.colorSecondary }}>{priceText}</Text>
     </View>
+    <StoreShareButton key={JSON.stringify([offer.storeId, offer.id, ownerOrigin])} storeId={offer.storeId} offerId={offer.id} ownerOrigin={ownerOrigin} />
     {onAdjust ? quantity > 0 ? (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1,
         borderColor: theme.borderColor, borderRadius: 10 }}>

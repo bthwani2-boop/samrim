@@ -16,6 +16,8 @@ paths:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores~1{id}'
   /v1/public/stores/{id}/offers:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers'
+  /v1/public/stores/{id}/offers/{offerId}:
+    $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers~1{offerId}'
   /v1/public/stores/{id}/offers/{offerId}/estimate:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers~1{offerId}~1estimate'
   /v1/carts/{storeID}/serviceability:
@@ -68,6 +70,10 @@ paths:
     $ref: './paths/captain-interest.yaml#/paths/~1v1~1operators~1captain-interest~1{id}~1contact'
   /v1/captains/me/standing:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1captains~1me~1standing'
+  /v1/actors/me/notifications:
+    $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications'
+  /v1/actors/me/notifications/{eventId}/read:
+    $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications~1{eventId}~1read'
   /v1/actors/me/captain-eligibility:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1actors~1me~1captain-eligibility'
   /v1/actors/me/captain-application:
@@ -213,7 +219,7 @@ components:
     MerchantCatalogImportResult:
       type: object
       additionalProperties: false
-      required: [actorId, storeId, runId, sourceSha256, total, processed, offset, outcomes]
+      required: [actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes]
       properties:
         actorId: { type: string, minLength: 1, maxLength: 128 }
         storeId: { $ref: '#/components/schemas/PublicId' }
@@ -221,6 +227,9 @@ components:
         sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
         total: { type: integer, minimum: 1, maximum: 5000 }
         processed: { type: integer, minimum: 0, maximum: 5000 }
+        accepted: { type: integer, minimum: 0, maximum: 5000, description: Accepted rows across the entire processed run. }
+        held: { type: integer, minimum: 0, maximum: 5000, description: Held rows across the entire processed run. }
+        failed: { type: integer, minimum: 0, maximum: 5000, description: Failed rows across the entire processed run. The three counts sum to processed independently of pagination. }
         offset: { type: integer, minimum: 0, maximum: 5000 }
         outcomes:
           type: array
@@ -279,8 +288,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 160 }
         variantId: { type: string, minLength: 1, maxLength: 128 }
         priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        stockUnits: { type: integer, minimum: 0 }
-        draftVersion: { type: integer, minimum: 1 }
+        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
+        draftVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         productActive: { type: boolean }
         variantSellable: { type: boolean }
         requiredAttributesValid: { type: boolean }
@@ -497,7 +506,7 @@ components:
     CustomerCheckoutReview:
       type: object
       additionalProperties: false
-      required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule]
+      required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy]
       properties:
         actorId: { type: string, minLength: 1, maxLength: 128 }
         storeId: { $ref: '#/components/schemas/PublicId' }
@@ -630,11 +639,13 @@ components:
     StoreRegistrationPolicy:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { version: { minimum: 1, maximum: 9007199254740990 } } }
       required: [cityId, relation, version, enabled]
       properties:
         cityId: { $ref: '#/components/schemas/PublicId' }
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        version: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
@@ -644,9 +655,11 @@ components:
     StoreRegistrationPolicyHistoryEntry:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { version: { maximum: 9007199254740990 } } }
       required: [version, enabled, termsVersion, changedByActor, changeReason, updatedAt]
       properties:
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         changedByActor: { type: string, minLength: 1, maxLength: 128 }
@@ -665,10 +678,12 @@ components:
     StoreRegistrationPolicyChange:
       type: object
       additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [enabled] }
+      then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
       required: [operationId, expectedVersion, enabled, termsVersion, termsText, reason]
       properties:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0 }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
@@ -687,7 +702,7 @@ components:
       properties:
         cityId: { $ref: '#/components/schemas/PublicId' }
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        policyVersion: { type: integer, minimum: 1 }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000, description: Append-only DSH terms snapshot actually shown to the Merchant before consent }
     MerchantRegistrationOptions:
@@ -715,7 +730,7 @@ components:
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         latitude: { type: number, minimum: -90, maximum: 90 }
         longitude: { type: number, minimum: -180, maximum: 180 }
-        policyVersion: { type: integer, minimum: 1 }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         acceptedTerms: { type: boolean, const: true }
     MerchantStoreRegistrationResult:
@@ -933,7 +948,7 @@ components:
       properties:
         code:
           type: string
-          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
+          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
     PublicVertical:
       type: object
       additionalProperties: false

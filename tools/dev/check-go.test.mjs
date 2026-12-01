@@ -207,23 +207,39 @@ test("the actual child process receives no inherited Go test selector or owner c
   assert.deepEqual(JSON.parse(result.stdout), { flags: "-mod=readonly", config: "off", cache: "fixture-cache" });
 });
 
+test("native Go evidence must reconcile the full discovered package inventory", () => {
+  const transcript = (...names) => names.flatMap(Package => [
+    { Action: "start", Package },
+    { Action: "run", Package, Test: "TestActual" },
+    { Action: "pass", Package, Test: "TestActual" },
+    { Action: "pass", Package },
+  ]).map(event => JSON.stringify(event)).join("\n");
+  const expected = new Set(["owner/one", "owner/two"]);
+  assert.throws(() => admitNativeGoTests(transcript("owner/one"), expected), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
+  assert.throws(() => admitNativeGoTests(transcript("owner/one", "foreign"), expected), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
+  assert.throws(() => admitNativeGoTests(transcript("owner/one"), new Set()), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
+  assert.throws(() => admitNativeGoTests(transcript("owner/one")), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
+  assert.deepEqual(admitNativeGoTests(transcript("owner/two", "owner/one"), expected), { passed: 2, skipped: 0 });
+});
+
 test("native Go evidence requires a complete, ordered package and test lifecycle", () => {
+  const admit = (output, names = ["owner"]) => admitNativeGoTests(output, new Set(names));
   const encode = (...items) => items.map(item => JSON.stringify({ Package: "owner", ...item })).join("\n");
   const start = { Action: "start" };
   const finish = { Action: "pass" };
   const run = { Action: "run", Test: "TestActual" };
   const pass = { Action: "pass", Test: "TestActual" };
   const skip = { Action: "skip", Test: "TestActual" };
-  assert.throws(() => admitNativeGoTests(encode(start, finish)), /NATIVE_GO_TEST_EXECUTION_EMPTY/);
-  assert.throws(() => admitNativeGoTests(encode(start, run, skip, finish)), /NATIVE_GO_TEST_EXECUTION_EMPTY/);
-  assert.throws(() => admitNativeGoTests(encode(start, pass, finish)), /NATIVE_GO_TEST_OUTCOME_WITHOUT_RUN/);
-  assert.throws(() => admitNativeGoTests(encode(start, run, finish)), /NATIVE_GO_TEST_EXECUTION_INCOMPLETE/);
-  assert.throws(() => admitNativeGoTests(encode(start, run, { Action: "fail", Test: "TestActual" })), /NATIVE_GO_TEST_FAILED/);
-  assert.throws(() => admitNativeGoTests("not json"));
+  assert.throws(() => admit(encode(start, finish)), /NATIVE_GO_TEST_EXECUTION_EMPTY/);
+  assert.throws(() => admit(encode(start, run, skip, finish)), /NATIVE_GO_TEST_EXECUTION_EMPTY/);
+  assert.throws(() => admit(encode(start, pass, finish)), /NATIVE_GO_TEST_OUTCOME_WITHOUT_RUN/);
+  assert.throws(() => admit(encode(start, run, finish)), /NATIVE_GO_TEST_EXECUTION_INCOMPLETE/);
+  assert.throws(() => admit(encode(start, run, { Action: "fail", Test: "TestActual" })), /NATIVE_GO_TEST_FAILED/);
+  assert.throws(() => admit("not json"));
   for (const event of [null, {}, { Action: 1 }, { Action: "start" }, { Action: "build-output" }, { Action: "build-output", ImportPath: "owner" }]) {
-    assert.throws(() => admitNativeGoTests(JSON.stringify(event)), /NATIVE_GO_TEST_EVENT_INVALID/);
+    assert.throws(() => admit(JSON.stringify(event)), /NATIVE_GO_TEST_EVENT_INVALID/);
   }
-  assert.throws(() => admitNativeGoTests(encode({ Action: "build-fail" })), /NATIVE_GO_TEST_FAILED/);
+  assert.throws(() => admit(encode({ Action: "build-fail" })), /NATIVE_GO_TEST_FAILED/);
   const complete = [start, run, pass, finish];
   const invalid = [
     [run, pass, finish], [start, run, pass], [start, start, run, pass, finish],
@@ -240,22 +256,23 @@ test("native Go evidence requires a complete, ordered package and test lifecycle
     [start, run, { Action: "pause", Test: "TestActual" }, pass, finish],
     [start, run, pass, { Action: "output", Test: "TestUnknown" }, finish],
   ];
-  for (const events of invalid) assert.throws(() => admitNativeGoTests(encode(...events)), /NATIVE_GO_TEST_/);
-  assert.deepEqual(admitNativeGoTests(encode({ Action: "build-output", ImportPath: "dependency", Output: "compiler diagnostic" },
+  for (const events of invalid) assert.throws(() => admit(encode(...events)), /NATIVE_GO_TEST_/);
+  assert.deepEqual(admit(encode({ Action: "build-output", ImportPath: "dependency", Output: "compiler diagnostic" },
     ...complete) + "\n\n"), { passed: 1, skipped: 0 });
-  assert.deepEqual(admitNativeGoTests(encode(start, { Package: "empty", Action: "start" }, run,
+  assert.deepEqual(admit(encode(start, { Package: "empty", Action: "start" }, run,
     { Action: "pause", Test: "TestActual" }, { Package: "empty", Action: "skip" },
     { Action: "cont", Test: "TestActual" }, pass, { Action: "run", Test: "TestOptional" },
-    { Action: "skip", Test: "TestOptional" }, finish)), { passed: 1, skipped: 1 });
+    { Action: "skip", Test: "TestOptional" }, finish), ["owner", "empty"]), { passed: 1, skipped: 1 });
 });
 test("native Go metadata cannot manufacture or replace test execution", () => {
+  const admit = output => admitNativeGoTests(output, new Set(["owner"]));
   const start = { Action: "start", Package: "owner" };
   const run = { Action: "run", Package: "owner", Test: "TestActual" };
   const attr = { ...run, Action: "attr", Key: "owner", Value: "dsh" };
   const pass = { ...run, Action: "pass" };
   const finish = { ...start, Action: "pass" };
   const encode = (...events) => events.map(item => JSON.stringify(item)).join("\n");
-  assert.deepEqual(admitNativeGoTests(encode(start, run, attr, { ...attr, Value: undefined }, { ...attr, Key: undefined, Value: undefined }, pass, finish)), { passed: 1, skipped: 0 });
+  assert.deepEqual(admit(encode(start, run, attr, { ...attr, Value: undefined }, { ...attr, Key: undefined, Value: undefined }, pass, finish)), { passed: 1, skipped: 0 });
   for (const events of [
     [start, attr, finish],
     [start, run, { ...attr, Key: "bad key" }, pass, finish],
@@ -264,7 +281,7 @@ test("native Go metadata cannot manufacture or replace test execution", () => {
     [start, run, pass, attr, finish],
     [start, run, attr, finish],
     [start, run, { ...attr, Action: "artifacts", Path: "unexpected" }, pass, finish],
-  ]) assert.throws(() => admitNativeGoTests(encode(...events)), /NATIVE_GO_TEST_/);
+  ]) assert.throws(() => admit(encode(...events)), /NATIVE_GO_TEST_/);
 });
 test("native Go coverage requires a single positive measured total", () => {
   for (const value of ["", "total: (statements) 0.0%", "total: (statements) 101.0%", "total: (statements) 1.0%\ntotal: (statements) 2.0%"]) {

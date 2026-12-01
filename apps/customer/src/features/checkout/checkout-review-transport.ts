@@ -2,7 +2,7 @@ import { type CustomerCheckoutReviewInput, reviewCurrentCustomerCheckout } from 
 import { isDevice } from "expo-device";
 import { Platform } from "react-native";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read";
+import { type CheckoutReviewOwnerOutcome, checkoutOwnerOrigin, checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read";
 
 export function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) {
   return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
@@ -13,14 +13,14 @@ export function readCheckoutReview(actor: string, store: string, input: Customer
       // Preserve the Identity readback even if the commerce exchange fails.
       try {
         const review = await reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime);
-        return { actorId: review.actorId, review };
-      } catch {
-        return { actorId: actor, review: null };
+        return { actorId: review.actorId, outcome: { kind: "ready", review } as CheckoutReviewOwnerOutcome };
+      } catch (error) {
+        return { actorId: actor, outcome: checkoutReviewFailure(error) };
       }
     }, actor);
     lifetime.throwIfAborted();
     if (result.kind !== "ready") return result;
-    if (result.expiresAt <= Date.now()) return { kind: "signed-out" };
-    return result.value.review ? { kind: "ready", review: result.value.review } : { kind: "unavailable" };
+    const outcome = result.value.outcome;
+    return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
   });
 }

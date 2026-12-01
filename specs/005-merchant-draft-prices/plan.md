@@ -21,3 +21,6 @@ Reuse the existing private catalog state and Store status selector for the summa
 
 ## Direct inventory workspace
 Reuse MerchantPrivateCatalog with an explicit inventory-only presentation and a distinct actor-scoped mount from Products. Keep the existing owner selection, verified inventory summary, pagination, filters, draft edit and recovery. The Home shortcut passes only a currently verified Store. No parallel store, route, SDK, API, SQL or permission. Test RED/GREEN both workspace destinations and mode across Store switches, revocation and late replies; verify existing Web/native transport, Nx and actual runtime independently. Published and bulk writes remain open.
+
+## Store-scoped inventory report navigation
+Keep one explicit location model in the existing Merchant workspace. Derive Store targets from the current actor and verified owner projection; retain only bounded report/directory return destinations. Reuse InsightsScreen and MerchantPrivateCatalog, including their existing read and cancellation paths. Test generic and contextual navigation, status drill-through, actor changes and revocation; verify authenticated Web/Android independently.

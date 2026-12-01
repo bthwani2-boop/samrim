@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -60,19 +60,15 @@ function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// Go strings.TrimSpace and ECMAScript trim differ (notably NEL and BOM).
-function ownerTrim(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 function boundedText(value: unknown, limit: number): value is string {
   return typeof value === "string" && !/\p{Cs}/u.test(value)
-    && ownerTrim(value).length > 0 && [...value].length <= limit;
+    && trimOwnerWhitespace(value).length > 0 && [...value].length <= limit;
 }
 function validTerms(value: unknown): value is string {
   return boundedText(value, 4000) && !value.includes("\u0000");
 }
 function validReason(value: unknown): value is string {
-  return boundedText(value, 300) && !/\p{Cc}/u.test(ownerTrim(value));
+  return boundedText(value, 300) && !/\p{Cc}/u.test(trimOwnerWhitespace(value));
 }
 
 export { validOwnerActorId as isStoreRegistrationPolicyActor };
@@ -80,7 +76,7 @@ export { validOwnerActorId as isStoreRegistrationPolicyActor };
 function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null {
   const p = dataRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
   if (!p || !validCity(p.cityId) || !validRelation(p.relation) ||
-    !version(p.version) || typeof p.enabled !== "boolean") return null;
+    !version(p.version) || typeof p.enabled !== "boolean" || (p.enabled && p.version === Number.MAX_SAFE_INTEGER)) return null;
   const base = { cityId: p.cityId, relation: p.relation, version: p.version, enabled: p.enabled };
   if (p.version === 0) return p.enabled === false && Object.keys(p).length === basePolicyKeys.length ? base : null;
   if (typeof p.termsVersion !== "string" || !termsVersionRule.test(p.termsVersion) ||
@@ -108,7 +104,7 @@ function commandSnapshot(value: unknown): Readonly<OperatorStoreRegistrationChan
   const c = dataRecord(value, changeKeys);
   if (!c || typeof c.operationId !== "string" || !operationId.test(c.operationId) ||
     !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
-    typeof c.enabled !== "boolean" || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
+    typeof c.enabled !== "boolean" || (c.enabled && c.expectedVersion === Number.MAX_SAFE_INTEGER - 1) || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
     !validTerms(c.termsText) || !validReason(c.reason)) return null;
   // Preserve the exact wire text. The DSH owner normalizes it for the
   // committed receipt and immutable operation fingerprint.
@@ -130,8 +126,8 @@ function matchesCommand(policy: OperatorStoreRegistrationPolicy, command: Readon
   return (actorId === undefined || policy.changedByActor === actorId)
     && policy.version === command.expectedVersion + 1 && policy.enabled === command.enabled
     && policy.termsVersion === command.termsVersion
-    && policy.termsText === ownerTrim(command.termsText)
-    && policy.changeReason === ownerTrim(command.reason);
+    && policy.termsText === trimOwnerWhitespace(command.termsText)
+    && policy.changeReason === trimOwnerWhitespace(command.reason);
 }
 
 /** The SDK and browser reconcile against the same normalized owner receipt. */

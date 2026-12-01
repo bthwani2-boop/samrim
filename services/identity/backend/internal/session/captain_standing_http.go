@@ -7,7 +7,6 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,10 +70,14 @@ func newCaptainStandingHTTP(base string, config *tls.Config) (*CaptainStandingHT
 	}}, nil
 }
 
-// Approved accepts only the exact current, uncached DSH owner document for the
-// Identity actor. It does not confer authority from a caller-provided role.
+// Approved admits only a complete decision from the current DSH owner.
+// The eligibility route can return a matching APPROVED document or an
+// explicit 403 denial. Transport and representation failures establish neither.
 func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID string) error {
-	if s == nil || s.client == nil || bearer == "" || strings.TrimSpace(bearer) != bearer || strings.ContainsAny(bearer, "\r\n\t ") || actorID == "" {
+	if s == nil || s.client == nil {
+		return ErrCaptainStandingOwnerUnavailable
+	}
+	if _, err := bearerDigest("Bearer " + bearer); err != nil || actorID == "" {
 		return ErrCaptainStandingNotApproved
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint, nil)
@@ -90,10 +93,9 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 		return ErrCaptainStandingOwnerUnavailable
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
-			return ErrCaptainStandingNotApproved
-		}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusForbidden:
+	default:
 		return ErrCaptainStandingOwnerUnavailable
 	}
 	const limit int64 = 4096
@@ -102,47 +104,47 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 	cache := resp.Header.Values("Cache-Control")
 	if resp.Uncompressed || length < -1 || length == 0 || length > limit ||
 		(len(resp.TransferEncoding) != 0 && (len(resp.TransferEncoding) != 1 || resp.TransferEncoding[0] != "chunked" || length != -1)) ||
-		len(media) != 1 || len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") || len(resp.Header.Values("Content-Encoding")) != 0 {
-		return ErrCaptainStandingNotApproved
-	}
-	kind, params, err := mime.ParseMediaType(media[0])
-	if err != nil || kind != "application/json" {
-		return ErrCaptainStandingNotApproved
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return ErrCaptainStandingNotApproved
-		}
+		!admitsJSONMedia(media) || len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") || len(resp.Header.Values("Content-Encoding")) != 0 {
+		return ErrCaptainStandingOwnerUnavailable
 	}
 	ceiling := limit
 	if length >= 0 {
 		ceiling = length
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, ceiling+1))
-	if err != nil || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || len(raw) == 0 || int64(len(raw)) > ceiling ||
+		(length >= 0 && int64(len(raw)) != length) {
 		return ErrCaptainStandingOwnerUnavailable
 	}
-	if int64(len(raw)) > ceiling || (length >= 0 && int64(len(raw)) != length) {
-		return ErrCaptainStandingNotApproved
-	}
-	// Read through EOF before admitting the response. RFC 9110 section 6.5.1
-	// forbids late fields from redefining the response controls or content
-	// format on which an authorization decision depends.
-	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding"} {
-		if _, present := resp.Trailer[field]; present {
-			return ErrCaptainStandingNotApproved
+	// No late response control or content-format field may change the decision.
+	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
+		if _, present := resp.Trailer[http.CanonicalHeaderKey(field)]; present {
+			return ErrCaptainStandingOwnerUnavailable
 		}
 	}
-	// Go JSON v2 rejects duplicate names, malformed Unicode, nonexact member
-	// spelling and trailing data. The contract's required nonzero values also
-	// reject missing and null members without a second parser.
+	if resp.StatusCode == http.StatusForbidden {
+		var denial struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &denial, json.RejectUnknownMembers(true)) != nil || ctx.Err() != nil {
+			return ErrCaptainStandingOwnerUnavailable
+		}
+		switch denial.Error {
+		case "FORBIDDEN", "CAPTAIN_NOT_ELIGIBLE":
+			return ErrCaptainStandingNotApproved
+		default:
+			return ErrCaptainStandingOwnerUnavailable
+		}
+	}
+	// Required members must match the exact approved owner representation.
 	var body struct {
 		ActorID string `json:"actorId"`
 		Status  string `json:"status"`
 		Version int64  `json:"version"`
 	}
-	if json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)) != nil || body.ActorID != actorID || body.Status != "APPROVED" || body.Version < 1 {
-		return ErrCaptainStandingNotApproved
+	if json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)) != nil || ctx.Err() != nil ||
+		body.ActorID != actorID || body.Status != "APPROVED" || body.Version < 1 {
+		return ErrCaptainStandingOwnerUnavailable
 	}
 	return nil
 }

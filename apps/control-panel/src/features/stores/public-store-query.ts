@@ -1,17 +1,19 @@
 /** Operator URL state for DSH public reads. No HTTP relay or owner authority. */
 import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 
 type QueryParams = Record<string, string | string[] | undefined>;
 type SearchPage = Readonly<{ query: string; cursor?: string }>;
-type StoreBrowse = SearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
+export type StoreBrowse = SearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
 type OfferBrowse = SearchPage & Readonly<{ storeId: string }>;
 type OfferFilter = Readonly<{ offerQuery?: string | undefined }>;
 type StoreDetail = StoreBrowse & OfferFilter & Readonly<{ storeId: string }>;
 
-function admits(params: QueryParams, keys: readonly string[]): boolean {
-  return params !== null && typeof params === "object" && !Array.isArray(params)
-    && Reflect.ownKeys(params).every(key => typeof key === "string" && keys.includes(key))
-    && keys.every(key => !(key in params) || Object.hasOwn(params, key));
+export function parseOperatorHomeCity(params: QueryParams): string | null {
+  if (!admitsRouteQuery(params, ["city"])) return null;
+  const { city } = params;
+  if (city === undefined || city === "") return "";
+  return isPublicId(city) ? city : null;
 }
 
 export const publicSearchInputTitle = "استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
@@ -24,7 +26,7 @@ function page(query: unknown, cursor: unknown): SearchPage | null {
 }
 
 export function parsePublicStoreBrowse(params: QueryParams): StoreBrowse | null {
-  if (!admits(params, ["city", "q", "vertical", "cursor"])) return null;
+  if (!admitsRouteQuery(params, ["city", "q", "vertical", "cursor"])) return null;
   const { city, q, cursor } = params;
   const vertical = params.vertical === "" ? undefined : params.vertical;
   if (city === undefined && q === undefined && cursor === undefined && vertical === undefined) {
@@ -36,15 +38,30 @@ export function parsePublicStoreBrowse(params: QueryParams): StoreBrowse | null 
 }
 
 export function parsePublishedOfferQuery(params: QueryParams): OfferBrowse | null {
-  if (!admits(params, ["store", "q", "cursor"])) return null;
+  if (!admitsRouteQuery(params, ["store", "q", "cursor"])) return null;
   const { store, q, cursor } = params;
   if (store === undefined && q === undefined && cursor === undefined) return { storeId: "", query: "" };
   const scope = page(q, cursor);
   return isPublicId(store) && scope ? { storeId: store, ...scope } : null;
 }
 
+export function parsePublicCategoryQuery(params: QueryParams): StoreBrowse | null {
+  return admitsRouteQuery(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
+}
+
+type CatalogQuery =
+  | { kind: "stores"; scope: StoreBrowse | null }
+  | { kind: "offers"; scope: OfferBrowse | null };
+
+export function parsePublicCatalogQuery(params: QueryParams, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
+  if (pathname === "/catalog/products" && admitsRouteQuery(params, ["city", "storeQ", "storeCursor"])) {
+    return { kind: "stores", scope: parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor }) };
+  }
+  return { kind: "offers", scope: parsePublishedOfferQuery(params) };
+}
+
 export function parsePublicStoreDetail(storeId: string, params: QueryParams): StoreDetail | null {
-  if (!isPublicId(storeId) || !admits(params, ["city", "q", "vertical", "cursor", "offerQ"])) return null;
+  if (!isPublicId(storeId) || !admitsRouteQuery(params, ["city", "q", "vertical", "cursor", "offerQ"])) return null;
   const { offerQ, ...directory } = params;
   const scope = parsePublicStoreBrowse(directory);
   const offerQuery = normalizePublicSearch(offerQ === undefined ? "" : offerQ);

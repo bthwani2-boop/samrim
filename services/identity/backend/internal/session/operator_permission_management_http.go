@@ -5,7 +5,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -68,12 +67,7 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 		respond(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
 		return
 	}
-	if r.ContentLength > maxBody {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
+	if !admitJSONRequest(r, maxBody) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
@@ -85,7 +79,7 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 	}
 	// Even if a future caller injects a permissive manager implementation,
 	// malformed credentials never pass through the mutation transport.
-	if _, err = bearerDigest(authorizations[0]); err != nil {
+	if _, err := bearerDigest(authorizations[0]); err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
 		return

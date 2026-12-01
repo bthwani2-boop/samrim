@@ -32,10 +32,8 @@ export async function loadPolicyCities(): Promise<PolicyCityDirectory> {
       if (revision !== undefined && page.revision !== revision) return unavailable;
       revision = page.revision;
 
-      // The owner uses LIMIT + 1 to advertise a continuation. A continuation
-      // from a short page, or an empty page after one, is inconsistent.
-      if ((page.nextCursor !== undefined && page.items.length !== pageLimit) ||
-          (cursor !== undefined && page.items.length === 0)) return unavailable;
+      // The SDK validates each owner page. This consumer validates the
+      // complete traversal across pages, including revision and overlap.
       for (const value of page.items) {
         if (cities.has(value)) return unavailable;
         cities.set(value, { value, label: policyCityLabel(value) });

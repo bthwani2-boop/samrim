@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -49,6 +50,10 @@ func TestAgreementDecisionAdmission(t *testing.T) {
 		{"oversized", merchantDecisionPath, validDecisionBody + strings.Repeat(" ", 4096), nil, 400},
 		{"wrong content type", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }, 400},
 		{"wrong charset", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "application/json; charset=latin1") }, 400},
+		{"duplicate charset", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "application/json; charset=utf-8; charset=utf-8") }, 400},
+		{"extended charset", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "application/json; charset*=utf-8''utf-8") }, 400},
+		{"trailing separator", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "application/json;") }, 400},
+		{"non HTTP whitespace", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Type", "\u00a0application/json") }, 400},
 		{"encoding", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }, 400},
 		{"wrong length", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.ContentLength++ }, 400},
 		{"chunked", merchantDecisionPath, validDecisionBody, func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"chunked"} }, 200},
@@ -142,7 +147,84 @@ func TestAgreementDecisionCancellationAndReadOnlyBoundary(t *testing.T) {
 	if rec.Code != 404 {
 		t.Fatalf("decision exposed by read-only owner %d", rec.Code)
 	}
-	if handler, err := NewIsolatedAgreementCommandHandler(nil, "http://127.0.0.1:1", "http://127.0.0.1:2"); err == nil || handler != nil {
+	if handler, err := NewIsolatedServingHandler(new(sql.DB), nil, "http://127.0.0.1:1", "http://127.0.0.1:2", false); err == nil || handler != nil {
 		t.Fatal("missing command principal accepted")
 	}
+	if handler, err := NewIsolatedServingHandler(nil, new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false); err == nil || handler != nil {
+		t.Fatal("missing reader principal accepted")
+	}
+}
+
+func TestAgreementCommandPeerAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity, dsh string
+		container, admitted bool
+	}{
+		{"local", "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, true},
+		{"container", "http://identity:3302", "http://dsh:8080", true, true},
+		{"container pair in local mode", "http://identity:3302", "http://dsh:8080", false, false},
+		{"local pair in container mode", "http://127.0.0.1:3302", "http://127.0.0.1:8080", true, false},
+		{"local identity container DSH", "http://127.0.0.1:3302", "http://dsh:8080", false, false},
+		{"container identity local DSH", "http://identity:3302", "http://127.0.0.1:8080", true, false},
+		{"missing DSH", "http://identity:3302", "", true, false},
+		{"missing local DSH", "http://127.0.0.1:3302", "", false, false},
+		{"foreign identity", "http://example.invalid:3302", "http://dsh:8080", true, false},
+		{"foreign DSH", "http://identity:3302", "http://example.invalid:8080", true, false},
+		{"alternate port", "http://identity:3302", "http://dsh:8081", true, false},
+		{"origin suffix", "http://identity:3302", "http://dsh:8080/", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := NewIsolatedServingHandler(new(sql.DB), new(sql.DB), tc.identity, tc.dsh, tc.container)
+			if (err == nil && handler != nil) != tc.admitted {
+				t.Fatalf("admitted=%t want=%t err=%v", err == nil && handler != nil, tc.admitted, err)
+			}
+			if tc.admitted {
+				peers, err := newAgreementPeers(tc.identity, tc.dsh, tc.container)
+				if err != nil || peers.identity.endpoint != tc.identity+sessionPath ||
+					peers.dshOrigin != tc.dsh || peers.merchantEndpoint != tc.dsh+merchantStandingPath {
+					t.Fatalf("wrong admitted owner endpoints: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestIsolatedServingReadsAndCommands(t *testing.T) {
+	handler, err := NewIsolatedServingHandler(new(sql.DB), new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/v1/wallets/me", 401},
+		{"GET", "/v1/operators/stores/store-a/commercial-agreement", 401},
+		{"POST", merchantDecisionPath, 401},
+		{"POST", financeDecisionPath, 401},
+		{"POST", proposalPath, 401},
+		{"POST", "/v1/operators/stores//store-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/%73tore-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/../stores/store-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/STORE-A/commercial-agreement/proposals", 400},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if rec.Code != tc.status || rec.Header().Get("Location") != "" {
+				t.Fatalf("status=%d want=%d; unexpected redirect=%q", rec.Code, tc.status, rec.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+// Unit tests use the same native route registration as the isolated serving
+// constructor; a non-command route is invalid on this deliberately narrow seam.
+func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) http.Handler {
+	mux := http.NewServeMux()
+	mountAgreementCommandRoutes(mux, merchant, finance, propose)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+	})
+	return canonicalWalletPaths(mux)
 }

@@ -200,6 +200,22 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
       await response.arrayBuffer();
       routes++;
     }
+    if (name === "merchant") {
+      for (const route of ["/activate", "/setup"]) {
+        for (const method of ["GET", "HEAD"]) {
+          const response = await request(route, method);
+          assert.equal(response.status, 302, name + route + ": legacy navigation must redirect");
+          assertPublicRedirect(response.headers.get("location"), origin, route);
+          await response.arrayBuffer();
+          routes++;
+        }
+        const denied = await request(route, "POST");
+        assert.equal(denied.status, 404, name + route + ": retired entry must not accept or forward mutations");
+        assert.equal(denied.headers.get("location"), null);
+        await denied.arrayBuffer();
+        routes++;
+      }
+    }
     if (protectedRoutes.length) {
       const denied = await request("/orders", "POST");
       assert.equal(denied.status, 403, "unauthenticated Merchant mutation must be denied");

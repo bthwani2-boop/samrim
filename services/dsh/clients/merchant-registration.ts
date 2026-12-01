@@ -1,5 +1,5 @@
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 export type MerchantRegistrationChoice = {
@@ -54,18 +54,15 @@ function relation(value: unknown): boolean {
   return value === "MARKETPLACE" || value === "DIRECT";
 }
 function positiveVersion(value: unknown): boolean {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-function ownerTrim(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value < Number.MAX_SAFE_INTEGER;
 }
 function validName(value: unknown): value is string {
   return typeof value === "string" && !/[\p{Cc}\p{Cs}]/u.test(value)
-    && ownerTrim(value).length > 0 && [...ownerTrim(value)].length <= 120;
+    && trimOwnerWhitespace(value).length > 0 && [...trimOwnerWhitespace(value)].length <= 120;
 }
 function validTerms(value: unknown): boolean {
   return typeof value === "string" && !/\p{Cs}/u.test(value) && !value.includes("\u0000")
-    && ownerTrim(value).length > 0 && [...value].length <= 4000;
+    && trimOwnerWhitespace(value).length > 0 && [...value].length <= 4000;
 }
 function coordinate(value: unknown, maximum: number): boolean {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximum;
@@ -147,7 +144,7 @@ function registrationSnapshot(input: unknown): MerchantStoreRegistration | null 
       !positiveVersion(v.policyVersion) || !termsVersion(v.termsVersion) || v.acceptedTerms !== true) {
       return null;
     }
-    return Object.freeze({ ...v, name: ownerTrim(v.name) }) as MerchantStoreRegistration;
+    return Object.freeze({ ...v, name: trimOwnerWhitespace(v.name) }) as MerchantStoreRegistration;
   } catch {
     return null;
   }

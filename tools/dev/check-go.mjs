@@ -165,7 +165,7 @@ export function verifyOwnerPhases(phases, log = console) {
   let measured;
   if (dependencies.ok) {
     attempt("vet", phases.vet);
-    measured = attempt("test", phases.test);
+    measured = attempt("test", () => phases.test(dependencies.result));
   } else {
     log.error("GO_PHASE_NOT_RUN phase=vet,test reason=dependency_integrity");
   }
@@ -176,7 +176,10 @@ export function verifyOwnerPhases(phases, log = console) {
 // Admit the pinned Go test JSON lifecycle, not log messages or metadata as outcomes.
 // The native converter emits attr metadata with optional Key/Value fields.
 // Artifacts and benchmarks are not requested by this runner and are not admitted.
-export function admitNativeGoTests(output) {
+export function admitNativeGoTests(output, expectedPackages) {
+  if (!(expectedPackages instanceof Set) || !expectedPackages.size) {
+    throw new Error("NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH");
+  }
   const packages = new Map();
   let passed = 0;
   let skipped = 0;
@@ -195,6 +198,7 @@ export function admitNativeGoTests(output) {
         (testName !== undefined && (typeof testName !== "string" || !testName))) invalid();
     if (action === "start") {
       if (testName !== undefined || packages.has(name)) invalid();
+      if (!expectedPackages.has(name)) throw new Error("NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH: unexpected=" + name);
       packages.set(name, { tests: new Map(), complete: false });
       continue;
     }
@@ -242,6 +246,8 @@ export function admitNativeGoTests(output) {
         invalid();
     }
   }
+  const missing = [...expectedPackages].filter(name => !packages.has(name));
+  if (missing.length) throw new Error("NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH: missing=" + missing.join(", "));
   if ([...packages.values()].some(pkg => !pkg.complete)) throw new Error("NATIVE_GO_TEST_EXECUTION_INCOMPLETE");
   if (!passed) throw new Error("NATIVE_GO_TEST_EXECUTION_EMPTY");
   return { passed, skipped };
@@ -253,12 +259,12 @@ export function admitNativeGoCoverage(output) {
   return percent;
 }
 
-function nativeOwnerTests(directory, mode, sonarReport, executable, env) {
+function nativeOwnerTests(directory, mode, sonarReport, executable, env, expectedPackages) {
   // Full go vet has its own phase; do not execute the default subset again.
   const args = ["test", "-json", "-vet=off", "-count=1"];
   const execute = extra => {
     const output = run(executable, [...args, ...extra, "./..."], directory, env, 600000);
-    const outcome = admitNativeGoTests(output);
+    const outcome = admitNativeGoTests(output, expectedPackages);
     console.log("NATIVE_GO_TEST_EXECUTION_PASS tests=" + outcome.passed + " skipped=" + outcome.skipped);
   };
   if (mode === "quick") {
@@ -282,15 +288,26 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env) {
 // Native Go decides which files actually enter build and test. Reconcile that
 // inventory with the physical owner source, not a duplicate exclusion list.
 function verifyNativeSourceSelection(directory, files, mode, executable, env) {
-  const template = ["GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"]
-    .map(field => "{{range ." + field + "}}{{$.Dir}}/{{.}}{{println}}{{end}}").join("");
+  const template = "package:{{.ImportPath}}{{println}}" + ["GoFiles", "CgoFiles", "TestGoFiles", "XTestGoFiles"]
+    .map(field => "{{range ." + field + "}}file:{{$.Dir}}/{{.}}{{println}}{{end}}").join("");
   const flags = mode === "ci" ? ["-race"] : [];
   const output = run(executable, ["list", ...flags, "-f", template, "./..."], directory, env);
-  const selected = new Set(output.split(/\r?\n/).filter(Boolean).map(file => relative(directory, resolve(file))));
+  const packages = new Set();
+  const selected = new Set();
+  for (const line of output.split(/\r?\n/).filter(Boolean)) {
+    if (line.startsWith("package:") && line.length > 8 && !packages.has(line.slice(8))) {
+      packages.add(line.slice(8));
+    } else if (line.startsWith("file:") && line.length > 5) {
+      selected.add(relative(directory, resolve(line.slice(5))));
+    } else {
+      throw new Error("Invalid native Go source inventory: " + line);
+    }
+  }
   const missing = files.map(file => relative(directory, file)).filter(file => !selected.delete(file));
-  if (missing.length || selected.size) {
+  if (!packages.size || missing.length || selected.size) {
     throw new Error("Incomplete native Go source selection: omitted=" + missing.join(", ") + "; unexpected=" + [...selected].join(", "));
   }
+  return packages;
 }
 
 function checkOwner(root, name, mode, sonarReport, executable, formatter, env) {
@@ -305,10 +322,10 @@ function checkOwner(root, name, mode, sonarReport, executable, formatter, env) {
     },
     dependencies() {
       run(executable, ["mod", "verify"], directory, env);
-      verifyNativeSourceSelection(directory, files, mode, executable, env);
+      return verifyNativeSourceSelection(directory, files, mode, executable, env);
     },
     vet: () => run(executable, ["vet", "./..."], directory, env),
-    test: () => nativeOwnerTests(directory, mode, sonarReport, executable, env),
+    test: expectedPackages => nativeOwnerTests(directory, mode, sonarReport, executable, env, expectedPackages),
   });
 }
 

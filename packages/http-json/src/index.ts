@@ -69,32 +69,32 @@ function admitsWireNumber(lexeme: string): boolean {
 }
 
 function parseDocument(text: string): unknown {
-  // Native JSON owns grammar. Inspect original tokens once for information
-  // native binary64 conversion and last-member-wins semantics would erase.
+  // Native JSON owns grammar. Check every original string and number token
+  // before returning the parsed document, including names, values and arrays.
   const value: unknown = JSON.parse(text);
   const objects: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const { 0: lexeme, index } of text.matchAll(tokens)) {
     switch (lexeme) {
-      case "{": objects.push(new Set<string>()); break;
-      case "[": objects.push(null); break;
+      case "{": objects.push(new Set<string>()); continue;
+      case "[": objects.push(null); continue;
       case "}":
-      case "]": objects.pop(); break;
-      default: {
-        if (!lexeme.startsWith('"')) {
-          if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
-          break;
-        }
-        let next = token.index + lexeme.length;
-        while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-        if (text.charAt(next) !== ":") break;
-        const names = objects.at(-1);
-        const name = JSON.parse(lexeme) as string;
-        if (!names || names.has(name)) throw new Error("Ambiguous JSON member");
-        names.add(name);
-      }
+      case "]": objects.pop(); continue;
     }
+    if (!lexeme.startsWith('"')) {
+      if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
+      continue;
+    }
+    const decoded = JSON.parse(lexeme) as string;
+    // UTF-8 decoding alone cannot reject lone surrogates introduced by JSON
+    // escapes. In Unicode mode a valid surrogate pair is one code point.
+    if (/[\uD800-\uDFFF]/u.test(decoded)) throw new Error("Invalid JSON Unicode string");
+    let next = index + lexeme.length;
+    while (/[ \t\r\n]/.test(text.charAt(next))) next++;
+    if (text.charAt(next) !== ":") continue;
+    const names = objects.at(-1);
+    if (!names || names.has(decoded)) throw new Error("Ambiguous JSON member");
+    names.add(decoded);
   }
   return value;
 }
@@ -102,52 +102,64 @@ function parseDocument(text: string): unknown {
 async function consume(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   frame: Frame,
-  signal: AbortSignal,
+  current: () => boolean,
   onEnd: () => void,
 ): Promise<Uint8Array | null> {
   const buffer = new Uint8Array(frame.ceiling);
   let used = 0;
-  for (;;) {
+  while (current()) {
     const { done, value } = await reader.read();
-    if (signal.aborted) return null;
+    if (done) onEnd();
+    if (!current()) return null;
     if (done) {
-      onEnd();
       return frame.expected === null || frame.expected === used ? buffer.subarray(0, used) : null;
     }
     if (!(value instanceof Uint8Array) || value.byteLength > buffer.length - used) return null;
     buffer.set(value, used);
     used += value.byteLength;
   }
+  return null;
 }
 
 /** Admit one bounded JSON document; domain owners still validate its meaning. */
 export async function readBoundedJSON(message: Message, options: Options): Promise<unknown> {
+  const started = performance.now();
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let lifetime: AbortSignal | undefined;
   let interrupt: (() => void) | undefined;
   let ended = false;
+  let finished = false;
   try {
     body = message.body;
     if (!body || body.locked) return null;
     const frame = admitFrame(message.headers, options);
     if (!frame || options.signal.aborted) return null;
+    const expires = started + options.timeoutMs;
+    if (performance.now() >= expires) return null;
     reader = body.getReader();
-    lifetime = AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
+    const remaining = Math.ceil(expires - performance.now());
+    if (remaining <= 0) return null;
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]);
+    lifetime = signal;
+    // Timers interrupt a pending read; monotonic time also rejects ready
+    // microtasks that outlive the deadline before a timer callback can run.
+    const current = () => !finished && !signal.aborted && performance.now() < expires;
     const stopped = new Promise<null>(resolve => { interrupt = () => resolve(null); });
-    if (interrupt) lifetime.addEventListener("abort", interrupt, { once: true });
-    if (lifetime.aborted) return null;
-    const bytes = await Promise.race([consume(reader, frame, lifetime, () => { ended = true; }), stopped]);
-    if (bytes === null || lifetime.aborted) return null;
+    if (interrupt) signal.addEventListener("abort", interrupt, { once: true });
+    if (!current()) return null;
+    const bytes = await Promise.race([consume(reader, frame, current, () => { ended = true; }), stopped]);
+    if (bytes === null || !current()) return null;
     // RFC8259 senders must not add a BOM. Preserve it in the decoded text
     // so native JSON rejects it rather than silently normalizing the wire.
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    if (options.expectedDocument !== undefined && text !== options.expectedDocument) return null;
+    if (!current() || (options.expectedDocument !== undefined && text !== options.expectedDocument)) return null;
     const result = parseDocument(text);
-    return lifetime.aborted ? null : result;
+    return current() ? result : null;
   } catch {
     return null;
   } finally {
+    finished = true;
     if (lifetime && interrupt) lifetime.removeEventListener("abort", interrupt);
     if (reader) {
       const acquired = reader;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDeviceLocationController, createDeviceNotificationController } from "./device-readiness.ts";
+import { createDeviceLocationController, createDeviceNotificationController, describeDeviceNotification, deviceNotificationCopy } from "./index.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -231,7 +231,7 @@ function notificationHarness(platform = "android", permission = { granted: false
   };
   const owner = createDeviceNotificationController({
     platform,
-    limitedStatuses: [3, 4],
+    iosAuthorization: { NOT_DETERMINED: 0, DENIED: 1, AUTHORIZED: 2, PROVISIONAL: 3, EPHEMERAL: 4 },
     getPermission: () => { calls.reads++; return port.read(); },
     openSettings: () => { calls.opens++; return port.open(); },
   });
@@ -268,7 +268,7 @@ test("iOS limited authorization never becomes unrestricted; Android ignores iOS 
     ["ios", { granted: true, ios: { status: 3 } }, "limited"],
     ["ios", { granted: false, ios: { status: 4 } }, "limited"],
     ["ios", { granted: true, ios: { status: 2 } }, "granted"],
-    ["ios", { granted: false }, "denied"],
+    ["ios", { granted: false, ios: { status: 1 } }, "denied"],
     ["android", { granted: true, ios: { status: 3 } }, "granted"],
   ]) {
     const { owner } = notificationHarness(platform, permission);
@@ -357,4 +357,129 @@ test("obsolete notification settings failure does not contaminate a replacement 
   await owner.command(old);
   assert.deepEqual(calls, { reads: 2, opens: 1 });
   replacement.dispose();
+});
+
+
+test("stalled location read expires and retry ignores its late result", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { owner, port, calls } = harness();
+  const stalled = deferred();
+  port.getPermission = () => stalled.promise;
+  const focus = owner.focus(true);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  port.getPermission = async () => ({ granted: true, canAskAgain: true });
+  await owner.refresh(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().granted, true);
+  stalled.resolve({ granted: false, canAskAgain: false });
+  await settle();
+  assert.equal(owner.getSnapshot().granted, true);
+  assert.equal(calls.request, 0);
+  focus.dispose();
+});
+
+test("stalled notification read expires and late rejection cannot overwrite a fresh read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { owner, port, calls } = notificationHarness();
+  const stalled = deferred();
+  port.read = () => stalled.promise;
+  const focus = owner.focus(true);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  port.read = async () => ({ granted: true });
+  await owner.refresh(owner.getSnapshot());
+  stalled.reject(Error("late"));
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+  assert.equal(calls.opens, 0);
+  focus.dispose();
+});
+
+test("iOS notification status, not a conflicting root flag, owns permission classification", async () => {
+  for (const [permission, expected] of [
+    [{ granted: true, ios: { status: 0 } }, { kind: "ready", permission: "denied" }],
+    [{ granted: true, ios: { status: 1 } }, { kind: "ready", permission: "denied" }],
+    [{ granted: false, ios: { status: 2 } }, { kind: "ready", permission: "granted" }],
+    [{ granted: true }, { kind: "unavailable" }],
+    [{ granted: true, ios: { status: 99 } }, { kind: "unavailable" }],
+  ]) {
+    const { owner } = notificationHarness("ios", permission);
+    const focus = owner.focus(true);
+    await settle();
+    assert.deepEqual(owner.getSnapshot(), expected);
+    focus.dispose();
+  }
+});
+
+test("shared notification presentation distinguishes all permission and operation states", () => {
+  const cases = [
+    [{ kind: "checking" }, "جارٍ التحقق من إذن الإشعارات…", "secondary", "polite", null, false],
+    [{ kind: "opening" }, "جارٍ فتح الإعدادات…", "secondary", "polite", null, false],
+    [{ kind: "settings-failed" }, "تعذّر فتح إعدادات التطبيق. حاول مجددًا.", "warning", "alert", "settings-error", true],
+    [{ kind: "unavailable" }, "تعذّر التحقق من الإذن. أعد المحاولة.", "warning", "alert", "read-error", true],
+    [{ kind: "ready", permission: "granted" }, "إذن الإشعارات ممنوح", "success", "none", "permission", true],
+    [{ kind: "ready", permission: "limited" }, "إذن الإشعارات محدود", "warning", "none", "permission", true],
+    [{ kind: "ready", permission: "denied" }, "إذن الإشعارات غير ممنوح", "warning", "none", "permission", true],
+  ];
+  for (const [reading, message, tone, feedback, status, canAct] of cases) {
+    assert.deepEqual(describeDeviceNotification(reading, true), { message, tone, feedback, status, canAct });
+    assert.deepEqual(describeDeviceNotification(reading, false), {
+      message: "يمكنك إدارة إذن الإشعارات من تطبيق الهاتف.",
+      tone: "secondary", feedback: "none", status: null, canAct: false,
+    });
+  }
+  assert.equal(deviceNotificationCopy.scope, "هذه حالة إذن الجهاز فقط، وليست تأكيدًا على تفعيل إشعارات الطلبات أو وصولها.");
+});
+
+test("location readiness rejects malformed native facts and recovers only from verified booleans", async () => {
+  const { owner, port, calls } = harness();
+  const focus = owner.focus(true);
+  await settle();
+  const invalid = [
+    [{ granted: "false", canAskAgain: true }, true],
+    [{ granted: false, canAskAgain: "false" }, true],
+    [{ granted: true, canAskAgain: false }, "false"],
+    [{ granted: 1, canAskAgain: true }, false],
+    [{ granted: false }, true],
+    [null, false],
+    [{ granted: false, canAskAgain: false }, null],
+  ];
+  for (const [permission, services] of invalid) {
+    port.getPermission = async () => permission;
+    port.getServices = async () => services;
+    await owner.refresh(owner.getSnapshot());
+    assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+    await owner.command(owner.getSnapshot());
+  }
+  assert.equal(calls.request, 0);
+  assert.equal(calls.settings, 0);
+  for (const granted of [false, true]) {
+    for (const canAskAgain of [false, true]) {
+      for (const servicesEnabled of [false, true]) {
+        port.getPermission = async () => ({ granted, canAskAgain });
+        port.getServices = async () => servicesEnabled;
+        await owner.refresh(owner.getSnapshot());
+        assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted, canAskAgain, servicesEnabled });
+      }
+    }
+  }
+  focus.dispose();
+});
+
+test("notification readiness rejects malformed Android facts and missing iOS authority", async () => {
+  for (const [platform, permission] of [
+    ["android", null], ["android", {}], ["android", { granted: "false" }],
+    ["android", { granted: 1 }], ["ios", null], ["ios", { granted: true, ios: { status: "2" } }],
+  ]) {
+    const { owner, port } = notificationHarness(platform, permission);
+    const focus = owner.focus(true);
+    await settle();
+    assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+    port.read = async () => platform === "ios" ? { granted: false, ios: { status: 2 } } : { granted: true };
+    await owner.refresh(owner.getSnapshot());
+    assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+    focus.dispose();
+  }
 });

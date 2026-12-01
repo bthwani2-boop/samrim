@@ -318,6 +318,48 @@ test("shared SSR media admission rejects malformed or combined Content-Type fiel
   ]) assert.throws(() => mimeEssence(new Response(null, { headers: { "content-type": header } })), undefined, header);
 });
 
+test("SSR admits only unambiguous UTF-8 text on the actual HTTP boundary", async () => {
+  const arabic = "بثواني";
+  const document = '<html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body>' + arabic + '</body></html>';
+  const server = createServer((request, response) => {
+    const cases = {
+      "/valid": ["text/html; Charset=\"UTF-8\"", Buffer.from(document)],
+      "/legacy": ["text/html; charset=windows-1252", Buffer.from(document)],
+      "/duplicate": ["text/html; charset=utf-8; CHARSET=windows-1252", Buffer.from(document)],
+      "/same": ["text/html; charset=utf-8; CHARSET=utf-8", Buffer.from(document)],
+      "/bad-utf8": ["text/html; charset=utf-8", Buffer.concat([Buffer.from(document), Buffer.from([0xc0, 0xaf])])],
+      "/bad-json": ["application/json", Buffer.from([0x22, 0xff, 0x22])],
+      "/meta": ["text/html", Buffer.from(document)],
+      "/bom": ["text/html", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(document.replace('<meta charset="utf-8">', ''))])],
+      "/missing-meta": ["text/html", Buffer.from(document.replace('<meta charset="utf-8">', ''))],
+      "/wrong-meta": ["text/html", Buffer.from(document.replace('charset="utf-8"', 'charset="windows-1252"'))],
+      "/late-meta": ["text/html", Buffer.from(document.replace("<head>", "<head>" + " ".repeat(1024)))],
+      "/comment-meta": ["text/html", Buffer.from(document.replace('<meta charset="utf-8">', '<!--<meta charset="utf-8">-->'))],
+      "/conflicting-meta": ["text/html", Buffer.from(document.replace('<meta charset="utf-8">', '<meta charset="windows-1252"><meta charset="utf-8">'))],
+      "/legacy-meta": ["text/html", Buffer.from(document.replace('<meta charset="utf-8">', '<meta http-equiv="Content-Type" content="text/html; charset=windows-1252"><meta charset="utf-8">'))],
+    };
+    const [media, bytes] = cases[request.url];
+    response.setHeader("Content-Type", media);
+    response.end(bytes);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const base = "http://127.0.0.1:" + server.address().port;
+    for (const route of ["/valid", "/meta", "/bom"]) {
+      const good = await requestSsr(base + route);
+      assertHtmlDocument(await good.text(), { body: arabic, route });
+    }
+    for (const route of ["/legacy", "/duplicate", "/same", "/bad-utf8", "/bad-json", "/missing-meta", "/wrong-meta", "/late-meta", "/comment-meta", "/conflicting-meta", "/legacy-meta"]) {
+      await assert.rejects(() => requestSsr(base + route), /Content-Type|UTF-8/, route);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 test("shared SSR MIME admission rejects adversarial empty parameters within a bounded time", () => {
   const moduleUrl = new URL("../dev/ssr-document.mjs", import.meta.url).href;
   const source = [
@@ -450,7 +492,7 @@ test("isolated host environment admits system essentials, never owner activation
 
 test("real loopback rejects oversized bodies, duplicate security fields and late metadata", async t => {
   const server = createServer((req, res) => {
-    res.setHeader("Content-Type", "text/html");
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
     if (req.url === "/duplicate") res.setHeader("X-Frame-Options", ["DENY", "DENY"]);
     if (req.url === "/trailer") {
       res.setHeader("Trailer", "Content-Security-Policy");

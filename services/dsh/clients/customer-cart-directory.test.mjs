@@ -32,7 +32,7 @@ test("directory requires admitted actor and cursor and detaches owner rows", () 
   raw.carts.push({ ...first, storeId: "store-b" });
   assert.deepEqual(accepted, page);
   const inherited = Object.assign(Object.create({ nextCursor: undefined }), page);
-  assert.deepEqual(dsh.parseCustomerCartDirectory(inherited, actor), page);
+  assert.throws(() => dsh.parseCustomerCartDirectory(inherited, actor), {status: 502});
 });
 
 test("directory rejects invalid runtime selectors before dispatch", async t => {
@@ -71,4 +71,23 @@ test("directory admits only loopback owner and verified continuation", async t =
   abort.abort();
   await assert.rejects(dsh.listCurrentCustomerCarts(origin,bearer,actor,undefined,abort.signal),{status:0});
   assert.equal(calls.length,1);
+});
+
+test("directory admits one exact data snapshot without executing accessors or iterators", () => {
+  let calls = 0;
+  const fail = () => { calls++; throw new Error("unexpected execution"); };
+  const malformed = [
+    Object.assign({}, page, { [Symbol("hidden")]: true }),
+    Object.defineProperty({...page}, "hidden", {value: true}),
+    {...page, carts: [Object.defineProperty({...first}, "storeName", {get:fail, enumerable:true})]},
+    {...page, carts: Object.assign([first], {[Symbol.iterator]:fail})},
+    {...page, carts: Object.assign([first], {extra:true})},
+    {...page, carts: Array(1)},
+    Object.assign(Object.create({nextCursor:undefined}), page),
+  ];
+  for (const value of malformed) {
+    assert.throws(() => dsh.parseCustomerCartDirectory(value, actor), {code:"OWNER_RESPONSE_INVALID"});
+  }
+  assert.deepEqual(dsh.parseCustomerCartDirectory(new Proxy(page,{get:fail}),actor),page);
+  assert.equal(calls,0);
 });

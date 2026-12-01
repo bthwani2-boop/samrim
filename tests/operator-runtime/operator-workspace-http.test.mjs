@@ -14,9 +14,11 @@ test("production Operator UI rechecks isolated Identity grants on every document
   const expiry = new Date(Date.now() + 15 * 60_000).toISOString();
   let role = "operator";
   let ownerAvailable = true;
+  let originalReviewStatus = 403;
   let actorMismatch = false;
   let revoked = false;
   let revokeCalls = 0;
+  let revokeReply = "normal";
   let optionsCalls = 0;
   let authenticationCalls = 0;
   let refreshCalls = 0;
@@ -29,6 +31,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let verticalPageIncomplete = false;
   let verticalRevision = 3;
   const publicReads = [];
+  let lastPublicStoreQuery = null;
   const calls = [];
 
   // The DSH fixture represents twelve published Marketplace Stores in the
@@ -73,15 +76,27 @@ test("production Operator UI rechecks isolated Identity grants on every document
       const cursor = requestUrl.searchParams.get("cursor");
       const start = cursor === "fixture-market-next" ? 10 : 0;
       if (cursor && cursor !== "fixture-market-next") return send(400, { error: "INVALID_CURSOR" });
-      const items = marketStores.slice(start, start + limit);
+      lastPublicStoreQuery = requestUrl.searchParams.get("q");
+      const matches = marketStores.filter(store => !lastPublicStoreQuery || store.name.includes(lastPublicStoreQuery));
+      const items = matches.slice(start, start + limit);
       return send(200, {
         items, revision: 3,
-        ...(start + items.length < marketStores.length ? { nextCursor: "fixture-market-next" } : {}),
+        ...(start + items.length < matches.length ? { nextCursor: "fixture-market-next" } : {}),
       });
     }
     if (route === "/v1/public/verticals") {
+      const cursor = requestUrl.searchParams.get("cursor");
+      if (cursor === "fixture-vertical-next" && verticalPageIncomplete) {
+        return send(200, { items: marketVerticals.slice(1), revision: verticalRevision });
+      }
+      if (cursor) return send(400, { error: "INVALID_CURSOR" });
       return send(200, {
-        items: verticalPageIncomplete ? marketVerticals.slice(0, 1) : marketVerticals,
+        items: verticalPageIncomplete
+          ? [marketVerticals[0], ...Array.from(
+            { length: Number(requestUrl.searchParams.get("limit") ?? "20") - 1 },
+            (_, index) => ({ id: `grocery-extra-${String(index + 1).padStart(2, "0")}`, storeCount: 1 }),
+          )]
+          : marketVerticals,
         revision: verticalRevision,
         ...(verticalPageIncomplete ? { nextCursor: "fixture-vertical-next" } : {}),
       });
@@ -151,6 +166,11 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
     if (route === "/v1/sessions/current") {
       if (request.method === "DELETE") {
+        if (revokeReply === "malformed-401") return send(401, { code: "UNAUTHORIZED" });
+        if (revokeReply === "malformed-204") {
+          response.writeHead(204);
+          return response.end();
+        }
         revokeCalls++;
         revoked = true;
         response.writeHead(204, { "Cache-Control": "no-store" });
@@ -167,7 +187,13 @@ test("production Operator UI rechecks isolated Identity grants on every document
         : send(403, { error: "FORBIDDEN" });
     }
     if (route === "/v1/operators/operator-synthetic/permissions" && request.method === "GET") {
-      // This fixture is an ordinary Operator, not the original Root Owner.
+      // Synthetic authority decisions; never use the real original account.
+      if (originalReviewStatus === 200) return send(200, { targetActorId: "operator-synthetic", permissions: [
+        { permission: "operations", state: "ACTIVE", version: 1 },
+      ] });
+      if (originalReviewStatus === 401) return unauthorized();
+      if (originalReviewStatus === 404) return send(404, { error: "NOT_FOUND" });
+      if (originalReviewStatus === 503) return send(503, { error: "OWNER_UNAVAILABLE" });
       return send(403, { error: "FORBIDDEN" });
     }
     return send(404, { error: "NOT_FOUND" });
@@ -332,6 +358,33 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(html, /href="\/captains"/);
     assert.doesNotMatch(html, /href="\/(?:finance|access|policies)"/);
 
+    const permissionRoute = "/api/access/operators/synthetic-target/permissions/operations";
+    const permissionAttempt = () => fetch(base + permissionRoute, {
+      method: "PATCH",
+      headers: { origin: base, cookie: `bthwani_operator_session=${token}`,
+        "X-BThwani-Operator": "operator-synthetic" },
+      body: new URLSearchParams({ state: "ACTIVE", expectedVersion: "0",
+        operationId: "synthetic-op-001", reason: "isolated authority check only" }),
+      signal: AbortSignal.timeout(7000),
+    });
+    for (const [status, expected] of [[403,403], [503,503], [404,503], [401,401]]) {
+      originalReviewStatus = status;
+      const denied = await permissionAttempt();
+      assert.equal(denied.status, expected, "original review must preserve the actual owner outcome");
+      const accessPage = await read("/access");
+      assert.match(accessPage, /الوصول إلى هذه المساحة غير متاح/);
+      if (expected === 503) {
+        assert.match(accessPage, /تعذّر التحقق من الجلسة والصلاحيات لدى Identity/);
+        assert.doesNotMatch(await read("/operations"), /الوصول إلى هذه المساحة غير متاح/,
+          "original-authority outage does not revoke independent effective grants");
+      }
+    }
+    assert.ok(!calls.includes("/v1/operators/synthetic-target/permissions/operations"),
+      "no unauthorized original permission mutation may reach Identity");
+    originalReviewStatus = 200;
+    assert.match(await read("/access"), /صلاحيات حسابك/);
+    originalReviewStatus = 403;
+
     // The same real document requests exercise admission, the owner's
     // complete category total, bounded page counts and independent revisions.
     const marketRoute = "/workspace?city=sanaa";
@@ -410,6 +463,37 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(products, /action="\/catalog\/products"/);
     const productStores = await read("/catalog/products?city=sanaa");
     assert.match(productStores, /href="\/catalog\/products\?store=market-sanaa"/);
+    const pickerSearch = marketStores[0].name;
+    const searchedProducts = await read("/catalog/products?city=sanaa&storeQ=" + encodeURIComponent(pickerSearch));
+    assert.equal(lastPublicStoreQuery, pickerSearch);
+    assert.ok(searchedProducts.includes('href="/catalog/products?store=market-sanaa"'));
+    assert.ok(!searchedProducts.includes('href="/catalog/products?store=market-sanaa-2"'));
+
+    verticalPageIncomplete = true;
+    const categories = await read("/catalog/categories?city=sanaa");
+    assert.match(categories, /<strong>grocery<\/strong>/);
+    assert.match(categories, /cursor=fixture-vertical-next/);
+    const nextCategories = await read("/catalog/categories?city=sanaa&cursor=fixture-vertical-next");
+    assert.match(nextCategories, /<strong>pharmacy<\/strong>/);
+    assert.doesNotMatch(nextCategories, /<strong>grocery<\/strong>/);
+    verticalPageIncomplete = false;
+
+    const readsBeforeInvalidScope = publicReads.length;
+    for (const route of [
+      "/catalog/products?city=sanaa&store=market-sanaa",
+      "/catalog/products?city=sanaa&city=aden",
+      "/catalog/products?city=sanaa&storeCursor=.",
+      "/catalog/products?storeQ=tea",
+      "/catalog/categories?city=sanaa&q=tea",
+      "/catalog/categories?city=sanaa&vertical=grocery",
+      "/catalog/categories?cursor=fixture-vertical-next",
+      "/catalog/categories?city=sanaa&cursor=.",
+    ]) {
+      const invalid = await read(route);
+      assert.match(invalid, /role="alert"/, route);
+      assert.equal(publicReads.length, readsBeforeInvalidScope, route + " must not dispatch a DSH read");
+    }
+
     const productQuery = "/catalog/products?store=market-sanaa&q=%D8%AF%D9%82%D9%8A%D9%82";
     const productOffers = await read(productQuery);
     assert.match(productOffers, /دقيق الاختبار/);
@@ -483,8 +567,21 @@ test("production Operator UI rechecks isolated Identity grants on every document
       headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
     });
     assert.equal(unconfirmed.status, 503, "Identity outage must not be reported as a successful logout");
+    assert.equal(unconfirmed.headers.get("set-cookie"), null, "unknown revocation retains the retry credential");
     assert.equal(revokeCalls, 0);
     ownerAvailable = true;
+    // A status without the canonical Identity receipt is not evidence of revocation.
+    for (const mode of ["malformed-401", "malformed-204"]) {
+      revokeReply = mode;
+      const unknown = await fetch(`${base}/api/auth/session`, {
+        method: "POST",
+        headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      });
+      assert.equal(unknown.status, 503, mode);
+      assert.equal(unknown.headers.get("set-cookie"), null, mode);
+      assert.equal(revokeCalls, 0);
+    }
+    revokeReply = "normal";
 
     const logout = await fetch(`${base}/api/auth/session`, {
       method: "POST",

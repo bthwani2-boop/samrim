@@ -218,18 +218,31 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
   async function withRead<T extends { actorId: string }>(
     signal: AbortSignal, readOwner: (bearer: string) => Promise<T>, expectedActorId?: string,
   ): Promise<{ kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" }> {
-    if (!configuredOrigin) return { kind: "unavailable" };
-    if (expectedActorId !== undefined && !isIdentityActorId(expectedActorId)) return { kind: "signed-out" };
+    if (!configuredOrigin || (expectedActorId !== undefined && !isIdentityActorId(expectedActorId))) {
+      return { kind: "unavailable" };
+    }
     const before = await serial(() => readCurrent(signal));
-    if (!before || (expectedActorId !== undefined && before.session.actorId !== expectedActorId)) return { kind: "signed-out" };
+    if (!before || (expectedActorId !== undefined && before.session.actorId !== expectedActorId)) {
+      return { kind: "signed-out" };
+    }
     signal.throwIfAborted();
-    const value = await readOwner(before.bearer);
+    // Preserve the owner error (including an unconfirmed mutation) until the
+    // native Identity boundary has independently reverified the session.
+    let outcome: { kind: "value"; value: T } | { kind: "error"; error: unknown };
+    try {
+      outcome = { kind: "value", value: await readOwner(before.bearer) };
+    } catch (error) {
+      outcome = { kind: "error", error };
+    }
+    signal.throwIfAborted();
     const after = await serial(() => readCurrent(signal));
     signal.throwIfAborted();
-    if (!after || after.bearer !== before.bearer || after.session.actorId !== before.session.actorId ||
-      value.actorId !== before.session.actorId) return { kind: "signed-out" };
+    if (!after || after.session.actorId !== before.session.actorId) return { kind: "signed-out" };
     const expiresAt = Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt));
-    return expiresAt > Date.now() ? { kind: "ready", value, expiresAt } : { kind: "signed-out" };
+    if (after.bearer !== before.bearer || !(expiresAt > Date.now())) return { kind: "unavailable" };
+    if (outcome.kind === "error") throw outcome.error;
+    if (outcome.value.actorId !== before.session.actorId) return { kind: "unavailable" };
+    return { kind: "ready", value: outcome.value, expiresAt };
   }
   return { read, requestCode, verify, signOut, withRead };
 }

@@ -5,12 +5,14 @@ import { Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { summarizeCartPreview } from "../cart/cart-preview";
 import type { useStoreCart } from "../cart/use-store-cart";
+import { presentCatalogOffer } from "./price-format";
 import ProductDetail from "./product-detail";
 
 type StoreCart = ReturnType<typeof useStoreCart>;
 
-export default function StoreProducts({ offers, store, session }: Readonly<{
+export default function StoreProducts({ offers, store, session, ownerOrigin }: Readonly<{
   offers: readonly PublicOffer[];
+  ownerOrigin: string;
   store: PublicStore;
   session: StoreCart;
 }>) {
@@ -19,17 +21,18 @@ export default function StoreProducts({ offers, store, session }: Readonly<{
     store.orderabilityStatus !== "PAUSED" && store.orderabilityStatus !== "CLOSED_BY_SCHEDULE";
   const linesByOffer = new Map(session.cart?.lines.map(line => [line.offerId, line]));
   return <>{offers.map(offer => {
-    const line = linesByOffer.get(offer.id);
-    const matches = !line || line.variantId === offer.variantId;
+    const presentation = presentCatalogOffer(offer, linesByOffer.get(offer.id));
     return <ProductDetail key={offer.id}
-      offer={matches && line?.previewAvailable ? { ...offer, priceYer: line.previewUnitYer } : offer}
-      quantity={matches ? line?.quantity ?? 0 : 0}
+      offer={offer}
+      ownerOrigin={ownerOrigin}
+      priceText={presentation.priceText}
+      quantity={presentation.quantity}
       disabled={session.busy || session.pending}
-      {...(canAdjust && offer.available && matches ? { onAdjust: (direction: -1 | 1) => session.adjust(offer, direction) } : {})} />;
+      {...(canAdjust && offer.available && presentation.canAdjustOffer ? { onAdjust: (direction: -1 | 1) => session.adjust(offer, direction) } : {})} />;
   })}</>;
 }
 
-export function StoreCartBar({ storeId, session }: Readonly<{ storeId: string; session: StoreCart }>) {
+export function StoreCartBar({ storeId, session, fullPage, offer }: Readonly<{ storeId: string; session: StoreCart; fullPage: boolean; offer?: string | undefined }>) {
   const { theme } = useMobileAppearance();
   const { status, cart, confirm, busy, message, retry } = session;
   if (status === "idle" || (status === "ready" && !(cart?.lines.length || confirm || message))) return null;
@@ -38,7 +41,7 @@ export function StoreCartBar({ storeId, session }: Readonly<{ storeId: string; s
     borderColor: theme.borderColor, backgroundColor: theme.surface, gap: 8 }}>
     {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
     {status === "loading" ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من السلة.</Text> : null}
-    {status === "signed-out" ? <Link href="/account" style={{ color: theme.interactiveText, minHeight: 44 }}>
+    {status === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: fullPage ? "/storefront/[storeId]" : "/store/[id]", storeId, ...(offer === undefined ? {} : { offer }) } }} style={{ color: theme.interactiveText, minHeight: 44 }}>
       تسجيل الدخول لإضافة المنتجات إلى السلة
     </Link> : null}
     {status === "unavailable" ? <View style={{ gap: 8 }}>

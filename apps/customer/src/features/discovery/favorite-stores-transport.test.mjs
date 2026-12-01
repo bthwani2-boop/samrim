@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { identityOperations } from "@bthwani/identity";
+import { IdentityClientError, identityOperations } from "@bthwani/identity";
 import { GET, PUT } from "../../../app/api/customer-auth/favorite-stores+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createNativeFavoriteStores } from "./favorite-stores-session.ts";
-import { readFavoriteStore, readFavoriteStores, writeFavoriteStore } from "./favorite-stores-transport.web.ts";
+import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport.web.ts";
 
 const browser = "http://localhost:18101";
 const path = "/api/customer-auth/favorite-stores";
@@ -37,17 +37,25 @@ async function owners(t, activeActor = actorId) {
   let revokeOnMutation = false;
   let mismatch = false;
   let outage = false;
+  let refusal;
+  let identityReads = 0;
+  let afterExchange;
+  let identityFailure;
   const values = new Set();
   const calls = [];
   const identityOrigin = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, `Bearer ${token}`);
+    identityReads++;
+    if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     if (revoked) return json(res, 401, { error: "UNAUTHORIZED" });
     return json(res, 200, identity);
   });
   const dshOrigin = await listen(t, async (req, res) => {
     calls.push([req.method, req.url]);
     assert.equal(req.headers.authorization, `Bearer ${token}`);
+    afterExchange?.();
+    if (refusal) return json(res, refusal, { error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE" });
     if (outage) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
     const url = new URL(req.url, "http://localhost");
     const current = mismatch ? "foreign-customer" : activeActor;
@@ -79,7 +87,10 @@ async function owners(t, activeActor = actorId) {
   return { calls, values, identityOrigin, dshOrigin, revoke: () => { revoked = true; },
     revokeOnMutation: () => { revokeOnMutation = true; },
     wrongRole: () => { identity = { ...session(), role: "merchant" }; },
-    mismatch: () => { mismatch = true; }, outage: v => { outage = v; } };
+    mismatch: () => { mismatch = true; }, outage: v => { outage = v; },
+    refuse: status => { refusal = status; }, identityReads: () => identityReads,
+    changeAfterExchange: value => { afterExchange = () => { identity = value; }; },
+    identityFailure: (status, code) => { identityFailure = { status, code }; } };
 }
 
 test("favorite route uses actual SDK HTTP requests for list, detail, convergent PUT and removal", async t => {
@@ -298,4 +309,187 @@ test("favorite Web context round-trips Unicode and rejects noncanonical context 
   assert.deepEqual((await readFavoriteStores(signal())).value, { actorId: unicode, storeIds: [] });
   assert.equal((await writeFavoriteStore(signal(), unicode, "store-a", true)).value.favorite, true);
   assert.equal(f.calls.length, 2);
+});
+
+
+test("favorite reads reverify Identity after DSH refusal and never fabricate Identity denial", async t => {
+  const f = await owners(t);
+  for (const status of [401, 403]) {
+    f.refuse(status);
+    const reads = f.identityReads();
+    const reply = await GET(request());
+    assert.equal(reply.status, 503);
+    assert.deepEqual(await reply.json(), { error: "OWNER_UNAVAILABLE" });
+    assert.equal(f.identityReads() - reads, 2);
+  }
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const originalFetch = globalThis.fetch;
+  let current = session();
+  let admissionReads = 0;
+  let revokeAfter = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") {
+      admissionReads++;
+      return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (typeof url === "string" && url.startsWith(path)) {
+      const reply = await GET(request(url.slice(path.length), init.method, init.headers));
+      if (revokeAfter) current = null;
+      return reply;
+    }
+    return originalFetch(url, init);
+  });
+  await assert.rejects(readFavoriteStores(signal(), actorId), { status: 503, code: "OWNER_UNAVAILABLE" });
+  assert.equal(admissionReads, 2);
+  revokeAfter = true;
+  await assert.rejects(readFavoriteStore(signal(), "store-a", actorId), { status: 401, code: "UNAUTHORIZED" });
+  assert.equal(admissionReads, 4);
+});
+
+test("native favorite reads normalize DSH refusal after verified session readback", async t => {
+  const f = await owners(t);
+  const originalFetch = globalThis.fetch;
+  const dshOrigin = "http://10.0.2.2:" + new URL(f.dshOrigin).port;
+  let reads = 0;
+  const api = createNativeFavoriteStores({
+    configuration: () => ({ platform: "android", isDevice: false,
+      identityOrigin: "http://10.0.2.2:" + new URL(f.identityOrigin).port, dshOrigin }),
+    readAdmission: async () => ({ enabled: true, session: session() }),
+    async withRead(lifetime, run) {
+      reads++;
+      try {
+        const value = await run(token);
+        return { kind: "ready", value, expiresAt: Date.parse(session().sessionExpiresAt) };
+      } finally { lifetime.throwIfAborted(); reads++; }
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const target = new URL(url);
+    assert.equal(target.origin, dshOrigin);
+    return originalFetch(new URL(target.pathname + target.search, f.dshOrigin), init);
+  });
+  for (const status of [401, 403]) {
+    f.refuse(status);
+    await assert.rejects(api.readFavoriteStores(signal(), actorId), { status: 503, code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(reads, 4);
+});
+
+
+test("favorite routes reject invalid configuration and distinguish detached or malformed Identity evidence", async t => {
+  const f = await owners(t);
+  for (const origin of [undefined, "http://127.0.0.1:99999", "http://127.0.0.1:18101"]) {
+    if (origin === undefined) delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+    else process.env.BTHWANI_ISOLATED_DSH_ORIGIN = origin;
+    assert.equal((await GET(request())).status, 503);
+  }
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.dshOrigin;
+  assert.equal((await GET(request("", "GET", { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await PUT(request("?storeId=store-a&favorite=true", "PUT", { "Content-Length": "1" }))).status, 400);
+  assert.equal((await GET(request("?storeId=INVALID"))).status, 400);
+  assert.equal(f.calls.length, 0);
+  f.changeAfterExchange({ ...session(), actorId: "different-customer" });
+  assert.deepEqual(await (await GET(request())).json(), { error: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 1);
+  f.identityFailure(401, "UNRELATED");
+  assert.deepEqual(await (await GET(request())).json(), { error: "OWNER_UNAVAILABLE" });
+  f.identityFailure(401, "UNAUTHORIZED");
+  assert.deepEqual(await (await GET(request())).json(), { error: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 1);
+});
+
+test("native favorite admission rejects invalid selectors, unavailable Identity and unbound results", async () => {
+  let config = { platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" };
+  let state = { enabled: true, session: session() };
+  let identityError;
+  let outcome = { kind: "unavailable" };
+  let ownerCalls = 0;
+  const api = createNativeFavoriteStores({
+    configuration: () => config,
+    readAdmission: async () => {
+      if (identityError) throw identityError;
+      return state;
+    },
+    withRead: async () => { ownerCalls++; return outcome; },
+  });
+  for (const error of [new IdentityClientError(401, "UNAUTHORIZED"), new IdentityClientError(403, "FORBIDDEN")]) {
+    identityError = error;
+    await assert.rejects(api.verifyFavoriteSession(signal()), { code: "UNAUTHORIZED" });
+  }
+  for (const error of [new IdentityClientError(401, "OTHER"), new Error("unavailable")]) {
+    identityError = error;
+    await assert.rejects(api.verifyFavoriteSession(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
+  identityError = undefined;
+  state = { enabled: false, session: null };
+  await assert.rejects(api.verifyFavoriteSession(signal()), { code: "OWNER_UNAVAILABLE" });
+  for (const bad of [null, { ...session(), role: "merchant" }, { ...session(), sessionExpiresAt: new Date(0).toISOString() }]) {
+    state = { enabled: true, session: bad };
+    await assert.rejects(api.verifyFavoriteSession(signal()), { code: "UNAUTHORIZED" });
+  }
+  state = { enabled: true, session: session() };
+  assert.equal((await api.verifyFavoriteSession(signal(), actorId)).actorId, actorId);
+  await assert.rejects(api.readFavoriteStores(signal(), actorId, "UPPER"), { code: "INVALID_REQUEST" });
+  await assert.rejects(api.readFavoriteStore(signal(), "UPPER"), { code: "INVALID_REQUEST" });
+  for (const [actor, id, value] of [[actorId, "UPPER", true], [actorId, "store-a", 1], ["", "store-a", true], [1, "store-a", true]]) {
+    await assert.rejects(api.writeFavoriteStore(signal(), actor, id, value), { code: "INVALID_REQUEST" });
+  }
+  const valid = config;
+  for (const bad of [{ platform: "ios" }, { identityOrigin: undefined }, { dshOrigin: undefined },
+    { identityOrigin: "https://10.0.2.2:18111" }, { dshOrigin: "https://10.0.2.2:18112" }, { dshOrigin: "http://10.0.2.2:99999" }]) {
+    config = { ...valid, ...bad };
+    await assert.rejects(api.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(ownerCalls, 0);
+  config = valid;
+  await assert.rejects(api.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
+  outcome = { kind: "signed-out" };
+  await assert.rejects(api.readFavoriteStores(signal()), { code: "UNAUTHORIZED" });
+  outcome = { kind: "ready", value: { actorId, storeIds: [] }, expiresAt: 0 };
+  await assert.rejects(api.readFavoriteStores(signal()), { code: "UNAUTHORIZED" });
+  outcome = { kind: "ready", value: { actorId: "foreign", storeIds: [] }, expiresAt: Date.now() + 5000 };
+  await assert.rejects(api.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(ownerCalls, 4);
+});
+
+test("Web favorite rejects untrusted owner representation and revalidates failed reads and uncertain writes", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  let identity = { enabled: true, session: session(), renewalRequired: false };
+  let reply;
+  let calls = 0, reads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      reads++;
+      return Response.json(identity, { headers: { "Cache-Control": "no-store" } });
+    }
+    calls++;
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
+  assert.equal((await verifyFavoriteSession(signal(), actorId)).actorId, actorId);
+  await assert.rejects(readFavoriteStores(signal(), actorId, "UPPER"), { code: "INVALID_REQUEST" });
+  await assert.rejects(readFavoriteStore(signal(), "UPPER"), { code: "INVALID_REQUEST" });
+  for (const [actor, id, value] of [[actorId, "UPPER", true], [actorId, "store-a", 1], ["", "store-a", true], [1, "store-a", true]]) {
+    await assert.rejects(writeFavoriteStore(signal(), actor, id, value), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(calls, 0);
+  reply = Response.json({ actorId, storeIds: ["store-b"] }, { headers: { "Cache-Control": "no-store" } });
+  assert.deepEqual((await readFavoriteStores(signal(), actorId, "store-a")).value.storeIds, ["store-b"]);
+  for (const value of [new Error("network"), Response.json({ actorId, storeIds: [] }),
+    Response.json({ actorId: "foreign", storeIds: [] }, { headers: { "Cache-Control": "no-store" } }),
+    Response.json({ error: "UNAUTHORIZED" }, { status: 401, headers: { "Cache-Control": "no-store" } })]) {
+    reply = value;
+    const before = reads;
+    await assert.rejects(readFavoriteStores(signal(), actorId), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(reads - before, 2);
+  }
+  reply = new Error("lost write");
+  await assert.rejects(writeFavoriteStore(signal(), actorId, "store-a", true), { code: "OPERATION_RESULT_UNKNOWN" });
+  identity = { enabled: false, session: null, renewalRequired: false };
+  await assert.rejects(verifyFavoriteSession(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(calls, 6);
 });

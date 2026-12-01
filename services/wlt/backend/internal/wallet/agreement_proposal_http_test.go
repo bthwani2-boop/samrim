@@ -12,6 +12,25 @@ import (
 const proposalPath = "/v1/operators/stores/store-a/commercial-agreement/proposals"
 const proposalBody = `{"expectedVersion":0,"operationId":"proposal-001","feeModel":"SUBSCRIPTION","collector":"STORE_MANAGED","subscriptionAmountYer":"9007199254740993","subscriptionPeriodDays":30,"fulfillmentModes":["CUSTOMER_PICKUP"],"proposedEffectiveAt":"2027-01-01T10:00:00.000001+03:00","reason":"مقترح"}`
 
+func TestAgreementProposalRejectsAmbiguousMedia(t *testing.T) {
+	for _, media := range []string{"application/json; charset=utf-8; charset=utf-8", "application/json; charset*=utf-8''utf-8", "application/json;", "\u00a0application/json"} {
+		t.Run(media, func(t *testing.T) {
+			calls := 0
+			propose := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+				calls++
+				return AgreementProposalReceipt{Version: 1, Replay: true}, nil
+			}
+			req := decisionRequest(proposalPath, proposalBody)
+			req.Header.Set("Content-Type", media)
+			rec := httptest.NewRecorder()
+			agreementCommandRoutes(nil, nil, propose).ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || calls != 0 {
+				t.Fatalf("status=%d owner calls=%d", rec.Code, calls)
+			}
+		})
+	}
+}
+
 func TestAgreementProposalHTTPAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, body string

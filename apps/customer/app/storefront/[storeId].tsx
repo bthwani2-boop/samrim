@@ -2,6 +2,7 @@ import { type Href, Redirect, useLocalSearchParams } from "expo-router";
 import type { GenerateMetadataFunction } from "expo-router/server";
 import { Platform } from "react-native";
 import { readPublicStoreId, readStoreBrowseScope } from "../../src/features/location/serviceability";
+import { readLinkedOffer } from "../../src/features/stores/store-detail-loader";
 import PublicStoreDetail from "../../src/features/stores/store-detail-screen";
 
 // Public listing does not authorize search indexing of Store sites before release approval.
@@ -13,7 +14,7 @@ export const generateMetadata: GenerateMetadataFunction = () => ({
 
 export default function FullStorefrontRoute() {
   const { storeId: value, ...params } = useLocalSearchParams<{
-    storeId?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[];
+    storeId?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; offer?: string | string[];
   }>();
   const storeId = readPublicStoreId(value);
   const browse = readStoreBrowseScope(params, "");
@@ -22,7 +23,9 @@ export default function FullStorefrontRoute() {
   }
   if (Platform.OS !== "web") {
     const pathname = `/store/${storeId}`;
-    return <Redirect href={(browse.city ? { pathname, params: browse } : pathname) as Href} />;
+    const linked = readLinkedOffer(params.offer);
+    const redirectParams = { ...(browse.city ? browse : {}), ...(linked === undefined ? {} : { offer: linked ?? "!" }) };
+    return <Redirect href={{ pathname, params: redirectParams } as Href} />;
   }
   // Same public DSH Store/Offer owner as the marketplace, with a wider Web presentation.
   // Never infer checkout eligibility from publication.

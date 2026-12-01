@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/url"
 	"os"
@@ -131,6 +132,141 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("retained Captain standing was deleted")
 	}
 
+	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	restore := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 3,
+		OperationID: "captain-restore-001", Reason: "synthetic suspension review completed"}
+	identity.allow = false
+	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("operator without operations permission reinstated a Captain: %v", err)
+	}
+	identity.allow = true
+	stale := restore
+	stale.ExpectedVersion = 2
+	if _, err = svc.Change(ctx, "operator-opaque", stale); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale reinstatement accepted: %v", err)
+	}
+	restored, err := svc.Change(ctx, "operator-opaque", restore)
+	if err != nil || restored.Status != Approved || restored.Version != 4 {
+		t.Fatalf("reinstatement: %+v %v", restored, err)
+	}
+	if replay, err := svc.Change(ctx, "operator-opaque", restore); err != nil || replay != restored {
+		t.Fatalf("reinstatement replay: %+v %v", replay, err)
+	}
+	if durable, err := independentRepo.Read(ctx, pending.ActorID); err != nil || durable != restored {
+		t.Fatalf("independent reinstatement readback: %+v %v", durable, err)
+	}
+	var previous, next Status
+	var reviewer, reason string
+	err = independent.QueryRowContext(ctx, "SELECT previous_status,new_status,acting_actor_id,change_reason FROM "+
+		queryBase+"captain_standing_audit WHERE actor_id=$1 AND version=$2",
+		pending.ActorID, restored.Version).Scan(&previous, &next, &reviewer, &reason)
+	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.ID || reason != restore.Reason {
+		t.Fatalf("invalid reinstatement audit: previous=%s next=%s reviewer=%s err=%v", previous, next, reviewer, err)
+	}
+	revoke := Change{ActorID: pending.ActorID, Status: Revoked, ExpectedVersion: 4,
+		OperationID: "captain-revoke-001", Reason: "synthetic terminal revocation"}
+	if _, err = svc.Change(ctx, "operator-opaque", revoke); err != nil {
+		t.Fatalf("revocation after reinstatement: %v", err)
+	}
+	restore.ExpectedVersion = 5
+	restore.OperationID = "captain-restore-002"
+	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("revoked Captain could be reinstated: %v", err)
+	}
+
+	inbox, err := notifications.NewRepository(independent, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := inbox.List(ctx, pending.ActorID, "")
+	if err != nil || page.UnreadCount != 4 || len(page.Items) != 4 || page.NextCursor != "" {
+		t.Fatalf("durable notification intents: %+v %v", page, err)
+	}
+	expected := map[string]string{"captain-standing-2": "CAPTAIN_STANDING_APPROVED", "captain-standing-3": "CAPTAIN_STANDING_SUSPENDED", "captain-standing-4": "CAPTAIN_STANDING_APPROVED", "captain-standing-5": "CAPTAIN_STANDING_REVOKED"}
+	for _, item := range page.Items {
+		if expected[item.ID] != item.Kind || item.Read {
+			t.Fatalf("unexpected event %+v", item)
+		}
+		delete(expected, item.ID)
+	}
+	if len(expected) != 0 {
+		t.Fatal("missing event")
+	}
+	if _, err = inbox.MarkRead(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+		t.Fatalf("foreign ack %v", err)
+	}
+	if _, err = inbox.List(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrInvalid) {
+		t.Fatalf("foreign cursor %v", err)
+	}
+	var ackErrors [2]error
+	var ackWG sync.WaitGroup
+	for i := range ackErrors {
+		ackWG.Add(1)
+		go func(i int) {
+			defer ackWG.Done()
+			receipt, e := inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2")
+			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
+				e = fmt.Errorf("invalid receipt %+v", receipt)
+			}
+			ackErrors[i] = e
+		}(i)
+	}
+	ackWG.Wait()
+	for _, e := range ackErrors {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	page, err = inbox.List(ctx, pending.ActorID, "")
+	if err != nil || page.UnreadCount != 3 || len(page.Items) != 4 {
+		t.Fatalf("ack state %+v %v", page, err)
+	}
+	var first, second time.Time
+	query := "SELECT read_at FROM " + queryBase + "actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'"
+	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {
+		t.Fatalf("receipt rewritten %v", err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+queryBase+"actor_notifications SET read_at=NULL WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", pending.ActorID); err == nil {
+		t.Fatal("ack rewrite accepted")
+	}
+	if _, err = db.ExecContext(ctx, "DELETE FROM "+queryBase+"actor_notifications WHERE recipient_actor_id=$1", pending.ActorID); err == nil {
+		t.Fatal("intent deletion accepted")
+	}
+	paging, err := repo.Apply(ctx, "notification-paging-s02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 22; i++ {
+		status := Approved
+		if i%2 == 1 {
+			status = Suspended
+		}
+		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p1, err := inbox.List(ctx, paging.ActorID, "")
+	if err != nil || len(p1.Items) != 20 || p1.UnreadCount != 22 || p1.NextCursor != p1.Items[19].ID {
+		t.Fatalf("first page %+v %v", p1, err)
+	}
+	p2, err := inbox.List(ctx, paging.ActorID, p1.NextCursor)
+	if err != nil || len(p2.Items) != 2 || p2.UnreadCount != 22 || p2.NextCursor != "" {
+		t.Fatalf("second page %+v %v", p2, err)
+	}
+	seen := map[string]bool{}
+	for _, item := range append(p1.Items, p2.Items...) {
+		if seen[item.ID] {
+			t.Fatal("duplicated event")
+		}
+		seen[item.ID] = true
+	}
+
 	racer, err := repo.Apply(ctx, "captain-race-s02")
 	if err != nil || racer.Version != 1 {
 		t.Fatalf("concurrency fixture: %+v %v", racer, err)
@@ -165,6 +301,31 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	var raceAudit int
 	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+"captain_standing_audit WHERE actor_id=$1", racer.ActorID).Scan(&raceAudit); err != nil || raceAudit != 1 {
 		t.Fatalf("concurrent audit count=%d err=%v", raceAudit, err)
+	}
+
+	// The owner query and cursor must agree on the same byte order.
+	ordered := []string{"order-A", "order-a", "order-aa", "order-z", "order-ت", "order-\ue000", "order-\U0001f600"}
+	for i := len(ordered) - 1; i >= 0; i-- {
+		if _, err := repo.Apply(ctx, ordered[i]); err != nil {
+			t.Fatalf("keyset fixture: %v", err)
+		}
+	}
+	cursor := ""
+	for offset := 0; offset < len(ordered); {
+		page, err := svc.ListForOperator(ctx, "operator-opaque", Pending, 2, cursor)
+		if err != nil || len(page.Items) == 0 || len(page.Items) > 2 {
+			t.Fatalf("keyset owner page: %+v %v", page, err)
+		}
+		for _, item := range page.Items {
+			if offset >= len(ordered) || item.ActorID != ordered[offset] {
+				t.Fatalf("keyset owner order at %d: %q", offset, item.ActorID)
+			}
+			offset++
+		}
+		if (offset < len(ordered)) != (page.NextCursor != "") {
+			t.Fatalf("incorrect continuation at %d: %+v", offset, page)
+		}
+		cursor = page.NextCursor
 	}
 }
 

@@ -34,3 +34,26 @@ test("search, first page and pagination preserve the admitted scope", () => {
   assert.deepEqual(parseCaptainInterestQuery(Object.fromEntries(new URL(target, "https://example.invalid").searchParams)),
     { limit: 20, before: 13, city: "Sanaa", contacted: false });
 });
+
+test("large invalid city input is rejected without quadratic preprocessing", () => {
+  const city = `A${" ".repeat(100_000)}B`;
+  const start = performance.now();
+  assert.equal(captainInterestSearch(city, "", ""), null);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 2500, `city preprocessing took ${elapsed}ms`);
+});
+
+test("search normalizes owner Unicode edge whitespace only", () => {
+  const route = "/captains/registrations";
+  const whitespace = "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  assert.equal(captainInterestSearch(whitespace.repeat(50), "", ""), route);
+  const city = "صنعاء\u2003اليمن";
+  const target = captainInterestSearch(whitespace + city + whitespace, "MOTORCYCLE", "false");
+  assert.deepEqual(parseCaptainInterestQuery(Object.fromEntries(new URL(target, "https://example.invalid").searchParams)), {
+    limit: 20, city, vehicle: "MOTORCYCLE", contacted: false,
+  });
+  for (const invalid of ["\ufeff", "\ud800", "\u200b", "\u0000"]) {
+    assert.equal(captainInterestSearch(whitespace + city + invalid + whitespace, "", ""), null);
+  }
+  assert.equal(parseCaptainInterestQuery({ city: whitespace + city }), null);
+});
