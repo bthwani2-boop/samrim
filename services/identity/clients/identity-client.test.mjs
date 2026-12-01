@@ -1872,3 +1872,16 @@ test("Identity native HTTP reads bound the decoded gzip representation rather th
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test("Identity wire admission rejects invalid Unicode and nonintegral numbers before domain interpretation", async () => {
+  const { ownerRequest } = await import("./transport.ts");
+  const request = () => ownerRequest(origin, "/v1/session", bearer, "GET", 200);
+  for (const raw of ['{"nested":["\\ud800"]}', '{"\\udfff":1}', '{"nested":[1.25]}', '{"nested":[1.00000000000000001]}']) {
+    await withFetch(async () => new Response(raw, {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    }), async () => rejectsAs(request, 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => new Response('{"nested":["\\ud83d\\ude00","صنعاء",20e-1]}', {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }), async () => assert.deepEqual(await request(), { nested: ["😀", "صنعاء", 2] }));
+});

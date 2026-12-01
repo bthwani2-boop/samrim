@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discardResponse, readBoundedJSON } from "./index.ts";
+import { discardResponse, parseJSONDocument, readBoundedJSON } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -431,4 +431,12 @@ test("the JSON deadline includes metadata admission and reader acquisition", asy
     assert.equal(acquires, phase === "metadata" ? 0 : 1);
     assert.equal(releases, acquires);
   }
+});
+
+test("integer-only wire profile preserves exact integers and rejects all fractional tokens", () => {
+  assert.deepEqual(parseJSONDocument('{"values":[2.0,20e-1,0.02E+2,-2,0]}', "integer"), { values: [2,2,2,-2,0] });
+  for (const raw of ['1.25','{"nested":[0.5]}','2.00000000000000001','1e-400','9007199254740992']) {
+    assert.throws(() => parseJSONDocument(raw, "integer"), /Invalid JSON wire number/);
+  }
+  assert.deepEqual(parseJSONDocument('{"latitude":15.35}'), {latitude:15.35});
 });

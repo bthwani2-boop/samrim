@@ -56,10 +56,10 @@ function admitFrame(headers: Headers, options: Options): Frame | null {
 /** Preserve integral wire meaning before binary64 rounding can disguise a
  * fraction or underflow as a valid revision, count or quantity. Non-integral
  * finite values remain binary64 decimals; the domain owner checks their range. */
-function admitsWireNumber(lexeme: string): boolean {
+function admitsWireNumber(lexeme: string, numbers: "integer" | "decimal"): boolean {
   const value = Number(lexeme);
   if (!Number.isFinite(value)) return false;
-  if (!Number.isInteger(value)) return true;
+  if (!Number.isInteger(value)) return numbers === "decimal";
   if (!Number.isSafeInteger(value)) return false;
 
   const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
@@ -74,7 +74,7 @@ function admitsWireNumber(lexeme: string): boolean {
 }
 
 /** Admit the original JSON text after its transport has bounded and decoded it. */
-export function parseJSONDocument(text: string): unknown {
+export function parseJSONDocument(text: string, numbers: "integer" | "decimal" = "decimal"): unknown {
   // Native JSON owns grammar. Check every original string and number token
   // before returning the parsed document, including names, values and arrays.
   const value: unknown = JSON.parse(text);
@@ -88,7 +88,7 @@ export function parseJSONDocument(text: string): unknown {
       case "]": objects.pop(); continue;
     }
     if (!lexeme.startsWith('"')) {
-      if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
+      if (!admitsWireNumber(lexeme, numbers)) throw new Error("Invalid JSON wire number");
       continue;
     }
     const decoded = JSON.parse(lexeme) as string;

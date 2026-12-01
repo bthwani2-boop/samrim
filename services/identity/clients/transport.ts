@@ -1,3 +1,4 @@
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
 
@@ -208,10 +209,7 @@ function ownerFrame(headers: Headers, representation: Representation): OwnerFram
       ? { ceiling: 0, expectedBytes: 0 } : null;
   }
 
-  const media = headers.get("Content-Type");
-  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) {
-    return null;
-  }
+  if (!admitsJSONMediaType(headers)) return null;
   if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
   const declared = length === null ? null : Number(length);
   if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
@@ -224,55 +222,6 @@ function ownerFrame(headers: Headers, representation: Representation): OwnerFram
   // length describes the encoded representation, not the decoded stream.
   return ["gzip", "deflate", "br", "zstd"].includes(encoding)
     ? { ceiling: responseByteLimit, expectedBytes: null } : null;
-}
-
-// Identity exposes only exact safe-integer permission revisions as numbers.
-// Validate their original decimal tokens, independently of runtime reviver
-// context support and without allocating exponent-sized integers.
-function exactWireInteger(lexeme: string): boolean {
-  const value = Number(lexeme);
-  if (!Number.isSafeInteger(value)) return false;
-  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(lexeme);
-  if (!match) return false;
-  const fraction = match[3] ?? "";
-  const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
-  if (digits.length === 0 && value === 0) return true;
-  const significant = digits.replace(/0+$/, "");
-  const shift = Number(match[4] ?? "0") - fraction.length + digits.length - significant.length;
-  return Number.isSafeInteger(shift) && shift >= 0 && shift <= 15 &&
-    significant.length + shift <= 16 &&
-    (match[1] ?? "") + significant + "0".repeat(shift) === String(value);
-}
-
-// The native parser owns JSON syntax. Inspect the same bounded document for
-// ambiguous member names and numeric precision lost during ordinary parsing.
-function parseOwnerJSON(text: string): unknown {
-  const parsed: unknown = JSON.parse(text);
-  const stack: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
-    switch (lexeme) {
-      case "{": stack.push(new Set<string>()); break;
-      case "[": stack.push(null); break;
-      case "}":
-      case "]": stack.pop(); break;
-      default: {
-        if (lexeme[0] !== '"') {
-          if (!exactWireInteger(lexeme)) throw new Error("Invalid Identity owner integer");
-          break;
-        }
-        let after = token.index + lexeme.length;
-        while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
-        if (text.charAt(after) !== ":") break;
-        const names = stack.at(-1);
-        const name: string = JSON.parse(lexeme);
-        if (!names || names.has(name)) throw new Error("Duplicate Identity owner member");
-        names.add(name);
-      }
-    }
-  }
-  return parsed;
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
@@ -315,7 +264,7 @@ async function receive(reply: Response, representation: Representation, signal: 
     if (representation === "empty") return undefined;
     // Keep the BOM visible to the native JSON parser, which rejects it.
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    return parseOwnerJSON(text);
+    return parseJSONDocument(text, "integer");
   } finally {
     if (reader) {
       const acquired = reader;

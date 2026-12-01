@@ -133,23 +133,12 @@ function admitFrame(response: Response, limit: number, statuses: readonly number
   return { limit: declared ?? limit, declared };
 }
 
-// The shared parser owns wire syntax, unique member names, Unicode scalars
-// and exact integral representations. WLT alone limits every numeric field
-// to safe integers; whole-YER amounts remain decimal strings.
+// The shared parser owns wire syntax, Unicode and exact integer admission.
+// WLT additionally requires an object; whole-YER amounts remain strings.
 function admitDocument(text: string): unknown {
-  const document = parseJSONDocument(text);
+  const document = parseJSONDocument(text, "integer");
   if (!document || typeof document !== "object" || Array.isArray(document)) {
     throw new WltReadError(502);
-  }
-  const pending: unknown[] = Object.values(document);
-  while (pending.length) {
-    const value = pending.pop();
-    if (typeof value === "number" && !Number.isSafeInteger(value)) {
-      throw new WltReadError(502);
-    }
-    if (value !== null && typeof value === "object") {
-      for (const child of Object.values(value)) pending.push(child);
-    }
   }
   return document;
 }
