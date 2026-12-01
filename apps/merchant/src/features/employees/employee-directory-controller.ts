@@ -1,17 +1,21 @@
 import {
-  claimEmployeeRegistration, type EmployeeEndState, type EmployeeRecord, type EmployeeRegistrationDraft,
+  claimEmployeeRegistration, DshPublicError, type EmployeeEndState, type EmployeeProfileChange, type EmployeeProfileFields, type EmployeeProfileHistory, type EmployeeRecord, type EmployeeRegistrationDraft,
   type EmployeeRegistrationOutcome, type EmployeeRegistrationRecovery, type EmployeeRegistrationRecoveryPort,
-  employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery,
+  employeeRegistrationErrorOutcome, normalizeEmployeeProfileChange, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery, parseEmployeeProfileChangeReceipt,
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import type * as EmployeeTransport from "./employee-transport";
 
+type ProfileOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
 type DirectoryView = Readonly<{
   items: readonly EmployeeRecord[];
   cursor: string | null;
   endState: EmployeeEndState | undefined;
   detail: Awaited<ReturnType<typeof EmployeeTransport.readEmployeeDetail>> | null;
+  profileDraft: EmployeeProfileChange | null;
+  profileOutcome: ProfileOutcome | null;
+  profileHistory: EmployeeProfileHistory | null;
   foreground: boolean;
   ready: boolean;
   busy: boolean;
@@ -29,8 +33,10 @@ const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "",
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
   directoryError: "", message: "", outcome: null, draft: emptyDraft, recovery: null, locked: false,
+  profileDraft: null, profileOutcome: null, profileHistory: null,
 };
-const hiddenDirectory = { items: [], cursor: null, detail: null, ready: false } as const;
+const hiddenDetail = { detail: null, profileDraft: null, profileHistory: null } as const;
+const hiddenDirectory = { ...hiddenDetail, items: [], cursor: null, ready: false } as const;
 const recoveryUnavailable = "تعذر استعادة هوية التسجيل. أعد فتح السجل قبل المتابعة.";
 const readUnavailable = "تعذرت قراءة سجل الموظفين أو انتهت صلاحية المتجر. حدّث السجل للقراءة، وأعد فتحه لاستعادة التسجيل.";
 const unknown = "لم يصل تأكيد موثوق. أعد المحاولة بالقيم نفسها؛ تُحفظ هوية العملية للاسترداد.";
@@ -42,10 +48,11 @@ function proposed(draft: EmployeeRegistrationDraft) {
 }
 
 export function createEmployeeDirectoryController({
-  actorId, storeId, recoveryPort, readEmployees, readEmployeeDetail, saveEmployee,
+  actorId, storeId, recoveryPort, readEmployees, readEmployeeDetail, saveEmployee, readEmployeeHistory, correctEmployeeProfile,
 }: {
   actorId: string; storeId: string; recoveryPort: EmployeeRegistrationRecoveryPort;
   readEmployees: typeof EmployeeTransport.readEmployees; readEmployeeDetail: typeof EmployeeTransport.readEmployeeDetail; saveEmployee: typeof EmployeeTransport.saveEmployee;
+  readEmployeeHistory: typeof EmployeeTransport.readEmployeeHistory; correctEmployeeProfile: typeof EmployeeTransport.correctEmployeeProfile;
 }) {
   let view = initialView;
   let session: Session | null = null;
@@ -66,10 +73,10 @@ export function createEmployeeDirectoryController({
   function admitted(expected: DirectoryView) {
     return session && current(session) && expected === view && view.ready && !session.request ? session : null;
   }
-  function begin(s: Session, kind: Request["kind"]) {
+  function begin(s: Session, kind: Request["kind"], retainDetail = false) {
     const r = { controller: new AbortController(), kind };
     s.request = r;
-    publish(s, { busy: true, detail: null });
+    publish(s, { busy: true, ...(retainDetail ? {} : hiddenDetail) });
     return r;
   }
   function clearRead(s: Session, r: Request) {
@@ -159,13 +166,29 @@ export function createEmployeeDirectoryController({
     const s = admitted(expected);
     if (s && view.cursor) await load(s, view.endState, view.cursor);
   }
+  function historyMatchesEmployee(history: EmployeeProfileHistory, employee: EmployeeRecord) {
+    const latest = history.items[0];
+    return employee.version === 1 ? !latest && history.nextBeforeVersion === null :
+      latest?.version === employee.version && latest.after.displayName === employee.displayName &&
+      latest.after.department === employee.department && latest.after.jobTitle === employee.jobTitle;
+  }
   async function openDetail(expected: DirectoryView, id: string) {
     const s = admitted(expected);
     if (!s || !view.items.some(item => item.id === id)) return;
     const r = begin(s, "read");
     try {
       const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal);
-      if (current(s, r)) publish(s, { detail });
+      if (!current(s, r)) return;
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal);
+      if (current(s, r)) {
+        if (!historyMatchesEmployee(history, detail.employee)) {
+          hideOnReadFailure(s);
+          return;
+        }
+        const { displayName, department, jobTitle, version } = detail.employee;
+        publish(s, { detail, profileDraft: { expectedVersion: version, profile: { displayName, department, jobTitle }, reason: "" },
+          profileOutcome: null, profileHistory: history, message: "" });
+      }
     } catch {
       if (current(s, r)) hideOnReadFailure(s);
     } finally {
@@ -174,7 +197,94 @@ export function createEmployeeDirectoryController({
   }
   function closeDetail(expected: DirectoryView) {
     const s = admitted(expected);
-    if (s) publish(s, { detail: null });
+    if (s) publish(s, { ...hiddenDetail, profileOutcome: null });
+  }
+  function editProfile(expected: DirectoryView, name: keyof EmployeeProfileFields | "reason", value: string) {
+    const s = admitted(expected);
+    if (!s || !expected.detail || !expected.profileDraft ||
+        (expected.profileOutcome !== null && expected.profileOutcome !== "invalid")) return;
+    const draft = expected.profileDraft;
+    publish(s, { profileDraft: name === "reason" ? { ...draft, reason: value }
+      : { ...draft, profile: { ...draft.profile, [name]: value } }, profileOutcome: null, message: "" });
+  }
+  function correction(expected: DirectoryView): EmployeeProfileChange | null {
+    if (!expected.detail || !expected.profileDraft ||
+        (expected.profileOutcome !== null && expected.profileOutcome !== "invalid" && expected.profileOutcome !== "unknown")) return null;
+    try {
+      const change = normalizeEmployeeProfileChange(expected.profileDraft);
+      const employee = expected.detail.employee;
+      if (change.expectedVersion !== employee.version ||
+          (change.profile.displayName === employee.displayName && change.profile.department === employee.department && change.profile.jobTitle === employee.jobTitle)) return null;
+      return change;
+    } catch { return null; }
+  }
+  function canCorrectProfile(expected: DirectoryView) {
+    return !!admitted(expected) && correction(expected) !== null;
+  }
+  async function correctProfile(expected: DirectoryView) {
+    const s = admitted(expected), change = correction(expected);
+    if (!s || !change || !expected.detail) return;
+    const id = expected.detail.employee.id;
+    const r = begin(s, "write", true);
+    publish(s, { profileDraft: change, message: "" });
+    let result: ProfileOutcome = "confirmed";
+    try {
+      await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal);
+    } catch (error) {
+      result = "unknown";
+      if (error instanceof DshPublicError || error instanceof IdentityClientError) {
+        if ([401, 403, 404].includes(error.status)) result = "denied";
+        else if (error.status === 409 && error.code === "EMPLOYEE_PROFILE_CONFLICT") result = "conflict";
+        else if (error.status === 400 && error.code === "EMPLOYEE_PROFILE_INVALID" && expected.profileOutcome !== "unknown") result = "invalid";
+      }
+    }
+    if (!current(s, r)) return;
+    s.request = null;
+    const refreshRequested = s.refresh;
+    s.refresh = false;
+    const reload = result === "confirmed" || result === "conflict" || (refreshRequested && result !== "denied");
+    publish(s, {
+      ...(result === "denied" || reload ? hiddenDirectory : {}),
+      busy: false, profileOutcome: result,
+      message: result === "confirmed" ? "أكد DSH تصحيح الملف الوظيفي. اقرأ التفاصيل والسجل للإصدار الحالي."
+        : result === "denied" ? "تعذر تأكيد التصحيح؛ انتهت الصلاحية أو لم يعد السجل متاحًا."
+        : result === "conflict" ? "تعارض إصدار الموظف. اقرأ سجل التغييرات قبل تصحيح جديد."
+        : result === "invalid" ? "راجع بيانات التصحيح والسبب."
+        : "لم تتأكد النتيجة. أعد التصحيح بالقيم نفسها أو اقرأ سجل التغييرات لدى DSH.",
+    });
+    if (reload) await load(s, view.endState);
+  }
+  async function loadProfileHistory(expected: DirectoryView, beforeVersion?: number) {
+    const s = admitted(expected);
+    if (!s || !expected.detail || (beforeVersion !== undefined && beforeVersion !== expected.profileHistory?.nextBeforeVersion)) return;
+    const id = expected.detail.employee.id;
+    const r = begin(s, "read", true);
+    try {
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion);
+      if (!current(s, r)) return;
+      const change = expected.profileOutcome === "unknown" ? expected.profileDraft : null;
+      const matchingVersion = change && history.items.find(event => event.version === change.expectedVersion + 1);
+      if (change && matchingVersion) {
+        let outcome: ProfileOutcome = "confirmed";
+        try { parseEmployeeProfileChangeReceipt(matchingVersion, id, actorId, change); }
+        catch { outcome = "conflict"; }
+        s.request = null;
+        publish(s, { ...hiddenDirectory, busy: false, profileOutcome: outcome,
+          message: outcome === "confirmed" ? "أكد سجل DSH التصحيح السابق."
+            : "هذا الإصدار يحمل تصحيحًا مختلفًا. اقرأ الملف الحالي قبل تصحيح جديد." });
+        await load(s, view.endState);
+        return;
+      }
+      if (beforeVersion === undefined && !change && !historyMatchesEmployee(history, expected.detail.employee)) {
+        hideOnReadFailure(s);
+        return;
+      }
+      publish(s, { profileHistory: history });
+    } catch {
+      if (current(s, r)) hideOnReadFailure(s);
+    } finally {
+      clearRead(s, r);
+    }
   }
   function edit(expected: DirectoryView, name: keyof EmployeeRegistrationDraft, value: string) {
     const s = admitted(expected);
@@ -249,5 +359,6 @@ export function createEmployeeDirectoryController({
     getSnapshot: () => view, getServerSnapshot: () => initialView,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
+    editProfile, canCorrectProfile, correctProfile, loadProfileHistory,
   };
 }

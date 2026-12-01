@@ -217,7 +217,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
 
 type Operation = "standing" | "options" | "register" | "receipt" | "availability" | "profile" |
   "catalog" | "draft" | "edit" | "inventory" | "history" | "employees" | "employee" |
-  "hire" | "agreement" | "import" | "storefront";
+  "hire" | "employeeCorrection" | "employeeHistory" | "agreement" | "import" | "storefront";
 function selection(q: URLSearchParams, method: Method): Operation | null {
   // Every admitted selector has an explicit shape. There is no arbitrary path,
   // external destination, method forwarding, or caller-supplied credential.
@@ -240,6 +240,9 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
       (cursor === null || dsh.isPublicId(cursor)) && (query === null || dsh.validMerchantCatalogSearch(query)) &&
       (status === null || dsh.validMerchantCatalogStatus(status))) return "catalog";
     if (id("draftHistory") && id("offer") && only("draftHistory", "offer", "limit", "beforeVersion") && validLimit) return "history";
+    const beforeVersion = q.get("beforeVersion");
+    if (id("employeeHistory") && dsh.isCompanyEmployeeId(q.get("employeeId")) && only("employeeHistory", "employeeId", "beforeVersion") &&
+        (beforeVersion === null || /^[1-9][0-9]{0,15}$/u.test(beforeVersion) && Number.isSafeInteger(Number(beforeVersion)) && Number(beforeVersion) >= 2)) return "employeeHistory";
     if (id("employees") && only("employees", "employeeId", "cursor", "endState")) {
       const employee = q.get("employeeId"), end = q.get("endState");
       if (employee !== null) return q.size === 2 && dsh.isCompanyEmployeeId(employee) ? "employee" : null;
@@ -249,6 +252,7 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
   if (method === "GET" || method === "PATCH") {
     if (single("profile")) return "profile";
     if (single("availability")) return "availability";
+    if (method === "PATCH" && q.size === 2 && id("employees") && dsh.isCompanyEmployeeId(q.get("employeeId"))) return "employeeCorrection";
   }
   if (method === "POST") {
     if (q.size === 1 && q.get("registration") === "create") return "register";
@@ -348,6 +352,16 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
       const employee = await dsh.getMerchantEmployee(origin, bearer, storeId, id, signal);
       const audit = await dsh.getMerchantEmployeeRegistrationAudit(origin, bearer, storeId, id, signal);
       return ok({ employees: { actorId: actor, storeId, detail: { employee, audit } } });
+    }
+    case "employeeCorrection": {
+      const storeId = q.get("employees")!, id = q.get("employeeId")!;
+      const event = await dsh.changeMerchantEmployeeProfile(origin, bearer, storeId, id, actor, dsh.normalizeEmployeeProfileChange(body), signal);
+      return ok({ employee: { actorId: actor, storeId, event } });
+    }
+    case "employeeHistory": {
+      const storeId = q.get("employeeHistory")!, id = q.get("employeeId")!;
+      const history = await dsh.listMerchantEmployeeProfileChanges(origin, bearer, storeId, id, q.has("beforeVersion") ? Number(q.get("beforeVersion")) : undefined, signal);
+      return ok({ employees: { actorId: actor, storeId, history } });
     }
     case "hire": {
       if (!dsh.validEmployeeRegistration(body)) throw invalid();

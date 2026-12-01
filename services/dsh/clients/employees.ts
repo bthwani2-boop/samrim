@@ -278,16 +278,23 @@ export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVe
   return { items, nextBeforeVersion: page.nextBeforeVersion as number | null };
 }
 
+// The same exact receipt admission serves the direct SDK and same-origin
+// Merchant browser projection. A historical event is not a new current row.
+export function parseEmployeeProfileChangeReceipt(input: unknown, id: string, actor: string, change: EmployeeProfileChange): EmployeeProfileEvent {
+  try {
+    const expected = normalizeEmployeeProfileChange(change);
+    const event = parseEmployeeProfileEvent(input, id);
+    if (!validOwnerActorId(actor) || event.version !== expected.expectedVersion + 1 || event.changedByActorId !== actor ||
+      event.reason !== expected.reason || !sameProfile(event.after, expected.profile)) throw invalidReceipt();
+    return event;
+  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+}
+
 async function changeProfile(owner: string, bearer: string, path: string, id: string, actor: string, input: EmployeeProfileChange, signal?: AbortSignal): Promise<EmployeeProfileEvent> {
   const change = normalizeEmployeeProfileChange(input);
   if (!validOwnerActorId(actor)) throw invalidQuery();
   const result = await privateOwnerRequest(owner, employeePath(path, id), bearer, "PATCH", change, signal);
-  try {
-    const event = parseEmployeeProfileEvent(result, id);
-    if (event.version !== change.expectedVersion + 1 || event.changedByActorId !== actor ||
-      event.reason !== change.reason || !sameProfile(event.after, change.profile)) throw invalidReceipt();
-    return event;
-  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+  return parseEmployeeProfileChangeReceipt(result, id, actor, change);
 }
 
 async function listProfileChanges(owner: string, bearer: string, path: string, id: string, beforeVersion?: number, signal?: AbortSignal): Promise<EmployeeProfileHistory> {

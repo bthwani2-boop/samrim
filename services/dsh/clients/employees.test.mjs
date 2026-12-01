@@ -524,3 +524,36 @@ test("employee recovery retains old trimmed payload and creates new owner-normal
   assert.deepEqual(again.input, fresh.input);
   assert.equal((await claimEmployeeRegistration(port, fresh.recovery, old)).status, "mismatch");
 });
+
+
+test("employee correction receipt is identical at direct and browser projection boundaries", async t => {
+  const { changeMerchantEmployeeProfile, parseEmployeeProfileChangeReceipt, listMerchantEmployeeProfileChanges } = await import("./index.ts");
+  const actor = "actor-a";
+  const before = { displayName: "Employee", department: "Ops", jobTitle: "Coordinator" };
+  const change = { expectedVersion: 1, profile: { ...before, jobTitle: "Supervisor" }, reason: "Correction" };
+  const event = { employeeId: id(1), version: 2, changedByActorId: actor, recordedAt: "2026-12-01T12:00:00Z", reason: change.reason, before, after: change.profile };
+  let body = event, calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url: new URL(url), method: options.method, input: options.body && JSON.parse(options.body) });
+    return json(body);
+  });
+  assert.deepEqual(await changeMerchantEmployeeProfile(owner, token, "store-a", id(1), actor, change), event);
+  assert.equal(calls[0].url.pathname, "/v1/stores/store-a/employees/" + id(1));
+  assert.equal(calls[0].method, "PATCH");
+  assert.deepEqual(calls[0].input, change);
+  assert.deepEqual(parseEmployeeProfileChangeReceipt(event, id(1), actor, change), event);
+  for (const invalid of [
+    { ...event, employeeId: id(2) }, { ...event, changedByActorId: "actor-b" }, { ...event, version: 3 },
+    { ...event, reason: "Different" }, { ...event, after: { ...event.after, jobTitle: "Different" } }, { ...event, salary: 1 },
+  ]) {
+    body = invalid;
+    assert.throws(() => parseEmployeeProfileChangeReceipt(invalid, id(1), actor, change), { code: "OPERATION_RESULT_UNKNOWN" });
+    await rejects(() => changeMerchantEmployeeProfile(owner, token, "store-a", id(1), actor, change), 502, "OPERATION_RESULT_UNKNOWN");
+  }
+  body = { items: [event], nextBeforeVersion: null };
+  assert.deepEqual(await listMerchantEmployeeProfileChanges(owner, token, "store-a", id(1)), body);
+  assert.equal(calls.at(-1).url.pathname, "/v1/stores/store-a/employees/" + id(1) + "/profile-changes");
+  body = { items: [event], nextBeforeVersion: null };
+  await rejects(() => listMerchantEmployeeProfileChanges(owner, token, "store-a", id(1), 2), 502, "OWNER_RESPONSE_INVALID");
+  assert.equal(calls.at(-1).url.search, "?beforeVersion=2");
+});
