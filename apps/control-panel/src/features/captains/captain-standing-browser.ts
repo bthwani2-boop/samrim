@@ -1,8 +1,9 @@
-import {type CaptainStandingStatus,
-  captainStandingStatuses, consumeOwnerResponse, fetchOwnerHeaders,
-  isCaptainStandingActorId, isOperatorCaptainCursor, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
+import {
+  type CaptainStandingStatus, captainStandingStatuses, consumeOwnerResponse, fetchOwnerHeaders,
+  isCaptainStandingActorId, isOperatorCaptainCursor,
   type OperatorCaptainStanding, type OperatorCaptainStandingChange, type OperatorCaptainStandingPage,
-  readBoundedOwnerJSON, operatorCaptainStandingChangeFrom,
+  operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
+  readBoundedOwnerJSON,
 } from "@bthwani/dsh";
 
 export const captainStatusLabels: Readonly<Record<CaptainStandingStatus, string>> = {

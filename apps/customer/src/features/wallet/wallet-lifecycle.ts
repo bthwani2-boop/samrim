@@ -1,4 +1,4 @@
-import { mergeCustomerFundingHistory, type CustomerFundingHistory, type CustomerWalletBalance } from "@bthwani/wlt";
+import { type CustomerFundingHistory, type CustomerWalletBalance, mergeCustomerFundingHistory } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
