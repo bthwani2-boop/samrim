@@ -306,12 +306,33 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(res.status, 503, "owner outage must not be returned as a successful mutation");
     dshAvailable = true;
 
-    identityAvailable = false;
+    // An unavailable owner is not a confirmed session rejection. Every
+    // protected policy/operations route must retain the distinction and stop
+    // before DSH, including writes whose earlier result may be unknown.
+    const registration = api + "/store-registration/DIRECT";
+    const availability = base + "/api/operations/stores/store-a/availability";
+    const protectedCalls = [
+      [api, {}],
+      [api, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify(change) }],
+      [api, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
+      [registration, {}],
+      [registration, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
+      [availability, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
+    ];
     const dshBefore = dshCalls.length;
-    res = await call(api);
-    assert.equal(res.status, 401, "unverified Identity session must not read policy");
-    assert.equal(dshCalls.length, dshBefore);
+    identityAvailable = false;
+    for (const [url, init] of protectedCalls) {
+      res = await call(url, init);
+      assert.equal(res.status, 503, `Identity outage must remain unavailable: ${init.method ?? "GET"} ${url}`);
+      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+      assert.equal(res.headers.get("set-cookie"), null);
+    }
     identityAvailable = true;
+    for (const [url, init] of protectedCalls) {
+      res = await call(url, { ...init, headers: { ...init.headers, cookie: `bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
+      assert.equal(res.status, 401, "confirmed invalid session remains unauthorized");
+    }
+    assert.equal(dshCalls.length, dshBefore, "unavailable and denied sessions never reach DSH");
 
     const proposal = {expectedVersion:4,radiusMetres:20000,distanceMetres:2001,
       distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};

@@ -6,7 +6,7 @@ import {
 } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { currentOperatorAccess } from "../../../../../../../src/server/current-operator-access";
+import { currentOperatorAccessState } from "../../../../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../../../src/server/request-security";
@@ -53,8 +53,11 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
     !trustedRequest(request, config.browserOrigin, mutation)) {
     return replyError("INVALID_REQUEST", 400);
   }
-  const access = await currentOperatorAccess();
-  if (!access) return replyError("UNAUTHORIZED", 401);
+  const state = await currentOperatorAccessState();
+  if (state.status !== "verified") {
+    return state.status === "signed-out" ? replyError("UNAUTHORIZED", 401) : unavailableSessionResponse();
+  }
+  const { access } = state;
   if (!access.grants.includes("platform_policies") ||
     request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) {
     return replyError("FORBIDDEN", 403);
