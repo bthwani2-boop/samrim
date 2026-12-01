@@ -1,4 +1,4 @@
-import { DshPublicError, getPublicStore, listPublicOffers, normalizePublicSearch } from "@bthwani/dsh";
+import { DshPublicError, getPublicStore, listPublicOffers, normalizePublicSearch, publicStorefrontPath } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
@@ -9,7 +9,6 @@ import StoreProducts, { StoreCartBar } from "../catalog/store-products";
 import FavoriteStores from "../discovery/favorite-stores";
 import { mergePublicPage, publicFailureCode } from "../discovery/public-page";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
-import { publicStorefrontPath } from "../sharing/store-share";
 import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
 import { type PublicStoreDetailState, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader";
@@ -20,6 +19,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const params = useLocalSearchParams<{ id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[] }>();
   const id = storeID ?? (typeof params.id === "string" ? params.id : "");
   const browse = readStoreBrowseScope(params, "");
+  const storefrontPath = publicStorefrontPath(id) ?? "/stores";
   const { theme } = useMobileAppearance();
   const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
   // Route q describes the Store directory, not an Offer search within this Store.
@@ -119,7 +119,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           <FavoriteStores key={visible.store.id} storeId={visible.store.id} />
           <StoreShareButton key={JSON.stringify([visible.store.id, api])} storeId={visible.store.id} ownerOrigin={api} />
           {!fullPage ? (
-            <Link href={(browse.city ? { pathname: publicStorefrontPath(id), params: browse } : publicStorefrontPath(id)) as Href}
+            <Link href={(browse.city ? { pathname: storefrontPath, params: browse } : storefrontPath) as Href}
               style={{ color: theme.interactiveText }}>
               عرض موقع المتجر الكامل
             </Link>

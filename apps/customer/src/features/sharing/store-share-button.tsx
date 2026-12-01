@@ -1,68 +1,92 @@
 import { getPublicStore, publicStorefrontUrl } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Share, Text, View } from "react-native";
-import { verifyStorefrontShare } from "./store-share";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Platform, Pressable, Share, Text, View } from "react-native";
+import { createStorefrontShareAction, type StoreShareState } from "./store-share";
 
 export default function StoreShareButton({ storeId, ownerOrigin }: Readonly<{
   storeId: string;
   ownerOrigin: string;
 }>) {
   const { theme } = useMobileAppearance();
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  const pending = useRef<AbortController | null>(null);
-  const active = useRef(false);
+  const [state, setState] = useState<StoreShareState>("idle");
+  const action = useRef<ReturnType<typeof createStorefrontShareAction> | null>(null);
+  const focused = useRef(false);
   const origin = process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN ??
     (Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin : "");
 
-  useEffect(() => {
-    active.current = true;
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
     return () => {
-      active.current = false;
-      pending.current?.abort();
-      pending.current = null;
+      focused.current = false;
+      action.current?.conceal();
     };
-  }, []);
+  }, []));
 
-  const validUrl = publicStorefrontUrl(storeId, origin);
-  async function shareStore() {
-    if (!active.current || pending.current || !validUrl) return;
-    const request = new AbortController();
-    pending.current = request;
-    const isCurrent = () => active.current && pending.current === request && !request.signal.aborted;
-    setBusy(true);
-    setNotice("");
-    try {
-      const url = await verifyStorefrontShare(storeId, origin,
-        (id, signal) => getPublicStore(ownerOrigin, id, signal), request.signal);
-      if (!isCurrent() || !url) return;
-      try {
+  useEffect(() => {
+    let interactive = AppState.currentState === "active";
+    function visible() {
+      return focused.current && (Platform.OS === "web"
+        ? typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()
+        : interactive && AppState.currentState === "active");
+    }
+    const current = createStorefrontShareAction({
+      storeId, origin, visible,
+      read: (id, signal) => getPublicStore(ownerOrigin, id, signal),
+      async handoff(url) {
         if (Platform.OS === "web") {
           if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("Clipboard unavailable");
           await navigator.clipboard.writeText(url);
-          if (isCurrent()) setNotice("تم نسخ رابط المتجر المنشور.");
-        } else {
-          await Share.share({ message: url });
+          return "copied";
         }
-      } catch {
-        if (isCurrent()) setNotice("تعذّرت مشاركة الرابط. حاول مجددًا.");
-      }
-    } catch {
-      if (isCurrent()) setNotice("تعذّر التحقق من نشر المتجر لدى DSH. لم تتم مشاركة الرابط.");
-    } finally {
-      if (isCurrent()) {
-        pending.current = null;
-        setBusy(false);
-      }
+        // Android's sharedAction does not prove delivery to another app/person.
+        await Share.share({ message: url });
+        return "complete";
+      },
+      publish: setState,
+    });
+    action.current = current;
+    setState("idle");
+    const hide = () => current.conceal();
+    const visibility = () => { if (!visible()) hide(); };
+    const subscriptions = Platform.OS === "web" ? [] : [
+      AppState.addEventListener("change", status => {
+        interactive = status === "active";
+        if (!interactive) hide();
+      }),
+      ...(Platform.OS === "android" ? [
+        AppState.addEventListener("blur", () => { interactive = false; hide(); }),
+        AppState.addEventListener("focus", () => { interactive = true; }),
+      ] : []),
+    ];
+    if (Platform.OS === "web") {
+      window.addEventListener("blur", hide);
+      document.addEventListener("visibilitychange", visibility);
     }
-  }
+    return () => {
+      current.stop();
+      if (action.current === current) action.current = null;
+      for (const subscription of subscriptions) subscription.remove();
+      if (Platform.OS === "web") {
+        window.removeEventListener("blur", hide);
+        document.removeEventListener("visibilitychange", visibility);
+      }
+    };
+  }, [storeId, ownerOrigin, origin]);
+
+  const busy = state === "verifying" || state === "handoff";
+  const validUrl = publicStorefrontUrl(storeId, origin);
+  const notice = state === "copied" ? "تم نسخ رابط المتجر المنشور."
+    : state === "verification-failed" ? "تعذّر التحقق من نشر المتجر لدى DSH. لم تتم مشاركة الرابط."
+      : state === "handoff-failed" ? "تعذّرت مشاركة الرابط. حاول مجددًا." : "";
   return <View style={{ gap: 6 }}>
     <Pressable testID="customer-share-store" accessibilityRole="button" accessibilityLabel="مشاركة رابط المتجر"
       accessibilityState={{ disabled: !validUrl || busy, busy }} disabled={!validUrl || busy}
-      onPress={() => void shareStore()}
+      onPress={() => void action.current?.start()}
       style={{ minHeight: 44, padding: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
-      <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ التحقق من النشر…" : Platform.OS === "web" ? "نسخ رابط المتجر" : "مشاركة المتجر"}</Text>
+      <Text style={{ color: theme.interactiveText }}>{state === "verifying" ? "جارٍ التحقق من النشر…"
+        : state === "handoff" ? "جارٍ فتح المشاركة…" : Platform.OS === "web" ? "نسخ رابط المتجر" : "مشاركة المتجر"}</Text>
     </Pressable>
     {!validUrl ? <Text style={{ color: theme.colorSecondary }}>رابط واجهة العميل غير مضبوط للمشاركة.</Text> : null}
     {notice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>{notice}</Text> : null}
