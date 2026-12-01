@@ -109,12 +109,25 @@ test("native Git hooks inspect the actual index and every outgoing commit withou
     assert.equal(remoteHead(), valid);
     local(["push", remote, `${repaired}:refs/heads/fixture`], /PRE_PUSH_REJECT: invalid outgoing diff/);
     assert.equal(remoteHead(), valid);
-    local(["push", remote, `${valid}:refs/heads/fixture-new`], /PRE_PUSH_REJECT: new ref/);
+    local(["push", remote, repairedSecret + ":refs/heads/fixture-secret"], /PRE_PUSH_REJECT: invalid outgoing secret markers/);
+    local(["push", remote, `${repaired}:refs/heads/fixture-diff`], /PRE_PUSH_REJECT: invalid outgoing diff/);
     assert.equal(remoteHead(), valid);
     assert.equal(git(["--git-dir", remote, "for-each-ref", "--format=%(refname)", "refs/heads"]), "refs/heads/fixture");
+    local(["push", "-q", remote, `${valid}:refs/heads/fixture-copy`]);
+    assert.equal(git(["--git-dir", remote, "rev-parse", "refs/heads/fixture-copy"]), valid);
+    const unpublished = local(["commit-tree", safeTree, "-p", valid, "-m", "publish on new branch"]);
+    local(["push", "-q", remote, `${unpublished}:refs/heads/fixture-new`]);
+    assert.equal(git(["--git-dir", remote, "rev-parse", "refs/heads/fixture-new"]), unpublished);
+
+    const emptyRemote = join(fixture, "empty-remote.git");
+    git(["init", "-q", "--bare", emptyRemote]);
+    local(["push", "-q", emptyRemote, `${valid}:refs/heads/first`]);
+    assert.equal(git(["--git-dir", emptyRemote, "rev-parse", "refs/heads/first"]), valid);
 
     // Exercise the native hook protocol directly without forcing a ref update.
     const protocol = join(fixture, "protocol");
+    writeFileSync(protocol, `(delete) ${"0".repeat(base.length)} refs/heads/fixture ${valid}\n`);
+    local(["hook", "run", `--to-stdin=${protocol}`, "pre-push", "--", remote, remote], /PRE_PUSH_REJECT: ref deletion/);
     writeFileSync(protocol, `refs/heads/fixture ${base} refs/heads/fixture ${valid}\n`);
     local(["hook", "run", `--to-stdin=${protocol}`, "pre-push", "--", remote, remote], /PRE_PUSH_REJECT: not a proven fast-forward/);
     assert.equal(remoteHead(), valid);

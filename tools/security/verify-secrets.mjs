@@ -302,12 +302,26 @@ function verifyImmutableSecrets(git, format, object) {
     " files=" + files + " unique_blobs=" + blobs + " binary_markers_scanned=true full_history=NOT_SCANNED");
 }
 
-// Git supplies exact outgoing refs on stdin. Existing-branch fast-forwards
-// alone are admitted; other publication flows require separate authority.
-function verifyPush(git, format, protocol) {
+// Use the actual push destination. Local tracking refs can be stale or
+// belong to a different destination than the remote's push URL.
+function publishedBranchTips(git, format, destination) {
+  const rows = git("ls-remote", "--heads", "--", destination).toString("utf8").trimEnd();
+  const tips = new Set();
+  for (const row of rows ? rows.split(/\r?\n/) : []) {
+    const [oid, ref, extra] = row.split("\t");
+    assert.ok(exactOid(format, oid) && ref?.startsWith("refs/heads/") && extra === undefined,
+      "Invalid remote branch inventory");
+    tips.add(oid);
+  }
+  return [...tips];
+}
+
+function verifyPush(git, format, destination, protocol) {
   const reject = reason => { throw new Error("PRE_PUSH_REJECT: " + reason); };
   const commits = new Map();
-  for (const line of protocol.split("\n")) {
+  const branchTrees = new Set();
+  let publishedTips;
+  for (const line of protocol.split(/\r?\n/)) {
     if (!line) continue;
     const fields = line.split(" ");
     if (fields.length !== 4 || fields.some(field => !field)) reject("invalid ref protocol");
@@ -315,17 +329,30 @@ function verifyPush(git, format, protocol) {
     if (!remoteRef.startsWith("refs/heads/")) reject("unsupported ref; separate authorized validation required");
     if (!exactOid(format, local) || !exactOid(format, remote)) reject("invalid object identities");
     if (/^0+$/.test(local)) reject("ref deletion is outside this guard");
-    if (/^0+$/.test(remote)) reject("new ref is outside this guard");
-    for (const [oid, side] of [[local, "local"], [remote, "remote"]]) {
+    const newBranch = /^0+$/.test(remote);
+    const objects = newBranch ? [[local, "local"]] : [[local, "local"], [remote, "remote"]];
+    for (const [oid, side] of objects) {
       try {
         if (git("cat-file", "-t", oid).toString("ascii").trim() !== "commit") reject("invalid " + side + " commit");
       } catch { reject("missing or invalid " + side + " commit"); }
     }
-    try { git("merge-base", "--is-ancestor", remote, local); }
-    catch { reject("not a proven fast-forward"); }
+    let revisions;
+    if (newBranch) {
+      try { publishedTips ??= publishedBranchTips(git, format, destination); }
+      catch { reject("cannot read existing branches at the push destination"); }
+      const tree = git("rev-parse", local + "^{tree}").toString("ascii").trim();
+      if (!exactOid(format, tree)) reject("invalid new branch tree");
+      branchTrees.add(tree);
+      // Unknown remote tips cannot exclude any local history from the scan.
+      revisions = ["--ignore-missing", local, "--not", ...publishedTips];
+    } else {
+      try { git("merge-base", "--is-ancestor", remote, local); }
+      catch { reject("not a proven fast-forward"); }
+      revisions = [remote + ".." + local];
+    }
     let rows;
     try {
-      rows = git("rev-list", "--format=%H %T", "--no-commit-header", remote + ".." + local)
+      rows = git("rev-list", "--format=%H %T", "--no-commit-header", ...revisions, "--")
         .toString("ascii").trim();
     } catch { reject("cannot enumerate outgoing commits"); }
     for (const row of rows ? rows.split(/\r?\n/) : []) {
@@ -334,16 +361,17 @@ function verifyPush(git, format, protocol) {
       commits.set(commit, tree);
     }
   }
-  if (!commits.size) return;
+  for (const tree of commits.values()) branchTrees.add(tree);
+  if (!branchTrees.size) return;
   // Preserve the native structural check for every commit and merge parent.
   for (const commit of commits.keys()) {
     try { git("diff-tree", "--check", "--root", "-r", "-m", commit, "--"); }
     catch { reject("invalid outgoing diff " + commit); }
   }
   let result;
-  try { result = verifyImmutableTrees(git, format, commits.values()); }
+  try { result = verifyImmutableTrees(git, format, branchTrees); }
   catch (error) { throw new Error("PRE_PUSH_REJECT: invalid outgoing secret markers", { cause: error }); }
-  console.log("OUTGOING_SOURCE_PASS commits=" + commits.size + " trees=" + new Set(commits.values()).size +
+  console.log("OUTGOING_SOURCE_PASS commits=" + commits.size + " trees=" + branchTrees.size +
     " files=" + result.files + " unique_blobs=" + result.blobs +
     " binary_markers_scanned=true full_history=NOT_SCANNED");
 }
@@ -354,7 +382,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   assert.ok(["sha1", "sha256"].includes(format), "Unsupported Git object format");
   const args = process.argv.slice(2);
   if (!args.length) verifyTrackedSecrets(git, format);
-  else if (args.length === 1 && args[0] === "--pre-push") verifyPush(git, format, readFileSync(0, "utf8"));
+  else if (args.length === 2 && args[0] === "--pre-push" && args[1])
+    verifyPush(git, format, args[1], readFileSync(0, "utf8"));
   else {
     assert.ok(args.length === 2 && args[0] === "--object", "Expected --object with an exact Git identity or --pre-push");
     verifyImmutableSecrets(git, format, args[1]);
