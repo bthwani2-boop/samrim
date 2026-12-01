@@ -26,16 +26,24 @@ func validFinancialInstant(at time.Time) bool {
 }
 
 func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	return newWalletHandler(db, identityOrigin, false, dshOrigin...)
+	mux, err := newWalletHandler(db, identityOrigin, false, dshOrigin...)
+	if err != nil {
+		return nil, err
+	}
+	return mux, nil
 }
 
 // NewContainerHandler permits only the named, internal synthetic Identity service.
 // It does not expand the local CLI or preview origin trust boundary.
 func NewContainerHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	return newWalletHandler(db, identityOrigin, true, dshOrigin...)
+	mux, err := newWalletHandler(db, identityOrigin, true, dshOrigin...)
+	if err != nil {
+		return nil, err
+	}
+	return mux, nil
 }
 
-func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (http.Handler, error) {
+func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
 	if db == nil {
 		return nil, errors.New("WLT balance reader unavailable")
 	}

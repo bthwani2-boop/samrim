@@ -143,8 +143,11 @@ func TestAgreementDecisionCancellationAndReadOnlyBoundary(t *testing.T) {
 	if rec.Code != 404 {
 		t.Fatalf("decision exposed by read-only owner %d", rec.Code)
 	}
-	if handler, err := NewIsolatedAgreementCommandHandler(nil, "http://127.0.0.1:1", "http://127.0.0.1:2", false); err == nil || handler != nil {
+	if handler, err := NewIsolatedServingHandler(new(sql.DB), nil, "http://127.0.0.1:1", "http://127.0.0.1:2", false); err == nil || handler != nil {
 		t.Fatal("missing command principal accepted")
+	}
+	if handler, err := NewIsolatedServingHandler(nil, new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false); err == nil || handler != nil {
+		t.Fatal("missing reader principal accepted")
 	}
 }
 
@@ -167,7 +170,7 @@ func TestAgreementCommandPeerAdmission(t *testing.T) {
 		{"origin suffix", "http://identity:3302", "http://dsh:8080/", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := NewIsolatedAgreementCommandHandler(new(sql.DB), tc.identity, tc.dsh, tc.container)
+			handler, err := NewIsolatedServingHandler(new(sql.DB), new(sql.DB), tc.identity, tc.dsh, tc.container)
 			if (err == nil && handler != nil) != tc.admitted {
 				t.Fatalf("admitted=%t want=%t err=%v", err == nil && handler != nil, tc.admitted, err)
 			}
@@ -180,4 +183,44 @@ func TestAgreementCommandPeerAdmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsolatedServingReadsAndCommands(t *testing.T) {
+	handler, err := NewIsolatedServingHandler(new(sql.DB), new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/v1/wallets/me", 401},
+		{"GET", "/v1/operators/stores/store-a/commercial-agreement", 401},
+		{"POST", merchantDecisionPath, 401},
+		{"POST", financeDecisionPath, 401},
+		{"POST", proposalPath, 401},
+		{"POST", "/v1/operators/stores//store-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/%73tore-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/../stores/store-a/commercial-agreement/proposals", 400},
+		{"POST", "/v1/operators/stores/STORE-A/commercial-agreement/proposals", 400},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if rec.Code != tc.status || rec.Header().Get("Location") != "" {
+				t.Fatalf("status=%d want=%d; unexpected redirect=%q", rec.Code, tc.status, rec.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+// Unit tests use the same native route registration as the isolated serving
+// constructor; a non-command route is invalid on this deliberately narrow seam.
+func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) http.Handler {
+	mux := http.NewServeMux()
+	mountAgreementCommandRoutes(mux, merchant, finance, propose)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+	})
+	return canonicalWalletPaths(mux)
 }

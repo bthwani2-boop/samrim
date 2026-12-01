@@ -18,13 +18,13 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, identityOrigin, dshOrigin, false)
+	commandHandler, err := wallet.NewIsolatedServingHandler(reader, executor, identityOrigin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, identityOrigin, dshOrigin, false)
+	readerHandler, err := wallet.NewIsolatedServingHandler(reader, reader, identityOrigin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}

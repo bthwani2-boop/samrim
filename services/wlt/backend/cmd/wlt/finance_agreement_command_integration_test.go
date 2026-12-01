@@ -20,24 +20,18 @@ import (
 // Use the real Identity and the isolated durable WLT owner transaction.
 func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, origin, dshOrigin, merchant, finance, other, proposer, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, origin, dshOrigin, false)
+	commandHandler, err := wallet.NewIsolatedServingHandler(reader, executor, origin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, origin, dshOrigin, false)
+	readerHandler, err := wallet.NewIsolatedServingHandler(reader, reader, origin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	readerServer := httptest.NewServer(readerHandler)
 	defer readerServer.Close()
-	reviewHandler, err := wallet.NewHandler(reader, origin, dshOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reviews := httptest.NewServer(reviewHandler)
-	defer reviews.Close()
 	call := func(serverURL, role, token string, d wallet.AgreementDecision, expected int, state string) {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{
@@ -86,7 +80,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	assertReview := func(input wallet.AgreementProposal, state string) {
 		t.Helper()
 		for _, view := range []struct{ audience, bearer string }{{"merchants", merchant}, {"operators", finance}} {
-			body := readWallet(t, ctx, reviews.URL, view.bearer,
+			body := readWallet(t, ctx, commandServer.URL, view.bearer,
 				"/v1/"+view.audience+"/stores/"+input.StoreID+"/commercial-agreement", http.StatusOK)
 			var reply struct {
 				StoreID  string `json:"storeId"`

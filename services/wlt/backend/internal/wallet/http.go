@@ -20,10 +20,14 @@ func newHandler(origin string, balance balanceReader) (http.Handler, error) {
 }
 
 func newHandlerWithHistory(origin string, balance balanceReader, history historyReader) (http.Handler, error) {
-	return newHandlerWithHistoryMode(origin, balance, history, nil, nil, false)
+	mux, err := newHandlerWithHistoryMode(origin, balance, history, nil, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	return mux, nil
 }
 
-func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, containerMode bool, dshOrigin ...string) (http.Handler, error) {
+func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
 	identity, err := newIdentityReader(origin, containerMode)
 	if err != nil {
 		return nil, err
