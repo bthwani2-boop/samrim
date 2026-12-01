@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +92,7 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.match(step("backend", "Verify isolated PostgreSQL owners and measure coverage"),
     /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
   assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes(postgresReports));
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes("coverage/owner-postgres/reports.sha256"));
   const sonarProperties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8");
   const goReportPaths = sonarProperties.match(/^sonar\.go\.coverage\.reportPaths=(.+)$/m);
   assert.ok(goReportPaths?.[1].split(",").includes(postgresReports));
@@ -108,14 +110,29 @@ test("hosted PostgreSQL owner integration does not build development images", ()
   }
 });
 
-test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", t => {
+test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, "coverage", "owner-postgres"), { recursive: true });
-  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out", "owner-postgres/dsh-storeavailability.test-1.out"]
+  const folder = join(cwd, "coverage", "owner-postgres");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(join(cwd, "tests", "infra"), { recursive: true });
+  writeFileSync(join(cwd, "tests", "infra", "verify-owner-postgres-ci.sh"),
+    readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url)));
+  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out"]
     .map(name => join(cwd, "coverage", name));
+  const profile = "mode: atomic\nexample.invalid/fixture.go:1.1,1.2 1 1\n";
+  const names = ["identity.test-1.out", "dsh.test-2.out"];
+  const receipt = join(folder, "reports.sha256");
+  const manifest = [...names].sort().map(name => createHash("sha256").update(profile).digest("hex") + " *" + name).join("\n") + "\n";
   const check = () => run("", step("sonar", "Require every coverage report"), { cwd });
   for (const report of reports) writeFileSync(report, "fixture");
+  for (const name of names) writeFileSync(join(folder, name), profile);
+  const seal = () => run("", 'source tests/infra/verify-owner-postgres-ci.sh\ncd coverage/owner-postgres\n' +
+    'mapfile -t receipts < <(sha256sum --binary -- ' + names.join(" ") + ')\n' +
+    'seal_owner_profiles . ' + names.length + ' "${receipts[@]}"', { cwd });
+  assert.equal(seal().status, 0);
+  assert.equal(readFileSync(receipt, "utf8"), manifest);
+  assert.notEqual(seal().status, 0, "refuse replacement of producer receipt");
   assert.equal(check().status, 0);
   for (const report of reports) {
     rmSync(report);
@@ -124,4 +141,25 @@ test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", 
     assert.notEqual(check().status, 0);
     writeFileSync(report, "fixture");
   }
+  for (const path of [receipt, ...names.map(name => join(folder, name))]) {
+    const original = readFileSync(path);
+    rmSync(path);
+    assert.notEqual(check().status, 0, "missing " + path);
+    writeFileSync(path, "");
+    assert.notEqual(check().status, 0, "empty " + path);
+    writeFileSync(path, original);
+  }
+  writeFileSync(join(folder, names[0]), profile.replace("1 1", "1 2"));
+  assert.notEqual(check().status, 0, "altered report");
+  writeFileSync(join(folder, names[0]), profile);
+  const extra = join(folder, "extra.out");
+  writeFileSync(extra, profile);
+  assert.notEqual(check().status, 0, "unrecorded report");
+  rmSync(extra);
+  for (const invalid of [manifest + manifest, manifest.replace(names[0], "../" + names[0]), manifest + "invalid\n"]) {
+    writeFileSync(receipt, invalid);
+    assert.notEqual(check().status, 0, "invalid receipt");
+  }
+  writeFileSync(receipt, manifest);
+  assert.equal(check().status, 0);
 });

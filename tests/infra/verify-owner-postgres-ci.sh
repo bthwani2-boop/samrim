@@ -246,17 +246,16 @@ accept_owner_profile() {
     END {exit !(NR>1 && hit && !bad)}' "$1"
 }
 
-# The native producer records each validated report when it is collected.
-# Seal the exact inventory without recreating the receipt from surviving files.
-seal_owner_profiles() (
+# One owner inventory check serves both the producer and the downloaded receipt.
+# All names are restricted before native checksum verification reads any path.
+check_owner_profiles() (
   local folder="$1" expected="$2"
   shift 2
   [[ "$expected" =~ ^[1-9][0-9]*$ && "$#" -eq "$expected" ]] || exit 1
+  [[ -d "$folder" && ! -L "$folder" ]] || exit 1
   cd "$folder" || exit 1
   shopt -s nullglob dotglob
-  local -a entries=(*)
-  [[ "${#entries[@]}" -eq "$expected" ]] || exit 1
-  local entry receipt name
+  local entry receipt name count=0
   local -A recorded=()
   for receipt in "$@"; do
     [[ "$receipt" =~ ^[a-f0-9]{64}\ \*[A-Za-z0-9][A-Za-z0-9._-]*\.out$ ]] || exit 1
@@ -264,14 +263,35 @@ seal_owner_profiles() (
     [[ -z "${recorded[$name]+present}" ]] || exit 1
     recorded["$name"]=1
   done
-  for entry in "${entries[@]}"; do
-    [[ -f "$entry" && ! -L "$entry" && -n "${recorded[$entry]+present}" ]] || exit 1
+  for entry in *; do
+    [[ -f "$entry" && ! -L "$entry" ]] || exit 1
+    [[ "$entry" != reports.sha256 ]] || continue
+    [[ -n "${recorded[$entry]+present}" ]] || exit 1
+    count=$((count+1))
   done
-  local manifest
-  manifest="$(printf '%s\n' "$@" | LC_ALL=C sort -k2,2)" || exit 1
-  printf '%s\n' "$manifest" | sha256sum --check --strict --status - || exit 1
+  [[ "$count" -eq "$expected" ]] || exit 1
+  printf '%s\n' "$@" | sha256sum --check --strict --status -
+)
+
+# Seal only the producer's original per-test receipts, never surviving files.
+seal_owner_profiles() (
+  local folder="$1" expected="$2"
+  shift 2
+  [[ ! -e "$folder/reports.sha256" && ! -L "$folder/reports.sha256" ]] || exit 1
+  check_owner_profiles "$folder" "$expected" "$@" || exit 1
+  cd "$folder" || exit 1
   set -o noclobber
-  printf '%s\n' "$manifest" > reports.sha256
+  printf '%s\n' "$@" | LC_ALL=C sort -k2,2 > reports.sha256
+)
+
+# The analyzer consumes the same complete, unchanged owner inventory.
+verify_owner_profiles() (
+  local folder="$1"
+  [[ -d "$folder" && ! -L "$folder" &&
+     -f "$folder/reports.sha256" && ! -L "$folder/reports.sha256" ]] || exit 1
+  local -a receipts=()
+  mapfile -t receipts < "$folder/reports.sha256" || exit 1
+  check_owner_profiles "$folder" "${#receipts[@]}" "${receipts[@]}"
 )
 
 run_test() {

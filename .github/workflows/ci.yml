@@ -175,6 +175,7 @@ jobs:
             coverage/dsh-go.out
             coverage/wlt-go.out
             coverage/owner-postgres/*.out
+            coverage/owner-postgres/reports.sha256
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -211,12 +212,17 @@ jobs:
       - *source
       - name: Require every coverage report
         run: |
-          for report in coverage/lcov.info coverage/{identity,dsh,wlt}-go.out coverage/owner-postgres/*.out; do
+          for report in coverage/lcov.info coverage/{identity,dsh,wlt}-go.out; do
             if [[ ! -s "$report" ]]; then
               printf '::error::Missing or empty coverage report %s\n' "$report"
               exit 1
             fi
           done
+          source tests/infra/verify-owner-postgres-ci.sh
+          verify_owner_profiles coverage/owner-postgres || {
+            echo '::error::Missing, extra, or altered PostgreSQL coverage evidence'
+            exit 1
+          }
       - name: Analyze using existing Sonar project and enforce its Quality Gate
         uses: SonarSource/sonarqube-scan-action@ba9859eae8dd6bd29e412f25ddbbef3d032000f4 # v8.2.2
         with:
