@@ -14,6 +14,13 @@ function admits(params: QueryParams, keys: readonly string[]): boolean {
     && keys.every(key => !(key in params) || Object.hasOwn(params, key));
 }
 
+export function parseOperatorHomeCity(params: QueryParams): string | null {
+  if (!admits(params, ["city"])) return null;
+  const { city } = params;
+  if (city === undefined || city === "") return "";
+  return isPublicId(city) ? city : null;
+}
+
 export const publicSearchInputTitle = "استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
 
 function page(query: unknown, cursor: unknown): SearchPage | null {

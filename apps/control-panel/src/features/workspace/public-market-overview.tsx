@@ -2,8 +2,7 @@ import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
-import { parsePublicStoreBrowse, publicSearchInputTitle } from "../stores/public-store-query";
-import { parseOperatorHomeCity } from "./operator-home-city";
+import { parseOperatorHomeCity, parsePublicStoreBrowse, publicSearchInputTitle } from "../stores/public-store-query";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "متاح للطلبات وفق حالة DSH",

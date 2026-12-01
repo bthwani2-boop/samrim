@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
+import { parseOperatorHomeCity, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
 
 test("directory empty state and scoped filters round trip", () => {
   assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });
@@ -113,4 +113,33 @@ test("owner-admitted non-NUL control scalars retain exact public search scope", 
     assert.equal(parsePublishedOfferQuery({ store: "store-a", q })?.query, expected);
     assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q })?.offerQuery, expected);
   }
+});
+
+test("public market accepts an optional single canonical city selector", () => {
+  for (const query of [{}, { city: undefined }, { city: "" }]) {
+    assert.equal(parseOperatorHomeCity(query), "");
+  }
+  for (const city of ["sanaa", "city-123", "-", "x".repeat(64)]) {
+    assert.equal(parseOperatorHomeCity({ city }), city);
+  }
+});
+
+test("public market rejects ambiguous or unsafe city scope without coercion", () => {
+  for (const city of ["Sanaa", " city ", "x".repeat(65), "../access", "sanaa?role=admin",
+    ["sanaa", "aden"], ["sanaa"], "\u0000", "صنعاء"]) {
+    assert.equal(parseOperatorHomeCity({ city }), null);
+  }
+  for (const key of ["actorId", "role", "origin", "cursor", "q"]) {
+    assert.equal(parseOperatorHomeCity({ city: "sanaa", [key]: "foreign" }), null);
+    assert.equal(parseOperatorHomeCity({ city: undefined, [key]: undefined }), null);
+  }
+});
+
+test('market city admission rejects non-own, non-record and unrecognized selectors', () => {
+  for (const input of [null, [], 1, Object.create({ city: 'sanaa' }),
+    { city: 'sanaa', [Symbol('foreign')]: true },
+    Object.defineProperty({ city: 'sanaa' }, 'foreign', { value: true })]) {
+    assert.equal(parseOperatorHomeCity(input), null);
+  }
+  assert.equal(parseOperatorHomeCity(Object.assign(Object.create(null), { city: 'sanaa' })), 'sanaa');
 });
