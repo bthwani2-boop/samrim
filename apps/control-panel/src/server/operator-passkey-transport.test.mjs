@@ -524,3 +524,11 @@ test("Operator access distinguishes owner refusals from malformed or incomplete 
   }
   assert.equal(calls.length,count);
 });
+
+test("operator JSON replies reject ambiguous member names and rounded wire numbers", async () => {
+  for (const raw of ['{"role":"customer","role":"operator"}', '{"role":"customer","\\u0072ole":"operator"}',
+    '{"revision":1.00000000000000001}', '{"revision":1e-9999}', '{"actor":"\\ud800"}']) {
+    await assert.rejects(() => boundedResponseJSON(ownerResponse(raw)), undefined, raw);
+  }
+  assert.deepEqual(await boundedResponseJSON(ownerResponse(' { "revision": 1, "name": "صنعاء" } ')), { revision: 1, name: "صنعاء" });
+});

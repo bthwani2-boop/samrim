@@ -1,8 +1,9 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import { privateResponseHeaders as privateHeaders } from "../request-security";
 import "server-only";
 import {type CaptainStandingStatus,
   captainStandingStatuses, changeOperatorCaptainStanding, DshPublicError, getOperatorCaptainStanding, isCaptainStandingActorId, isOperatorCaptainCursor,
-  listOperatorCaptainStandings,
+  listOperatorCaptainStandings, operatorCaptainStandingChangeFrom,
 } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -63,20 +64,11 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
       const raw = await boundedRequestBody(request, 2048);
       if (raw === null || signal.aborted) return error("INVALID_REQUEST", 400);
       let change: unknown;
-      try { change = JSON.parse(raw) as unknown; }
+      try { change = parseJSONDocument(raw) as unknown; }
       catch { return error("INVALID_REQUEST", 400); }
-      if (!change || typeof change !== "object" || Array.isArray(change)) return error("INVALID_REQUEST", 400);
-      const item = change as Record<string, unknown>;
-      if (Object.keys(item).length !== 4 ||
-        !["status", "expectedVersion", "operationId", "reason"].every(key => Object.hasOwn(item, key))) {
-        return error("INVALID_REQUEST", 400);
-      }
-      result = await changeOperatorCaptainStanding(owner, actorId, bearer, {
-        status: item.status as "APPROVED" | "SUSPENDED" | "REVOKED",
-        expectedVersion: item.expectedVersion as number,
-        operationId: item.operationId as string,
-        reason: item.reason as string,
-      }, signal);
+      const command = operatorCaptainStandingChangeFrom(change);
+      if (!command) return error("INVALID_REQUEST", 400);
+      result = await changeOperatorCaptainStanding(owner, actorId, bearer, command, signal);
     } else {
       result = actorId === undefined
         ? await listOperatorCaptainStandings(owner, bearer, {

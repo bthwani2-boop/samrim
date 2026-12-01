@@ -189,6 +189,14 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     assert.equal(response.status, 403);
     assert.equal(dshCalls.length, 1, "rejected mutation never reaches DSH");
 
+    const beforeAmbiguous = dshCalls.length;
+    for (const payload of [
+      JSON.stringify(valid).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
+      JSON.stringify(valid).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+      JSON.stringify(valid).replace('"reason":', '"\\u0072eason":"other","reason":'),
+    ]) assert.equal((await patch(payload)).status, 400, payload);
+    assert.equal(dshCalls.length, beforeAmbiguous, "ambiguous JSON must never reach DSH");
+
     response = await patch(valid);
     assert.equal(response.status, 200, `owner approval must succeed`);
     assert.equal(response.headers.get("x-bthwani-operator"), operator);

@@ -49,6 +49,19 @@ test("Passkey BFF preserves authoritative Identity rejection, never sets cookies
     const actual = [];
     const expected = [];
     for (const [route, body, upstream, success, unauthorized] of cases) {
+      if (body) {
+        const first = Object.keys(body)[0];
+        const raw = JSON.stringify(body).replace("{", '{"' + first + '":"forged",');
+        const before = calls.length;
+        const reply = await fetch(origin + "/api/auth/passkey/" + route, {
+          method: "POST", headers: { origin, "Content-Type": "application/json" },
+          body: raw, signal: AbortSignal.timeout(7000),
+        });
+        assert.equal(reply.status, 400, route + " duplicate member");
+        assert.deepEqual(await reply.json(), { code: "INVALID_REQUEST" });
+        assert.equal(calls.length, before, route + " duplicate member must not reach Identity");
+        assert.equal(reply.headers.get("set-cookie"), null);
+      }
       for (const [status, wantStatus, wantCode] of [
         [400, 400, "INVALID_REQUEST"],
         [401, unauthorized ? 401 : 503, unauthorized ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE"],

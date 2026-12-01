@@ -1,3 +1,4 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import { DshPublicError, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { currentOperatorAccessState } from "../../../../../../src/server/current-operator-access";
@@ -13,7 +14,7 @@ const failure = (status: number, code: string) => Response.json({ code }, { stat
 function parseCommand(raw: string | null): StoreOperationalChange | null {
   if (!raw || Buffer.byteLength(raw, "utf8") > 16 * 1024) return null;
   try {
-    const body: unknown = JSON.parse(raw);
+    const body: unknown = parseJSONDocument(raw);
     if (!body || typeof body !== "object" || Array.isArray(body)) return null;
     const keys = ["operationId", "expectedVersion", "weekly", "preparationMinutes", "pausedUntil", "reason"];
     if (Object.keys(body).length !== keys.length || !keys.every(key => Object.hasOwn(body, key))) return null;

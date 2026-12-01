@@ -1,3 +1,4 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import {
   type CityFulfillmentRelation,
   DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy,
@@ -74,11 +75,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     const raw = await boundedRequestBody(request, selection.kind === "fulfillment" ? 4096 : 8192);
     if (!raw) return error("INVALID_REQUEST", 400);
     try {
-      input = JSON.parse(raw);
-      // The new same-origin fulfillment consumer emits a canonical JSON.stringify
-      // document. Refuse ambiguous/duplicate representations before reserialization.
-      if (selection.kind === "fulfillment" &&
-          (raw !== JSON.stringify(input) || !isCityFulfillmentPolicyChange(input))) return error("INVALID_REQUEST", 400);
+      input = parseJSONDocument(raw);
     } catch { return error("INVALID_REQUEST", 400); }
   } else if (!await isEmptyRequestBody(request)) {
     return error("INVALID_REQUEST", 400);

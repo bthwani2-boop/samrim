@@ -354,6 +354,9 @@ importers:
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../../packages/http-json
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity

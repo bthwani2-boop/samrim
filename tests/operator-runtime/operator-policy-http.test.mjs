@@ -269,6 +269,12 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(dshCalls.length, beforeSwitch, "stale tabs must never reach the DSH owner");
     assert.equal(audit.size, 0);
 
+    for (const payload of [
+      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
+    ]) assert.equal((await patch(payload)).status, 400, payload);
+    assert.equal(dshCalls.length, beforeSwitch, "ambiguous JSON must not reach DSH");
+
     res = await patch(change);
     assert.equal(res.status, 200, `expected owner mutation`);
     let result = await res.json();
@@ -423,7 +429,7 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal((await saveFulfillment(fulfillmentChange)).status, 403);
     allowed.add("platform_policies");
     assert.equal(dshCalls.length, beforeFulfillment);
-    res = await saveFulfillment(fulfillmentChange);
+    res = await saveFulfillment(JSON.stringify(fulfillmentChange, null, 2));
     assert.equal(res.status, 200);
     const savedFulfillment = await res.json();
     assert.equal(savedFulfillment.policy.version, 1);

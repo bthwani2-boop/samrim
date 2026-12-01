@@ -1,3 +1,4 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, resolveInitialOperatorBootstrapConfig } from "../../../../../../src/server/operator-passkey-config";
@@ -19,7 +20,7 @@ export async function POST(request: Request) {
   if (raw === null) return passkeyFailureResponse(400);
   let body: unknown;
   try {
-    body = JSON.parse(raw);
+    body = parseJSONDocument(raw);
   } catch {
     return passkeyFailureResponse(400);
   }

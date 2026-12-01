@@ -68,7 +68,8 @@ function admitsWireNumber(lexeme: string): boolean {
   return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
 }
 
-function parseDocument(text: string): unknown {
+/** Admit the original JSON text after its transport has bounded and decoded it. */
+export function parseJSONDocument(text: string): unknown {
   // Native JSON owns grammar. Check every original string and number token
   // before returning the parsed document, including names, values and arrays.
   const value: unknown = JSON.parse(text);
@@ -154,7 +155,7 @@ export async function readBoundedJSON(message: Message, options: Options): Promi
     // so native JSON rejects it rather than silently normalizing the wire.
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     if (!current() || (options.expectedDocument !== undefined && text !== options.expectedDocument)) return null;
-    const result = parseDocument(text);
+    const result = parseJSONDocument(text);
     return current() ? result : null;
   } catch {
     return null;

@@ -1,3 +1,4 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import {
   changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
   listOperatorStoreRegistrationPolicyHistory,
@@ -38,7 +39,7 @@ async function boundedChange(request: NextRequest): Promise<OperatorStoreRegistr
   const raw = await boundedRequestBody(request, 24576);
   if (!raw || Buffer.byteLength(raw, "utf8") > 24576) return null;
   try {
-    const data: unknown = JSON.parse(raw);
+    const data: unknown = parseJSONDocument(raw);
     return prepareOperatorStoreRegistrationChange(data);
   } catch { return null; }
 }

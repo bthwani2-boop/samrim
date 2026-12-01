@@ -1,3 +1,4 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import { identityOperations, type OperatorPermissionChange } from "@bthwani/identity";
 import type { OperatorPasskeyConfig } from "./operator-passkey-config.ts";
 
@@ -177,7 +178,7 @@ function decode(bytes: Uint8Array): string {
 }
 
 export async function boundedResponseJSON(response: Response): Promise<unknown> {
-  return JSON.parse(decode(await admittedBytes(response, {
+  return parseJSONDocument(decode(await admittedBytes(response, {
     maxBytes: limits.json, timeoutMs: limits.owner, mode: "owner-json",
   })));
 }

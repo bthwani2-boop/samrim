@@ -396,3 +396,39 @@ test("absolute JSON admission deadline rejects late complete and empty-chunk str
     }
   }
 });
+
+test("the JSON deadline includes metadata admission and reader acquisition", async () => {
+  const delay = () => {
+    const start = performance.now();
+    while (performance.now() - start < 15) {
+      // Adapter overhead must not reset the monotonic request budget.
+    }
+  };
+  for (const phase of ["metadata", "reader"]) {
+    let reads = 0;
+    let acquires = 0;
+    let cancels = 0;
+    let releases = 0;
+    const body = {
+      locked: false,
+      async cancel() { cancels++; },
+      getReader() {
+        acquires++;
+        delay();
+        return {
+          async read() { reads++; return { done: true }; },
+          async cancel() { cancels++; },
+          releaseLock() { releases++; },
+        };
+      },
+    };
+    const message = { body, get headers() { if (phase === "metadata") delay(); return headers; } };
+    assert.equal(await readBoundedJSON(message, {
+      direction: "request", signal: new AbortController().signal, maxBytes: 32, timeoutMs: 5,
+    }), null);
+    assert.equal(reads, 0);
+    assert.equal(cancels, 1);
+    assert.equal(acquires, phase === "metadata" ? 0 : 1);
+    assert.equal(releases, acquires);
+  }
+});
