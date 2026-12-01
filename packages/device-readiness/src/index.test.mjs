@@ -360,6 +360,92 @@ test("obsolete notification settings failure does not contaminate a replacement 
 });
 
 
+test("native permission facts must arrive before the monotonic deadline independently of timer dispatch", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const kind of ["location", "notification"]) {
+    for (const elapsed of [19999, 20000, 20001]) {
+      const h = kind === "location" ? harness() : notificationHarness();
+      const delayed = deferred();
+      if (kind === "location") h.port.getPermission = () => delayed.promise;
+      else h.port.read = () => delayed.promise;
+      const focus = h.owner.focus(true);
+      now += elapsed;
+      delayed.resolve({ granted: true, canAskAgain: true });
+      await settle();
+      assert.equal(h.owner.getSnapshot().kind, elapsed < 20000 ? "ready" : "unavailable", `${kind}:${elapsed}`);
+      focus.dispose();
+    }
+  }
+});
+
+test("native command is not dispatched if busy publication synchronously invalidates the initiating focus", async () => {
+  for (const kind of ["location", "notification"]) {
+    const h = kind === "location" ? harness() : notificationHarness();
+    const focus = h.owner.focus(true);
+    await settle();
+    const ready = h.owner.getSnapshot();
+    let replacement;
+    const unsubscribe = h.owner.subscribe(() => {
+      if (h.owner.getSnapshot().kind === (kind === "location" ? "checking" : "opening") && !replacement) {
+        unsubscribe();
+        focus.dispose();
+        replacement = h.owner.focus(true);
+      }
+    });
+    await h.owner.command(ready);
+    await settle();
+    assert.equal(kind === "location" ? h.calls.request : h.calls.opens, 0, kind);
+    assert.equal(h.owner.getSnapshot().kind, "ready");
+    assert.notEqual(h.owner.getSnapshot(), ready);
+    replacement.dispose();
+  }
+});
+
+test("read admission rechecks cancellation and elapsed time after synchronous publication", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const kind of ["location", "notification"]) {
+    for (const cancel of [true, false]) {
+      const h = kind === "location" ? harness() : notificationHarness();
+      const focus = h.owner.focus(true);
+      await settle();
+      const ready = h.owner.getSnapshot();
+      const unsubscribe = h.owner.subscribe(() => {
+        if (h.owner.getSnapshot().kind !== "checking") return;
+        unsubscribe();
+        if (cancel) focus.setActive(false);
+        else now += 20000;
+      });
+      await h.owner.refresh(ready);
+      assert.equal(kind === "location" ? h.calls.permission : h.calls.reads, 1);
+      assert.equal(h.owner.getSnapshot().kind, cancel ? "checking" : "unavailable");
+      focus.dispose();
+    }
+  }
+});
+
+test("a command cannot inherit authority from a new revision of the same focus", async () => {
+  for (const kind of ["location", "notification"]) {
+    for (const regain of [true, false]) {
+      const h = kind === "location" ? harness() : notificationHarness();
+      const focus = h.owner.focus(true);
+      await settle();
+      const ready = h.owner.getSnapshot();
+      const unsubscribe = h.owner.subscribe(() => {
+        unsubscribe();
+        focus.setActive(false);
+        if (regain) focus.setActive(true);
+      });
+      await h.owner.command(ready);
+      await settle();
+      assert.equal(kind === "location" ? h.calls.request : h.calls.opens, 0);
+      assert.equal(h.owner.getSnapshot().kind, regain ? "ready" : "checking");
+      focus.dispose();
+    }
+  }
+});
+
 test("stalled location read expires and retry ignores its late result", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { owner, port, calls } = harness();
