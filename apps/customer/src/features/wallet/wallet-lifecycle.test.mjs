@@ -278,3 +278,73 @@ test("explicit refresh clears older pages even when first page matches", async t
   assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001"]);
   assert.equal(h.view().history.history.nextCursor, "next");
 });
+
+test("an elapsed refresh budget rejects a balance even before its timer callback", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const pending = deferred();
+  const h = harness(t, [pending.promise, balance()], [history(["fresh"])]);
+  await h.refresh();
+  clock = 12000;
+  pending.resolve(balance());
+  await settle();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+  assert.equal(h.historyCalls.length, 0);
+  assert.equal(h.balanceCalls[0].signal.aborted, true);
+  await h.refresh();
+  assert.equal(h.view().history.history.items[0].fundingId, "fresh");
+});
+
+test("an elapsed refresh budget rejects late history after balance admission", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const pending = deferred();
+  const h = harness(t, [balance()], [pending.promise]);
+  await h.refresh();
+  assert.equal(h.view().balance.kind, "ready");
+  clock = 12000;
+  pending.resolve(history(["late"]));
+  await settle();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+  assert.equal(h.historyCalls[0].signal.aborted, true);
+});
+
+test("an elapsed continuation budget preserves only confirmed history and permits retry", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const pending = deferred();
+  const h = harness(t);
+  h.histories.push(pending.promise, history(["retry"]));
+  await h.refresh();
+  await h.more();
+  clock = 12000;
+  pending.resolve(history(["late"]));
+  await settle();
+  assert.equal(h.view().moreError, true);
+  assert.equal(h.historyCalls[1].signal.aborted, true);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001"]);
+  await h.more();
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "retry"]);
+});
+
+test("silent refresh cannot dispatch after the confirmed session expires before its timer runs", async t => {
+  const h = harness(t);
+  await h.refresh();
+  t.mock.timers.setTime(now + 130000);
+  h.controller.refresh(true);
+  await settle();
+  assert.equal(h.balanceCalls.length, 1);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+});
+
+test("a failed continuation cannot retain expired owner evidence before the expiry timer runs", async t => {
+  const pending = deferred();
+  const h = harness(t);
+  h.histories.push(pending.promise);
+  await h.refresh();
+  await h.more();
+  t.mock.timers.setTime(now + 130000);
+  pending.resolve(denied("unavailable"));
+  await settle();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+});

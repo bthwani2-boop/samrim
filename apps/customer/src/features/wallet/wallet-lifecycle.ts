@@ -16,7 +16,7 @@ type Readers = {
   readHistory: (signal: AbortSignal, cursor?: string, actor?: string) => Promise<History>;
 };
 type Timer = ReturnType<typeof setTimeout>;
-type Work = { controller: AbortController; timer?: Timer };
+type Work = { controller: AbortController; deadline: number; timer?: Timer };
 
 export const emptyWalletView: WalletView = {
   balance: null, history: null, loadingMore: false, moreError: false,
@@ -24,8 +24,6 @@ export const emptyWalletView: WalletView = {
 const readBudget = 12_000;
 const pollInterval = 30_000;
 
-// A continuation belongs to the exact first-page projection, not merely
-// the actor or cursor. Journal entries are immutable at WLT.
 function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
   return a.actorId === b.actorId && a.currency === b.currency &&
     a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
@@ -37,9 +35,8 @@ function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
     });
 }
 
-// One request-local display owner for both platforms. Only the owner readers
-// supply financial values. A deadline releases the display lease even when a
-// transport ignores cancellation; a detached result cannot publish anything.
+// Owner receipts and the monotonic request budget are independent. A timer
+// releases stalled work; it does not certify that a result arrived in time.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
   let view = emptyWalletView;
   let firstPage: CustomerFundingHistory | undefined;
@@ -82,9 +79,6 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       if (!stopped && generation === expiryGeneration) hide("signed-out");
     }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
   }
-  function isCurrent(work: Work, activeWork: Work | undefined) {
-    return !stopped && work === activeWork && !work.controller.signal.aborted && readers.active();
-  }
   function verifiedUntil() {
     if (view.balance?.kind !== "ready") return 0;
     return Math.min(view.balance.expiresAt,
@@ -92,6 +86,22 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   }
   function validExpiry(at: number) {
     return Number.isFinite(at) && at > Date.now();
+  }
+
+  function beginWork(): Work {
+    return { controller: new AbortController(), deadline: performance.now() + readBudget };
+  }
+  function isCurrent(work: Work, activeWork: Work | undefined) {
+    return !stopped && work === activeWork && !work.controller.signal.aborted && readers.active();
+  }
+  function admit(work: Work, activeWork: Work | undefined, timeout: () => void) {
+    if (!isCurrent(work, activeWork)) return false;
+    if (performance.now() < work.deadline) return true;
+    timeout();
+    return false;
+  }
+  function arm(work: Work, timeout: () => void) {
+    work.timer = setTimeout(timeout, Math.max(0, Math.ceil(work.deadline - performance.now())));
   }
 
   function refresh(silent = false) {
@@ -104,16 +114,19 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       return;
     }
     const previousActor = view.balance?.kind === "ready" ? view.balance.balance.actorId : undefined;
-    const work: Work = { controller: new AbortController() };
+    const work = beginWork();
     refreshWork = work;
     const current = () => isCurrent(work, refreshWork);
-    work.timer = setTimeout(() => {
+    const timeout = () => {
       if (current()) hide("unavailable");
-    }, readBudget);
+    };
+    const accept = () => admit(work, refreshWork, timeout);
+    arm(work, timeout);
     void (async () => {
       try {
+        if (!accept()) return;
         const balance = await readers.readBalance(work.controller.signal, previousActor);
-        if (!current()) return;
+        if (!accept()) return;
         if (balance.kind !== "ready") { hide(balance.kind); return; }
         if ((previousActor !== undefined && previousActor !== balance.balance.actorId) ||
             !validExpiry(balance.expiresAt) ||
@@ -122,11 +135,12 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           return;
         }
         if (!previousActor) {
-          update({ ...emptyWalletView, balance });
           scheduleExpiry(balance.expiresAt);
+          update({ ...emptyWalletView, balance });
         }
+        if (!accept()) return;
         const history = await readers.readHistory(work.controller.signal, undefined, balance.balance.actorId);
-        if (!current()) return;
+        if (!accept()) return;
         if (history.kind !== "ready") { hide(history.kind); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt);
         if (history.history.actorId !== balance.balance.actorId || !validExpiry(until) ||
@@ -143,10 +157,10 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           ? { ...previous, expiresAt: Math.min(previous.expiresAt, history.expiresAt) }
           : history;
         firstPage = history.history;
-        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
         scheduleExpiry(Math.min(balance.expiresAt, confirmed.expiresAt));
+        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
       } catch {
-        if (current()) hide("unavailable");
+        timeout();
       } finally {
         if (refreshWork === work) {
           refreshWork = undefined;
@@ -167,21 +181,24 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       hide("signed-out");
       return;
     }
-    const work: Work = { controller: new AbortController() };
+    const work = beginWork();
     moreWork = work;
     const current = () => isCurrent(work, moreWork);
     function failed() {
       if (!current()) return;
+      if (!validExpiry(verifiedUntil())) { hide("signed-out"); return; }
       moreWork = undefined;
       cancel(work);
       update({ ...view, loadingMore: false, moreError: true });
     }
+    const accept = () => admit(work, moreWork, failed);
+    arm(work, failed);
     update({ ...view, loadingMore: true, moreError: false });
-    work.timer = setTimeout(failed, readBudget);
     void (async () => {
       try {
+        if (!accept()) return;
         const next = await readers.readHistory(work.controller.signal, cursor, actor);
-        if (!current()) return;
+        if (!accept()) return;
         if (next.kind === "signed-out") { hide("signed-out"); return; }
         if (next.kind !== "ready") { failed(); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt, next.expiresAt);
@@ -194,6 +211,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           failed();
           return;
         }
+        scheduleExpiry(until);
         update({
           balance,
           history: {
@@ -203,7 +221,6 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           },
           loadingMore: false, moreError: false,
         });
-        scheduleExpiry(until);
       } catch {
         failed();
       } finally {
