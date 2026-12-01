@@ -76,7 +76,14 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				if history == nil {
 					return nil, errors.New("funding history unavailable")
 				}
-				return history(ctx, actorID, cursor)
+				page, err := history(ctx, actorID, cursor)
+				if err != nil {
+					return nil, err
+				}
+				if !page.validFor(actorID, cursor) {
+					return nil, errors.New("invalid funding history")
+				}
+				return page, nil
 			}, true)
 			return
 		}

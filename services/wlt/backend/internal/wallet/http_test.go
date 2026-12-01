@@ -1145,3 +1145,120 @@ func writeIdentityRejectionFixture(w http.ResponseWriter, status int) bool {
 	_, _ = fmt.Fprintf(w, "{\"error\":%q}", code)
 	return true
 }
+
+func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
+	const actor = "wallet-one"
+	const path = "/v1/wallets/me/transactions"
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
+	stamp := time.Date(2026, 11, 20, 0, 0, 0, 123456000, time.UTC)
+	first := fundingTransaction{FundingID: "funding-0099", AmountYER: "9223372036854775807", PostedAt: stamp}
+	boundary := fundingTransaction{FundingID: "funding-0100", AmountYER: "1", PostedAt: stamp}
+	cursor := makeHistoryCursor(boundary)
+	original := "funding-0001"
+	cases := []struct {
+		name   string
+		query  string
+		change func(*fundingHistory)
+		want   int
+	}{
+		{"exact maximum", "", func(*fundingHistory) {}, 200},
+		{"empty", "", func(p *fundingHistory) { p.Items = []fundingTransaction{} }, 200},
+		{"reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"equal instant lower ID", cursor, func(*fundingHistory) {}, 200},
+		{"full continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+			next := makeHistoryCursor(p.Items[9])
+			p.NextCursor = &next
+		}, 200},
+		{"foreign actor", "", func(p *fundingHistory) { p.ActorID = "wallet-two" }, 503},
+		{"foreign empty", "", func(p *fundingHistory) { p.ActorID = "wallet-two"; p.Items = []fundingTransaction{} }, 503},
+		{"wrong currency", "", func(p *fundingHistory) { p.Currency = "USD" }, 503},
+		{"null items", "", func(p *fundingHistory) { p.Items = nil }, 503},
+		{"invalid ID", "", func(p *fundingHistory) { p.Items[0].FundingID = "bad" }, 503},
+		{"zero amount", "", func(p *fundingHistory) { p.Items[0].AmountYER = "0" }, 503},
+		{"leading zero", "", func(p *fundingHistory) { p.Items[0].AmountYER = "01" }, 503},
+		{"negative", "", func(p *fundingHistory) { p.Items[0].AmountYER = "-1" }, 503},
+		{"overflow", "", func(p *fundingHistory) { p.Items[0].AmountYER = "9223372036854775808" }, 503},
+		{"zero time", "", func(p *fundingHistory) { p.Items[0].PostedAt = time.Time{} }, 503},
+		{"submicrosecond", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.Add(time.Nanosecond) }, 503},
+		{"non UTC", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.In(time.FixedZone("offset", 3600)) }, 503},
+		{"self reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &p.Items[0].FundingID }, 503},
+		{"invalid reversal ID", "", func(p *fundingHistory) { bad := "bad"; p.Items[0].ReversesFundingID = &bad }, 503},
+		{"duplicate ID", "", func(p *fundingHistory) {
+			row := first
+			row.PostedAt = stamp.Add(-time.Second)
+			p.Items = append(p.Items, row)
+		}, 503},
+		{"ascending key", "", func(p *fundingHistory) { p.Items = append(p.Items, boundary) }, 503},
+		{"repeated boundary", cursor, func(p *fundingHistory) { p.Items[0] = boundary }, 503},
+		{"boundary ID older instant", cursor, func(p *fundingHistory) { p.Items[0] = boundary; p.Items[0].PostedAt = stamp.Add(-time.Second) }, 503},
+		{"newer than boundary", cursor, func(p *fundingHistory) { p.Items[0].PostedAt = stamp.Add(time.Second) }, 503},
+		{"short continuation", "", func(p *fundingHistory) { p.HasMore = true; next := makeHistoryCursor(first); p.NextCursor = &next }, 503},
+		{"terminal cursor", "", func(p *fundingHistory) { next := makeHistoryCursor(first); p.NextCursor = &next }, 503},
+		{"oversize page", "", func(p *fundingHistory) {
+			for n := 98; n >= 89; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+		}, 503},
+		{"wrong continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+			next := makeHistoryCursor(first)
+			p.NextCursor = &next
+		}, 503},
+		{"missing continuation", "", func(p *fundingHistory) {
+			for n := 98; n >= 90; n-- {
+				row := first
+				row.FundingID = fmt.Sprintf("funding-%04d", n)
+				p.Items = append(p.Items, row)
+			}
+			p.HasMore = true
+		}, 503},
+	}
+	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`)
+	}))
+	defer identity.Close()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{first}}
+			tc.change(&page)
+			h, err := newHandlerWithHistory(identity.URL, nil, func(_ context.Context, a string, c *historyCursor) (fundingHistory, error) {
+				if a != actor || (tc.query == "") != (c == nil) {
+					t.Error("incorrect requested owner scope")
+				}
+				return page, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			url := path
+			if tc.query != "" {
+				url += "?cursor=" + tc.query
+			}
+			req := httptest.NewRequest(http.MethodGet, url, nil)
+			req.Header.Set("Authorization", token)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == 503 && strings.TrimSpace(rec.Body.String()) != `{"error":"OWNER_UNAVAILABLE"}` {
+				t.Fatal("invalid financial evidence disclosed")
+			}
+		})
+	}
+}
