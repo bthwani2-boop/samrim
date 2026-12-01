@@ -1,5 +1,6 @@
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type CustomerCartDirectoryEntry = Readonly<{
@@ -19,10 +20,6 @@ const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 function storeId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
-function record(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value) &&
-    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
 function positiveInteger(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
@@ -30,8 +27,9 @@ function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
 
-function admitEntry(value: unknown, previous: string): CustomerCartDirectoryEntry {
-  if (!record(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
+function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
   const { storeId: id, storeName, version, lineCount } = value;
   if (!storeId(id) || id <= previous || typeof storeName !== "string" ||
       [...storeName].length > 120 || /\p{Cs}/u.test(storeName) ||
@@ -39,15 +37,17 @@ function admitEntry(value: unknown, previous: string): CustomerCartDirectoryEntr
   return { storeId: id, storeName, version, lineCount };
 }
 
-export function parseCustomerCartDirectory(value: unknown, actor: string, after = ""): CustomerCartDirectory {
-  if (!validOwnerActorId(actor) || (after !== "" && !storeId(after)) || value === null ||
-      typeof value !== "object" || Array.isArray(value)) return invalid();
+export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || (after !== "" && !storeId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!record(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
-      value.actorId !== actor || !Array.isArray(value.carts) || value.carts.length > pageLimit) return invalid();
+  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
+      value.actorId !== actor) return invalid();
+  const rows = ownerList(value.carts, pageLimit);
+  if (!rows) return invalid();
   const carts: CustomerCartDirectoryEntry[] = [];
   let previous = after;
-  for (const raw of value.carts) {
+  for (const raw of rows) {
     const entry = admitEntry(raw, previous);
     carts.push(entry);
     previous = entry.storeId;
