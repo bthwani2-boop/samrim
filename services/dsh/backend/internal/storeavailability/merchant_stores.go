@@ -29,6 +29,12 @@ type MerchantStoreLister interface {
 	ListOwnedMerchantStores(context.Context, string) ([]MerchantStore, error)
 }
 
+func (store MerchantStore) valid() bool {
+	return registrationPublicID.MatchString(store.ID) && validRegistrationRelation(store.Relation) &&
+		utf8.ValidString(store.Name) && utf8.RuneCountInString(store.Name) <= 120 &&
+		strings.TrimSpace(store.Name) != "" && !strings.ContainsFunc(store.Name, unicode.IsControl)
+}
+
 // Admit the complete owner projection without repairing names or hiding rows.
 // Existing stored names may have edge whitespace; preserve the exact value.
 func validMerchantStoreProjection(stores []MerchantStore) bool {
@@ -37,9 +43,7 @@ func validMerchantStoreProjection(stores []MerchantStore) bool {
 	}
 	seen := make(map[string]struct{}, len(stores))
 	for _, store := range stores {
-		if !registrationPublicID.MatchString(store.ID) || !validRegistrationRelation(store.Relation) ||
-			!utf8.ValidString(store.Name) || utf8.RuneCountInString(store.Name) > 120 ||
-			strings.TrimSpace(store.Name) == "" || strings.ContainsFunc(store.Name, unicode.IsControl) {
+		if !store.valid() {
 			return false
 		}
 		if _, duplicate := seen[store.ID]; duplicate {

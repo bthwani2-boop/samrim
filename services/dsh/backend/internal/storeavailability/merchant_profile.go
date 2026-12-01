@@ -62,19 +62,6 @@ func (s *MerchantStoreRegistrar) readProfile(ctx context.Context, queryRow func(
 	return p, nil
 }
 
-// Revalidate the exact authenticated actor before releasing owner data or a
-// command decision. A failed Identity lookup is not proof of revocation.
-func (s *MerchantStoreRegistrar) confirmProfileActor(ctx context.Context, token, actor string) error {
-	current, err := s.actor(ctx, token)
-	if errors.Is(err, ErrIdentityUnavailable) {
-		return ErrIdentityUnavailable
-	}
-	if err != nil || current != actor {
-		return ErrUnauthorized
-	}
-	return nil
-}
-
 func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, storeID string) (MerchantStoreProfile, error) {
 	actor, err := s.actor(ctx, token)
 	if err != nil {
@@ -90,7 +77,7 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 	if err != nil {
 		return MerchantStoreProfile{}, err
 	}
-	if err := s.confirmProfileActor(ctx, token, actor); err != nil {
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 		return MerchantStoreProfile{}, err
 	}
 	return profile, nil
@@ -130,7 +117,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	switch {
 	case replay:
 		if priorStore != storeID || priorExpected != change.ExpectedVersion || priorName != change.Name || priorDescription != change.Description {
-			if err := s.confirmProfileActor(ctx, token, actor); err != nil {
+			if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 				return MerchantStoreProfileResult{}, err
 			}
 			return MerchantStoreProfileResult{}, ErrOperationConflict
@@ -144,7 +131,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		// Publication denies a fresh write, but is not a terminal command
 		// receipt: a future withdrawal may reopen profile editing.
 		if p.Published || p.Version != change.ExpectedVersion {
-			if err := s.confirmProfileActor(ctx, token, actor); err != nil {
+			if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 				return MerchantStoreProfileResult{}, err
 			}
 			if p.Published {
@@ -168,7 +155,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		}
 		p.Name, p.Description, p.Version = change.Name, change.Description, p.Version+1
 	}
-	if err := s.confirmProfileActor(ctx, token, actor); err != nil {
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -176,7 +163,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	}
 	// The committed result cannot be recast as a rejection. Recover it
 	// with the original operation key if authority is no longer provable.
-	if err := s.confirmProfileActor(ctx, token, actor); err != nil {
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrUnknownResult
 	}
 	return MerchantStoreProfileResult{Profile: p, Replay: replay}, nil
