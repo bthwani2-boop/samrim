@@ -4,11 +4,42 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
+	// Unsupported read envelopes must be rejected before any owner query.
+	// Preserve the existing canonical readiness request and method behavior.
+	for _, tc := range []struct {
+		name, path string
+		body       bool
+		chunked    bool
+	}{
+		{name: "query", path: "/health?probe=1"},
+		{name: "empty query", path: "/health?"},
+		{name: "malformed query", path: "/health?probe=%ZZ"},
+		{name: "body", path: "/health", body: true},
+		{name: "chunked framing", path: "/health", chunked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.body {
+				r = httptest.NewRequest(http.MethodGet, tc.path, strings.NewReader("{}"))
+			}
+			if tc.chunked {
+				r.TransferEncoding = []string{"chunked"}
+				r.ContentLength = -1
+			}
+			w := httptest.NewRecorder()
+			(&Server{}).ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" ||
+				w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("invalid readiness request reached owner: %d %s", w.Code, w.Body)
+			}
+		})
+	}
 	server := &Server{}
 	for _, tc := range []struct {
 		method string
@@ -25,6 +56,9 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 			if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Cache-Control") != "no-store" ||
 				w.Header().Get("X-Content-Type-Options") != "nosniff" {
 				t.Fatalf("unexpected health response: %d %s %v", w.Code, w.Body, w.Header())
+			}
+			if tc.status == http.StatusMethodNotAllowed && w.Header().Get("Allow") != http.MethodGet {
+				t.Fatalf("missing readiness method advertisement: %v", w.Header())
 			}
 		})
 	}
@@ -57,6 +91,13 @@ func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 	}
 	assertHealth(t, public, http.StatusOK)
 	assertHealth(t, scheduled, http.StatusOK)
+	for _, server := range []*httptest.Server{public, scheduled} {
+		var invalid map[string]any
+		readDiscoveryJSON(t, server, "/health?probe=1", http.StatusBadRequest, &invalid)
+		if len(invalid) != 1 || invalid["error"] != "INVALID_REQUEST" {
+			t.Fatalf("invalid ready-owner request: %v", invalid)
+		}
+	}
 	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err == nil {
 		t.Fatal("existing schema admitted for reapplication")
 	}

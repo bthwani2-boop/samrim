@@ -116,7 +116,8 @@ type page[T any] struct {
 type publicRouteKind uint8
 
 const (
-	publicCities publicRouteKind = iota + 1
+	publicHealth publicRouteKind = iota + 1
+	publicCities
 	publicVerticals
 	publicStores
 	publicStoreDetail
@@ -172,9 +173,18 @@ func (s *Server) publicOrigin(r *http.Request) string {
 	return ""
 }
 
-func publicReadEnvelope(r *http.Request, route publicRoute) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && !r.URL.ForceQuery &&
-		((route.kind != publicStoreDetail && route.kind != publicOfferDetail) || r.URL.RawQuery == "")
+// Read framing and query admission are shared by readiness, dispatch and
+// preflight. Only routes with documented selectors admit a query.
+func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.ForceQuery {
+		return false
+	}
+	switch kind {
+	case publicCities, publicVerticals, publicStores, publicOffers, publicEstimate:
+		return true
+	default:
+		return r.URL.RawQuery == ""
+	}
 }
 
 // Preflight describes only an admitted public GET and its supported headers;
@@ -182,7 +192,7 @@ func publicReadEnvelope(r *http.Request, route publicRoute) bool {
 func publicPreflight(w http.ResponseWriter, r *http.Request, route publicRoute, matched bool, origin string) {
 	w.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
 	requested := r.Header.Values("Access-Control-Request-Method")
-	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route) {
+	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route.kind) {
 		errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
 		return
 	}
@@ -240,7 +250,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
-	if !publicReadEnvelope(r, route) {
+	if !publicReadEnvelope(r, route.kind) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -301,7 +311,12 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return
+	}
+	if !publicReadEnvelope(r, publicHealth) {
+		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

@@ -3,7 +3,7 @@ paths:
     get:
       operationId: dshHealth
       summary: Check readiness of the configured DSH public discovery projections
-      description: Requires a valid discovery revision and readable Store, city, vertical and Offer projections, including schedule relations when enabled. An empty catalog may be ready. This read-only probe does not certify protected capabilities or cross-owner journeys.
+      description: Requires a valid discovery revision and readable Store, city, vertical and Offer projections, including schedule relations when enabled. An empty catalog may be ready. This read-only probe does not certify protected capabilities or cross-owner journeys. Only a bodyless GET without a query is admitted; invalid request envelopes are rejected before owner access.
       security: []
       responses:
         '200':
@@ -16,5 +16,10 @@ paths:
                 properties:
                   service: { type: string, const: dsh }
                   status: { type: string, const: ok }
+        '400':
+          description: Invalid readiness request envelope
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/Error' }
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
