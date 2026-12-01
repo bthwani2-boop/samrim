@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
+import babelTraverse from "@babel/traverse";
 import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
@@ -26,22 +27,36 @@ function literal(node) {
   return null;
 }
 
-function member(node) {
-  return ["MemberExpression", "OptionalMemberExpression"].includes(node?.type);
+const traverse = babelTraverse.default;
+const processModules = new Set(["node:process", "process"]);
+const moduleHosts = new Set(["require", "module", "process"]);
+const globalHosts = new Set(["global", "globalThis"]);
+const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
+const callTypes = new Set(["CallExpression", "OptionalCallExpression"]);
+const indirectProcess = new Set(["getBuiltinModule", "mainModule"]);
+
+function memberName(node) {
+  return node.computed ? literal(node.property) : node.property.name;
 }
 
-function property(node) {
-  return node.computed ? literal(node.property) : node.property?.name;
+function globalName(path, names) {
+  return path.isIdentifier() && names.has(path.node.name) && !path.scope.getBinding(path.node.name);
 }
 
-function loader(node) {
-  if (node?.type === "Identifier" && node.name === "require") return true;
-  if (!member(node)) return false;
-  const obj = node.object;
-  return (obj.type === "Identifier" && (
-    (obj.name === "require" && property(node) === "resolve") ||
-    (obj.name === "module" && property(node) === "require")
-  )) || (obj.type === "MetaProperty" && obj.meta.name === "import" && obj.property.name === "meta" && property(node) === "resolve");
+function host(path) {
+  const node = path.node;
+  if (globalName(path, moduleHosts)) return node.name;
+  if (path.isIdentifier()) {
+    const binding = path.scope.getBinding(node.name)?.path;
+    if ((binding?.isImportDefaultSpecifier() || binding?.isImportNamespaceSpecifier()) &&
+        processModules.has(binding.parent.source.value)) return "process";
+  }
+  if (path.isMetaProperty() && node.meta.name === "import" && node.property.name === "meta") return "import.meta";
+  if (memberTypes.has(node.type) && globalName(path.get("object"), globalHosts)) {
+    const name = memberName(node);
+    if (moduleHosts.has(name)) return name;
+  }
+  return null;
 }
 
 export function moduleReferences(source, filename) {
@@ -57,38 +72,52 @@ export function moduleReferences(source, filename) {
   } catch (error) {
     return { references, issues: ["invalid syntax: " + error.message] };
   }
+  function reject(node) {
+    issues.push("line " + node.loc.start.line + ": indirect module loader");
+  }
   function record(node, at) {
     const specifier = literal(node);
-    const line = at.loc?.start.line ?? 0;
+    const line = at.loc.start.line;
     if (typeof specifier !== "string" || !specifier.length) issues.push("line " + line + ": computed or empty module reference");
     else {
       references.push({ specifier, line });
       if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
     }
   }
-  function visit(node, parent) {
-    if (!node || typeof node.type !== "string" || node.type.startsWith("Comment")) return;
-    if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
-      record(node.source, node);
-    } else if (node.type === "ImportExpression") record(node.source, node);
-    else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
-    else if (node.type === "TSExternalModuleReference") record(node.expression, node);
-    else if (["CallExpression", "OptionalCallExpression"].includes(node.type) && loader(node.callee)) {
-      record(node.arguments[0], node);
-    }
-    if (loader(node)) {
-      const direct = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
-      const base = member(parent) && parent.object === node && loader(parent);
-      const key = parent?.type === "ObjectProperty" && parent.key === node && !parent.computed && !parent.shorthand;
-      if (!direct && !base && !key) issues.push("line " + (node.loc?.start.line ?? 0) + ": indirect module loader");
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (["loc", "extra", "errors", "tokens", "comments", "leadingComments", "trailingComments", "innerComments"].includes(key)) continue;
-      if (Array.isArray(value)) for (const child of value) visit(child, node);
-      else if (value && typeof value === "object") visit(value, node);
-    }
+  function direct(path) {
+    const parent = path.parent;
+    if (callTypes.has(parent.type) && parent.callee === path.node) record(parent.arguments[0], parent);
+    else reject(path.node);
   }
-  visit(tree, null);
+  traverse(tree, {
+    enter(path) {
+      const node = path.node;
+      if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
+        record(node.source, node);
+        if (processModules.has(node.source.value) && node.specifiers?.some(s =>
+          indirectProcess.has((s.imported ?? s.local)?.name ?? (s.imported ?? s.local)?.value))) reject(node);
+      } else if (node.type === "ImportExpression") record(node.source, node);
+      else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
+      else if (node.type === "TSExternalModuleReference") record(node.expression, node);
+
+      if (path.isIdentifier() && !path.isReferencedIdentifier()) return;
+      const name = host(path);
+      if (!name) return;
+      const parent = path.parent;
+      if (memberTypes.has(parent.type) && parent.object === node) {
+        const key = memberName(parent);
+        if (((name === "require" || name === "import.meta") && key === "resolve") ||
+            (name === "module" && key === "require")) {
+          direct(path.parentPath);
+        } else if (!key || name === "require" ||
+            (name === "module" && key !== "exports") ||
+            (name === "process" && indirectProcess.has(key))) {
+          reject(parent);
+        }
+      } else if (name === "require") direct(path);
+      else reject(node);
+    },
+  });
   return { references, issues };
 }
 

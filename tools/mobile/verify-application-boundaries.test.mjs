@@ -205,3 +205,23 @@ test("public runtime modules remain within their scanned source roots", t => {
     "services/dsh/clients/index.ts: line 1: relative owner escape [../backend/bridge.ts]",
   ]);
 });
+
+test("recognizes native loader authority without treating local names as loaders", () => {
+  for (const source of [
+    "process.getBuiltinModule('module')",
+    "globalThis.process.getBuiltinModule('node:module')",
+    "const p = process; p.getBuiltinModule('module')",
+    "const p = import.meta; p.resolve(name)",
+    "import { getBuiltinModule as load } from 'node:process'; load(name)",
+    "import proc from 'node:process'; proc.getBuiltinModule(name)",
+    "const p = module; p.require(name)",
+    "process[name]('module')",
+  ]) assert.ok(moduleReferences(source, "x.mjs").issues.length, source);
+  for (const source of [
+    "const obj = { require() { return 1; } }; obj.require()",
+    "function f(require) { return require(name); }",
+    "const process = { getBuiltinModule() {} }; process.getBuiltinModule(name)",
+    "module.exports = {}; const env = process.env; const url = import.meta.url;",
+    "import proc from 'node:process'; const env = proc.env;",
+  ]) assert.deepEqual(moduleReferences(source, "x.mjs").issues, [], source);
+});
