@@ -551,3 +551,100 @@ test("a default intent can become durable after an unavailable initial read", as
     unmount();
   }
 });
+
+test("expired restoration permits an explicit durable choice and ignores a late read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const read = deferred();
+  let stored = "dark";
+  let writes = 0;
+  const { controller, unmount } = harness({
+    getItem: () => read.promise,
+    setItem(_, value) { writes++; stored = value; },
+  });
+  try {
+    const restoring = controller.restore();
+    t.mock.timers.tick(20000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.getSnapshot().ready, true);
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.canSelectPreference(), true);
+    await restoring;
+    await controller.setPreference("system");
+    read.resolve("dark");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 1);
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().preference, "system");
+  } finally {
+    unmount();
+  }
+});
+
+test("unconfirmed storage writes remain exclusive until native settlement", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const succeeds of [true, false]) {
+    const write = deferred();
+    let writes = 0;
+    const { controller, unmount } = harness({
+      getItem: () => "light",
+      setItem() { writes++; return write.promise; },
+    });
+    let close = unmount;
+    try {
+      await controller.restore();
+      const first = controller.setPreference("dark");
+      const second = controller.setPreference("dark");
+      const outcomes = Promise.allSettled([first, second]);
+      await Promise.resolve();
+      t.mock.timers.tick(20000);
+      assert.equal(controller.getSnapshot().saveState, "unconfirmed");
+      assert.equal(controller.canSelectPreference(), false);
+      assert.equal(writes, 1);
+      close();
+      close = controller.mount();
+      assert.equal(controller.getSnapshot().saveState, "unconfirmed");
+      assert.equal(controller.canSelectPreference(), false);
+      if (succeeds) write.resolve();
+      else write.reject(new Error("storage failure"));
+      const settled = await outcomes;
+      assert.deepEqual(settled.map(result => result.status), succeeds ? ["fulfilled", "fulfilled"] : ["rejected", "rejected"]);
+      assert.equal(controller.getSnapshot().saveState, succeeds ? "idle" : "failed");
+      assert.equal(controller.getSnapshot().preference, succeeds ? "dark" : "light");
+      assert.equal(controller.canSelectPreference(), true);
+      assert.equal(writes, 1);
+    } finally {
+      close();
+    }
+  }
+});
+
+test("failed save recovery cannot wait forever for an unavailable baseline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const read = deferred();
+  let writable = false;
+  let stored = "dark";
+  const { controller, unmount } = harness({
+    getItem: () => read.promise,
+    setItem(_, value) {
+      if (!writable) throw new Error("storage failure");
+      stored = value;
+    },
+  });
+  try {
+    const failed = assert.rejects(controller.setPreference("light"), /storage failure/);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(20000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(controller.canSelectPreference(), true);
+    await failed;
+    writable = true;
+    await controller.setPreference("system");
+    read.resolve("dark");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().preference, "system");
+  } finally {
+    unmount();
+  }
+});

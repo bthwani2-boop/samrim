@@ -20,7 +20,8 @@ export type AppearanceStorage = {
   setItem(key: string, value: string): void | Promise<void>;
 };
 
-type SaveState = "idle" | "saving" | "failed";
+type SaveState = "idle" | "saving" | "unconfirmed" | "failed";
+const storageDeadlineMs = 20_000;
 
 export type MobileAppearanceSnapshot = {
   preference: ThemePreference;
@@ -32,18 +33,17 @@ export type MobileAppearanceSnapshot = {
 
 export type MobileAppearanceController = ReturnType<typeof createMobileAppearanceController>;
 
-// One app-scoped owner holds observed durable state, optimistic intent and
-// save lifecycle independently of mounted preference surfaces.
+// App-scoped durable state and write ownership survive preference surface navigation.
 export function createMobileAppearanceController({ storage, key, appearance }: { storage: AppearanceStorage; key: string; appearance: AppearancePort }) {
   let systemScheme = appearance.getColorScheme();
   const listeners = new Set<() => void>();
+
   function snapshotFor(preference: ThemePreference, ready: boolean, saveState: SaveState): MobileAppearanceSnapshot {
     const themeName = resolveThemeName(preference, systemScheme);
     return { preference, themeName, theme: resolveTheme(themeName), ready, saveState };
   }
 
   let snapshot = snapshotFor("system", false, "idle");
-  // Undefined means durable state is unknown, not that the system default was stored.
   let confirmedPreference: ThemePreference | undefined;
   let baselineRead: Promise<ThemePreference | undefined> | undefined;
   let mounted: object | undefined;
@@ -59,18 +59,25 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function observePreference(): Promise<ThemePreference | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expires = performance.now() + storageDeadlineMs;
     try {
-      const stored = await storage.getItem(key);
+      const expired = new Promise<undefined>(resolve => {
+        timer = setTimeout(() => resolve(undefined), storageDeadlineMs);
+      });
+      const stored = await Promise.race([expired, storage.getItem(key)]);
+      // A retired observation cannot confirm the default or update a later intent.
+      if (stored === undefined || performance.now() >= expires) return undefined;
       return isThemePreference(stored) ? stored : "system";
     } catch {
-      // An unavailable read is not evidence of an absent or invalid value.
       return undefined;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   function readBaseline(): Promise<ThemePreference | undefined> {
     if (confirmedPreference !== undefined) return Promise.resolve(confirmedPreference);
-    // Share concurrent observation only; a failed observation is never cached as durable truth.
     baselineRead ??= observePreference().then(preference => {
       confirmedPreference ??= preference;
       return confirmedPreference;
@@ -88,24 +95,32 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function settleWrite(write: Promise<void>, intent: number, preference: ThemePreference) {
+    // Native storage cannot be cancelled. The deadline changes presentation only,
+    // never releases the writer or implies that the attempted mutation failed.
+    const timer = setTimeout(() => {
+      if (intent === revision) publish(preference, true, "unconfirmed");
+    }, storageDeadlineMs);
     try {
-      await write;
-      confirmedPreference = preference;
-    } catch (error) {
-      if (intent === revision) {
-        const baseline = confirmedPreference ?? await readBaseline();
-        // Recovery must not overwrite a newer intent or confirm an unavailable default.
+      try {
+        await write;
+        confirmedPreference = preference;
+      } catch (error) {
         if (intent === revision) {
-          pendingWrite = undefined;
-          publish(baseline ?? "system", true, "failed", true);
+          const baseline = await readBaseline();
+          if (intent === revision) {
+            pendingWrite = undefined;
+            publish(baseline ?? "system", true, "failed", true);
+          }
         }
+        throw error;
       }
-      throw error;
-    }
 
-    if (intent === revision) {
-      pendingWrite = undefined;
-      publish(preference, true, "idle");
+      if (intent === revision) {
+        pendingWrite = undefined;
+        publish(preference, true, "idle");
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -117,7 +132,6 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
 
     const intent = ++revision;
     const write = writeTail.then(() => storage.setItem(key, preference));
-    // Serialize durable writes, not recovery of superseded presentation state.
     writeTail = write.then(() => undefined, () => undefined);
     const completion = settleWrite(write, intent, preference);
     pendingWrite = completion;
@@ -127,7 +141,7 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
 
   return {
     getSnapshot: () => snapshot,
-    canSelectPreference: () => Boolean(mounted) && snapshot.ready && snapshot.saveState !== "saving",
+    canSelectPreference: () => Boolean(mounted) && snapshot.ready && !pendingWrite,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
