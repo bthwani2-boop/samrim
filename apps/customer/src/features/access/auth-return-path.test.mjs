@@ -44,3 +44,19 @@ test("Customer login refuses external, encoded, ambiguous and unadmitted destina
     assert.equal(customerAuthDestination(path, "store-a"), "/");
   }
 });
+
+test("Customer login retains the exact public Offer only on admitted Store presentation routes", () => {
+  for (const [pathname, key] of [["/store/[id]", "id"], ["/storefront/[storeId]", "storeId"]]) {
+    assert.deepEqual(customerAuthDestination(pathname, "store-a", "offer-b"), {
+      pathname, params: { [key]: "store-a", offer: "offer-b" },
+    });
+    for (const offer of [null, "", "a".repeat(65), "UPPER", "../private", "a/b", "%2F", "offer-a?next=/wallet", "offer-a\n", ["offer-a"], ["offer-a", "offer-b"], true, 1]) {
+      assert.equal(customerAuthDestination(pathname, "store-a", offer), "/");
+    }
+    assert.equal(customerAuthDestination(pathname, ["store-a"], "offer-b"), "/");
+  }
+  for (const path of ["/", "/account", "/wallet", "/addresses", "/orders", "/multi-store-checkout", "/checkout", "/cart/[storeId]", "https://evil.test"]) {
+    assert.equal(customerAuthDestination(path, undefined, "offer-b"), "/");
+    assert.equal(customerAuthDestination(path, "store-a", "offer-b"), "/");
+  }
+});
