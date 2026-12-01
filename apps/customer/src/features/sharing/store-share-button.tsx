@@ -3,6 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Share, Text, View } from "react-native";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import { createStorefrontShareAction, type StoreShareState } from "./store-share";
 
 export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Readonly<{
@@ -25,15 +26,13 @@ export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Read
     };
   }, []));
 
-  useEffect(() => {
-    let interactive = AppState.currentState === "active";
-    function visible() {
-      return focused.current && (Platform.OS === "web"
-        ? typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()
-        : interactive && AppState.currentState === "active");
-    }
+  // Keep the action for this mounted target, not just one focus entry:
+  // an already dispatched native share/clipboard handoff is exclusive
+  // until it settles, even if the route temporarily loses focus.
+  useEffect(() => bindCustomerForeground(Platform.OS, AppState, active => {
     const current = createStorefrontShareAction({
-      storeId, offerId, origin, visible,
+      storeId, offerId, origin,
+      visible: () => focused.current && active(),
       read: (id, signal) => offerId === undefined
         ? getPublicStore(ownerOrigin, id, signal)
         : getPublicOffer(ownerOrigin, id, offerId, signal),
@@ -51,32 +50,16 @@ export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Read
     });
     action.current = current;
     setState("idle");
-    const hide = () => current.conceal();
-    const visibility = () => { if (!visible()) hide(); };
-    const subscriptions = Platform.OS === "web" ? [] : [
-      AppState.addEventListener("change", status => {
-        interactive = status === "active";
-        if (!interactive) hide();
-      }),
-      ...(Platform.OS === "android" ? [
-        AppState.addEventListener("blur", () => { interactive = false; hide(); }),
-        AppState.addEventListener("focus", () => { interactive = true; }),
-      ] : []),
-    ];
-    if (Platform.OS === "web") {
-      window.addEventListener("blur", hide);
-      document.addEventListener("visibilitychange", visibility);
-    }
-    return () => {
-      current.stop();
-      if (action.current === current) action.current = null;
-      for (const subscription of subscriptions) subscription.remove();
-      if (Platform.OS === "web") {
-        window.removeEventListener("blur", hide);
-        document.removeEventListener("visibilitychange", visibility);
-      }
+    return {
+      // Sharing is always an explicit action, never an automatic foreground read.
+      sync() {},
+      hide: current.conceal,
+      stop() {
+        current.stop();
+        if (action.current === current) action.current = null;
+      },
     };
-  }, [storeId, offerId, ownerOrigin, origin]);
+  }), [storeId, offerId, ownerOrigin, origin]);
 
   const busy = state === "verifying" || state === "handoff";
   const validUrl = offerId === undefined ? publicStorefrontUrl(storeId, origin) : publicStorefrontOfferUrl(storeId, offerId, origin);
