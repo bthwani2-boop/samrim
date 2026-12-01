@@ -12,7 +12,15 @@ export function isOperatorActorId(value: unknown): value is string {
  * UTF-16 or remove forbidden characters from an audit reason. */
 export function normalizeOperatorPermissionReason(value: unknown): string | undefined {
   if (typeof value !== "string" || value.includes("\0") || /[\r\n\uD800-\uDFFF]/u.test(value)) return undefined;
-  const reason = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const whitespace = /\p{White_Space}/u;
+  let start = 0;
+  let end = value.length;
+  while (start < end && whitespace.test(value.charAt(start))) start++;
+  while (end > start && whitespace.test(value.charAt(end - 1))) end--;
+
+  // A valid Unicode scalar uses at most two UTF-16 code units.
+  if (end - start < 10 || end - start > 1000) return undefined;
+  const reason = value.slice(start, end);
   const length = Array.from(reason).length;
   return length >= 10 && length <= 500 ? reason : undefined;
 }

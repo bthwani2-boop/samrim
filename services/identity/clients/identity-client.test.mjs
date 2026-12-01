@@ -295,6 +295,15 @@ test("permission reason input normalizes only the Identity owner's Unicode white
   assert.equal(normalizeOperatorPermissionReason("🟢".repeat(501)), undefined);
 });
 
+test("permission reason normalization rejects oversized interior whitespace without quadratic work", () => {
+  const input = "synthetic" + " ".repeat(100_000) + "audit";
+  const start = performance.now();
+  assert.equal(normalizeOperatorPermissionReason(input), undefined);
+  assert.ok(performance.now() - start < 2500, "normalization must not rescan interior whitespace");
+  assert.equal(normalizeOperatorPermissionReason("\u0085".repeat(100_000) + "synthetic audit" + "\u3000".repeat(100_000)), "synthetic audit");
+  assert.equal(normalizeOperatorPermissionReason(" ".repeat(100_000)), undefined);
+});
+
 test("Operator permission commands reject invalid Unicode reasons before dispatch and preserve canonical scalar text", async () => {
   const target = "operator-123";
   const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-reason", reason: "synthetic audit" };
