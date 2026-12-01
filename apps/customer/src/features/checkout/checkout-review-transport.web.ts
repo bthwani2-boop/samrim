@@ -33,8 +33,8 @@ export function readCheckoutReview(actor: string, store: string, input: Customer
     const after = await readCustomerAdmission(lifetime);
     lifetime.throwIfAborted();
     if (!after.enabled) return { kind: "unavailable" };
-    if (after.session?.role !== "customer" || after.session.actorId !== actor ||
-        !(Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt)) > Date.now())) return { kind: "signed-out" };
-    return outcome;
+    if (after.session?.role !== "customer" || after.session.actorId !== actor) return { kind: "signed-out" };
+    const expiresAt = Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt));
+    return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt };
   });
 }

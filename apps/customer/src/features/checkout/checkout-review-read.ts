@@ -14,9 +14,10 @@ export const checkoutConflictRecovery = {
 export type CheckoutReviewConflict = keyof typeof checkoutConflictRecovery;
 export type CheckoutReviewOwnerOutcome = { kind: "ready"; review: CustomerCheckoutReview } |
   { kind: "conflict"; code: CheckoutReviewConflict } | { kind: "unavailable" };
-type ReviewState = CheckoutReviewOwnerOutcome | { kind: "signed-out" };
+type VerifiedOutcome = Extract<CheckoutReviewOwnerOutcome, { kind: "ready" | "conflict" }> & { expiresAt: number };
+type ReviewState = VerifiedOutcome | { kind: "unavailable" | "signed-out" };
 
-export function isCheckoutReviewConflict(code: unknown): code is CheckoutReviewConflict {
+function isCheckoutReviewConflict(code: unknown): code is CheckoutReviewConflict {
   return typeof code === "string" && Object.hasOwn(checkoutConflictRecovery, code);
 }
 
@@ -42,30 +43,40 @@ export function checkoutOwnerOrigin(platform: string, physical: boolean, identit
   } catch { return null; }
 }
 
-// Snapshot the command before admission. One lifetime covers Identity, DSH and readback.
+// Snapshot before dispatch. One monotonic budget covers Identity, DSH and
+// readback; one absolute Identity expiry bounds the admitted presentation.
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,
   operation: (submitted: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<ReviewState>): Promise<ReviewState> {
+  const unavailable = { kind: "unavailable" } as const;
   if (caller.aborted || typeof actor !== "string" || !actor || typeof store !== "string" ||
-      !/^[a-z0-9-]{1,64}$/.test(store) || !validCustomerCheckoutReviewInput(input)) return { kind: "unavailable" };
-  const submitted = Object.freeze({ ...input });
-  if (!validCustomerCheckoutReviewInput(submitted)) return { kind: "unavailable" };
+      !/^[a-z0-9-]{1,64}$/.test(store)) return unavailable;
+  const cutoff = performance.now() + 12000;
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);
+  const current = () => {
+    if (performance.now() >= cutoff) deadline.abort();
+    return !signal.aborted;
+  };
   let interrupt!: () => void;
   const stopped = new Promise<ReviewState>(resolve => {
-    interrupt = () => resolve({ kind: "unavailable" });
+    interrupt = () => resolve(unavailable);
     signal.addEventListener("abort", interrupt, { once: true });
   });
   const timer = setTimeout(() => deadline.abort(), 12000);
   try {
-    signal.throwIfAborted();
+    if (!validCustomerCheckoutReviewInput(input)) return unavailable;
+    const submitted = Object.freeze({ ...input });
+    if (!validCustomerCheckoutReviewInput(submitted) || !current()) return unavailable;
     const result = await Promise.race([operation(submitted, signal), stopped]);
-    return signal.aborted ? { kind: "unavailable" } : result;
+    if (!current()) return unavailable;
+    if ((result.kind === "ready" || result.kind === "conflict") &&
+        (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now())) return unavailable;
+    return result;
   } catch (error) {
-    // Commerce errors are never proof of Identity session loss.
-    if (!signal.aborted && error instanceof IdentityClientError &&
+    // Commerce errors and expired evidence are never proof of Identity session loss.
+    if (current() && error instanceof IdentityClientError &&
         error.status === 401 && error.code === "UNAUTHORIZED") return { kind: "signed-out" };
-    return { kind: "unavailable" };
+    return unavailable;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", interrupt);

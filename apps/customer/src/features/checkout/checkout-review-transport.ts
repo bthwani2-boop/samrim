@@ -20,7 +20,7 @@ export function readCheckoutReview(actor: string, store: string, input: Customer
     }, actor);
     lifetime.throwIfAborted();
     if (result.kind !== "ready") return result;
-    if (result.expiresAt <= Date.now()) return { kind: "signed-out" };
-    return result.value.outcome;
+    const outcome = result.value.outcome;
+    return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
   });
 }

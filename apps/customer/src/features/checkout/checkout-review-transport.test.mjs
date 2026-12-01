@@ -101,8 +101,9 @@ test("browser sends exact same-origin input and rejects changed identity", async
   t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
   const realFetch = globalThis.fetch;
   let count = 0, swap = false;
+  const expiresAt = Date.now() + 120000;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: { ...session(), actorId: swap && count > 0 ? "other" : actorId } });
+    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: { ...session(), sessionExpiresAt: new Date(expiresAt).toISOString(), actorId: swap && count > 0 ? "other" : actorId } });
     if (typeof url === "string" && url.startsWith(route)) {
       assert.equal(options.credentials, "same-origin"); assert.equal(options.redirect, "error");
       assert.equal(options.headers.Authorization, undefined);
@@ -111,7 +112,7 @@ test("browser sends exact same-origin input and rejects changed identity", async
     }
     return realFetch(url, options);
   });
-  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "ready", review });
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "ready", review, expiresAt });
   count = 0; swap = true;
   assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
   assert.equal(state.calls.length, 2);
@@ -189,12 +190,13 @@ test("shared read preserves the admitted scalar input and rejects invalid destin
     ["android", false, "http://10.0.2.2:3201", "http://10.0.2.2:99999"],
   ]) assert.equal(checkoutOwnerOrigin(...args), null);
   const mutable = { ...input };
+  const expiresAt = Date.now() + 120000;
   const pending = runCheckoutReview(actorId, storeId, mutable, signal(), async submitted => {
     await Promise.resolve(); assert.deepEqual(submitted, input); assert.equal(Object.isFrozen(submitted), true);
-    return { kind: "ready", review };
+    return { kind: "ready", review, expiresAt };
   });
   mutable.expectedCartVersion = 5;
-  assert.deepEqual(await pending, { kind: "ready", review });
+  assert.deepEqual(await pending, { kind: "ready", review, expiresAt });
   for (const [actor, store, command] of [["", storeId, input], [actorId, "../store", input], [actorId, storeId, { ...input, total: 3 }]]) {
     assert.deepEqual(await runCheckoutReview(actor, store, command, signal(), async () => assert.fail("invalid dispatch")), { kind: "unavailable" });
   }
@@ -293,7 +295,10 @@ test("all admitted checkout conflicts survive the owner and browser boundary wit
     assert.equal(response.status, 409, code);
     assert.deepEqual(await response.json(), { error: code });
     reads = 0;
-    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "conflict", code });
+    const outcome = await readCheckoutReview(actorId, storeId, input, signal());
+    assert.equal(outcome.kind, "conflict");
+    assert.equal(outcome.code, code);
+    assert.ok(outcome.expiresAt > Date.now());
     assert.equal(reads, 2);
   }
   for (const invalid of [{ error: "UNKNOWN" }, { error: "CART_VERSION_CONFLICT", actorId }, { error: "__proto__" }]) {
@@ -325,5 +330,39 @@ test("conflict recovery is finite and preserves only owner-admitted reasons", as
   }
   for (const error of [new Error("CART_VERSION_CONFLICT"), new DshPublicError(409, "UNKNOWN")]) {
     assert.deepEqual(checkoutReviewFailure(error), { kind: "unavailable" });
+  }
+});
+
+test("checkout review admits only evidence within the earliest verified session lifetime", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "navigator", previous); else delete globalThis.navigator; });
+  const earliest = Date.now() + 30000;
+  const later = earliest + 60000;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      return json({ enabled: true, renewalRequired: false, session: { ...session(), sessionExpiresAt: new Date(++reads === 1 ? earliest : later).toISOString() } });
+    }
+    return json(review);
+  });
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "ready", review, expiresAt: earliest });
+  assert.equal(reads, 2);
+  for (const expiresAt of [undefined, NaN, Infinity, Date.now() - 1]) {
+    assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => ({ kind: "ready", review, expiresAt })), { kind: "unavailable" });
+  }
+});
+
+test("checkout review rejects late completion even before a delayed deadline timer runs", async t => {
+  let monotonic = 100;
+  t.mock.method(performance, "now", () => monotonic);
+  const expiresAt = Date.now() + 60000;
+  for (const outcome of [{ kind: "ready", review, expiresAt }, { kind: "conflict", code: "CART_VERSION_CONFLICT", expiresAt }]) {
+    monotonic = 100;
+    const result = await runCheckoutReview(actorId, storeId, input, signal(), async () => {
+      monotonic += 12000;
+      return outcome;
+    });
+    assert.deepEqual(result, { kind: "unavailable" });
   }
 });
