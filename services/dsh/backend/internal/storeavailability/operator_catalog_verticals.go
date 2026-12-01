@@ -72,11 +72,7 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 			return
 		}
 		page, readErr := grants.listCatalogVerticals(ctx, actor, after)
-		current, err := currentCatalogOperator(ctx, identity, token)
-		if err != nil || current != actor || ctx.Err() != nil {
-			if err == nil {
-				err = ErrForbidden
-			}
+		if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
 			writeFailure(w, err)
 			return
 		}

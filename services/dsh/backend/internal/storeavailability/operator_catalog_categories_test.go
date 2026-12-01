@@ -214,6 +214,30 @@ func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_categories WHERE id='denied'").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("revocation did not roll back: %d %v", count, err)
 	}
+	// A durable commit can outlive permission. Never deliver its receipt to a
+	// now-revoked principal; recover the exact same operation after authority returns.
+	i.checks = 0
+	i.revokeAfter = 3
+	uncertain := categoryBody("command-uncertain", 0, "null", true)
+	w := categoryRequest(h, "PUT", "food/categories/uncertain", uncertain, true)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "OPERATION_RESULT_UNKNOWN") {
+		t.Errorf("postcommit revocation: %d %s", w.Code, w.Body.String())
+	}
+	i.revokeAfter = 0
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_category_commands WHERE operation_id='command-uncertain'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("committed operation lost: %d %v", count, err)
+	}
+	if result := put("food/categories/uncertain", uncertain, 200); !result.Replay || result.Category.Version != 1 {
+		t.Fatal(result)
+	}
+	// Current authority is also required to disclose private rejection facts.
+	i.checks = 0
+	i.revokeAfter = 2
+	w = categoryRequest(h, "PUT", "absent/categories/missing", categoryBody("command-missing", 0, "null", true), true)
+	if w.Code != 403 {
+		t.Errorf("revoked decision disclosure: %d %s", w.Code, w.Body.String())
+	}
+	i.revokeAfter = 0
 	if _, err := db.ExecContext(ctx, "DELETE FROM "+schema+".catalog_category_commands WHERE category_id='root'"); err == nil {
 		t.Fatal("mutable command evidence")
 	}

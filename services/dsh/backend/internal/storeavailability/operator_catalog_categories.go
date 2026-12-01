@@ -139,13 +139,53 @@ func catalogCategoryDBError(err error) error {
 	return ErrStoreOwnerUnavailable
 }
 
-// Every change and its immutable result commit together. Lock the canonical
-// vertical before reading or writing category state; no independent tree engine.
-func (g *PostgresStoreGrants) changeCatalogCategory(ctx context.Context, identity IdentitySessions, token, actor, vertical, id string, change catalogCategoryChange) (catalogCategoryReceipt, error) {
-	receipt := catalogCategoryReceipt{ActorID: actor, OperationID: change.OperationID}
-	if g == nil || g.db == nil {
-		return receipt, ErrStoreOwnerUnavailable
+// One current-principal boundary protects both registry reads and mutation
+// decisions. A committed result whose authority cannot be reconfirmed is
+// uncertain to the caller, not a new mutation or a definitive rejection.
+func confirmCatalogOperator(ctx context.Context, identity IdentitySessions, token, actor string) error {
+	current, err := currentCatalogOperator(ctx, identity, token)
+	if err != nil {
+		return err
 	}
+	if current != actor {
+		return ErrForbidden
+	}
+	if ctx.Err() != nil {
+		return ErrIdentityUnavailable
+	}
+	return nil
+}
+
+// Every change and its immutable result commit together. The caller's current
+// authority must hold before any private decision or commit and before receipt
+// delivery. A postcommit failure never erases the immutable operation.
+func (g *PostgresStoreGrants) changeCatalogCategory(ctx context.Context, identity IdentitySessions, token, actor, vertical, id string, change catalogCategoryChange) (catalogCategoryReceipt, error) {
+	if g == nil || g.db == nil {
+		return catalogCategoryReceipt{}, ErrStoreOwnerUnavailable
+	}
+	tx, err := g.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return catalogCategoryReceipt{}, ErrStoreOwnerUnavailable
+	}
+	defer tx.Rollback()
+	result, decisionErr := g.changeCatalogCategoryInTransaction(ctx, tx, actor, vertical, id, change)
+	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+		return catalogCategoryReceipt{}, err
+	}
+	if decisionErr != nil {
+		return catalogCategoryReceipt{}, decisionErr
+	}
+	if err := tx.Commit(); err != nil {
+		return catalogCategoryReceipt{}, ErrUnknownResult
+	}
+	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+		return catalogCategoryReceipt{}, ErrUnknownResult
+	}
+	return result, nil
+}
+
+func (g *PostgresStoreGrants) changeCatalogCategoryInTransaction(ctx context.Context, tx *sql.Tx, actor, vertical, id string, change catalogCategoryChange) (catalogCategoryReceipt, error) {
+	receipt := catalogCategoryReceipt{ActorID: actor, OperationID: change.OperationID}
 	request, err := json.Marshal(struct {
 		Vertical string
 		ID       string
@@ -157,11 +197,6 @@ func (g *PostgresStoreGrants) changeCatalogCategory(ctx context.Context, identit
 	digest := sha256.Sum256(request)
 	hash := hex.EncodeToString(digest[:])
 	ns := pq.QuoteIdentifier(g.schema)
-	tx, err := g.db.BeginTx(ctx, nil)
-	if err != nil {
-		return receipt, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
 	var locked string
 	err = tx.QueryRowContext(ctx, "SELECT id FROM "+ns+".verticals WHERE id=$1 FOR UPDATE", vertical).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -208,16 +243,6 @@ func (g *PostgresStoreGrants) changeCatalogCategory(ctx context.Context, identit
 	} else {
 		return receipt, ErrStoreOwnerUnavailable
 	}
-	current, err := currentCatalogOperator(ctx, identity, token)
-	if err != nil {
-		return receipt, err
-	}
-	if current != actor {
-		return receipt, ErrForbidden
-	}
-	if err := tx.Commit(); err != nil {
-		return receipt, ErrUnknownResult
-	}
 	return receipt, nil
 }
 
@@ -263,11 +288,7 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 				return
 			}
 			page, readErr := grants.listCatalogCategories(ctx, actor, vertical, after)
-			current, err := currentCatalogOperator(ctx, identity, token)
-			if err != nil || current != actor || ctx.Err() != nil {
-				if err == nil {
-					err = ErrForbidden
-				}
+			if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
 				writeFailure(w, err)
 				return
 			}
