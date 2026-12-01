@@ -126,3 +126,10 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
     assert.equal(pkg.dependencies["@bthwani/design-system"], undefined);
   }
 });
+
+test("Operator delegates preference admission and resolution to the semantic owner", () => {
+  const provider = read("apps/control-panel/app/providers.tsx");
+  assert.match(provider, /import\s*\{[^}]*\bisThemePreference\b[^}]*\}\s*from "@bthwani\/design-system\/theme"/s);
+  assert.match(provider, /\bresolveThemeName\(pref,/);
+  assert.doesNotMatch(provider, /\?\s*"light"\s*:\s*"system"|:\s*"light"\s*\}\)|as\s+AppearancePreference/);
+});
