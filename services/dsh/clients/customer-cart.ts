@@ -1,5 +1,6 @@
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { commerceList, commerceRecord } from "./customer-commerce-wire.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -74,17 +75,18 @@ function exactKeys(value: Record<string, unknown>, allowed: string[]): boolean {
   return Object.keys(value).length === allowed.length && allowed.every(key => Object.hasOwn(value, key));
 }
 function cartFrom(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw ownerError();
-  const cart = value as Record<string, unknown>;
+  const cart = commerceRecord(value);
+  if (!cart) throw ownerError();
   if (!exactKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
     cart.actorId !== expectedActor || !validOwnerActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
-    !Number.isSafeInteger(cart.version) || (cart.version as number) < 0 ||
-    !Array.isArray(cart.lines) || cart.lines.length > 20) throw ownerError();
+    !Number.isSafeInteger(cart.version) || (cart.version as number) < 0) throw ownerError();
+  const rawLines = commerceList(cart.lines, 20);
+  if (!rawLines || (cart.version === 0 && rawLines.length !== 0)) throw ownerError();
   const ids = new Set<string>();
   const lines: CustomerCartLine[] = [];
-  for (const raw of cart.lines) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw ownerError();
-    const line = raw as Record<string, unknown>;
+  for (const raw of rawLines) {
+    const line = commerceRecord(raw);
+    if (!line) throw ownerError();
     if (!exactKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
       typeof line.offerId !== "string" || !storeRule.test(line.offerId) ||
       typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
@@ -94,21 +96,22 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
       (line.quantity as number) > 2147483647 ||
       typeof line.previewUnitYer !== "string" || !yerRule.test(line.previewUnitYer) ||
       BigInt(line.previewUnitYer) > maxOwnerYER ||
-      typeof line.previewAvailable !== "boolean" || ids.has(line.offerId)) throw ownerError();
+      typeof line.previewAvailable !== "boolean" || (line.previewAvailable && line.previewUnitYer === "0") || ids.has(line.offerId)) throw ownerError();
     ids.add(line.offerId);
-    lines.push(line as unknown as CustomerCartLine);
+    lines.push({ offerId: line.offerId, variantId: line.variantId, name: line.name,
+      quantity: line.quantity as number, previewUnitYer: line.previewUnitYer, previewAvailable: line.previewAvailable });
   }
   return { actorId: expectedActor, storeId: expectedStore, version: cart.version as number, lines };
 }
 function estimateFrom(value: unknown, expectedStore: string, expectedActor: string,
   expectedVersion: number): CustomerCartMerchandiseEstimate {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw ownerError();
-  const estimate = value as Record<string, unknown>;
+  const estimate = commerceRecord(value);
+  if (!estimate) throw ownerError();
+  const rawLines = commerceList(estimate.lines, 20);
   if (!exactKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
     estimate.actorId !== expectedActor || !validOwnerActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
-    !Number.isSafeInteger(estimate.cartVersion) || estimate.cartVersion !== expectedVersion ||
-    estimate.checkoutReady !== false || !Array.isArray(estimate.lines) ||
-    estimate.lines.length < 1 || estimate.lines.length > 20 ||
+    !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
+    estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
     typeof estimate.merchandiseSubtotalYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(estimate.merchandiseSubtotalYer)) {
     throw ownerError();
   }
@@ -116,9 +119,9 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   let sum = 0n;
   const max = maxOwnerYER;
   const lines: CustomerCartMerchandiseEstimateLine[] = [];
-  for (const raw of estimate.lines) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw ownerError();
-    const line = raw as Record<string, unknown>;
+  for (const raw of rawLines) {
+    const line = commerceRecord(raw);
+    if (!line) throw ownerError();
     if (!exactKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
       typeof line.offerId !== "string" || !storeRule.test(line.offerId) || seen.has(line.offerId) ||
       typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
@@ -134,7 +137,8 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
     sum += subtotal;
     if (sum > max) throw ownerError();
     seen.add(line.offerId);
-    lines.push(line as unknown as CustomerCartMerchandiseEstimateLine);
+    lines.push({ offerId: line.offerId, variantId: line.variantId, quantity: line.quantity as number,
+      unitYer: line.unitYer, lineTotalYer: line.lineTotalYer });
   }
   if (sum !== BigInt(estimate.merchandiseSubtotalYer)) throw ownerError();
   return { actorId: expectedActor, storeId: expectedStore, cartVersion: expectedVersion,
@@ -144,19 +148,20 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
 /** Capture one exact, detached command before any asynchronous work. */
 export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   const reject = (): never => { throw new DshCartError(400, "INVALID_REQUEST"); };
-  if (!value || typeof value !== "object" || Array.isArray(value)) return reject();
-  const command = value as Record<string, unknown>;
+  const command = commerceRecord(value);
+  if (!command) return reject();
   if (!exactKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
-  const { operationId, expectedVersion, lines: input } = command;
+  const { operationId, expectedVersion } = command;
+  const input = commerceList(command.lines, 20);
   if (typeof operationId !== "string" || !operationRule.test(operationId) ||
     typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
-    !Array.isArray(input) || input.length > 20) return reject();
+    !input) return reject();
   const seen = new Set<string>();
   const lines: CustomerCartChange["lines"] = [];
-  for (const item of input) {
-    if (!item || typeof item !== "object" || Array.isArray(item) ||
-      !exactKeys(item, ["offerId", "quantity"])) return reject();
+  for (const raw of input) {
+    const item = commerceRecord(raw);
+    if (!item || !exactKeys(item, ["offerId", "quantity"])) return reject();
     const { offerId, quantity } = item;
     if (typeof offerId !== "string" || !storeRule.test(offerId) || seen.has(offerId) ||
       typeof quantity !== "number" || !Number.isSafeInteger(quantity) ||
@@ -170,8 +175,8 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
 
 function receiptFrom(value: unknown, storeId: string, actorId: string,
   command: CustomerCartChange): CustomerCartResult {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw ownerError();
-  const envelope = value as Record<string, unknown>;
+  const envelope = commerceRecord(value);
+  if (!envelope) throw ownerError();
   if (!exactKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
   const cart = cartFrom(envelope.cart, storeId, actorId);
   const quantities = new Map(command.lines.map(line => [line.offerId, line.quantity]));

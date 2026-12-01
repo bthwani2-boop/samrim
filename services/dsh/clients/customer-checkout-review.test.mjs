@@ -140,3 +140,34 @@ test("checkout rejects malformed actor context before transport or nested readba
   }
   assert.equal(fetch.mock.callCount(),0);
 });
+
+test("checkout admits only own enumerable data fields without invoking accessors", async t => {
+  let reads=0;
+  const accessor=(value,key)=>Object.defineProperty({...value},key,{enumerable:true,get(){reads++;return value[key]}});
+  const hidden=value=>Object.defineProperty({...value},"hidden",{value:true});
+  const symbol=value=>({...value,[Symbol("extra")]:true});
+  const invalid={status:502,code:"OWNER_RESPONSE_INVALID"};
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid input must not dispatch"));
+  for(const command of [accessor(input,"expectedCartVersion"),hidden(input),symbol(input)]) {
+    assert.equal(validCustomerCheckoutReviewInput(command),false);
+    await assert.rejects(read(command),{status:400,code:"INVALID_REQUEST"});
+  }
+  for(const value of [accessor(result,"cartVersion"),hidden(result),symbol(result),
+    {...result,storeSchedule:accessor(result.storeSchedule,"status")},
+    {...result,cityFulfillmentPolicy:hidden(result.cityFulfillmentPolicy)},
+    {...result,blockers:Object.assign([...result.blockers],{extra:true})},
+    {...result,merchandise:{...result.merchandise,lines:[accessor(result.merchandise.lines[0],"quantity")]}}]) {
+    assert.throws(()=>parseCustomerCheckoutReview(value,"store-a","customer-a",input),invalid);
+  }
+  assert.equal(reads,0);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("checkout rejects oversized recipient text before scanning whitespace", () => {
+  const command={...input,recipientPurpose:"OTHER",recipientName:"a"+" ".repeat(100000)+"b",recipientPhone:"+967770000001"};
+  const started=performance.now();
+  assert.equal(validCustomerCheckoutReviewInput(command),false);
+  assert.ok(performance.now()-started<1000,"recipient admission must be bounded before whitespace scanning");
+  assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(100)}),true);
+  assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(101)}),false);
+});

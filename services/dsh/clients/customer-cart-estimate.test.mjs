@@ -273,3 +273,72 @@ test("cart retains the bounded rejection representation on real HTTP without ret
     ["PUT","/v1/carts/store-a"],["PUT","/v1/carts/store-a"],
   ]);
 });
+
+test("commerce wire rejects accessors, hidden members, sparse arrays and impossible revisions", () => {
+  let reads = 0;
+  const accessor = (value, key) => Object.defineProperty({...value}, key, {
+    enumerable: true, get() { reads++; return value[key]; },
+  });
+  const hidden = value => Object.defineProperty({...value}, "hidden", {value: true});
+  const symbol = value => ({...value, [Symbol("extra")]: true});
+  const oddList = value => Object.assign([...value], {extra: true});
+  for (const value of [accessor(cart, "version"), hidden(cart), symbol(cart),
+    {...cart, lines:[accessor(line, "quantity")]}, {...cart, lines:[hidden(line)]},
+    {...cart, lines:oddList(cart.lines)}, {...cart, lines:Array(1)},
+    {...cart, version:0}, {...cart, lines:[{...line, previewUnitYer:"0"}]}]) {
+    assert.throws(() => parseCustomerCart(value, store, actor), invalid);
+  }
+  for (const value of [accessor(change, "expectedVersion"), hidden(change), symbol(change),
+    {...change, lines:[accessor(change.lines[0], "quantity")]},
+    {...change, lines:oddList(change.lines)}, {...change, lines:Array(1)}]) {
+    assert.throws(() => prepareCustomerCartChange(value), {code:"INVALID_REQUEST"});
+  }
+  for (const value of [accessor(estimate, "merchandiseSubtotalYer"), hidden(estimate), symbol(estimate),
+    {...estimate, lines:[accessor(estimateLine, "unitYer")]}, {...estimate, lines:oddList(estimate.lines)},
+    {...estimate, lines:Array(1)}]) {
+    assert.throws(() => parseCustomerCartMerchandiseEstimate(value,store,actor,4), invalid);
+  }
+  for (const version of [0,-1]) {
+    assert.throws(() => parseCustomerCartMerchandiseEstimate({...estimate,cartVersion:version},store,actor,version), invalid);
+  }
+  assert.throws(() => parseCustomerCartResult(accessor({cart,replay:false},"replay"),store,actor,change), invalid);
+  assert.equal(reads,0);
+  const raw = structuredClone(cart);
+  const accepted = parseCustomerCart(raw,store,actor);
+  raw.lines[0].quantity=9;
+  assert.equal(accepted.lines[0].quantity,2);
+  const rawEstimate=structuredClone(estimate);
+  const acceptedEstimate=parseCustomerCartMerchandiseEstimate(rawEstimate,store,actor,4);
+  rawEstimate.lines[0].unitYer="1";
+  assert.equal(acceptedEstimate.lines[0].unitYer,"550");
+});
+
+test("commerce admission rejects exotic records and arrays and retains valid unavailable drafts", () => {
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const revokedList = Proxy.revocable([], {});
+  revokedList.revoke();
+  const derived = Object.assign(Object.create({}), cart);
+  const subclass = Object.setPrototypeOf([...cart.lines], Object.create(Array.prototype));
+  const impossibleLength = new Proxy([...cart.lines], {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === "length" ? {...descriptor, value:-1} : descriptor;
+    },
+  });
+  let reads = 0;
+  const getterList = Object.defineProperty([...cart.lines], "0", {
+    enumerable:true, get(){ reads++; return line; },
+  });
+  const hiddenIndex = Object.defineProperty([...cart.lines], "0", {enumerable:false});
+  for (const value of [revoked.proxy, derived,
+    {...cart,lines:revokedList.proxy}, {...cart,lines:subclass}, {...cart,lines:impossibleLength},
+    {...cart,lines:getterList}, {...cart,lines:hiddenIndex}]) {
+    assert.throws(()=>parseCustomerCart(value,store,actor),invalid);
+  }
+  assert.equal(reads,0);
+  const unavailable={...cart,lines:[{...line,previewUnitYer:"0",previewAvailable:false}]};
+  assert.deepEqual(parseCustomerCart(unavailable,store,actor),unavailable);
+  const ownNullPrototype=Object.assign(Object.create(null),cart);
+  assert.deepEqual(parseCustomerCart(ownNullPrototype,store,actor),cart);
+});
