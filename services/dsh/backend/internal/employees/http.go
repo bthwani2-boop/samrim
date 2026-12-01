@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	json "encoding/json/v2"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/commandjson"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
@@ -234,22 +233,8 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 // and the separate persisted request hash representation unchanged.
 func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bool) {
 	var input registration
-	media := r.Header.Values("Content-Type")
-	if len(media) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil || r.ContentLength > registrationBodyLimit {
-		return input, false
-	}
-	kind, params, err := mime.ParseMediaType(media[0])
-	if err != nil || kind != "application/json" {
-		return input, false
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return input, false
-		}
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, registrationBodyLimit))
-	if err != nil || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+	body, ok := commandjson.Read(w, r, registrationBodyLimit)
+	if !ok || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
 		return registration{}, false
 	}
 	return input, true

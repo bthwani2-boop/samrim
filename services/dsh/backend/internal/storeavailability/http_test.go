@@ -246,6 +246,9 @@ func TestCanonicalJSONRepresentation(t *testing.T) {
 		{"null", "null", "application/json", "", "", false},
 		{"non-JSON whitespace", "\u00a0{\"name\":\"abc\"}", "application/json", "", "", false},
 		{"charset", "{\"name\":\"abc\"}", "application/json; charset=latin1", "", "", false},
+		{"duplicate charset", "{\"name\":\"abc\"}", "application/json; charset=utf-8; charset=utf-8", "", "", false},
+		{"extended charset", "{\"name\":\"abc\"}", "application/json; charset*=utf-8''utf-8", "", "", false},
+		{"trailing separator", "{\"name\":\"abc\"}", "application/json;", "", "", false},
 		{"encoded", "{\"name\":\"abc\"}", "application/json", "gzip", "", false},
 		{"query", "{\"name\":\"abc\"}", "application/json", "", "?unexpected=1", false},
 	} {
