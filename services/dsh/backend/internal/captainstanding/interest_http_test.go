@@ -222,3 +222,28 @@ func TestPublicCaptainInterestAdmitsCompleteContractDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptainInterestExactIdentityDomain(t *testing.T) {
+	const max int64 = 9007199254740991
+	const token = "operator-test-token"
+	repo := &memoryInterestRepo{entries: []Interest{{ID: max}, {ID: max - 1}}}
+	h := NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, repo))
+	for _, path := range []string{OperatorCaptainInterestPath + "?before=9007199254740992", OperatorCaptainInterestPath + "?before=9223372036854775807"} {
+		if got := interestCall(h, http.MethodGet, path, "", token); got.Code != 400 {
+			t.Errorf("unsafe cursor accepted: %d", got.Code)
+		}
+	}
+	for _, id := range []string{"9007199254740992", "9223372036854775807"} {
+		path := OperatorCaptainInterestPath + "/" + id + "/contact"
+		if got := interestCall(h, http.MethodPatch, path, "{\"contacted\":true}", token); got.Code != 400 {
+			t.Errorf("unsafe contact id accepted: %d", got.Code)
+		}
+	}
+	if got := interestCall(h, http.MethodPatch, OperatorCaptainInterestPath+"/9007199254740991/contact", "{\"contacted\":true}", token); got.Code != 200 || !repo.entries[0].Contacted {
+		t.Fatalf("last exact identity not contactable: %d", got.Code)
+	}
+	repo.entries = []Interest{{ID: max + 1}}
+	if got := interestCall(h, http.MethodGet, OperatorCaptainInterestPath, "", token); got.Code != 503 {
+		t.Errorf("unsafe owner identity published: %d", got.Code)
+	}
+}

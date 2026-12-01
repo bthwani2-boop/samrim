@@ -44,7 +44,7 @@ BEFORE DELETE ON __SCHEMA__.captain_standing
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
 CREATE TABLE __SCHEMA__.captain_interest (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991 NO CYCLE) PRIMARY KEY CHECK (id BETWEEN 1 AND 9007199254740991),
   name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 4 AND 100),
   phone text NOT NULL UNIQUE CHECK (phone ~ '^7[0-9]{8}$'),
   city text NOT NULL CHECK (char_length(trim(city)) BETWEEN 2 AND 80),

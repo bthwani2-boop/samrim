@@ -247,5 +247,46 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 			t.Fatalf("recovery changed first contact: %v %q %v", recoveredAt, recoveredBy, e)
 		}
 	})
+	t.Run("exact-interest-identity", func(t *testing.T) {
+		const max int64 = 9007199254740991
+		// This sequence belongs solely to the disposable fixture.
+		if _, e := db.ExecContext(ctx, "ALTER TABLE "+escaped+".captain_interest ALTER COLUMN id RESTART WITH 9007199254740990"); e != nil {
+			t.Fatal(e)
+		}
+		for _, phone := range []string{"775555555", "776666666"} {
+			entry := candidate
+			entry.Phone = phone
+			if e := repo.Insert(ctx, entry); e != nil {
+				t.Fatal(e)
+			}
+		}
+		page, e := stored.List(ctx, InterestFilter{Limit: 1})
+		if e != nil || len(page.Items) != 1 || page.Items[0].ID != max || page.NextCursor != "9007199254740991" {
+			t.Fatalf("last exact page: %#v %v", page, e)
+		}
+		page, e = stored.List(ctx, InterestFilter{Limit: 1, BeforeID: max})
+		if e != nil || len(page.Items) != 1 || page.Items[0].ID != max-1 {
+			t.Fatalf("exact continuation: %#v %v", page, e)
+		}
+		if _, e = stored.MarkContacted(ctx, max+1, "operator-1"); !errors.Is(e, ErrInvalidChange) {
+			t.Fatalf("unsafe contact: %v", e)
+		}
+		row, e := stored.MarkContacted(ctx, max, "operator-1")
+		if e != nil || row.ID != max || !row.Contacted {
+			t.Fatalf("exact contact: %#v %v", row, e)
+		}
+		if _, e = db.ExecContext(ctx, "UPDATE "+escaped+".captain_interest SET id=9007199254740992 WHERE id=9007199254740991"); e == nil {
+			t.Fatal("unsafe explicit id update committed")
+		}
+		excess := candidate
+		excess.Phone = "779999999"
+		if e = repo.Insert(ctx, excess); e == nil {
+			t.Fatal("exhausted sequence allocated an unsafe id")
+		}
+		var persisted int
+		if e = reader.QueryRowContext(ctx, "SELECT count(*) FROM "+escaped+".captain_interest WHERE id > $1 OR phone=$2", max, excess.Phone).Scan(&persisted); e != nil || persisted != 0 {
+			t.Fatalf("unsafe durable rows: %d %v", persisted, e)
+		}
+	})
 }
 func boolPtr(v bool) *bool { return &v }

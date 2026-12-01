@@ -5,6 +5,7 @@ package captainstanding
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,6 +27,14 @@ type InterestSubmission struct {
 	Experienced       bool   `json:"experienced"`
 	ExperienceDetails string `json:"experienceDetails,omitempty"`
 }
+
+// Interest IDs cross JSON number, decimal path and pagination boundaries.
+const maxInterestID int64 = 1<<53 - 1
+
+func validInterestID(id int64) bool {
+	return id >= 1 && id <= maxInterestID
+}
+
 type Interest struct {
 	ID int64 `json:"id"`
 	InterestSubmission
@@ -127,7 +136,7 @@ func (s *InterestService) authorizeOperator(ctx context.Context, bearer string) 
 }
 
 func (filter InterestFilter) valid() bool {
-	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 ||
+	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 || filter.BeforeID > maxInterestID ||
 		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) {
 		return false
 	}
@@ -151,11 +160,25 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
 		return InterestPage{}, authorityErr
 	}
-	return page, err
+	if err != nil {
+		return InterestPage{}, err
+	}
+	previous := filter.BeforeID
+	for _, row := range page.Items {
+		if !validInterestID(row.ID) || (previous != 0 && row.ID >= previous) {
+			return InterestPage{}, ErrOwnerUnavailable
+		}
+		previous = row.ID
+	}
+	if len(page.Items) > filter.Limit ||
+		(page.NextCursor != "" && (len(page.Items) != filter.Limit || page.NextCursor != strconv.FormatInt(previous, 10))) {
+		return InterestPage{}, ErrOwnerUnavailable
+	}
+	return page, nil
 }
 
 func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id int64) (Interest, error) {
-	if id < 1 {
+	if !validInterestID(id) {
 		return Interest{}, ErrInvalidChange
 	}
 	actor, err := s.authorizeOperator(ctx, bearer)
@@ -166,5 +189,11 @@ func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id i
 	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
 		return Interest{}, authorityErr
 	}
-	return row, err
+	if err != nil {
+		return Interest{}, err
+	}
+	if row.ID != id || !row.Contacted {
+		return Interest{}, ErrUnknownResult
+	}
+	return row, nil
 }
