@@ -380,14 +380,20 @@ test("native maps keys are scoped to the EAS platform, not required for another 
   }
 });
 
-test("Web development loads routes synchronously while production and native defaults remain intact", () => {
-  for (const app of ["customer", "merchant"]) {
-    const config = defineBthwaniExpoApp(app, { web: true });
-    const router = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router");
-    assert.deepEqual(router, ["expo-router", { asyncRoutes: { web: "production" } }]);
-  }
-  const captain = defineBthwaniExpoApp("app-captain");
-  assert.ok(captain.plugins.includes("expo-router"));
+test("each Expo surface retains its exact route-loading and navigation contract", () => {
+  const routerPlugins = config => config.plugins.filter(plugin =>
+    plugin === "expo-router" || (Array.isArray(plugin) && plugin[0] === "expo-router"));
+  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("customer", { web: true })),
+    [["expo-router", { asyncRoutes: { web: "production" } }]]);
+  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("merchant", { web: true })),
+    [["expo-router", {
+      asyncRoutes: { web: "production" },
+      redirects: [
+        { source: "/activate", destination: "/", methods: ["GET", "HEAD"] },
+        { source: "/setup", destination: "/", methods: ["GET", "HEAD"] },
+      ],
+    }]]);
+  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain")), ["expo-router"]);
 });
 
 test("registered native IDs are protected independently of historical dependency manifests", async () => {
