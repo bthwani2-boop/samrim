@@ -347,3 +347,40 @@ test("Store receipt confirms the exact schedule regardless of canonical storage 
   await withFetch(async()=>ownerJson({availability:{...actual,weekly:[weekly[0],weekly[0]]},replay:false}),()=>rejectsAs(
     ()=>updateStoreOperationalAvailability(base,storeId,bearer,command),"OPERATION_RESULT_UNKNOWN"));
 });
+
+test("weekly schedules reject ambiguous intervals at every SDK boundary", async () => {
+  const invalid = [
+    [{weekday:0,opens:480,closes:480}],
+    [{weekday:0,opens:480,closes:600},{weekday:0,opens:540,closes:660}],
+    [{weekday:0,opens:480,closes:600},{weekday:0,opens:480,closes:600}],
+    [{weekday:1,opens:1320,closes:120},{weekday:2,opens:60,closes:180}],
+    [{weekday:6,opens:1380,closes:60},{weekday:0,opens:30,closes:120}],
+  ];
+  let writes = 0;
+  for (const weekly of invalid) {
+    await withFetch(async () => { writes++; return ownerJson({availability:{...updatedAvailability,weekly},replay:false}); },
+      () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,{...change,weekly}),"INVALID_OPERATIONAL_CHANGE"));
+    await withFetch(async () => ownerJson({...availability,weekly}),
+      () => rejectsAs(() => getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+    await withFetch(async () => ownerJson({availability:{...updatedAvailability,weekly},replay:true}),
+      () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,change),"OPERATION_RESULT_UNKNOWN"));
+  }
+  assert.equal(writes,0);
+});
+
+test("weekly intervals preserve overnight and adjacent boundaries, including week wrap", async () => {
+  for (const weekly of [
+    [],
+    [{weekday:6,opens:1380,closes:60},{weekday:0,opens:60,closes:120}],
+    [{weekday:6,opens:1380,closes:1440},{weekday:0,opens:0,closes:60}],
+    [{weekday:1,opens:1320,closes:0},{weekday:2,opens:0,closes:60}],
+    Array.from({length:7},(_,weekday)=>({weekday,opens:0,closes:1440})),
+  ]) {
+    await withFetch(async () => ownerJson({...availability,weekly}),
+      async () => assert.deepEqual((await getStoreOperationalAvailability(base,storeId,bearer)).weekly,weekly));
+    await withFetch(async (_url,options) => {
+      assert.deepEqual(JSON.parse(options.body).weekly,weekly);
+      return ownerJson({availability:{...updatedAvailability,weekly:[...weekly].reverse()},replay:false});
+    }, async () => assert.deepEqual((await updateStoreOperationalAvailability(base,storeId,bearer,{...change,weekly})).availability.weekly,[...weekly].reverse()));
+  }
+});

@@ -1,5 +1,6 @@
 import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isPublicId } from "./public-discovery.ts";
 
@@ -32,44 +33,45 @@ export interface StoreOperationalResult {
   replay: boolean;
 }
 
-/** Capture JSON data only, without executing getters or accepting inherited fields. */
-function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  try {
-    const fields = Object.getOwnPropertyDescriptors(value);
-    const copy: Record<string, unknown> = Object.create(null);
-    for (const key of Reflect.ownKeys(fields)) {
-      if (typeof key !== "string" || (!required.includes(key) && !optional.includes(key))) return null;
-      const field = fields[key];
-      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
-      copy[key] = field.value;
-    }
-    return required.every(key => Object.hasOwn(copy, key)) ? copy : null;
-  } catch {
-    return null;
-  }
+/** Domain keys are admitted on the canonical plain JSON snapshot. */
+function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined {
+  const item = ownerRecord(value);
+  if (!item || !required.every(key => Object.hasOwn(item, key)) ||
+      !Object.keys(item).every(key => required.includes(key) || optional.includes(key))) return undefined;
+  return item;
 }
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
+const dayMinutes = 24 * 60;
+const weekMinutes = 7 * dayMinutes;
+
+/** Mirror DSH ValidateSchedule at the wire boundary, not as orderability
+ * authority. The week is cyclic and intervals are half-open: adjacent
+ * endpoints are valid, overnight wraps, and equal endpoints are ambiguous.
+ * The same immutable snapshot admits requests, reads and historical receipts.
+ */
 function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
-  if (!Array.isArray(value) || value.length > 10080) return null;
-  try {
-    const fields = Object.getOwnPropertyDescriptors(value);
-    if (Reflect.ownKeys(fields).length !== value.length + 1) return null;
-    const weekly: StoreWeeklyWindow[] = [];
-    for (let index = 0; index < value.length; index++) {
-      const field = fields[String(index)];
-      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
-      const item = record(field.value, ["weekday", "opens", "closes"]);
-      if (!item || !integer(item.weekday, 0, 6) || !integer(item.opens, 0, 1439) || !integer(item.closes, 0, 1440)) return null;
-      weekly.push(Object.freeze({ weekday: item.weekday, opens: item.opens, closes: item.closes }));
+  const rows = ownerList(value, weekMinutes);
+  if (!rows) return null;
+  const occupied = new Uint8Array(weekMinutes);
+  const weekly: StoreWeeklyWindow[] = [];
+  for (const row of rows) {
+    const item = ownerRecord(row);
+    if (!item || !exactOwnerKeys(item, ["weekday", "opens", "closes"]) ||
+        !integer(item.weekday, 0, 6) || !integer(item.opens, 0, dayMinutes - 1) ||
+        !integer(item.closes, 0, dayMinutes) || item.opens === item.closes) return null;
+    const start = item.weekday * dayMinutes + item.opens;
+    const end = item.weekday * dayMinutes + item.closes + (item.closes < item.opens ? dayMinutes : 0);
+    for (let minute = start; minute < end; minute++) {
+      const index = minute % weekMinutes;
+      if (occupied[index]) return null;
+      occupied[index] = 1;
     }
-    Object.freeze(weekly);
-    return weekly;
-  } catch {
-    return null;
+    weekly.push(Object.freeze({ weekday: item.weekday, opens: item.opens, closes: item.closes }));
   }
+  Object.freeze(weekly);
+  return weekly;
 }
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
   const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
