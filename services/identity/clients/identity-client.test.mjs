@@ -1903,3 +1903,65 @@ test("Identity wire admission rejects invalid Unicode and nonintegral numbers be
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   }), async () => assert.deepEqual(await request(), { nested: ["😀", "صنعاء", 2] }));
 });
+
+test("Identity admits no late owner receipt before the abort timer runs", async t => {
+  for (const operation of ["read", "command"]) {
+    for (const phase of ["headers", "metadata", "acquire", "chunk", "end", "decode"]) {
+      await t.test(operation + "/" + phase, async t => {
+        let elapsed = 0, released = 0, cancelled = 0, reads = 0;
+        let ownerSignal;
+        const caller = new AbortController();
+        const value = operation === "read" ? principal() : admission();
+        const bytes = Buffer.from(JSON.stringify(value));
+        t.mock.method(performance, "now", () => elapsed);
+        const body = {
+          locked: false,
+          async cancel() { cancelled++; },
+          getReader() {
+            if (phase === "acquire") elapsed = 12000;
+            return {
+              async read() {
+                reads++;
+                if (phase === "chunk" || phase === "end" && reads === 2) elapsed = 12000;
+                return reads === 1 ? { done: false, value: bytes } : { done: true };
+              },
+              async cancel() { cancelled++; },
+              releaseLock() { released++; },
+            };
+          },
+        };
+        if (phase === "decode") {
+          const decode = TextDecoder.prototype.decode;
+          t.mock.method(TextDecoder.prototype, "decode", function(...args) {
+            elapsed = 12000;
+            return decode.apply(this, args);
+          });
+        }
+        t.mock.method(globalThis, "fetch", async (_url, options) => {
+          ownerSignal = options.signal;
+          if (phase === "headers") elapsed = 12000;
+          return {
+            status: operation === "read" ? 200 : 201,
+            get headers() {
+              if (phase === "metadata") elapsed = 12000;
+              return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+            },
+            body,
+          };
+        });
+        const call = operation === "read" ?
+          () => readVerifiedIdentitySession(origin, bearer, caller.signal) :
+          () => admitCurrentCustomerAsMerchant(origin, bearer, caller.signal);
+        await rejectsAs(call, 0, operation === "read" ? "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN");
+        assert.equal(ownerSignal.aborted, true);
+        assert.equal(caller.signal.aborted, false);
+        assert.equal(released, ["headers", "metadata"].includes(phase) ? 0 : 1);
+        assert.equal(cancelled, ["end", "decode"].includes(phase) ? 0 : 1);
+        if (phase === "acquire") assert.equal(reads, 0);
+        t.mock.restoreAll();
+        await withFetch(async () => response(value, operation === "read" ? 200 : 201),
+          async () => assert.deepEqual(await call(), value));
+      });
+    }
+  }
+});

@@ -17,7 +17,12 @@ export class IdentityClientError extends Error {
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
-type RequestScope = Readonly<{ signal: AbortSignal; caller: AbortSignal | undefined; mutation: boolean }>;
+type RequestScope = Readonly<{
+  signal: AbortSignal;
+  caller: AbortSignal | undefined;
+  mutation: boolean;
+  expires: number;
+}>;
 
 const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 export function isIdentityCredential(value: unknown): value is string {
@@ -172,28 +177,21 @@ function invalidReply(scope: RequestScope): IdentityClientError {
   return new IdentityClientError(502, scope.mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
 }
 
-async function within<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
-  if (signal.aborted) throw new Error("Owner request ended");
-  let stop: (() => void) | undefined;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    stop = () => reject(new Error("Owner request ended"));
-    signal.addEventListener("abort", stop, { once: true });
-  });
-  try {
-    return await Promise.race([Promise.resolve().then(() => {
-      if (signal.aborted) throw new Error("Owner request ended");
-      return run();
-    }), deadline]);
-  } finally {
-    if (stop) signal.removeEventListener("abort", stop);
-  }
+// The complete owner exchange has one monotonic lifetime. The timer wakes
+// stalled IO; a queued timer alone cannot establish that a receipt is current.
+function current(scope: RequestScope): boolean {
+  return !scope.signal.aborted && !scope.caller?.aborted && performance.now() < scope.expires;
 }
 
-async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
+function assertCurrent(scope: RequestScope): void {
+  if (!current(scope)) throw interrupted(scope);
+}
+
+async function receive(reply: Response, representation: Representation, scope: RequestScope): Promise<unknown> {
   return readBoundedBody(reply, {
     mode: representation, maxBytes: representation === "empty" ? 0 : responseByteLimit,
-    timeoutMs: responseBodyBudget, signal, allowEncoded: true, boundEncoded: true,
-    canonicalEmptyLength: true, allowEmptyChunks: true,
+    timeoutMs: responseBodyBudget, expiresAt: scope.expires, signal: scope.signal,
+    allowEncoded: true, boundEncoded: true, canonicalEmptyLength: true, allowEmptyChunks: true,
     admitHeaders(headers) { if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new Error("Invalid owner representation"); },
   }, bytes => representation === "empty" ? undefined : parseJSONDocument(decodeHTTPText(bytes), "integer"));
 }
@@ -201,8 +199,15 @@ async function receive(reply: Response, representation: Representation, signal: 
 async function dispatch(
   target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope,
 ): Promise<Response> {
+  assertCurrent(scope);
+  let stop: (() => void) | undefined;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop = () => reject(interrupted(scope));
+    scope.signal.addEventListener("abort", stop, { once: true });
+  });
   try {
-    return await within(scope.signal, async () => {
+    return await Promise.race([Promise.resolve().then(async () => {
+      assertCurrent(scope);
       // Expo's installed native global uses expo/fetch; explicit request
       // metadata also reaches transports which do not implement Request.cache.
       const response = await fetch(target.toString(), {
@@ -214,44 +219,51 @@ async function dispatch(
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
-      if (scope.signal.aborted) discardResponse(response);
+      if (!current(scope)) {
+        discardResponse(response);
+        throw interrupted(scope);
+      }
       return response;
-    });
+    }), stopped]);
   } catch {
     throw interrupted(scope);
+  } finally {
+    if (stop) scope.signal.removeEventListener("abort", stop);
   }
 }
 
 async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method): Promise<unknown> {
-  if (scope.signal.aborted) {
+  if (!current(scope)) {
     discardResponse(reply);
     throw interrupted(scope);
   }
-  if (reply.status === expectedStatus) {
+  const status = reply.status;
+  if (status === expectedStatus) {
     try {
-      const data = await receive(reply, expectedStatus === 204 ? "empty" : "json", scope.signal);
-      if (scope.signal.aborted) throw interrupted(scope);
+      const data = await receive(reply, expectedStatus === 204 ? "empty" : "json", scope);
+      assertCurrent(scope);
       return data;
     } catch {
-      throw scope.signal.aborted ? interrupted(scope) : invalidReply(scope);
+      throw current(scope) ? invalidReply(scope) : interrupted(scope);
     }
   }
   if (reply.ok) {
     discardResponse(reply);
+    assertCurrent(scope);
     throw invalidReply(scope);
   }
   let code: string | undefined;
   try {
-    code = confirmedOwnerError(path, method, reply.status, await receive(reply, "json", scope.signal));
+    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope));
   } catch { /* An unavailable representation cannot establish a refusal. */ }
-  if (scope.signal.aborted) throw interrupted(scope);
+  assertCurrent(scope);
   // A failed owner command may already have committed. No error payload can
   // turn a server failure into confirmed rejection or authorize replay.
-  if (scope.mutation && reply.status >= 500) {
-    throw new IdentityClientError(reply.status, "OPERATION_RESULT_UNKNOWN");
+  if (scope.mutation && status >= 500) {
+    throw new IdentityClientError(status, "OPERATION_RESULT_UNKNOWN");
   }
-  if (code !== undefined) throw new IdentityClientError(reply.status, code);
-  if (reply.status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
+  if (code !== undefined) throw new IdentityClientError(status, code);
+  if (status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
   throw invalidReply(scope);
 }
 
@@ -265,15 +277,21 @@ export async function ownerRequest(
   }
   const target = endpoint(baseUrl, path);
   const lifetime = new AbortController();
-  const scope: RequestScope = { signal: lifetime.signal, caller, mutation: method !== "GET" };
+  const budget = requestBudget(method, path, cleanup);
+  const scope: RequestScope = {
+    signal: lifetime.signal, caller, mutation: method !== "GET", expires: performance.now() + budget,
+  };
   const stop = () => lifetime.abort();
   caller?.addEventListener("abort", stop, { once: true });
   if (caller?.aborted) stop();
-  const deadline = setTimeout(stop, requestBudget(method, path, cleanup));
+  const deadline = setTimeout(stop, budget);
   try {
-    return await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope, path, method);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope, path, method);
+    assertCurrent(scope);
+    return value;
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", stop);
+    if (!current(scope) && !lifetime.signal.aborted) stop();
   }
 }
