@@ -30,12 +30,13 @@ function relationLabel(store: MerchantOwnedStore) {
   return store.relation === "MARKETPLACE" ? "ضمن سوق بثواني" : "متجر مباشر";
 }
 
-export default function MerchantStoreDirectory({ actorId, stores, initialPublication = "all", initialStoreId, onOpenCatalog, onRefresh }: Readonly<{
+export default function MerchantStoreDirectory({ actorId, stores, initialPublication = "all", initialStoreId, onOpenCatalog, onOpenReport, onRefresh }: Readonly<{
   actorId: string;
   stores: readonly MerchantOwnedStore[];
   initialPublication?: MerchantPublicationFilter;
   initialStoreId?: string | undefined;
   onOpenCatalog: (storeId: string, priceStockOnly?: boolean) => void;
+  onOpenReport: (storeId: string) => void;
   onRefresh?: (() => void) | undefined;
 }>) {
   const { theme } = useMobileAppearance();
@@ -84,6 +85,10 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
           <Text style={secondary}>بيانات المخزون لدى DSH ومقترح الاتفاقية لدى WLT. لا تُعد هذه البيانات موافقة على النشر أو اتفاقية نافذة.</Text>
           <Pressable accessibilityRole="button" style={button} onPress={() => onOpenCatalog(selected.id, true)}>
             <Text style={{ color: theme.interactiveText }}>إدارة مخزون هذا المتجر</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="فتح تقرير مخزون هذا المتجر"
+            style={button} onPress={() => onOpenReport(selected.id)}>
+            <Text style={{ color: theme.interactiveText }}>فتح تقرير المخزون</Text>
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel="عرض بيانات تجهيز المتجر"
             accessibilityState={{ expanded: preparationOpen }} style={button}

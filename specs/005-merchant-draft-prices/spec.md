@@ -33,3 +33,6 @@ A Merchant can open all out-of-stock offers in the current Store by selecting an
 ## Direct inventory workspace
 - AC-12: Web sidebar and native More expose a dedicated Inventory destination. Home Store shortcut opens the selected Store's inventory. All inventory counts, filters, pagination and eligible draft price/stock writes reuse the existing DSH owner contract and recovery form.
 - AC-13: Inventory mode stays focused when choosing another authorized Store; hide product creation/import/export and identity editing there. Product management retains its existing mode and controls. Revoked Store and actor changes discard old rows, summary and actions; no fake counts, new grants, published edits or bulk writes.
+
+## Store-scoped inventory report navigation
+- AC-14: Home and Store details open the existing report for that verified Store. Drill-through to Inventory preserves the chosen Store and owner status selector; returning restores the report selection and its originating Store details when still authorized. Foreign or revoked targets never select another Store implicitly; actor changes discard prior scope. No new route, data source, grants or write authority.

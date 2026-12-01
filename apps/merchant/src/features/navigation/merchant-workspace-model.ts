@@ -1,4 +1,4 @@
-import type { MerchantOwnedStore } from "@bthwani/dsh";
+import type { MerchantCatalogStatus, MerchantOwnedStore } from "@bthwani/dsh";
 
 export const merchantNavigation = [
   { id: "home", label: "الرئيسية", description: "ملخص المتاجر المرتبطة بحسابك" },
@@ -39,4 +39,94 @@ export function filterMerchantStores(
     (relation === "all" || store.relation === relation) &&
     (store.name.normalize("NFKC").toLowerCase().includes(term) || store.id.includes(term)),
   );
+}
+
+type StoreTarget = Readonly<{ actorId: string; storeId: string }>;
+type StoreDirectoryLocation = Readonly<{
+  section: "stores";
+  publication?: MerchantPublicationFilter;
+  target?: StoreTarget;
+}>;
+type ReportLocation = Readonly<{
+  section: "insights";
+  target?: StoreTarget;
+  returnTo?: StoreDirectoryLocation;
+}>;
+type CatalogLocation = Readonly<{
+  section: "products" | "inventory";
+  target?: StoreTarget;
+  status?: MerchantCatalogStatus | undefined;
+  returnTo?: StoreDirectoryLocation | ReportLocation;
+}>;
+export type MerchantWorkspaceLocation =
+  | StoreDirectoryLocation
+  | ReportLocation
+  | CatalogLocation
+  | Readonly<{ section: "staff"; target?: StoreTarget }>
+  | Readonly<{ section: Exclude<MerchantSection, "stores" | "insights" | "products" | "inventory" | "staff"> }>;
+
+type WorkspaceAction =
+  | Readonly<{ type: "section"; section: MerchantSection }>
+  | Readonly<{ type: "stores"; publication: MerchantPublicationFilter }>
+  | Readonly<{ type: "store"; section: "stores" | "products" | "inventory" | "insights" | "staff"; storeId: string }>
+  | Readonly<{ type: "report-catalog"; storeId: string; status: MerchantCatalogStatus | undefined }>
+  | Readonly<{ type: "back" }>;
+
+export function workspaceStoreId(
+  target: StoreTarget | undefined,
+  actorId: string,
+  stores: readonly MerchantOwnedStore[],
+): string | undefined {
+  return actorId && target?.actorId === actorId && stores.some(store => store.id === target.storeId)
+    ? target.storeId : undefined;
+}
+
+export function navigateMerchantWorkspace(
+  current: MerchantWorkspaceLocation,
+  actorId: string,
+  stores: readonly MerchantOwnedStore[],
+  action: WorkspaceAction,
+): MerchantWorkspaceLocation {
+  switch (action.type) {
+    case "section":
+      return current.section === action.section ? current : { section: action.section };
+    case "stores":
+      return { section: "stores", publication: action.publication };
+    case "back": {
+      if (!("returnTo" in current) || !current.returnTo) return current;
+      const destination = current.returnTo;
+      if (!destination.target || !workspaceStoreId(destination.target, actorId, stores)) return { section: destination.section };
+      if (destination.section === "insights" && destination.returnTo &&
+          !workspaceStoreId(destination.returnTo.target, actorId, stores)) {
+        return { section: "insights", target: destination.target };
+      }
+      return destination;
+    }
+    case "report-catalog": {
+      if (current.section !== "insights") return current;
+      const target = { actorId, storeId: action.storeId };
+      if (!workspaceStoreId(target, actorId, stores)) return current;
+      return { section: "inventory", target, status: action.status, returnTo: { ...current, target } };
+    }
+    case "store": {
+      const target = { actorId, storeId: action.storeId };
+      if (!workspaceStoreId(target, actorId, stores)) return current;
+      const details: StoreDirectoryLocation = {
+        section: "stores",
+        publication: current.section === "stores" ? current.publication ?? "all" : "all",
+        target,
+      };
+      switch (action.section) {
+        case "stores":
+          return details;
+        case "staff":
+          return { section: "staff", target };
+        case "insights":
+          return { section: "insights", target, returnTo: details };
+        case "products":
+        case "inventory":
+          return { section: action.section, target, returnTo: details };
+      }
+    }
+  }
 }
