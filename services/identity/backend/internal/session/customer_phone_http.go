@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -65,8 +64,7 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		phoneError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if mediaType != "application/json" || r.URL.RawQuery != "" {
+	if !admitJSONRequest(r, 512) {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}

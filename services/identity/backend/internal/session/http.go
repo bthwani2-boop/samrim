@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +23,33 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
+// admitJSONRequest is the shared HTTP representation boundary for Identity
+// JSON commands. Go net/http owns transfer framing; native MIME and JSON
+// decoders own syntax. Only unencoded UTF-8 JSON is supported.
+func admitJSONRequest(r *http.Request, maxBody int64) bool {
+	media := r.Header.Values("Content-Type")
+	if len(media) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
+		r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" ||
+		r.Body == nil || r.ContentLength == 0 || r.ContentLength < -1 || r.ContentLength > maxBody {
+		return false
+	}
+	kind, params, err := mime.ParseMediaType(media[0])
+	if err != nil || kind != "application/json" {
+		return false
+	}
+	if len(params) == 0 {
+		return strings.EqualFold(strings.TrimSpace(media[0]), "application/json")
+	}
+	// The only tolerated parameter is one explicit UTF-8 charset. MIME
+	// parsing alone collapses identical duplicate parameters.
+	_, parameter, found := strings.Cut(media[0], ";")
+	name, _, assigned := strings.Cut(parameter, "=")
+	return found && assigned && len(params) == 1 &&
+		strings.Count(media[0], ";") == 1 &&
+		strings.EqualFold(strings.TrimSpace(name), "charset") &&
+		strings.EqualFold(params["charset"], "utf-8")
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

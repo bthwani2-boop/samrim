@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -39,8 +38,7 @@ func (h *operatorPasskeyRecoveryHandler) ServeHTTP(w http.ResponseWriter, r *htt
 		len(r.Header.Values("Authorization")) != 0 ||
 		len(r.Header.Values("X-Actor-ID")) != 0 ||
 		len(r.Header.Values("X-Role")) != 0 ||
-		strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))) != "application/json" ||
-		r.ContentLength == 0 || r.ContentLength > 65536 {
+		!admitJSONRequest(r, 65536) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}

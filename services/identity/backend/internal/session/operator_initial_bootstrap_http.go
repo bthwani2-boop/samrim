@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -75,8 +74,7 @@ func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r 
 		len(r.Header.Values("Authorization")) > 0 ||
 		len(r.Header.Values("X-Actor-ID")) > 0 ||
 		len(r.Header.Values("X-Role")) > 0 ||
-		strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))) != "application/json" ||
-		r.ContentLength > 65536 || r.ContentLength == 0 {
+		!admitJSONRequest(r, 65536) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}

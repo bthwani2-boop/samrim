@@ -6,7 +6,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -40,6 +39,10 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
+	if finish && !admitJSONRequest(r, 65536) {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
 	if h == nil || h.owner == nil {
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
@@ -57,14 +60,6 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		respond(w, http.StatusOK, options)
-		return
-	}
-	if r.ContentLength > 65536 || r.ContentLength == 0 {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
-	}
-	if strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))) != "application/json" {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 65536)
