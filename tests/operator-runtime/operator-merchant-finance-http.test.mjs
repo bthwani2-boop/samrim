@@ -16,6 +16,7 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
   const { app: panel, nextCli, mode, env } = operatorInvocation([]);
   const permissions = new Set(["finance"]);
   let identityAvailable = true;
+  let standingMode = "ready";
   const ownerCalls = [];
   const expiry = new Date(Date.now() + 10 * 60_000).toISOString();
   const owner = createServer((request, response) => {
@@ -27,6 +28,16 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
     if (!identityAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
     if (request.headers.authorization !== "Bearer " + token) {
       return send(401, { error: "UNAUTHORIZED" });
+    }
+    if (route === "/v1/operators/stores/store-a/financial-standing") {
+      if (!permissions.has("finance") || standingMode === "denied") return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      if (standingMode === "unavailable") return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
+      return send(200, { actorId: standingMode === "foreign" ? "foreign-operator" : "operator-finance-rename",
+        storeId: "store-a", ownerActorId: "merchant-private",
+        relation: standingMode === "changed" ? "MARKETPLACE" : "DIRECT" });
+    }
+    if (route === "/v1/operators/stores/absent/financial-standing") {
+      return send(404, { code: "STORE_NOT_FOUND" });
     }
     if (route === "/v1/operators/stores/store-a/commercial-agreement") {
       return permissions.has("finance") ? send(200, {storeId:"store-a", proposal:{
@@ -76,6 +87,7 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
       OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
       OPERATOR_PASSKEY_BROWSER_ORIGIN: base,
       OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:" + ownerPort,
+      OPERATOR_POLICY_DSH_ORIGIN: "http://127.0.0.1:" + ownerPort,
       OPERATOR_FINANCE_WLT_ORIGIN: "http://127.0.0.1:" + ownerPort } }, "http://127.0.0.1:" + port, async () => {
     for (const [legacy, canonical] of cases) {
       const canonicalResponse = await request("/finance/" + canonical);
@@ -123,6 +135,30 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
     assert.match(html,/data-owner-readback="ready"/);
     assert.match(html,/9007199254740993/);
     assert.match(html,/بانتظار التفعيل/);
+    assert.match(html, /data-dsh-standing="ready"/);
+    assert.doesNotMatch(html, /merchant-private/);
+    standingMode = "changed";
+    const changed = await request("/finance/merchant-store-commissions?storeId=store-a");
+    assert.match(await changed.text(), /data-standing-mismatch="true"/);
+    standingMode = "unavailable";
+    const unavailable = await request("/finance/merchant-store-commissions?storeId=store-a");
+    const unavailableHtml = await unavailable.text();
+    assert.match(unavailableHtml, /data-dsh-standing="unavailable"/);
+    assert.match(unavailableHtml, /data-owner-readback="ready"/);
+    standingMode = "denied";
+    const deniedBefore = ownerCalls.filter(path => path.includes("/commercial-agreement")).length;
+    const standingDenied = await request("/finance/merchant-store-commissions?storeId=store-a");
+    const standingDeniedHtml = await standingDenied.text();
+    assert.match(standingDeniedHtml, /data-dsh-standing="denied"/);
+    assert.doesNotMatch(standingDeniedHtml, /9007199254740993/);
+    assert.equal(ownerCalls.filter(path => path.includes("/commercial-agreement")).length, deniedBefore);
+    standingMode = "foreign";
+    const foreign = await request("/finance/merchant-store-commissions?storeId=store-a");
+    const foreignHtml = await foreign.text();
+    assert.match(foreignHtml, /data-dsh-standing="invalid"/);
+    assert.doesNotMatch(foreignHtml, /9007199254740993|foreign-operator|merchant-private/);
+    assert.equal(ownerCalls.filter(path => path.includes("/commercial-agreement")).length, deniedBefore);
+    standingMode = "ready";
     const absent = await request("/finance/merchant-store-commissions?storeId=absent");
     assert.match(await absent.text(),/data-owner-readback="absent"/);
     const before=ownerCalls.filter(path=>path.includes("/commercial-agreement")).length;

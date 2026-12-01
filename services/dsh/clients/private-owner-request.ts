@@ -45,6 +45,7 @@ const captainDetail: FailurePolicy = { field: "error", statuses: { ...captainRea
 // The owner handlers define the permitted status/code pairs. Bind them to
 // generated route identities, never to free-form text from an intermediary.
 const failurePolicies = {
+  getOperatorStoreFinancialStanding: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"] } },
   getStoreOperationalAvailability: { field: "code", statuses: { ...storeCommon, 404: ["STORE_NOT_FOUND"] } },
   updateStoreOperationalAvailability: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["STORE_AVAILABILITY_VERSION_CONFLICT", "OPERATIONAL_POLICY_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   getCityStoreOperationalPolicy: storeRead,
