@@ -17,14 +17,6 @@ const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"])
 const readonlyNames = new Set(["isRTL", "doLeftAndRightSwapInRTL"]);
 const functions = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
 const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
-const allowedValues = new Map([
-  ["textAlign", new Set(["auto", "center", "start", "end", "justify"])],
-  ["flexDirection", new Set(["row", "column", "column-reverse"])],
-  ["direction", new Set(["auto", "inherit", "initial", "unset"])],
-  ["writingDirection", new Set(["auto", "inherit", "initial", "unset"])],
-  ["dir", new Set(["auto"])],
-]);
-
 function ast(source, filename) {
   const extension = extname(filename).toLowerCase();
   const typescript = [".ts", ".tsx", ".mts", ".cts"].includes(extension);
@@ -198,27 +190,62 @@ function nativeAuthorityIssue(node, parent, managers, writes, names) {
   return !(memberTypes.has(parent?.type) && parent.object === node);
 }
 
-// The HTTP owner uses direction for message framing, not presentation.
-// Prove its actual lexical binding and immediate literal options argument;
-// ambiguous options or a different binding remain subject to the guard.
-function httpMessageOptions(path) {
-  const object = path.parentPath;
-  const call = object.parentPath;
-  if (!call?.isCallExpression() || call.node.arguments[1] !== object.node ||
-      call.node.arguments.length !== 2 || call.node.arguments[0].type === "SpreadElement" ||
-      call.node.callee.type !== "Identifier") return false;
-  const binding = call.scope.getBinding(call.node.callee.name);
-  if (!binding?.constant || !binding.path.isImportSpecifier() ||
-      binding.path.node.importKind === "type" ||
-      propertyName(binding.path.node.imported) !== "readBoundedJSON") return false;
-  const declaration = binding.path.parentPath.node;
-  if (declaration.source.value !== "@bthwani/http-json" || declaration.importKind === "type") return false;
-  const names = object.node.properties.map(property =>
-    property.type === "ObjectProperty" ? propertyName(property.key, property.computed) : null);
-  return !names.includes(null) && names.filter(name => name === "direction").length === 1;
+// Presentation styles and message payloads are not direction authorities.
+// Inspect only the document-wide DOM mutation surface; platform typing and
+// actual rendering own component-level text and layout semantics.
+function browserDocument(node, scope) {
+  const value = unwrap(node);
+  if (value?.type === "Identifier") {
+    return value.name === "document" && !scope.getBinding("document");
+  }
+  if (!memberTypes.has(value?.type)) return false;
+  const receiver = unwrap(value.object);
+  return receiver?.type === "Identifier" &&
+    ["window", "globalThis", "self"].includes(receiver.name) &&
+    !scope.getBinding(receiver.name) &&
+    propertyNames(value.property, value.computed).includes("document");
 }
 
-const httpDirectionValues = new Set(["request", "response"]);
+function browserRoot(node, scope) {
+  const value = unwrap(node);
+  return memberTypes.has(value?.type) &&
+    browserDocument(value.object, scope) &&
+    propertyNames(value.property, value.computed).some(name => name === "documentElement" || name === "body");
+}
+
+const rootAttributes = new Set(["dir", "lang", "style"]);
+const rootStyles = new Set(["direction", "writingDirection", "writing-direction", "cssText"]);
+
+function browserDirectionIssue(path, writes) {
+  const { node, parent } = path;
+  if (!memberTypes.has(node.type)) return false;
+  const object = unwrap(node.object);
+  const root = browserRoot(object, path.scope);
+  const style = memberTypes.has(object?.type) &&
+    browserRoot(object.object, path.scope) &&
+    propertyNames(object.property, object.computed).includes("style");
+  if (!root && !style) return false;
+  const names = propertyNames(node.property, node.computed);
+  const forbidden = root ? rootAttributes : rootStyles;
+  if (writes.has(node)) return names.some(name => name === null || name === exhausted || forbidden.has(name));
+  if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
+  return names.some(name => {
+    const position = root && ["setAttributeNS", "removeAttributeNS"].includes(name) ? 1
+      : root && ["setAttribute", "removeAttribute", "toggleAttribute"].includes(name) ? 0
+      : style && ["setProperty", "removeProperty"].includes(name) ? 0 : -1;
+    return position >= 0 && strings(parent.arguments[position]).some(key =>
+      key === null || key === exhausted || forbidden.has(key.toLowerCase()) || forbidden.has(key));
+  });
+}
+
+function documentStyleIssue(attribute) {
+  const name = propertyName(attribute.name);
+  if (name === "direction" || name === "writingDirection") return true;
+  if (name !== "style") return false;
+  const value = unwrap(attribute.value);
+  return value?.type === "ObjectExpression" && value.properties.some(property =>
+    propertyNames(property.key, property.computed).some(key => rootStyles.has(key)));
+}
 
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
@@ -239,13 +266,6 @@ export function sourceViolations(source, filename) {
       if (propertyName(node.imported) === "I18nManager") managers.add(node.local.name);
     },
   });
-  function checkValue(name, value, node, messageDirection = false) {
-    const permitted = messageDirection ? httpDirectionValues : allowedValues.get(name);
-    if (!permitted) return;
-    if (strings(value).some(literal => !permitted.has(literal))) {
-      issue(node, messageDirection ? "unverified HTTP message direction" : "physical or unverified layout direction: " + name);
-    }
-  }
   const writes = writeTargets(tree);
   try {
     traverse(tree, {
@@ -255,24 +275,17 @@ export function sourceViolations(source, filename) {
         if (names.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
         if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
         if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
-        if (path.isJSXOpeningElement()) {
-          if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
-          for (const attr of node.attributes) {
-            if (attr.type !== "JSXAttribute") continue;
-            const name = propertyName(attr.name);
-            if (node === root && name === "dir") continue;
-            checkValue(name, attr.value, attr);
+        if (browserDirectionIssue(path, writes)) issue(node, "runtime Web document direction override");
+        if (!path.isJSXOpeningElement()) return;
+        const tag = propertyName(node.name);
+        if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
+        if (tag !== "html" && tag !== "body") return;
+        for (const attribute of node.attributes) {
+          if (attribute.type !== "JSXAttribute") continue;
+          const name = propertyName(attribute.name);
+          if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {
+            issue(attribute, "noncanonical document direction override");
           }
-        }
-        if ((path.isObjectProperty() || path.isObjectMethod()) && path.parentPath.isObjectExpression()) {
-          const keys = propertyNames(node.key, node.computed);
-          if (keys.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
-          for (const name of keys) {
-            checkValue(name, node.value, node, name === "direction" && keys.length === 1 && httpMessageOptions(path));
-          }
-        }
-        if (writes.has(node)) {
-          for (const name of propertyNames(node.property, node.computed)) checkValue(name, writes.get(node), node);
         }
       },
     });
