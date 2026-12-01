@@ -1,5 +1,5 @@
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -31,13 +31,23 @@ const opaqueBearer = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const maxStores = 100;
 const maxResponseBytes = 262144;
 
-function storeFrom(value: unknown): MerchantOwnedStore {
+/** Registration normalizes with Go's Unicode White_Space, not JS trim.
+ * Reject control characters and non-scalars without altering stored names.
+ */
+export function normalizeMerchantStoreName(value: unknown): string | null {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cs}]/u.test(value)) return null;
+  const name = trimOwnerWhitespace(value);
+  return name.length > 0 && Array.from(name).length <= 120 ? name : null;
+}
+
+/** One exact Store row projection for standing, registration and recovery. */
+export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | null {
   const store = ownerRecord(value);
   if (!store || !exactOwnerKeys(store, ["id", "name", "relation", "published"]) ||
       !isPublicId(store.id) || typeof store.name !== "string" ||
-      store.name.trim().length === 0 || Array.from(store.name).length > 120 ||
+      normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
       (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
-      typeof store.published !== "boolean") throw invalidStanding();
+      typeof store.published !== "boolean") return null;
   return { id: store.id, name: store.name, relation: store.relation, published: store.published };
 }
 
@@ -55,8 +65,8 @@ export function standingFrom(body: unknown): MerchantDSHStanding {
   const stores: MerchantOwnedStore[] = [];
   const ids = new Set<string>();
   for (const row of rows) {
-    const store = storeFrom(row);
-    if (ids.has(store.id)) throw invalidStanding();
+    const store = merchantOwnedStoreFrom(row);
+    if (!store || ids.has(store.id)) throw invalidStanding();
     ids.add(store.id);
     stores.push(store);
   }
