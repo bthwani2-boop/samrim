@@ -1,7 +1,7 @@
 import { listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicStoreBrowse } from "../../../../src/features/stores/public-store-query";
+import { parsePublicCategoryQuery } from "../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
@@ -22,9 +22,7 @@ export default async function Page({ searchParams }: Readonly<{
     return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية من Identity." owner="Identity" />;
   }
 
-  const params = await searchParams;
-  const scope = Object.keys(params).every(key => key === "city" || key === "cursor")
-    ? parsePublicStoreBrowse(params) : null;
+  const scope = parsePublicCategoryQuery(await searchParams);
   const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let cities: PublicPage<string> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;

@@ -2,7 +2,7 @@ import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
-import { parseOperatorHomeCity, parsePublicStoreBrowse, publicSearchInputTitle } from "../stores/public-store-query";
+import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "متاح للطلبات وفق حالة DSH",
@@ -73,22 +73,25 @@ function marketFacts(city: string, reads: MarketReads) {
   );
 }
 
-export default async function PublicMarketOverview({ searchParams, canVisitStores, canVisitCatalog, canViewPublicMarket = false, action = "/workspace" }: Readonly<{
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+type MarketOverviewProps = Readonly<{
   canVisitStores: boolean;
   canVisitCatalog: boolean;
   canViewPublicMarket?: boolean;
-  action?: "/workspace" | "/merchants" | "/marketing" | "/catalog/products";
-}>) {
+} & (
+  | { action?: "/workspace" | "/merchants" | "/marketing"; searchParams: Promise<Record<string, string | string[] | undefined>> }
+  | { action: "/catalog/products"; storePicker: StoreBrowse | null }
+)>;
+
+export default async function PublicMarketOverview(props: MarketOverviewProps) {
+  const { canVisitStores, canVisitCatalog, canViewPublicMarket = false, action = "/workspace" } = props;
   // The workspace page is already protected by Identity, but this view
   // contains public DSH facts only. Never infer management grants from them.
   if (!canVisitStores && !canVisitCatalog && !canViewPublicMarket) return null;
-  const params = await searchParams;
-  const products = action === "/catalog/products";
-  const productStores = products
-    ? parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor })
-    : null;
-  const city = products ? productStores?.city ?? null : parseOperatorHomeCity(params);
+  const products = props.action === "/catalog/products";
+  const productStores = props.action === "/catalog/products" ? props.storePicker : null;
+  const city = props.action === "/catalog/products"
+    ? props.storePicker?.city ?? null
+    : parseOperatorHomeCity(await props.searchParams);
   function productStoresHref(cursor?: string) {
     const query = new URLSearchParams({ city: city ?? "" });
     if (productStores?.query) query.set("storeQ", productStores.query);

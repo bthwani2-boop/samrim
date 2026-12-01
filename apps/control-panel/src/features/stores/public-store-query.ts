@@ -3,13 +3,15 @@ import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
 
 type QueryParams = Record<string, string | string[] | undefined>;
 type SearchPage = Readonly<{ query: string; cursor?: string }>;
-type StoreBrowse = SearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
+export type StoreBrowse = SearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
 type OfferBrowse = SearchPage & Readonly<{ storeId: string }>;
 type OfferFilter = Readonly<{ offerQuery?: string | undefined }>;
 type StoreDetail = StoreBrowse & OfferFilter & Readonly<{ storeId: string }>;
 
 function admits(params: QueryParams, keys: readonly string[]): boolean {
-  return params !== null && typeof params === "object" && !Array.isArray(params)
+  if (params === null || typeof params !== "object" || Array.isArray(params)) return false;
+  const prototype = Object.getPrototypeOf(params);
+  return (prototype === null || prototype === Object.prototype)
     && Reflect.ownKeys(params).every(key => typeof key === "string" && keys.includes(key))
     && keys.every(key => !(key in params) || Object.hasOwn(params, key));
 }
@@ -48,6 +50,21 @@ export function parsePublishedOfferQuery(params: QueryParams): OfferBrowse | nul
   if (store === undefined && q === undefined && cursor === undefined) return { storeId: "", query: "" };
   const scope = page(q, cursor);
   return isPublicId(store) && scope ? { storeId: store, ...scope } : null;
+}
+
+export function parsePublicCategoryQuery(params: QueryParams): StoreBrowse | null {
+  return admits(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
+}
+
+type CatalogQuery =
+  | { kind: "stores"; scope: StoreBrowse | null }
+  | { kind: "offers"; scope: OfferBrowse | null };
+
+export function parsePublicCatalogQuery(params: QueryParams, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
+  if (pathname === "/catalog/products" && admits(params, ["city", "storeQ", "storeCursor"])) {
+    return { kind: "stores", scope: parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor }) };
+  }
+  return { kind: "offers", scope: parsePublishedOfferQuery(params) };
 }
 
 export function parsePublicStoreDetail(storeId: string, params: QueryParams): StoreDetail | null {

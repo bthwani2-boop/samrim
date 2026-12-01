@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseOperatorHomeCity, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
+import { parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicCategoryQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
 
 test("directory empty state and scoped filters round trip", () => {
   assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });
@@ -142,4 +142,32 @@ test('market city admission rejects non-own, non-record and unrecognized selecto
     assert.equal(parseOperatorHomeCity(input), null);
   }
   assert.equal(parseOperatorHomeCity(Object.assign(Object.create(null), { city: 'sanaa' })), 'sanaa');
+});
+
+test("catalog route admits exactly one of the published store picker or offer query domains", () => {
+  assert.deepEqual(parsePublicCatalogQuery({}, "/catalog/products"), { kind: "stores", scope: { city: "", query: "" } });
+  assert.deepEqual(parsePublicCatalogQuery({ city: "sanaa", storeQ: " tea ", storeCursor: "next_2" }, "/catalog/products"),
+    { kind: "stores", scope: { city: "sanaa", query: "tea", cursor: "next_2" } });
+  assert.deepEqual(parsePublicCatalogQuery({ city: ["sanaa", "aden"] }, "/catalog/products"), { kind: "stores", scope: null });
+  assert.deepEqual(parsePublicCatalogQuery({ storeQ: "tea" }, "/catalog/products"), { kind: "stores", scope: null });
+  assert.deepEqual(parsePublicCatalogQuery({ city: "sanaa", storeCursor: "." }, "/catalog/products"), { kind: "stores", scope: null });
+  for (const route of ["/catalog", "/catalog/products"]) {
+    assert.deepEqual(parsePublicCatalogQuery({ store: "market-sanaa", q: "tea", cursor: "next" }, route),
+      { kind: "offers", scope: { storeId: "market-sanaa", query: "tea", cursor: "next" } });
+    for (const params of [null, Object.create({ city: "sanaa" }), { city: "sanaa", store: "market-sanaa" },
+      { city: "sanaa", [Symbol("foreign")]: true }, Object.defineProperty({ city: "sanaa" }, "q", { value: "foreign" })]) {
+      assert.deepEqual(parsePublicCatalogQuery(params, route), { kind: "offers", scope: null });
+    }
+  }
+  assert.deepEqual(parsePublicCatalogQuery({}, "/catalog"), { kind: "offers", scope: { storeId: "", query: "" } });
+});
+
+test("category pagination admits only its own city and cursor selectors", () => {
+  assert.deepEqual(parsePublicCategoryQuery({}), { city: "", query: "" });
+  assert.deepEqual(parsePublicCategoryQuery({ city: "sanaa", cursor: "next_2" }), { city: "sanaa", query: "", cursor: "next_2" });
+  for (const params of [null, [], { cursor: "next" }, { city: "sanaa", q: "tea" },
+    { city: "sanaa", vertical: "grocery" }, { city: "sanaa", cursor: "." }, Object.create({ city: "sanaa" }),
+    Object.defineProperty({ city: "sanaa" }, "q", { value: "foreign" })]) {
+    assert.equal(parsePublicCategoryQuery(params), null);
+  }
 });

@@ -3,7 +3,7 @@ import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { parsePublishedOfferQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
+import { parsePublicCatalogQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 
@@ -19,8 +19,9 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
 
   const params = await searchParams;
   const products = pathname === "/catalog/products";
-  const choosingStore = products && Object.keys(params).every(key => ["city", "storeQ", "storeCursor"].includes(key));
-  const scope = parsePublishedOfferQuery(choosingStore ? {} : params);
+  const selection = parsePublicCatalogQuery(params, pathname);
+  const choosingStore = selection.kind === "stores";
+  const scope = selection.kind === "offers" ? selection.scope : { storeId: "", query: "" };
   const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
@@ -55,7 +56,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
           ولا تمنح صلاحية تعديل السعر أو النشر أو إنشاء طلب.</p>
       </header>
 
-      {choosingStore && <PublicMarketOverview searchParams={searchParams} action="/catalog/products"
+      {selection.kind === "stores" && <PublicMarketOverview storePicker={selection.scope} action="/catalog/products"
         canVisitStores={false} canVisitCatalog />}
       {products && !choosingStore && <a href={pathname}>اختيار متجر آخر</a>}
       <form action={pathname} method="get" className={catalogStyles.filters} aria-label="تصفية العروض المنشورة">
