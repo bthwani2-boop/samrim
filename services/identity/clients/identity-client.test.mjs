@@ -9,6 +9,7 @@ import {
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
+  parseCustomerPhoneChallenge,
   readPersistentIdentityRole,
   readVerifiedIdentitySession,
   resumeCurrentCustomerCaptainSession,
@@ -383,6 +384,38 @@ test("phone proof carries exact JSON without credentials and logout requires a n
   // DELETE may already have committed: keep the outcome unknown.
   await withFetch(async () => new Response(null, { status: 204 }),
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+});
+
+test("phone client rejects noncanonical input before any owner dispatch", async () => {
+  const ticket = "a".repeat(48);
+  await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {
+    for (const phone of [null, undefined, 770000001, [], {}, "", "770000001", "+967790000001",
+      " +967770000001", "+967770000001 ", "+967٧٧٠٠٠٠٠٠١", "+967770000001\n"]) {
+      await rejectsAs(() => issueCustomerPhoneChallenge(origin, phone), 400, "INVALID_REQUEST");
+    }
+    for (const bad of [null, undefined, 123, [], {}, "", "a".repeat(47), "a".repeat(49), "A".repeat(48),
+      ticket + "\n"]) {
+      await rejectsAs(() => verifyCustomerPhoneChallenge(origin, bad, "123456"), 400, "INVALID_REQUEST");
+    }
+    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n"]) {
+      await rejectsAs(() => verifyCustomerPhoneChallenge(origin, ticket, code), 400, "INVALID_REQUEST");
+    }
+  });
+  for (const value of [null, undefined, 1, [], {}]) assert.equal(normalizeYemeniMobile(value), undefined);
+});
+
+test("phone client admits only one own canonical ticket field", () => {
+  const ticket = "a".repeat(48);
+  assert.equal(parseCustomerPhoneChallenge({ ticket }), ticket);
+  const nullPrototype = Object.assign(Object.create(null), { ticket });
+  assert.equal(parseCustomerPhoneChallenge(nullPrototype), ticket);
+  const inherited = Object.assign(Object.create({ ticket }), { unrelated: true });
+  const array = Object.assign([], { ticket });
+  for (const bad of [null, undefined, [], {}, array, inherited, { ticket, extra: true },
+    { ticket: 1 }, { ticket: "" }, { ticket: "A".repeat(48) }, { ticket: ticket + "\n" }]) {
+    assert.throws(() => parseCustomerPhoneChallenge(bad), error => error instanceof IdentityClientError &&
+      error.status === 502 && error.code === "OPERATION_RESULT_UNKNOWN");
+  }
 });
 
 const roleOperations = [
