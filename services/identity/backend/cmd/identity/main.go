@@ -150,12 +150,12 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.CaptainAdmitPath, captain)
 		routes.Handle(session.CaptainReentryPath, captain)
 	}
-	// Operator administration is an opt-in synthetic Identity owner endpoint.
-	// A PATCH-specific mux pattern preserves the existing GET /operators/me permission read.
-	// No original Operator is created or reactivated by enabling this route.
-	if os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN") == "true" {
-		routes.Handle("GET /v1/operators/{actorId}/permissions",
-			session.NewOperatorPermissionReviewHandler(reader))
+	// Session verification needs the original Operator's own read even when
+	// cross-actor review and permission changes are disabled.
+	operatorPermissionAdmin := os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN") == "true"
+	routes.Handle("GET /v1/operators/{actorId}/permissions",
+		session.NewOperatorPermissionReviewHandler(reader, operatorPermissionAdmin))
+	if operatorPermissionAdmin {
 		routes.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}",
 			session.NewOperatorPermissionManagementHandler(reader))
 	}

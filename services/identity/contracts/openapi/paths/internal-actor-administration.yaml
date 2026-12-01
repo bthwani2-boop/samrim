@@ -78,7 +78,7 @@ paths:
       operationId: reviewOriginalOperatorPermissions
       summary: Read current permission revisions for an active Operator
       description: >-
-        Isolated development only. The current bearer must identify the original bootstrapped Operator. A delegated permission cannot authorize this read. The target may be the original Operator or another active Operator. Unassigned scopes have no stored revision and are omitted.
+        Isolated development only. The current bearer must identify the original bootstrapped Operator. A delegated permission cannot authorize this read. The original Operator can read their own revisions. Reading another active Operator also requires isolated permission administration to be enabled. Unassigned scopes have no stored revision and are omitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -134,14 +134,14 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
-          description: Current session does not represent the original Operator
+          description: Current session does not represent the original Operator, or cross-actor review is disabled
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '404':
-          description: Unknown or inactive target Operator, or isolated review unavailable
+          description: Unknown or inactive target Operator
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
