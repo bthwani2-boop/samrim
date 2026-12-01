@@ -17,7 +17,7 @@ test("private vertical reads dispatch only canonical scope",async t=>{
     assert.equal(init.method,"GET");
     return new Response(JSON.stringify(page),{headers:{"content-type":"application/json","cache-control":"no-store"}});
   });
-  assert.deepEqual(await listOperatorCatalogVerticals("http://localhost:8080",actor,"token","food"),page);
-  await assert.rejects(listOperatorCatalogVerticals("http://localhost:8080",actor,"token","."),{code:"INVALID_REQUEST"});
+  assert.deepEqual(await listOperatorCatalogVerticals("http://localhost:8080",actor,Buffer.alloc(32, 7).toString("base64url"),"food"),page);
+  await assert.rejects(listOperatorCatalogVerticals("http://localhost:8080",actor,Buffer.alloc(32, 7).toString("base64url"),"."),{code:"INVALID_REQUEST"});
   assert.equal(fetch.mock.callCount(),1);
 });

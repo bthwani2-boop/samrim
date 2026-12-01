@@ -80,3 +80,10 @@ test("page cursors identify the actual final row of a strictly ordered bounded p
   t.mock.method(globalThis, "fetch", async () => Response.json({ ...full, nextCursor: "store-19" }, { headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer), { code: "OWNER_RESPONSE_INVALID" });
 });
+
+test("publication review rejects a noncanonical Identity credential before dispatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(page, { headers: { "Cache-Control": "no-store" } }));
+  const invalid = bearer.slice(0, -1) + "B";
+  await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", invalid), { status: 401, code: "UNAUTHENTICATED" });
+  assert.equal(fetch.mock.callCount(), 0);
+});

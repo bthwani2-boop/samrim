@@ -1,4 +1,5 @@
-import { consumeOwnerResponse, fetchOwnerHeaders, isStoreRegistrationPolicyActor, readBoundedOwnerJSON } from "@bthwani/dsh";
+import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 
 type PolicyMethod = "GET" | "PATCH" | "POST";
 type PolicyReply =
@@ -36,7 +37,7 @@ export async function requestPolicyOwner(
   endpoint: string, actorId: string, method: PolicyMethod = "GET",
   change?: unknown, signal?: AbortSignal,
 ): Promise<PolicyReply> {
-  if (typeof endpoint !== "string" || !route.test(endpoint) || /\s/u.test(endpoint) || !isStoreRegistrationPolicyActor(actorId)) {
+  if (typeof endpoint !== "string" || !route.test(endpoint) || /\s/u.test(endpoint) || !isIdentityActorId(actorId)) {
     throw new Error("Invalid policy scope");
   }
   const deadline = new AbortController();

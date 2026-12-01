@@ -1,3 +1,4 @@
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import OperatorWorkspaceGate from "../../src/features/access/operator-workspace-gate";
@@ -24,7 +25,7 @@ export default async function OperatorWorkspaceLayout({ children }: Readonly<{ c
   const signedOut = state.status === "signed-out" || (originalRequired && originalOperator.status === "signed-out");
   const recoverable = signedOut && config !== null &&
     requestHeaders.get("host") === new URL(config.browserOrigin).host &&
-    /^[A-Za-z0-9_-]{43}$/.test((await cookies()).get(OPERATOR_REFRESH_COOKIE)?.value ?? "");
+    isIdentityCredential((await cookies()).get(OPERATOR_REFRESH_COOKIE)?.value ?? "");
   if (!allowed) return <OperatorWorkspaceGate hasWorkspace={!signedOut && Boolean(access?.grants.length)}
     identityUnavailable={state.status === "unavailable" || (originalRequired && originalOperator.status === "unavailable")}
     recoverable={recoverable} />;

@@ -1,14 +1,5 @@
-import {
-  isOperatorStoreRegistrationPolicy,
-  isStoreRegistrationPolicyActor,
-  isStoreRegistrationPolicyHistoryPage,
-  matchesOperatorStoreRegistrationChange,
-  type OperatorStoreRegistrationChange,
-  type OperatorStoreRegistrationPolicy,
-  type OperatorStoreRegistrationPolicyHistoryPage,
-  prepareOperatorStoreRegistrationChange,
-  type StoreRegistrationRelation,
-} from "@bthwani/dsh";
+import { isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
@@ -35,7 +26,7 @@ function validLocation(city: unknown, relation: unknown): boolean {
     && (relation === "MARKETPLACE" || relation === "DIRECT");
 }
 function actorBinding(actor: string): string {
-  if (!isStoreRegistrationPolicyActor(actor)) throw new Error("Invalid registration policy scope");
+  if (!isIdentityActorId(actor)) throw new Error("Invalid registration policy scope");
   return encodeURIComponent(actor);
 }
 function endpointFor(cityId: string, relation: StoreRegistrationRelation): string {

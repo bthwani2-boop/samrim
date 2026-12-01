@@ -152,3 +152,10 @@ test("history rejects oversized declared and streamed pages using the requested 
   assert.equal(cancelled,2);
   assert.equal(stream.locked,false);
 });
+
+test("registration policy history rejects a noncanonical Identity credential before dispatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => reply({ entries: [] }));
+  const invalid = bearer.slice(0, -1) + "B";
+  await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", invalid), { status: 401, code: "UNAUTHENTICATED" });
+  assert.equal(fetch.mock.callCount(), 0);
+});

@@ -2,6 +2,7 @@ import {
   DshPublicError, listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
 } from "@bthwani/dsh";
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies, headers } from "next/headers";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
@@ -33,7 +34,7 @@ async function connection(mutation: boolean) {
     return { status: "denied" } as const;
   }
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return { status: "denied" } as const;
+  if (!isIdentityCredential(bearer)) return { status: "denied" } as const;
   const state = await readOperatorAccessState(config, bearer);
   if (state.status === "unavailable") return { status: "unavailable" } as const;
   if (state.status !== "verified" || !state.access.grants.includes("operations")) return { status: "denied" } as const;

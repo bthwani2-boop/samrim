@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -7,7 +8,6 @@ export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; fa
 export type FavoriteStorePage = Readonly<{ actorId: string; storeIds: string[]; nextCursor?: string }>;
 
 const pageLimit = 20;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
 export function isFavoriteStoreId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
@@ -18,14 +18,14 @@ function invalid(): never {
 }
 
 function requireContext(bearer: string, actor: string): void {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
 
 export function parseFavoriteStoreState(raw: unknown, actor: string, id: string, expected?: boolean): FavoriteStoreState {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !isFavoriteStoreId(id) || !value ||
+  if (!isIdentityActorId(actor) || !isFavoriteStoreId(id) || !value ||
       !exactOwnerKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
       value.storeId !== id || typeof value.favorite !== "boolean" ||
       (expected !== undefined && value.favorite !== expected)) return invalid();
@@ -34,7 +34,7 @@ export function parseFavoriteStoreState(raw: unknown, actor: string, id: string,
 
 export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""): FavoriteStorePage {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== "" && !isFavoriteStoreId(after)) || !value) return invalid();
+  if (!isIdentityActorId(actor) || (after !== "" && !isFavoriteStoreId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   const received = ownerList(value.storeIds, pageLimit);
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||

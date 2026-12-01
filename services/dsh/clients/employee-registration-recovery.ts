@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { type EmployeeRegistration, type EmployeeRegistrationDraft, normalizeEmployeeRegistrationDraft, validEmployeeRegistration } from "./employees.ts";
 import { parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 
@@ -40,7 +41,7 @@ async function recoveryDigest(port: EmployeeRegistrationRecoveryPort, value: str
 export async function openEmployeeRegistrationRecovery(
   port: EmployeeRegistrationRecoveryPort, employer: "company" | "merchant", actorId: string,
 ): Promise<EmployeeRegistrationRecovery> {
-  if ((employer !== "company" && employer !== "merchant") || !validOwnerActorId(actorId)) {
+  if ((employer !== "company" && employer !== "merchant") || !isIdentityActorId(actorId)) {
     throw new Error("Invalid employee recovery scope");
   }
   // Preserve the actor-wide legacy namespace; Store membership is not an employer.

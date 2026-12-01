@@ -1,5 +1,6 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -27,7 +28,6 @@ export class MerchantStandingError extends Error {
   }
 }
 
-const opaqueBearer = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const maxStores = 100;
 const maxResponseBytes = 262144;
 
@@ -57,7 +57,7 @@ function invalidStanding(): MerchantStandingError {
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
   const value = ownerRecord(body);
-  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !validOwnerActorId(value.actorId)) {
+  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
     throw invalidStanding();
   }
   const rows = ownerList(value.stores, maxStores);
@@ -74,7 +74,7 @@ export function standingFrom(body: unknown): MerchantDSHStanding {
 }
 
 export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal): Promise<MerchantDSHStanding> {
-  if (typeof bearer !== "string" || !opaqueBearer.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new MerchantStandingError(401, "UNAUTHENTICATED");
   }
   const operation = dshOperations.listCurrentMerchantStores;

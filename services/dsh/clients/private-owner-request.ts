@@ -1,3 +1,4 @@
+import { isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -150,7 +151,7 @@ export async function privateOwnerRequest(
   change?: unknown, signal?: AbortSignal, acceptedStatuses: readonly number[] = [200],
   responseByteLimit?: number,
 ): Promise<unknown> {
-  if (typeof bearer !== "string" || !bearer || bearer.trim() !== bearer || /\s/.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const mutating = method !== "GET";

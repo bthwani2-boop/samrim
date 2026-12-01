@@ -1,4 +1,5 @@
-import { DshPublicError, isDateTime, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isDateTime, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -110,7 +111,7 @@ function isStorePolicy(value: unknown, city: string): value is CityStoreOperatio
   return cityValid(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
+    isIdentityActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
 }
 function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyChange> | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]);
@@ -354,7 +355,7 @@ export function isCityFulfillmentPolicy(value: unknown, city: string, relation: 
   if (!modes || !canonicalModes(modes).every((mode, index) => mode === modes[index])) return false;
   if (value.version === 0) return fields(value, ["cityId", "relation", "version", "allowedModes"]) && modes.length === 0;
   return fields(value, ["cityId", "relation", "version", "allowedModes", "changedByActor", "reason", "updatedAt"]) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.reason, true) && trimOwnerWhitespace(value.reason) === value.reason && isDateTime(value.updatedAt);
+    isIdentityActorId(value.changedByActor) && reasonValid(value.reason, true) && trimOwnerWhitespace(value.reason) === value.reason && isDateTime(value.updatedAt);
 }
 function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "allowedModes", "reason"]);

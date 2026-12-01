@@ -1,8 +1,5 @@
-import {
-  type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange,
-  type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage,
-  matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange, validOwnerActorId,
-} from "@bthwani/dsh";
+import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
@@ -19,7 +16,7 @@ function validCity(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
 }
 function validScope(endpoint: string, city: string, actorId: string): boolean {
-  return validCity(city) && endpoint === "/api/policies/cities/" + city && validOwnerActorId(actorId);
+  return validCity(city) && endpoint === "/api/policies/cities/" + city && isIdentityActorId(actorId);
 }
 function validCursor(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
@@ -29,7 +26,7 @@ export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<City
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function recoveryKey(actorId: string): string {
-  if (!validOwnerActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
+  if (!isIdentityActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
   return "bthwani:city-operational-policy:pending:" + encodeURIComponent(actorId);
 }
 function pendingSnapshot(value: unknown): PendingCityPolicy {

@@ -18,6 +18,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@bthwani/http-json": "workspace:*"
+    "@bthwani/http-json": "workspace:*",
+    "@bthwani/identity": "workspace:*"
   }
 }

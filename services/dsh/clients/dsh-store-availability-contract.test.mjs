@@ -8,7 +8,7 @@ import {
 
 const base = "http://127.0.0.1:3202";
 const storeId = "store-a";
-const bearer = "isolated-bearer";
+const bearer = Buffer.alloc(32, 7).toString("base64url");
 const availability = {
   storeId, timezone: "Asia/Aden",
   weekly: [{ weekday: 0, opens: 480, closes: 1020 }],

@@ -1,4 +1,5 @@
 import { getStoreOperationalAvailability, type StoreOperationalAvailability } from "@bthwani/dsh";
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
@@ -29,7 +30,7 @@ export default async function StoreOperationalInspector({
     message = "معرّف المتجر أو معاملات الرابط غير صالحة. أعد البحث.";
   } else if (storeId) {
     const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-    if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) {
+    if (!isIdentityCredential(bearer)) {
       message = "الجلسة غير مؤكدة لدى Identity. أعد تسجيل الدخول.";
     } else if (!owner) {
       message = "اتصال DSH المعزول غير مهيأ؛ لا يمكن عرض بيانات التشغيل.";

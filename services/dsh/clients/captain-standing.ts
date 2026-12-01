@@ -1,5 +1,6 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH current standing is separate from the Identity Captain role. */
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -33,7 +34,7 @@ export class CaptainStandingError extends Error {
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
   const record = ownerRecord(value);
-  if (!validOwnerActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
+  if (!isIdentityActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
     typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw invalid();
@@ -50,8 +51,8 @@ async function currentStanding(
   origin: string, bearer: string, operation: CurrentOperation, actorId: string, signal?: AbortSignal,
 ): Promise<unknown> {
   // Actor context binds the reply, not authority. Only the owner authorizes the bearer.
-  if (!validOwnerActorId(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
+  if (!isIdentityActorId(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
+  if (!isIdentityCredential(bearer)) {
     throw new CaptainStandingError(401, "UNAUTHORIZED");
   }
 

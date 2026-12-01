@@ -1,5 +1,6 @@
+import { isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -89,7 +90,7 @@ export function validMerchantCatalogSearch(query: string): boolean {
 }
 
 function validCatalogPageScope(actorId: string, storeId: string, options: CatalogPageOptions): boolean {
-  return validOwnerActorId(actorId) && catalogKey(storeId) &&
+  return isIdentityActorId(actorId) && catalogKey(storeId) &&
     (options.query === undefined || validMerchantCatalogSearch(options.query)) &&
     (options.status === undefined || validMerchantCatalogStatus(options.status)) &&
     (options.cursor === undefined || catalogKey(options.cursor)) &&
@@ -252,7 +253,7 @@ export function parseMerchantInventorySummary(
   const value = object(payload);
   const counts = ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"];
   if (!value || !exactKeys(value, ["actorId", "storeId", ...counts]) ||
-    !validOwnerActorId(actorId) || !catalogKey(storeId) ||
+    !isIdentityActorId(actorId) || !catalogKey(storeId) ||
     value.actorId !== actorId || value.storeId !== storeId ||
     !counts.every(name => typeof value[name] === "number" &&
       Number.isSafeInteger(value[name]) && (value[name] as number) >= 0)) {
@@ -271,7 +272,7 @@ export function parseMerchantInventorySummary(
 export async function readMerchantInventorySummary(
   origin: string, storeId: string, actorId: string, bearer: string, signal?: AbortSignal,
 ): Promise<MerchantInventorySummary> {
-  if (!catalogKey(storeId) || !validOwnerActorId(actorId)) {
+  if (!catalogKey(storeId) || !isIdentityActorId(actorId)) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const path = dshOperations.readCurrentMerchantInventorySummary.path.replace("{storeID}", storeId);
@@ -320,7 +321,7 @@ function validHistoryEntry(value: unknown): value is MerchantCatalogDraftHistory
     validHistoryStock(v.previousStockUnits) && validHistoryStock(v.stockUnits) && validHistoryTime(v.committedAt);
 }
 function validHistoryScope(actorId: string, storeId: string, offerId: string, limit: number, beforeVersion?: string): boolean {
-  return validOwnerActorId(actorId) && catalogKey(storeId) &&
+  return isIdentityActorId(actorId) && catalogKey(storeId) &&
     catalogKey(offerId) && Number.isInteger(limit) && limit >= 1 && limit <= 50 &&
     (beforeVersion === undefined || validHistoryVersion(beforeVersion));
 }

@@ -71,7 +71,7 @@ test("impossible calendar and clock values are rejected across the shared readba
 test("invalid pause timestamps never dispatch a Store mutation", async t => {
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid timestamp dispatched"));
   for (const stamp of invalid.filter(value => value !== null)) {
-    await assert.rejects(updateStoreOperationalAvailability("http://127.0.0.1:3202", store, "isolated-bearer",
+    await assert.rejects(updateStoreOperationalAvailability("http://127.0.0.1:3202", store, Buffer.alloc(32, 7).toString("base64url"),
       { ...change, pausedUntil: stamp }), { code: "INVALID_OPERATIONAL_CHANGE" });
   }
   assert.equal(fetch.mock.callCount(), 0);

@@ -1,4 +1,5 @@
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { privateResponseHeaders as privateHeaders } from "../request-security";
 import "server-only";
 import {type CaptainStandingStatus,
@@ -46,7 +47,7 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
     (limit !== null && !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) ||
     (cursor !== null && !isOperatorCaptainCursor(cursor, status as CaptainStandingStatus))) return error("INVALID_REQUEST", 400);
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
+  if (!isIdentityCredential(bearer)) return error("UNAUTHORIZED", 401);
   const state = await readOperatorAccessState(config, bearer);
   if (state.status !== "verified") return state.status === "signed-out"
     ? error("UNAUTHORIZED", 401) : error("OWNER_UNAVAILABLE", 503);

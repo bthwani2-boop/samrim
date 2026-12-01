@@ -1,4 +1,5 @@
-import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isDateTime } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -26,7 +27,7 @@ function isNotificationKind(value: unknown): value is NotificationKind {
 }
 
 function requireContext(actor: string, bearer: string): void {
-  if (!validOwnerActorId(actor) || typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
+  if (!isIdentityActorId(actor) || !isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
@@ -41,7 +42,7 @@ function parseItem(raw: unknown): NotificationItem {
 }
 
 export function parseNotificationPage(raw: unknown, actor: string, after?: string): NotificationPage {
-  if (!validOwnerActorId(actor) || (after !== undefined && !isNotificationId(after))) return invalid();
+  if (!isIdentityActorId(actor) || (after !== undefined && !isNotificationId(after))) return invalid();
   const value = ownerRecord(raw);
   if (!value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
@@ -78,7 +79,7 @@ export function parseNotificationPage(raw: unknown, actor: string, after?: strin
 
 export function parseNotificationReadReceipt(raw: unknown, actor: string, id: string): NotificationReadReceipt {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !isNotificationId(id) || !value || !exactOwnerKeys(value, ["actorId", "id", "read"]) ||
+  if (!isIdentityActorId(actor) || !isNotificationId(id) || !value || !exactOwnerKeys(value, ["actorId", "id", "read"]) ||
       value.actorId !== actor || value.id !== id || value.read !== true) return invalid();
   return { actorId: actor, id, read: true };
 }

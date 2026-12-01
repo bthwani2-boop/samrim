@@ -1,4 +1,5 @@
-import { DshPublicError, utf8Within, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, utf8Within } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -80,7 +81,7 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
 }
 
 function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): boolean {
-  return validOwnerActorId(actorId) && typeof storeId === "string" && id.test(storeId) &&
+  return isIdentityActorId(actorId) && typeof storeId === "string" && id.test(storeId) &&
     typeof runId === "string" && run.test(runId);
 }
 

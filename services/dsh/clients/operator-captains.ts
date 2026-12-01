@@ -1,6 +1,7 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { ownerRecord, ownerList, exactOwnerKeys } from "./owner-data.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 /** DSH owns the exact private Operator Captain review projection. */
@@ -23,7 +24,7 @@ export interface OperatorCaptainStandingChange {
 }
 
 export function isCaptainStandingActorId(value: unknown): value is string {
-  return validOwnerActorId(value) && value !== "." && value !== ".." && !/[/\\]/.test(value);
+  return isIdentityActorId(value) && value !== "." && value !== ".." && !/[/\\]/.test(value);
 }
 // The cursor is opaque to application callers. Its owner SDK verifies the
 // canonical DSH encoding and scope, matching Go RawURLEncoding.Strict.

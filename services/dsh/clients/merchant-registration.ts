@@ -1,3 +1,4 @@
+import { isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -164,7 +165,7 @@ async function ownerCall(
   origin: string, bearer: string, method: "GET" | "POST", path: string,
   signal?: AbortSignal, input?: Readonly<MerchantStoreRegistration>, receipt = false,
 ): Promise<{ body: unknown; status: number }> {
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const writing = method === "POST";

@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -48,7 +49,7 @@ function parseCategory(value: unknown, vertical: string): CatalogCategory | unde
 
 export function parseCatalogCategoryPage(value: unknown, actor: string, vertical: string, after = ""): CatalogCategoryPage | undefined {
   const v = ownerRecord(value);
-  if (!validOwnerActorId(actor) || !isPublicId(vertical) || (after !== "" && !isPublicId(after)) ||
+  if (!isIdentityActorId(actor) || !isPublicId(vertical) || (after !== "" && !isPublicId(after)) ||
       !v || !exactOwnerKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"]) ||
       v.actorId !== actor || v.verticalId !== vertical) return;
   const list = ownerList(v.items, 20);
@@ -77,7 +78,7 @@ export function prepareCatalogCategoryChange(id: string, value: unknown): Catalo
 }
 
 export async function listOperatorCatalogCategories(origin: string, actor: string, vertical: string, bearer: string, after?: string, signal?: AbortSignal): Promise<CatalogCategoryPage> {
-  if (!validOwnerActorId(actor) || !isPublicId(vertical) || (after !== undefined && !isPublicId(after))) {
+  if (!isIdentityActorId(actor) || !isPublicId(vertical) || (after !== undefined && !isPublicId(after))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const path = dshOperations.listOperatorCatalogCategories.path.replace("{verticalID}", vertical);
@@ -90,7 +91,7 @@ export async function listOperatorCatalogCategories(origin: string, actor: strin
 /** The browser relay and direct DSH transport admit the identical immutable result. */
 export function parseCatalogCategoryReceipt(value: unknown, actor: string, vertical: string, id: string, input: CatalogCategoryChange): CatalogCategoryReceipt | undefined {
   const change = prepareCatalogCategoryChange(id, input);
-  if (!validOwnerActorId(actor) || !isPublicId(vertical) || !change) return;
+  if (!isIdentityActorId(actor) || !isPublicId(vertical) || !change) return;
   const raw = ownerRecord(value);
   const category = parseCategory(raw?.category, vertical);
   if (!raw || !exactOwnerKeys(raw, ["actorId", "operationId", "category", "replay"]) ||
@@ -102,7 +103,7 @@ export function parseCatalogCategoryReceipt(value: unknown, actor: string, verti
 
 export async function changeOperatorCatalogCategory(origin: string, actor: string, vertical: string, id: string, bearer: string, input: CatalogCategoryChange, signal?: AbortSignal): Promise<CatalogCategoryReceipt> {
   const change = prepareCatalogCategoryChange(id, input);
-  if (!validOwnerActorId(actor) || !isPublicId(vertical) || !change) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isIdentityActorId(actor) || !isPublicId(vertical) || !change) throw new DshPublicError(400, "INVALID_REQUEST");
   const path = dshOperations.changeOperatorCatalogCategory.path.replace("{verticalID}", vertical).replace("{categoryID}", id);
   const receipt = parseCatalogCategoryReceipt(await privateOwnerRequest(origin, path, bearer, "PUT", change, signal), actor, vertical, id, change);
   if (!receipt) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");

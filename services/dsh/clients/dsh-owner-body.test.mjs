@@ -784,7 +784,7 @@ test("UTF-8 wire bounds equal native byte length across Unicode encoding boundar
 });
 
 test("Captain actor representations match the DSH owner without TextEncoder", async t => {
-  const { validOwnerActorId } = await import("./client-core.ts");
+  const { isIdentityActorId } = await import("@bthwani/identity");
   const { isCaptainStandingActorId } = await import("./operator-captains.ts");
   const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
   const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
@@ -794,7 +794,7 @@ test("Captain actor representations match the DSH owner without TextEncoder", as
   try {
     globalThis.TextEncoder = undefined;
     for (const id of rejected) {
-      assert.equal(validOwnerActorId(id), false, "shared actor");
+      assert.equal(isIdentityActorId(id), false, "shared actor");
       assert.equal(isCaptainStandingActorId(id), false, "operator actor");
       assert.throws(() => captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id), CaptainStandingError);
       for (const call of [
@@ -805,7 +805,7 @@ test("Captain actor representations match the DSH owner without TextEncoder", as
       ]) await expectCode(call,"INVALID_REQUEST",400);
     }
     for (const id of admitted) {
-      assert.equal(validOwnerActorId(id), true, "shared actor");
+      assert.equal(isIdentityActorId(id), true, "shared actor");
       assert.equal(isCaptainStandingActorId(id), true, "operator actor");
       assert.equal(captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id).actorId,id);
     }

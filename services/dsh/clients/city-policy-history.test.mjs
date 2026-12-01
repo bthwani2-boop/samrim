@@ -56,13 +56,13 @@ test("delivery policy SDK binds owner path, rejects foreign and malformed eviden
     assert.equal(init.redirect, "error");
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   });
-  assert.deepEqual(await getCityDeliveryPolicy("http://127.0.0.1:3202","sanaa","test-token"),good);
+  assert.deepEqual(await getCityDeliveryPolicy("http://127.0.0.1:3202","sanaa",bearer),good);
   for (const bad of [{...good,cityId:"aden"}, {...good,version:0}, {...good,radiusMetres:-1}, {...good,updatedAt:"bad"}, {...good,unexpected:true}]) {
     body=bad;
-    await assert.rejects(getCityDeliveryPolicy("http://127.0.0.1:3202","sanaa","test-token"));
+    await assert.rejects(getCityDeliveryPolicy("http://127.0.0.1:3202","sanaa",bearer));
   }
   const count=fetch.mock.callCount();
-  await assert.rejects(getCityDeliveryPolicy("http://127.0.0.1:3202","../aden","test-token"));
+  await assert.rejects(getCityDeliveryPolicy("http://127.0.0.1:3202","../aden",bearer));
   assert.equal(fetch.mock.callCount(),count);
 });
 

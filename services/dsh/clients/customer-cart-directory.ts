@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -16,7 +17,6 @@ export type CustomerCartDirectory = Readonly<{
 }>;
 
 const pageLimit = 20;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 function storeId(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
@@ -39,7 +39,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
 
 export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== "" && !storeId(after)) || !value) return invalid();
+  if (!isIdentityActorId(actor) || (after !== "" && !storeId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
       value.actorId !== actor) return invalid();
@@ -60,7 +60,7 @@ export function parseCustomerCartDirectory(raw: unknown, actor: string, after = 
 export async function listCurrentCustomerCarts(
   origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal,
 ): Promise<CustomerCartDirectory> {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   if (after !== undefined && !storeId(after)) throw new DshPublicError(400, "INVALID_REQUEST");

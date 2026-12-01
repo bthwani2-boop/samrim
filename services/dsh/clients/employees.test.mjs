@@ -6,7 +6,7 @@ import {
 } from "./index.ts";
 
 const owner = "http://127.0.0.1:3202";
-const token = "synthetic-test-session";
+const token = Buffer.alloc(32, 7).toString("base64url");
 const id = index => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 const employee = index => ({
   id: id(index), displayName: `Employee ${index}`, department: "Operations",

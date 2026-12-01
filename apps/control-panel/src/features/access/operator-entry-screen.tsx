@@ -1,3 +1,4 @@
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { currentOperatorAccessState } from "../../server/current-operator-access";
@@ -22,7 +23,7 @@ export default async function OperatorEntryScreen() {
   // A retained refresh credential is not authority to enter the workspace.
   // It only enables the existing Identity recovery action on the canonical origin.
   const recoverable = signInOnThisAddress &&
-    /^[A-Za-z0-9_-]{43}$/.test((await cookies()).get(OPERATOR_REFRESH_COOKIE)?.value ?? "");
+    isIdentityCredential((await cookies()).get(OPERATOR_REFRESH_COOKIE)?.value ?? "");
   return (
     <main className={styles.entryLayout} aria-labelledby="operator-entry-title">
       <section className={styles.entryPanel} aria-labelledby="operator-entry-title">

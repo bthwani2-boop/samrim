@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError } from "./client-core.ts";
 import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, isCustomerCartStoreId, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -171,14 +172,14 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
   input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   const submitted = submission(input);
-  if (!submitted || !isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId)) invalid();
+  if (!submitted || !isCustomerCartStoreId(storeId) || !isIdentityActorId(actorId)) invalid();
   return reviewFrom(raw, storeId, actorId, submitted);
 }
 
 export async function reviewCurrentCustomerCheckout(origin: string, bearer: string, actorId: string,
   storeId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutReview> {
   const submitted = submission(input);
-  if (!isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isCustomerCartStoreId(storeId) || !isIdentityActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.reviewCurrentCustomerCheckout;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");

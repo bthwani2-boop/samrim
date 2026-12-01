@@ -1,6 +1,7 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { isStoreRegistrationPolicyActor, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type OperatorStoreRegistrationPolicyHistoryEntry = {
@@ -45,7 +46,7 @@ function validEntry(value: unknown): value is OperatorStoreRegistrationPolicyHis
     && typeof value.version === "number" && Number.isSafeInteger(value.version) && value.version >= 1
     && typeof value.enabled === "boolean" && (!value.enabled || value.version < Number.MAX_SAFE_INTEGER)
     && typeof value.termsVersion === "string" && /^[a-z0-9._-]{3,80}$/u.test(value.termsVersion)
-    && isStoreRegistrationPolicyActor(value.changedByActor) && validReason(value.changeReason)
+    && isIdentityActorId(value.changedByActor) && validReason(value.changeReason)
     && isDateTime(value.updatedAt);
 }
 
@@ -74,7 +75,7 @@ export async function listOperatorStoreRegistrationPolicyHistory(
     || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
     throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   }
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 

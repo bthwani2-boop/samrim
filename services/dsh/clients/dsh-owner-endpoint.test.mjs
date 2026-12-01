@@ -60,7 +60,7 @@ test("unsafe DSH root never dispatches an owner authenticated GET or public disc
   });
   await assert.rejects(
     () => privateOwnerRequest("https://dsh.example/?old=secret",
-      "/v1/stores/store-a/availability", "token", "GET"),
+      "/v1/stores/store-a/availability", Buffer.alloc(32, 7).toString("base64url"), "GET"),
     { code: "DSH_ENDPOINT_UNSAFE", status: 0 },
   );
   await assert.rejects(
@@ -75,7 +75,7 @@ test("unsafe path never dispatches even with a valid owner root and bearer", asy
   t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("not allowed"); });
   await assert.rejects(
     () => privateOwnerRequest("http://localhost:3202",
-      "//external.example/private", "token", "GET"),
+      "//external.example/private", Buffer.alloc(32, 7).toString("base64url"), "GET"),
     { code: "DSH_ENDPOINT_UNSAFE", status: 0 },
   );
   assert.equal(calls, 0);

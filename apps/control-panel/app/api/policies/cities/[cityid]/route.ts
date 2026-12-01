@@ -1,4 +1,3 @@
-import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import {
   type CityFulfillmentRelation,
   DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy,
@@ -6,6 +5,8 @@ import {
   listCityStoreOperationalPolicyHistory, prepareCityStoreOperationalPolicyChange,
   previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy,
 } from "@bthwani/dsh";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccessState } from "../../../../../src/server/current-operator-access";
@@ -65,7 +66,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
     return error("FORBIDDEN", 403);
   }
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
+  if (!isIdentityCredential(bearer)) return error("UNAUTHORIZED", 401);
 
   let input: unknown;
   if (mutation) {

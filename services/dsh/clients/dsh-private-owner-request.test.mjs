@@ -4,7 +4,7 @@ import { DshPublicError } from "./client-core.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 const origin = "http://127.0.0.1:3202";
-const bearer = "synthetic-opaque-bearer";
+const bearer = Buffer.alloc(32, 7).toString("base64url");
 const path = "/v1/stores/store-a/availability";
 const change = { operationId: "operation-1234", expectedVersion: 2, reason: "synthetic" };
 function json(body = { storeId: "store-a" }, status = 200, headers = {}) {
@@ -162,7 +162,7 @@ test("malformed successful response remains invalid GET and uncertain PATCH", as
 
 test("shared private transport rejects malformed bearer without coercion or dispatch", async t => {
   const calls = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected dispatch"));
-  for (const token of [null, [], [bearer], "", bearer + " ", "a b", 7, {}, undefined]) {
+  for (const token of [null, [], [bearer], bearer.slice(0, -1) + "B", "", bearer + " ", "a b", 7, {}, undefined]) {
     await errorCode(() => privateOwnerRequest(origin, path, token, "GET"), 401, "UNAUTHENTICATED");
     await errorCode(() => privateOwnerRequest(origin, path, token, "PATCH", change), 401, "UNAUTHENTICATED");
   }

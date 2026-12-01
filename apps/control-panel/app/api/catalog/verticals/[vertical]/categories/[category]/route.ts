@@ -1,5 +1,6 @@
 import { changeOperatorCatalogCategory, DshPublicError, isPublicId, prepareCatalogCategoryChange } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccessState } from "../../../../../../../src/server/current-operator-access";
@@ -27,7 +28,7 @@ export async function PUT(request: NextRequest, context: Readonly<{ params: Prom
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
   if (!origin) return reply("DSH_OWNER_UNAVAILABLE", 503);
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/u.test(bearer)) return reply("UNAUTHORIZED", 401);
+  if (!isIdentityCredential(bearer)) return reply("UNAUTHORIZED", 401);
   const input = await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 4096, timeoutMs: 2000 });
   const change = prepareCatalogCategoryChange(category, input);
   if (!change) return reply("INVALID_REQUEST", 400);

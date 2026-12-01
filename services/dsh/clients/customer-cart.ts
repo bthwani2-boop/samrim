@@ -1,5 +1,6 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -66,7 +67,6 @@ export function isDefinitiveCustomerCartRejection(error: unknown): error is DshC
     (error.status === 409 && error.code === "CART_VERSION_OR_OPERATION_CONFLICT"));
 }
 const operationRule = /^[A-Za-z0-9._-]{8,128}$/;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
@@ -75,7 +75,7 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
   const cart = ownerRecord(value);
   if (!cart) throw ownerError();
   if (!exactOwnerKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
-    cart.actorId !== expectedActor || !validOwnerActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
+    cart.actorId !== expectedActor || !isIdentityActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(cart.version) || (cart.version as number) < 0) throw ownerError();
   const rawLines = ownerList(cart.lines, 20);
   if (!rawLines || (cart.version === 0 && rawLines.length !== 0)) throw ownerError();
@@ -106,7 +106,7 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   if (!estimate) throw ownerError();
   const rawLines = ownerList(estimate.lines, 20);
   if (!exactOwnerKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
-    estimate.actorId !== expectedActor || !validOwnerActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
+    estimate.actorId !== expectedActor || !isIdentityActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
     typeof estimate.merchandiseSubtotalYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(estimate.merchandiseSubtotalYer)) {
@@ -205,7 +205,7 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
   method: "GET" | "PUT" | "ESTIMATE", signal: AbortSignal, change?: CustomerCartChange,
   expectedVersion?: number): Promise<CustomerCart | CustomerCartResult | CustomerCartMerchandiseEstimate> {
   const path = pathForCart(origin, storeId, method, expectedVersion);
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(expectedActor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(expectedActor)) {
     throw new DshCartError(401, "UNAUTHORIZED");
   }
   const command = method === "PUT" ? prepareCustomerCartChange(change) : undefined;

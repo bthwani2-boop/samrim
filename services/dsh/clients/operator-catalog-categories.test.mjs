@@ -21,10 +21,10 @@ test("category page belongs to current actor and vertical with strict keyset ord
 });
 test("immutable receipt must match original command and scope", async (t) => {
   t.mock.method(globalThis,"fetch",async () => new Response(JSON.stringify({actorId:actor,operationId:change.operationId,category,replay:true}),{headers:{"content-type":"application/json","cache-control":"no-store"}}));
-  const receipt=await changeOperatorCatalogCategory("http://localhost:8080",actor,"food","root","token",change);
+  const receipt=await changeOperatorCatalogCategory("http://localhost:8080",actor,"food","root",Buffer.alloc(32, 7).toString("base64url"),change);
   assert.equal(receipt.category.version,1);
   assert.equal(receipt.replay,true);
-  await assert.rejects(changeOperatorCatalogCategory("http://localhost:8080",actor,"food","other","token",change), {code:"OPERATION_RESULT_UNKNOWN"});
+  await assert.rejects(changeOperatorCatalogCategory("http://localhost:8080",actor,"food","other",Buffer.alloc(32, 7).toString("base64url"),change), {code:"OPERATION_RESULT_UNKNOWN"});
 });
 
 

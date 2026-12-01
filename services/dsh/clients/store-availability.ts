@@ -1,4 +1,5 @@
-import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isDateTime, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -95,7 +96,7 @@ function availabilitySnapshot(value: unknown, storeId: string): StoreOperational
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
     !integer(item.preparationMinutes, 0) || !integer(item.version, 1) ||
     typeof item.actingActorId !== "string" ||
-    (item.weekly === null ? item.actingActorId !== "" : !validOwnerActorId(item.actingActorId)) ||
+    (item.weekly === null ? item.actingActorId !== "" : !isIdentityActorId(item.actingActorId)) ||
     typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;
   const weekly = item.weekly === null ? null : weeklySnapshot(item.weekly);
   if (weekly === null && item.weekly !== null) return null;
@@ -153,7 +154,7 @@ export function confirmStoreOperationalResult(
     availability.version !== command.expectedVersion + 1 ||
     availability.preparationMinutes !== command.preparationMinutes ||
     availability.reason !== trimOwnerWhitespace(command.reason) ||
-    (actorId !== undefined && (!validOwnerActorId(actorId) || availability.actingActorId !== actorId)) ||
+    (actorId !== undefined && (!isIdentityActorId(actorId) || availability.actingActorId !== actorId)) ||
     (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||
     !sameWeekly(weekly, command.weekly)) {
@@ -181,7 +182,7 @@ export async function updateStoreOperationalAvailability(
 ): Promise<StoreOperationalResult> {
   const command = prepareStoreOperationalChange(change);
   assertStoreId(storeId);
-  if (actorId !== undefined && !validOwnerActorId(actorId)) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
+  if (actorId !== undefined && !isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
   const body = await privateOwnerRequest(baseUrl, dshOperations.updateStoreOperationalAvailability.path.replace("{storeID}", encodeURIComponent(storeId)), bearer, "PATCH", command, signal);
   const result = confirmStoreOperationalResult(body, storeId, command, actorId);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");

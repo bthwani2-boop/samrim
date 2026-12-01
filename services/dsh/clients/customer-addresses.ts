@@ -1,4 +1,5 @@
-import { DshPublicError, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -33,7 +34,6 @@ export type DeliveryServiceability = Readonly<{
 
 const idRule = /^addr-[a-f0-9]{32}$/;
 const resourceRule = /^[a-z0-9-]{1,64}$/;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const pageLimit = 20;
 const changeKeys = ["cityId", "label", "details", "latitude", "longitude", "expectedVersion"] as const;
 const addressKeys = ["id", "cityId", "label", "details", "latitude", "longitude", "version"] as const;
@@ -89,7 +89,7 @@ function unknownResult(): never {
   throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
 }
 function requireContext(bearer: string, actor: string): void {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
@@ -102,7 +102,7 @@ function ensureCurrent(signal: AbortSignal | undefined, mutating = false): void 
 
 export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""): CustomerAddressPage {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== "" && !isCustomerAddressId(after)) || !value) invalidResponse();
+  if (!isIdentityActorId(actor) || (after !== "" && !isCustomerAddressId(after)) || !value) invalidResponse();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) ||
     value.actorId !== actor) invalidResponse();
@@ -122,7 +122,7 @@ export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""
 }
 export function parseCustomerAddress(raw: unknown, actor: string, id: string): CustomerAddressRead {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !isCustomerAddressId(id) ||
+  if (!isIdentityActorId(actor) || !isCustomerAddressId(id) ||
     !value || !exactOwnerKeys(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
   const address = addressFrom(value.address);
   if (!address || address.id !== id) invalidResponse();
@@ -142,7 +142,7 @@ export function matchesCustomerAddressChange(value: unknown, id: string, change:
 }
 export function parseCustomerAddressResult(raw: unknown, actor: string, id: string, change: CustomerAddressChange): CustomerAddressResult {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !isCustomerAddressId(id) ||
+  if (!isIdentityActorId(actor) || !isCustomerAddressId(id) ||
     !value || !exactOwnerKeys(value, ["actorId", "address", "replay"]) || value.actorId !== actor ||
     typeof value.replay !== "boolean") unknownResult();
   const address = matchingAddress(value.address, id, change);
@@ -177,7 +177,7 @@ export async function saveCustomerAddress(origin: string, bearer: string, actor:
 }
 export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !resource(store) || !isCustomerAddressId(address) || !value) invalidResponse();
+  if (!isIdentityActorId(actor) || !resource(store) || !isCustomerAddressId(address) || !value) invalidResponse();
   const hasEvidence = Object.hasOwn(value, "evidence");
   if (!exactOwnerKeys(value, hasEvidence ? ["actorId", "storeId", "addressId", "status", "evidence"] : ["actorId", "storeId", "addressId", "status"]) ||
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();

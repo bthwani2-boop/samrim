@@ -1,15 +1,13 @@
-import {
-  type CatalogCategoryChange, type CatalogCategoryReceipt, isPublicId, parseCatalogCategoryReceipt,
-  prepareCatalogCategoryChange, validOwnerActorId,
-} from "@bthwani/dsh";
+import { type CatalogCategoryChange, type CatalogCategoryReceipt, isPublicId, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
+import { isIdentityActorId } from "@bthwani/identity";
 
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export type CategoryAttempt = Readonly<{ id: string; change: CatalogCategoryChange }>;
 type Outcome = { status: "confirmed"; receipt: CatalogCategoryReceipt } | { status: "rejected" | "denied" | "conflict" | "unknown" };
 
 function scopeKey(actor: string, vertical: string) {
-  if (!validOwnerActorId(actor) || !isPublicId(vertical)) throw new Error("INVALID_CATEGORY_SCOPE");
+  if (!isIdentityActorId(actor) || !isPublicId(vertical)) throw new Error("INVALID_CATEGORY_SCOPE");
   return "bthwani:catalog-category:pending:" + JSON.stringify([actor, vertical]);
 }
 

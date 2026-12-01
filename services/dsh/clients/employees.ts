@@ -1,4 +1,5 @@
-import { DshPublicError, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -124,7 +125,7 @@ export function parseEmployeeDetail(result: unknown, id: string): EmployeeRecord
 export function parseEmployeeRegistrationAudit(result: unknown, id: string): CompanyEmployeeRegistrationAudit {
   if (!isCompanyEmployeeId(id) || !object(result) ||
     !onlyKeys(result, ["employeeId", "registeredByActorId", "recordedAt"]) ||
-    result.employeeId !== id || !validOwnerActorId(result.registeredByActorId)) {
+    result.employeeId !== id || !isIdentityActorId(result.registeredByActorId)) {
     throw invalidReceipt();
   }
 
@@ -256,7 +257,7 @@ export function parseEmployeeProfileEvent(input: unknown, id: string): EmployeeP
   const before = profileFields(event?.before), after = profileFields(event?.after);
   if (!event || !exactOwnerKeys(event, ["employeeId", "version", "changedByActorId", "recordedAt", "reason", "before", "after"]) ||
     !isCompanyEmployeeId(id) || event.employeeId !== id || !validVersion(event.version) || event.version < 2 ||
-    !validOwnerActorId(event.changedByActorId) || !validText(event.reason, 240) ||
+    !isIdentityActorId(event.changedByActorId) || !validText(event.reason, 240) ||
     typeof event.recordedAt !== "string" || !utcTimestamp.test(event.recordedAt) ||
     !validDate(event.recordedAt.slice(0, 10)) || !Number.isFinite(Date.parse(event.recordedAt)) ||
     new Date(event.recordedAt).toISOString().slice(0, 19) !== event.recordedAt.slice(0, 19) ||
@@ -284,7 +285,7 @@ export function parseEmployeeProfileChangeReceipt(input: unknown, id: string, ac
   try {
     const expected = normalizeEmployeeProfileChange(change);
     const event = parseEmployeeProfileEvent(input, id);
-    if (!validOwnerActorId(actor) || event.version !== expected.expectedVersion + 1 || event.changedByActorId !== actor ||
+    if (!isIdentityActorId(actor) || event.version !== expected.expectedVersion + 1 || event.changedByActorId !== actor ||
       event.reason !== expected.reason || !sameProfile(event.after, expected.profile)) throw invalidReceipt();
     return event;
   } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
@@ -292,7 +293,7 @@ export function parseEmployeeProfileChangeReceipt(input: unknown, id: string, ac
 
 async function changeProfile(owner: string, bearer: string, path: string, id: string, actor: string, input: EmployeeProfileChange, signal?: AbortSignal): Promise<EmployeeProfileEvent> {
   const change = normalizeEmployeeProfileChange(input);
-  if (!validOwnerActorId(actor)) throw invalidQuery();
+  if (!isIdentityActorId(actor)) throw invalidQuery();
   const result = await privateOwnerRequest(owner, employeePath(path, id), bearer, "PATCH", change, signal);
   return parseEmployeeProfileChangeReceipt(result, id, actor, change);
 }

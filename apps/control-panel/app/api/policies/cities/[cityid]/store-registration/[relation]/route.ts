@@ -1,10 +1,11 @@
-import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import {
   changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
   listOperatorStoreRegistrationPolicyHistory,
   type OperatorStoreRegistrationChange,
   prepareOperatorStoreRegistrationChange,
 } from "@bthwani/dsh";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
 import { currentOperatorAccessState } from "../../../../../../../src/server/current-operator-access";
@@ -64,7 +65,7 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
     return replyError("FORBIDDEN", 403);
   }
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return replyError("UNAUTHORIZED", 401);
+  if (!isIdentityCredential(bearer)) return replyError("UNAUTHORIZED", 401);
   const historyMatch = !mutation && new URL(request.url).search ?
     historyQuery.exec(new URL(request.url).search) : null;
   const change = mutation ? await boundedChange(request) : null;
