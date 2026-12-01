@@ -38,6 +38,9 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   let effectiveDelivery = {cityId:city, version:4, radiusMetres:18000, updatedAt:expiry,
     distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
   const deliveryCommands = new Map();
+  const fulfillment = new Map(["DIRECT", "MARKETPLACE"].map(relation =>
+    [relation, { cityId: city, relation, version: 0, allowedModes: [] }]));
+  const fulfillmentCommands = new Map();
   // These are synthetic HTTP owners, not replacements for the DSH database.
   // Identity and public discovery emit error; private policy endpoints emit code.
   // A malformed conflict must never be mistaken for an authoritative rejection.
@@ -93,7 +96,10 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
 
     const deliveryPath = `/v1/operators/cities/${city}/delivery-policy`;
     const storePath = `/v1/operators/cities/${city}/store-availability-policy`;
+    const fulfillmentRelation = route.startsWith(`/v1/operators/cities/${city}/fulfillment-policy/`)
+      ? route.split("/").at(-1) : null;
     if (request.method === "GET") {
+      if (fulfillment.has(fulfillmentRelation)) return send(200, fulfillment.get(fulfillmentRelation));
       if (route === deliveryPath) return send(200, effectiveDelivery);
       if (route === storePath) return send(200,
         badDshReadback ? { ...effectivePolicy, cityId: "different-city" } : effectivePolicy);
@@ -114,6 +120,21 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
           cityId: city, version: effectiveDelivery.version, radiusMetres: command.radiusMetres,
           distanceMetres: command.distanceMetres, feeYer: "601", payable: false,
         });
+      }
+      if (request.method === "PATCH" && fulfillment.has(fulfillmentRelation)) {
+        const current = fulfillment.get(fulfillmentRelation);
+        const key = JSON.stringify([fulfillmentRelation, command.operationId]);
+        const previous = fulfillmentCommands.get(key);
+        if (previous) {
+          if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
+          return send(200, { policy: previous.policy, replay: true });
+        }
+        if (command.expectedVersion !== current.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
+        const policy = { ...current, version: current.version + 1, allowedModes: command.allowedModes,
+          changedByActor: "operator-original", reason: command.reason, updatedAt: new Date().toISOString() };
+        fulfillment.set(fulfillmentRelation, policy);
+        fulfillmentCommands.set(key, { command, policy });
+        return send(200, { policy, replay: false });
       }
       if (request.method !== "PATCH" || (route !== deliveryPath && route !== storePath)) {
         return fail(400, "INVALID_OPERATIONAL_CHANGE");
@@ -382,6 +403,39 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(deliveryCommands.size,1);
     assert.equal(effectivePolicy.version, 3);
     assert.equal(audit.size, 2);
+    const directUrl = api + "?fulfillment=DIRECT";
+    const marketUrl = api + "?fulfillment=MARKETPLACE";
+    const fulfillmentChange = { operationId: "fulfillment-policy-001", expectedVersion: 0,
+      allowedModes: ["CUSTOMER_PICKUP"], reason: "Synthetic fulfillment ceiling" };
+    const saveFulfillment = (body, headers = { origin: base, "content-type": "application/json" }) =>
+      call(directUrl, { method: "PATCH", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+    res = await call(directUrl);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { cityId: city, relation: "DIRECT", version: 0, allowedModes: [] });
+    const beforeFulfillment = dshCalls.length;
+    assert.equal((await call(directUrl + "&fulfillment=MARKETPLACE")).status, 400);
+    assert.equal((await saveFulfillment({...fulfillmentChange, allowedModes: ["UNKNOWN"]})).status, 400);
+    assert.equal((await saveFulfillment(JSON.stringify(fulfillmentChange).replace('"expectedVersion":0', '"expectedVersion":1,"expectedVersion":0'))).status, 400);
+    assert.equal((await saveFulfillment(fulfillmentChange, { origin: "http://attacker.invalid", "content-type": "application/json" })).status, 400);
+    assert.equal((await saveFulfillment(fulfillmentChange, { origin: base, "content-type": "application/json", cookie: switchedCookie })).status, 403);
+    allowed.clear();
+    assert.equal((await call(directUrl)).status, 403);
+    assert.equal((await saveFulfillment(fulfillmentChange)).status, 403);
+    allowed.add("platform_policies");
+    assert.equal(dshCalls.length, beforeFulfillment);
+    res = await saveFulfillment(fulfillmentChange);
+    assert.equal(res.status, 200);
+    const savedFulfillment = await res.json();
+    assert.equal(savedFulfillment.policy.version, 1);
+    assert.equal(savedFulfillment.replay, false);
+    res = await call(directUrl);
+    assert.deepEqual(await res.json(), savedFulfillment.policy);
+    res = await call(marketUrl);
+    assert.deepEqual(await res.json(), { cityId: city, relation: "MARKETPLACE", version: 0, allowedModes: [] });
+    res = await saveFulfillment(fulfillmentChange);
+    assert.equal((await res.json()).replay, true);
+    assert.equal((await saveFulfillment({ ...fulfillmentChange, allowedModes: [] })).status, 409);
+    assert.equal(fulfillmentCommands.size, 1);
     assert.ok(ownerCalls.includes("/v1/operators/me/permissions/platform_policies"));
   });
 });
