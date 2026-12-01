@@ -259,6 +259,23 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("MissingStoreRejectsWithoutDraftOrCommand", func(t *testing.T) {
+		for _, lines := range [][]map[string]any{
+			{},
+			{{"offerId": "offer-a", "quantity": 1}},
+		} {
+			input := map[string]any{"operationId": "missing-store-cart", "expectedVersion": 0, "lines": lines}
+			status, body := runCart(t, handler, "PUT", "store-missing", "customer-a", input)
+			if status != http.StatusNotFound || !strings.Contains(string(body), "STORE_OR_OFFER_NOT_AVAILABLE") {
+				t.Errorf("missing Store must be a definitive rejection, got %d: %s", status, body)
+			}
+		}
+		var count int
+		err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+schema+".customer_carts WHERE store_id='store-missing')+(SELECT count(*) FROM "+schema+".customer_cart_commands WHERE store_id='store-missing')+(SELECT count(*) FROM "+schema+".customer_cart_lines WHERE store_id='store-missing')").Scan(&count)
+		if err != nil || count != 0 {
+			t.Fatalf("missing Store changed durable state: %d, %v", count, err)
+		}
+	})
 	t.Run("CustomerFavoritesOwnerReadback", func(t *testing.T) {
 		verifyFavoritesOnRealPostgres(t, ctx, db, schema, handler, sessions)
 	})

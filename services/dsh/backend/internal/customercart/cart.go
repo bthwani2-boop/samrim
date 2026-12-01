@@ -312,15 +312,24 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, 503
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_carts(actor_id,store_id,version)
-        VALUES ($1,$2,0) ON CONFLICT DO NOTHING`, actor, store)
+	// Admit a draft only against a real Store. Keep the Store key stable
+	// through commit and serialize mutations using the existing cart key.
+	// A Store that does not exist cannot create a draft or command.
+	schema := pq.QuoteIdentifier(h.schema)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+schema+`.customer_carts(actor_id,store_id,version)
+        SELECT $1,s.id,0 FROM `+schema+`.stores s WHERE s.id=$2 FOR KEY SHARE OF s
+        ON CONFLICT (actor_id,store_id) DO NOTHING`, actor, store)
 	if err != nil {
-		return ChangeResult{}, 503
+		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	var current int64
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts
-        WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current); err != nil {
-		return ChangeResult{}, 503
+	err = tx.QueryRowContext(ctx, `SELECT version FROM `+schema+`.customer_carts
+        WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChangeResult{}, http.StatusNotFound
+	}
+	if err != nil {
+		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	// The locked stored revision is authoritative. Corruption is an owner
 	// failure, never an optimistic conflict or permission to retry a write.
