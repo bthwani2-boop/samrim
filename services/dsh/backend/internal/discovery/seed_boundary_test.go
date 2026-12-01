@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,15 +26,15 @@ func requireDiscoveryBoundaryFixture(t *testing.T) {
 	_ = newDiscoveryTestOwner(t)
 }
 
-func proveBoundaryFixturePrincipal(t *testing.T, db *sql.DB, name string) {
+func proveBoundaryFixturePrincipal(t *testing.T, db *sql.DB, name, role string) {
 	t.Helper()
 	var admitted bool
-	err := db.QueryRowContext(t.Context(), `SELECT current_database()=$1 AND current_user='bthwani_ci' AND session_user='bthwani_ci'
+	err := db.QueryRowContext(t.Context(), `SELECT current_database()=$1 AND current_user=$2 AND session_user=$2
  AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
  AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname=$1 AND d.datdba=r.oid)
  AND pg_catalog.to_regclass('dsh_test_seed_boundary.public_revision') IS NOT NULL
- FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, name).Scan(&admitted)
+ FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, name, role).Scan(&admitted)
 	if err != nil || !admitted {
 		t.Fatalf("disposable alternate fixture principal not proven: %v", err)
 	}
@@ -43,13 +44,18 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 	requireDiscoveryBoundaryFixture(t)
 	for _, database := range []string{"bthwani_dsh_boundary_fixture", "bthwani_dsh_dev"} {
 		t.Run(database, func(t *testing.T) {
+			role := "bthwani_ci"
+			if database == storeavailability.DevelopmentDatabase {
+				role = "bthwani_dsh_owner"
+			}
 			t.Setenv("REF_POSTGRES_DB", database)
+			t.Setenv("REF_POSTGRES_USER", role)
 			db, err := OpenFromEnvironment()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			proveBoundaryFixturePrincipal(t, db, database)
+			proveBoundaryFixturePrincipal(t, db, database, role)
 			owner, err := New(db, "dsh_test_seed_boundary")
 			if err != nil {
 				t.Fatal(err)
@@ -76,16 +82,45 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 
 func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 	requireDiscoveryBoundaryFixture(t)
-	t.Setenv("REF_POSTGRES_DB", "bthwani_dsh_dev")
+	t.Setenv("REF_POSTGRES_DB", storeavailability.DevelopmentDatabase)
+	t.Setenv("REF_POSTGRES_USER", "bthwani_dsh_owner")
 	t.Setenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION", "false")
 	db, err := OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	proveBoundaryFixturePrincipal(t, db, "bthwani_dsh_dev")
+	proveBoundaryFixturePrincipal(t, db, storeavailability.DevelopmentDatabase, "bthwani_dsh_owner")
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
+	// Apply the same complete, least-privilege ACL as the serving owner.
+	// The isolated CI fixture owns this fresh database and uses the original
+	// access source; no test-only broad grants or duplicated function inventory.
+	acl, err := os.ReadFile(filepath.Join(filepath.Dir(discoveryBaselineDirectory()), "access", "00_runtime.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitRuntime := func(t *testing.T, owner *Owner) {
+		t.Helper()
+		var executable bool
+		checkExecute := func(want bool) {
+			t.Helper()
+			if err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_function_privilege($1,$2,'EXECUTE')",
+				storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".valid_actor_id(text)").Scan(&executable); err != nil || executable != want {
+				t.Fatalf("actor validator runtime EXECUTE = %v, want %v: %v", executable, want, err)
+			}
+		}
+		checkExecute(false)
+		if _, err := db.ExecContext(ctx, strings.ReplaceAll(string(acl), "__SCHEMA__", owner.Schema)); err != nil {
+			t.Fatalf("canonical development runtime ACL: %v", err)
+		}
+		checkExecute(true)
+		var canDelete bool
+		if err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,'DELETE')",
+			storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".store_registration_policy_commands").Scan(&canDelete); err != nil || canDelete {
+			t.Fatalf("runtime can delete immutable registration commands: %v, err=%v", canDelete, err)
+		}
+	}
 	owner, err := New(db, fmt.Sprintf("dsh_test_registration_seed_%x", time.Now().UnixNano()))
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +132,12 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		"INSERT INTO " + owner.Schema + ".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')",
 		"INSERT INTO " + owner.Schema + ".verticals(id,active) VALUES('grocery',true)",
 		"INSERT INTO " + owner.Schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES('retained-store','retained-merchant','sanaa','grocery','DIRECT','Retained store',true)",
-		"GRANT USAGE ON SCHEMA " + owner.Schema + " TO bthwani_dsh_runtime",
-		"GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA " + owner.Schema + " TO bthwani_dsh_runtime",
 	} {
 		if _, err = db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
+	admitRuntime(t, owner)
 	grants, err := storeavailability.NewPostgresStoreGrants(db, owner.Schema)
 	if err != nil {
 		t.Fatal(err)
@@ -149,6 +183,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 	}
 	for _, tc := range []struct{ user, database, isolated string }{
 		{"bthwani_ci", "bthwani_dsh_dev", "true"},
+		{"bthwani_dsh_owner", "bthwani_dsh_dev", "true"},
 		{"bthwani_dsh_runtime", "bthwani_dsh_dev", "false"},
 		{"bthwani_ci", "bthwani_refoundation", "true"},
 	} {
@@ -198,8 +233,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 			}
 		}
 		schema := empty.Schema
-		execSQL("GRANT USAGE ON SCHEMA " + schema + " TO bthwani_dsh_runtime")
-		execSQL("GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA " + schema + " TO bthwani_dsh_runtime")
+		admitRuntime(t, empty)
 		execSQL("INSERT INTO " + schema + ".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')")
 		execSQL("INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',false)")
 		check := func(wantPolicies, wantTerms, wantAudit int) {

@@ -594,14 +594,23 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refo
   -c 'CREATE EXTENSION postgis;'
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci TEMPLATE template0;" \
-  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci TEMPLATE template0;" \
-  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci TEMPLATE template0;" \
+  -c "CREATE ROLE bthwani_dsh_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
+  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_dsh_owner TEMPLATE template0;" \
+  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci TEMPLATE template0;" \
   -c "REVOKE ALL ON DATABASE bthwani_dsh_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime;"
+# The persistent-registration boundary fixture consumes the real serving ACL.
+# Its dedicated owner can log in only in this disposable network-none stage;
+# the runtime is non-owning and never receives blanket table/function grants.
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_dev \
+  -c 'CREATE EXTENSION postgis;'
+docker cp services/dsh/database/access "$current:/agent02/services/dsh/database/access"
 for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
+  boundary_owner=bthwani_ci
+  if [[ "$boundary_db" == bthwani_dsh_dev ]]; then boundary_owner=bthwani_dsh_owner; fi
   docker exec "$current" sh -c \
-    "set -e; for f in /agent02/services/dsh/database/schema/*.sql; do sed 's/__SCHEMA__/dsh_test_seed_boundary/g' \"\$f\" | psql -X -q -v ON_ERROR_STOP=1 -U bthwani_ci -d $boundary_db; done"
+    "set -e; for f in /agent02/services/dsh/database/schema/*.sql; do sed 's/__SCHEMA__/dsh_test_seed_boundary/g' \"\$f\" | psql -X -q -v ON_ERROR_STOP=1 -U $boundary_owner -d $boundary_db; done"
 done
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestPostgresIdentitySessionReadback$' 'TestPostgresIdentitySessionReadback' \
