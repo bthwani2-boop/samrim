@@ -324,7 +324,7 @@ export default function CartScreen() {
             <Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text>
           </Pressable>
         ) : null}
-        {view?.kind === "signed-out" ? <Link href="/account" style={{ color: theme.interactiveText }}>
+        {view?.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/cart/[storeId]", storeId } }} style={{ color: theme.interactiveText }}>
           الانتقال إلى الحساب
         </Link> : null}
         {view?.kind === "ready" && view.cart.lines.length > 0 &&

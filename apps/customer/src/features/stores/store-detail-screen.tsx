@@ -158,7 +158,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           </Pressable>
         </> : null}
       </ScrollView>
-      {visible.store ? <StoreCartBar storeId={id} session={cartSession} /> : null}
+      {visible.store ? <StoreCartBar storeId={id} session={cartSession} fullPage={fullPage} /> : null}
     </SafeAreaView>
   );
 }

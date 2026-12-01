@@ -252,7 +252,7 @@ export default function MultiStoreCheckoutScreen() {
           ))}
           {state.page.nextCursor ? <Pressable accessibilityRole="button" onPress={next} style={button}><Text style={{ color: theme.interactiveText }}>المزيد من السلال</Text></Pressable> : null}
           {state.after ? <Pressable accessibilityRole="button" onPress={restart} style={button}><Text style={{ color: theme.interactiveText }}>العودة إلى البداية</Text></Pressable> : null}
-        </> : state.kind === "signed-out" ? <Link href="/login" style={{ color: theme.interactiveText }}>سجّل الدخول لعرض سلالك</Link>
+        </> : state.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/multi-store-checkout" } }} style={{ color: theme.interactiveText }}>سجّل الدخول لعرض سلالك</Link>
           : state.kind === "unavailable" ? <>
             <Text accessibilityRole="alert" style={{ color: theme.color }}>تعذر التحقق من السلال.</Text>
             <Pressable accessibilityRole="button" onPress={retry} style={button}><Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text></Pressable>

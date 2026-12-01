@@ -3,8 +3,31 @@ import { test } from "node:test";
 import { customerAuthDestination } from "./auth-return-path.ts";
 
 test("Customer login continues only to exact admitted screens", () => {
-  for (const path of ["/", "/account", "/wallet", "/addresses", "/orders"]) {
+  for (const path of ["/", "/account", "/wallet", "/addresses", "/orders", "/multi-store-checkout"]) {
     assert.equal(customerAuthDestination(path), path);
+  }
+});
+
+test("Customer login resumes admitted Store-scoped screens with canonical selectors", () => {
+  for (const storeId of ["store-a", "a".repeat(64)]) {
+    for (const pathname of ["/cart/[storeId]", "/checkout", "/storefront/[storeId]"]) {
+      assert.deepEqual(customerAuthDestination(pathname, storeId), { pathname, params: { storeId } });
+    }
+    assert.deepEqual(customerAuthDestination("/store/[id]", storeId), {
+      pathname: "/store/[id]", params: { id: storeId },
+    });
+  }
+});
+
+test("Customer login rejects missing, ambiguous or malformed Store selectors", () => {
+  for (const path of ["/cart/[storeId]", "/checkout", "/store/[id]", "/storefront/[storeId]"]) {
+    for (const id of [undefined, null, "", "a".repeat(65), "UPPER", "store/a", "../wallet", "%2F", "store?a=1",
+      "store#x", "store ", "store\n", ["store-a"], ["store-a", "store-b"], 1, true]) {
+      assert.equal(customerAuthDestination(path, id), "/");
+    }
+  }
+  for (const path of ["/account", "/wallet", "/addresses", "/orders", "/multi-store-checkout"]) {
+    assert.equal(customerAuthDestination(path, "store-a"), "/");
   }
 });
 
@@ -13,9 +36,11 @@ test("Customer login refuses external, encoded, ambiguous and unadmitted destina
     "/api/customer-auth", "/wallet-cash-in", "/lab", "/verification", "/login",
     "//evil.test", "https://evil.test", "/%2f%2fevil", "/../wallet", "/../account",
     "/\\evil", "/orders?next=/wallet", "/orders#details", "/orders/", "/Orders",
+    "/cart/store-a", "/checkout?storeId=store-a", "/storefront/store-a", "/store/store-a",
     " /orders", "/orders ", "/".repeat(301), "", null, undefined, 1, true,
-    ["/wallet"], { toString: () => "/wallet" },
+    ["/wallet"], ["/checkout", "/cart/[storeId]"], { toString: () => "/wallet" },
   ]) {
     assert.equal(customerAuthDestination(path), "/");
+    assert.equal(customerAuthDestination(path, "store-a"), "/");
   }
 });

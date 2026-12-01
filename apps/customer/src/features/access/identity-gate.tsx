@@ -25,8 +25,8 @@ function friendlyError(error: unknown): string {
 /** Customer's synthetic first-factor prerequisite, never a Merchant/Captain/Operator grant. */
 export default function CustomerIdentityGate() {
   const { theme } = useMobileAppearance();
-  const { returnTo } = useLocalSearchParams<{ returnTo?: string | string[] }>();
-  const destination = customerAuthDestination(returnTo);
+  const { returnTo, storeId } = useLocalSearchParams<{ returnTo?: string | string[]; storeId?: string | string[] }>();
+  const destination = customerAuthDestination(returnTo, storeId);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [session, setSession] = useState<VerifiedIdentitySession | null>(null);
   const [phone, setPhone] = useState("");

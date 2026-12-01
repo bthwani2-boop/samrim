@@ -191,7 +191,7 @@ export default function CheckoutScreen() {
             <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
               سجل الدخول بحساب العميل لعرض السلة الخاصة بك.
             </Text>
-            <Link href="/account" style={{ color: theme.interactiveText }}>الانتقال للحساب</Link>
+            <Link href={{ pathname: "/login", params: { returnTo: "/checkout", storeId } }} style={{ color: theme.interactiveText }}>تسجيل الدخول لمتابعة المراجعة</Link>
           </View>
         ) : view.kind === "unavailable" || !cart ? (
           <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
