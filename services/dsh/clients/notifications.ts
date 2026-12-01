@@ -8,57 +8,81 @@ export type NotificationItem = Readonly<{ id: string; kind: NotificationKind; oc
 export type NotificationPage = Readonly<{ actorId: string; items: NotificationItem[]; unreadCount: number; nextCursor?: string }>;
 export type NotificationReadReceipt = Readonly<{ actorId: string; id: string; read: true }>;
 
+const pageSize = 20;
+const eventPrefix = "captain-standing-";
+
 export function isNotificationId(value: unknown): value is string {
   if (typeof value !== "string" || !/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
-  const version = BigInt(value.slice("captain-standing-".length));
+  const version = BigInt(value.slice(eventPrefix.length));
   return version >= 2n && version <= 9223372036854775807n;
 }
+
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
-function kind(value: unknown): value is NotificationKind {
+
+function isNotificationKind(value: unknown): value is NotificationKind {
   return value === "CAPTAIN_STANDING_APPROVED" || value === "CAPTAIN_STANDING_SUSPENDED" || value === "CAPTAIN_STANDING_REVOKED";
 }
+
 function requireContext(actor: string, bearer: string): void {
   if (!validOwnerActorId(actor) || typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
+
+function parseItem(raw: unknown): NotificationItem {
+  const item = ownerRecord(raw);
+  if (!item || !exactOwnerKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
+      !isNotificationKind(item.kind) || !isDateTime(item.occurredAt) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
+      item.occurredAt.startsWith("0000") || typeof item.read !== "boolean") return invalid();
+  return { id: item.id, kind: item.kind, occurredAt: item.occurredAt, read: item.read };
+}
+
 export function parseNotificationPage(raw: unknown, actor: string, after?: string): NotificationPage {
+  if (!validOwnerActorId(actor) || (after !== undefined && !isNotificationId(after))) return invalid();
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== undefined && !isNotificationId(after)) || !value) return invalid();
+  if (!value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  const received = ownerList(value.items, 20);
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "unreadCount", "nextCursor"] : ["actorId", "items", "unreadCount"]) ||
-      value.actorId !== actor || !received ||
-      typeof value.unreadCount !== "number" || !Number.isSafeInteger(value.unreadCount) || value.unreadCount < 0) return invalid();
+      value.actorId !== actor || typeof value.unreadCount !== "number" ||
+      !Number.isSafeInteger(value.unreadCount) || value.unreadCount < 0) return invalid();
+  const received = ownerList(value.items, pageSize);
+  if (!received) return invalid();
+
   const items: NotificationItem[] = [];
   const seen = new Set<string>();
   let unread = 0;
   for (const rawItem of received) {
-    const item = ownerRecord(rawItem);
-    if (!item || !exactOwnerKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
-        !kind(item.kind) || !isDateTime(item.occurredAt) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
-        item.occurredAt.startsWith("0000") || typeof item.read !== "boolean" || item.id === after || seen.has(item.id)) return invalid();
+    const item = parseItem(rawItem);
     const previous = items.at(-1);
-    if (previous && (item.occurredAt > previous.occurredAt ||
-        (item.occurredAt === previous.occurredAt && item.id >= previous.id))) return invalid();
+    if (item.id === after || seen.has(item.id) ||
+        (previous && (item.occurredAt > previous.occurredAt ||
+          (item.occurredAt === previous.occurredAt && item.id >= previous.id)))) return invalid();
     seen.add(item.id);
     if (!item.read) unread++;
-    items.push({ id: item.id, kind: item.kind, occurredAt: item.occurredAt, read: item.read });
+    items.push(item);
   }
-  if (unread > value.unreadCount) return invalid();
-  const page = { actorId: actor, items, unreadCount: value.unreadCount };
+
+  // The owner's total and rows come from one repeatable-read snapshot.
+  // Only a first page without a continuation is the entire inbox.
+  const complete = after === undefined && !hasCursor;
+  if (unread > value.unreadCount || (complete && unread !== value.unreadCount)) return invalid();
+
+  const page: NotificationPage = { actorId: actor, items, unreadCount: value.unreadCount };
   if (!hasCursor) return page;
-  if (items.length !== 20 || !isNotificationId(value.nextCursor) || value.nextCursor !== items.at(-1)?.id) return invalid();
+  if (items.length !== pageSize || !isNotificationId(value.nextCursor) || value.nextCursor !== items.at(-1)?.id) return invalid();
   return { ...page, nextCursor: value.nextCursor };
 }
+
 export function parseNotificationReadReceipt(raw: unknown, actor: string, id: string): NotificationReadReceipt {
   const value = ownerRecord(raw);
   if (!validOwnerActorId(actor) || !isNotificationId(id) || !value || !exactOwnerKeys(value, ["actorId", "id", "read"]) ||
       value.actorId !== actor || value.id !== id || value.read !== true) return invalid();
   return { actorId: actor, id, read: true };
 }
+
 export async function listActorNotifications(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal): Promise<NotificationPage> {
   requireContext(actor, bearer);
   if (after !== undefined && !isNotificationId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
@@ -66,6 +90,7 @@ export async function listActorNotifications(origin: string, bearer: string, act
   const path = after === undefined ? operation.path : operation.path + "?after=" + after;
   return parseNotificationPage(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal), actor, after);
 }
+
 export async function markActorNotificationRead(origin: string, bearer: string, actor: string, id: string, signal?: AbortSignal): Promise<NotificationReadReceipt> {
   requireContext(actor, bearer);
   if (!isNotificationId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
