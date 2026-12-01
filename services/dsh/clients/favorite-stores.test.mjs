@@ -121,3 +121,18 @@ test("favorite page admission requires valid cursor context and returns an indep
   assert.throws(() => parseFavoriteStorePage({ ...page, nextCursor: undefined }, actor), { status: 502 });
   assert.throws(() => parseFavoriteStorePage({ ...page, storeIds: Array(1) }, actor), { status: 502 });
 });
+
+test("favorite pages and receipts admit only exact own data and dense arrays", () => {
+  let reads=0;
+  const accessor=(value,key)=>Object.defineProperty({...value},key,{enumerable:true,get(){reads++;return value[key];}});
+  const hidden=value=>Object.defineProperty({...value},"private",{value:true});
+  const symbol=value=>({...value,[Symbol("private")]:true});
+  const invalid={status:502,code:"OWNER_RESPONSE_INVALID"};
+  for(const value of [accessor(state,"favorite"),hidden(state),symbol(state)])
+    assert.throws(()=>parseFavoriteStoreState(value,actor,"store-a"),invalid);
+  for(const value of [accessor(page,"actorId"),hidden(page),symbol(page),
+    {...page,storeIds:Object.assign([...page.storeIds],{private:true})},
+    {...page,storeIds:Object.defineProperty([...page.storeIds],"0",{enumerable:true,get(){reads++;return "store-a";}})}])
+    assert.throws(()=>parseFavoriteStorePage(value,actor),invalid);
+  assert.equal(reads,0);
+});

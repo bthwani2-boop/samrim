@@ -1,8 +1,8 @@
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, isCustomerCartStoreId, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
-import { commerceList, commerceRecord } from "./customer-commerce-wire.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type CheckoutSalesChannel = "DIRECT" | "MARKETPLACE";
@@ -32,9 +32,6 @@ export type CustomerCheckoutReview = Readonly<{
   cityFulfillmentPolicy: CityFulfillmentPolicy;
 }>;
 
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
 function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
@@ -48,7 +45,7 @@ function invalid(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALI
 // Capture only the exact scalar wire fields. One detached command binds
 // validation, serialization and owner readback, including optional PII.
 function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
-  const value = commerceRecord(raw);
+  const value = ownerRecord(raw);
   if (!value) return undefined;
   const { expectedCartVersion, salesChannel, recipientPurpose, fulfillmentMode } = value;
   if (!version(expectedCartVersion) || (salesChannel !== "DIRECT" && salesChannel !== "MARKETPLACE") ||
@@ -70,11 +67,11 @@ function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
     }
   }
   if (fulfillmentMode === "CUSTOMER_PICKUP") {
-    return exact(value, keys) ? { ...common, ...recipient } : undefined;
+    return exactOwnerKeys(value, keys) ? { ...common, ...recipient } : undefined;
   }
   const { addressId, expectedAddressVersion } = value;
   keys.push("addressId", "expectedAddressVersion");
-  if (!exact(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
+  if (!exactOwnerKeys(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
   return { ...common, ...recipient, addressId, expectedAddressVersion };
 }
 export function validCustomerCheckoutReviewInput(value: unknown): value is CustomerCheckoutReviewInput {
@@ -82,14 +79,14 @@ export function validCustomerCheckoutReviewInput(value: unknown): value is Custo
 }
 
 function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
-  const value = commerceRecord(raw);
+  const value = ownerRecord(raw);
   if (!value) invalid();
   const { status, version: scheduleVersion } = value;
-  if (status === "UNAVAILABLE" && exact(value, ["status"])) return { status };
+  if (status === "UNAVAILABLE" && exactOwnerKeys(value, ["status"])) return { status };
   if (!version(scheduleVersion)) invalid();
   if ((status === "OPEN_BY_SCHEDULE" || status === "CLOSED_BY_SCHEDULE" || status === "PAUSED") &&
-    exact(value, ["status", "version"])) return { status, version: scheduleVersion };
-  if (status === "PAUSED" && exact(value, ["status", "version", "pausedUntil"])) {
+    exactOwnerKeys(value, ["status", "version"])) return { status, version: scheduleVersion };
+  if (status === "PAUSED" && exactOwnerKeys(value, ["status", "version", "pausedUntil"])) {
     const { pausedUntil } = value;
     if (typeof pausedUntil === "string" && !pausedUntil.startsWith("0000-") &&
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(pausedUntil)) {
@@ -105,14 +102,14 @@ function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
 }
 
 function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityFulfillmentPolicy {
-  const value = commerceRecord(raw);
+  const value = ownerRecord(raw);
   if (!value) invalid();
   const { storeRelation, status } = value;
   if ((storeRelation !== "DIRECT" && storeRelation !== "MARKETPLACE") ||
     (channel === "MARKETPLACE" && storeRelation !== "MARKETPLACE")) invalid();
-  if (status === "UNCONFIGURED" && exact(value, ["storeRelation", "status"])) return { storeRelation, status };
+  if (status === "UNCONFIGURED" && exactOwnerKeys(value, ["storeRelation", "status"])) return { storeRelation, status };
   if ((status === "ALLOWED_BY_CITY_POLICY" || status === "DENIED_BY_CITY_POLICY") &&
-    exact(value, ["storeRelation", "status", "version"]) && version(value.version)) {
+    exactOwnerKeys(value, ["storeRelation", "status", "version"]) && version(value.version)) {
     return { storeRelation, status, version: value.version };
   }
   return invalid();
@@ -120,8 +117,8 @@ function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityF
 
 function feeFrom(raw: unknown, delivery?: DeliveryServiceability): NonNullable<CustomerCheckoutReview["distanceFeeEstimate"]> {
   const evidence = delivery?.evidence;
-  const value = commerceRecord(raw);
-  if (!value || !exact(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
     delivery?.status !== "SERVICEABLE" || !evidence) invalid();
   const { policyVersion, distanceMetres, feeYer } = value;
   if (policyVersion !== evidence.policyVersion || typeof distanceMetres !== "number" || !Number.isSafeInteger(distanceMetres) ||
@@ -132,13 +129,13 @@ function feeFrom(raw: unknown, delivery?: DeliveryServiceability): NonNullable<C
 }
 
 function reviewFrom(value: unknown, storeId: string, actorId: string, input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
-  const raw = commerceRecord(value);
+  const raw = ownerRecord(value);
   if (!raw) invalid();
   const keys = ["actorId", "storeId", "cartVersion", "salesChannel", "recipientPurpose", "fulfillmentMode",
     "merchandise", "checkoutReady", "blockers", "storeSchedule", "cityFulfillmentPolicy"];
   if (input.addressId !== undefined) keys.push("delivery");
   if (Object.hasOwn(raw, "distanceFeeEstimate")) keys.push("distanceFeeEstimate");
-  if (!exact(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
+  if (!exactOwnerKeys(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
     raw.salesChannel !== input.salesChannel || raw.recipientPurpose !== input.recipientPurpose ||
     raw.fulfillmentMode !== input.fulfillmentMode || raw.checkoutReady !== false) invalid();
   const storeSchedule = scheduleFrom(raw.storeSchedule);
@@ -148,10 +145,10 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
   try {
     merchandise = parseCustomerCartMerchandiseEstimate(raw.merchandise, storeId, actorId, input.expectedCartVersion);
     if (input.addressId !== undefined) {
-      const received = commerceRecord(raw.delivery);
+      const received = ownerRecord(raw.delivery);
       if (!received) invalid();
       if (Object.hasOwn(received, "evidence")) {
-        const evidence = commerceRecord(received.evidence);
+        const evidence = ownerRecord(received.evidence);
         if (!evidence) invalid();
         received.evidence = evidence;
       }
@@ -162,7 +159,7 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
   const distanceFeeEstimate = Object.hasOwn(raw, "distanceFeeEstimate") ? feeFrom(raw.distanceFeeEstimate, delivery) : undefined;
   const blockers: CustomerCheckoutBlocker[] = ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"];
   if (delivery?.status === "UNSERVICEABLE") blockers.push("ADDRESS_UNSERVICEABLE");
-  const returned = commerceList(raw.blockers, blockers.length);
+  const returned = ownerList(raw.blockers, blockers.length);
   if (!returned || returned.length !== blockers.length ||
     blockers.some((blocker, index) => returned[index] !== blocker)) invalid();
   return { actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,

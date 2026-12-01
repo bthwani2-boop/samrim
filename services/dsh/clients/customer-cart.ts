@@ -1,7 +1,7 @@
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
 import { DshPublicError, validOwnerActorId } from "./client-core.ts";
-import { commerceList, commerceRecord } from "./customer-commerce-wire.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CustomerCartLine {
@@ -71,23 +71,20 @@ const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
 
-function exactKeys(value: Record<string, unknown>, allowed: string[]): boolean {
-  return Object.keys(value).length === allowed.length && allowed.every(key => Object.hasOwn(value, key));
-}
 function cartFrom(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
-  const cart = commerceRecord(value);
+  const cart = ownerRecord(value);
   if (!cart) throw ownerError();
-  if (!exactKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
+  if (!exactOwnerKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
     cart.actorId !== expectedActor || !validOwnerActorId(expectedActor) || cart.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(cart.version) || (cart.version as number) < 0) throw ownerError();
-  const rawLines = commerceList(cart.lines, 20);
+  const rawLines = ownerList(cart.lines, 20);
   if (!rawLines || (cart.version === 0 && rawLines.length !== 0)) throw ownerError();
   const ids = new Set<string>();
   const lines: CustomerCartLine[] = [];
   for (const raw of rawLines) {
-    const line = commerceRecord(raw);
+    const line = ownerRecord(raw);
     if (!line) throw ownerError();
-    if (!exactKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
+    if (!exactOwnerKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
       typeof line.offerId !== "string" || !storeRule.test(line.offerId) ||
       typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
       typeof line.name !== "string" || line.name.trim().length === 0 ||
@@ -105,10 +102,10 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
 }
 function estimateFrom(value: unknown, expectedStore: string, expectedActor: string,
   expectedVersion: number): CustomerCartMerchandiseEstimate {
-  const estimate = commerceRecord(value);
+  const estimate = ownerRecord(value);
   if (!estimate) throw ownerError();
-  const rawLines = commerceList(estimate.lines, 20);
-  if (!exactKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
+  const rawLines = ownerList(estimate.lines, 20);
+  if (!exactOwnerKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
     estimate.actorId !== expectedActor || !validOwnerActorId(expectedActor) || estimate.storeId !== expectedStore || !isCustomerCartStoreId(expectedStore) ||
     !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
@@ -120,9 +117,9 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   const max = maxOwnerYER;
   const lines: CustomerCartMerchandiseEstimateLine[] = [];
   for (const raw of rawLines) {
-    const line = commerceRecord(raw);
+    const line = ownerRecord(raw);
     if (!line) throw ownerError();
-    if (!exactKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
+    if (!exactOwnerKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
       typeof line.offerId !== "string" || !storeRule.test(line.offerId) || seen.has(line.offerId) ||
       typeof line.variantId !== "string" || !storeRule.test(line.variantId) ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
@@ -148,11 +145,11 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
 /** Capture one exact, detached command before any asynchronous work. */
 export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   const reject = (): never => { throw new DshCartError(400, "INVALID_REQUEST"); };
-  const command = commerceRecord(value);
+  const command = ownerRecord(value);
   if (!command) return reject();
-  if (!exactKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
+  if (!exactOwnerKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
   const { operationId, expectedVersion } = command;
-  const input = commerceList(command.lines, 20);
+  const input = ownerList(command.lines, 20);
   if (typeof operationId !== "string" || !operationRule.test(operationId) ||
     typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
@@ -160,8 +157,8 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   const seen = new Set<string>();
   const lines: CustomerCartChange["lines"] = [];
   for (const raw of input) {
-    const item = commerceRecord(raw);
-    if (!item || !exactKeys(item, ["offerId", "quantity"])) return reject();
+    const item = ownerRecord(raw);
+    if (!item || !exactOwnerKeys(item, ["offerId", "quantity"])) return reject();
     const { offerId, quantity } = item;
     if (typeof offerId !== "string" || !storeRule.test(offerId) || seen.has(offerId) ||
       typeof quantity !== "number" || !Number.isSafeInteger(quantity) ||
@@ -175,9 +172,9 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
 
 function receiptFrom(value: unknown, storeId: string, actorId: string,
   command: CustomerCartChange): CustomerCartResult {
-  const envelope = commerceRecord(value);
+  const envelope = ownerRecord(value);
   if (!envelope) throw ownerError();
-  if (!exactKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
+  if (!exactOwnerKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
   const cart = cartFrom(envelope.cart, storeId, actorId);
   const quantities = new Map(command.lines.map(line => [line.offerId, line.quantity]));
   if (cart.version !== command.expectedVersion + 1 || cart.lines.length !== quantities.size ||

@@ -1,5 +1,6 @@
 import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED";
@@ -12,12 +13,6 @@ export function isNotificationId(value: unknown): value is string {
   const version = BigInt(value.slice("captain-standing-".length));
   return version >= 2n && version <= 9223372036854775807n;
 }
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
@@ -29,17 +24,20 @@ function requireContext(actor: string, bearer: string): void {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
-export function parseNotificationPage(value: unknown, actor: string, after?: string): NotificationPage {
-  if (!validOwnerActorId(actor) || (after !== undefined && !isNotificationId(after)) || !record(value)) return invalid();
+export function parseNotificationPage(raw: unknown, actor: string, after?: string): NotificationPage {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || (after !== undefined && !isNotificationId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exact(value, hasCursor ? ["actorId", "items", "unreadCount", "nextCursor"] : ["actorId", "items", "unreadCount"]) ||
-      value.actorId !== actor || !Array.isArray(value.items) || value.items.length > 20 ||
+  const received = ownerList(value.items, 20);
+  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "unreadCount", "nextCursor"] : ["actorId", "items", "unreadCount"]) ||
+      value.actorId !== actor || !received ||
       typeof value.unreadCount !== "number" || !Number.isSafeInteger(value.unreadCount) || value.unreadCount < 0) return invalid();
   const items: NotificationItem[] = [];
   const seen = new Set<string>();
   let unread = 0;
-  for (const item of value.items) {
-    if (!record(item) || !exact(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
+  for (const rawItem of received) {
+    const item = ownerRecord(rawItem);
+    if (!item || !exactOwnerKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
         !kind(item.kind) || !isDateTime(item.occurredAt) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
         item.occurredAt.startsWith("0000") || typeof item.read !== "boolean" || item.id === after || seen.has(item.id)) return invalid();
     const previous = items.at(-1);
@@ -55,8 +53,9 @@ export function parseNotificationPage(value: unknown, actor: string, after?: str
   if (items.length !== 20 || !isNotificationId(value.nextCursor) || value.nextCursor !== items.at(-1)?.id) return invalid();
   return { ...page, nextCursor: value.nextCursor };
 }
-export function parseNotificationReadReceipt(value: unknown, actor: string, id: string): NotificationReadReceipt {
-  if (!validOwnerActorId(actor) || !isNotificationId(id) || !record(value) || !exact(value, ["actorId", "id", "read"]) ||
+export function parseNotificationReadReceipt(raw: unknown, actor: string, id: string): NotificationReadReceipt {
+  const value = ownerRecord(raw);
+  if (!validOwnerActorId(actor) || !isNotificationId(id) || !value || !exactOwnerKeys(value, ["actorId", "id", "read"]) ||
       value.actorId !== actor || value.id !== id || value.read !== true) return invalid();
   return { actorId: actor, id, read: true };
 }

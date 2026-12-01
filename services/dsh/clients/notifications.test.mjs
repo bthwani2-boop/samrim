@@ -85,3 +85,26 @@ test("SDK uses only generated operations, rejects invalid context before dispatc
     ...Array.from({ length: 4 }, () => [origin + path + "/" + last.id + "/read", "POST", undefined]),
   ]);
 });
+
+test("notification pages and receipts admit exact data snapshots, never property accessors", () => {
+  let reads = 0;
+  const accessor = (value, key) => Object.defineProperty({...value}, key, {
+    enumerable: true, get() { reads++; return value[key]; },
+  });
+  const hidden = value => Object.defineProperty({...value}, "private", {value: true});
+  const symbol = value => ({...value, [Symbol("private")]: true});
+  const invalid = {status:502,code:"OWNER_RESPONSE_INVALID"};
+  for (const value of [accessor(page,"actorId"), hidden(page), symbol(page),
+    {...page,items:[accessor(first,"read"),last]}, {...page,items:[hidden(first),last]},
+    {...page,items:Object.assign([...page.items],{private:true})},
+    {...page,items:Object.defineProperty([...page.items],"0",{enumerable:true,get(){reads++;return first;}})}]) {
+    assert.throws(()=>parseNotificationPage(value,actor),invalid);
+  }
+  for (const value of [accessor(receipt,"read"), hidden(receipt), symbol(receipt)])
+    assert.throws(()=>parseNotificationReadReceipt(value,actor,last.id),invalid);
+  assert.equal(reads,0);
+  const incoming=structuredClone(page);
+  const accepted=parseNotificationPage(incoming,actor);
+  incoming.items[0].read=true;
+  assert.deepEqual(accepted,page);
+});

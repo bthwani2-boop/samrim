@@ -1,6 +1,6 @@
-/** Capture bounded commerce wire fields once, without invoking accessors or
+/** Capture plain owner wire fields once, without invoking accessors or
  * iterators. Domain-specific exact keys and values remain with their owner. */
-export function commerceRecord(value: unknown): Record<string, unknown> | undefined {
+export function ownerRecord(value: unknown): Record<string, unknown> | undefined {
   try {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const prototype = Object.getPrototypeOf(value);
@@ -17,7 +17,7 @@ export function commerceRecord(value: unknown): Record<string, unknown> | undefi
   } catch { return undefined; }
 }
 
-export function commerceList(value: unknown, limit: number): unknown[] | undefined {
+export function ownerList(value: unknown, limit: number): unknown[] | undefined {
   try {
     if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return undefined;
     const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
@@ -32,4 +32,8 @@ export function commerceList(value: unknown, limit: number): unknown[] | undefin
     }
     return items;
   } catch { return undefined; }
+}
+
+export function exactOwnerKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
