@@ -1,6 +1,7 @@
 package storeavailability
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -215,4 +216,76 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 		}
 	}
 	t.Logf("profile version=%d commands=%d fresh=%d concurrent=%d", version, count, fresh, workers)
+
+	// A lost Identity owner is not a revoked session. Before commit it
+	// must abort without a durable effect; after commit the result is unknown.
+	originalActor := VerifiedActor{Subject: "merchant-a", Role: MerchantRole}
+	fourth := MerchantStoreProfileChange{OperationID: "profile-operation-004", ExpectedVersion: 3, Name: "Recovered draft", Description: description}
+	fourthBody, err := json.Marshal(fourth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertDurable := func(t *testing.T, wantVersion, wantCount int) {
+		t.Helper()
+		var version, count int
+		if err := db.QueryRowContext(ctx, "SELECT profile_version,(SELECT count(*) FROM "+schema+".store_profile_commands) FROM "+schema+".stores WHERE id='store-a'").Scan(&version, &count); err != nil || version != wantVersion || count != wantCount {
+			t.Fatalf("authority failure changed durable outcome: version=%d commands=%d err=%v", version, count, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, method, body string
+		failAt             int
+		actor              VerifiedActor
+		failure            error
+		status             int
+		code               string
+		version, count     int
+	}{
+		{"read unavailable", "GET", "", 2, VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE", 3, 2},
+		{"read revoked", "GET", "", 2, VerifiedActor{}, ErrUnauthorized, 401, "UNAUTHENTICATED", 3, 2},
+		{"read switched actor", "GET", "", 2, VerifiedActor{Subject: "merchant-b", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED", 3, 2},
+		{"stale denial unavailable", "PATCH", strings.Replace(change, "operation-001", "operation-005", 1), 2, VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE", 3, 2},
+		{"conflict denial unavailable", "PATCH", strings.Replace(change, description, "different", 1), 2, VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE", 3, 2},
+		{"replay unavailable", "PATCH", change, 2, VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE", 3, 2},
+		{"write unavailable", "PATCH", string(fourthBody), 2, VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE", 3, 2},
+		{"write switched actor", "PATCH", string(fourthBody), 2, VerifiedActor{Subject: "merchant-b", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED", 3, 2},
+		{"committed result unavailable", "PATCH", string(fourthBody), 3, VerifiedActor{}, ErrIdentityUnavailable, 503, "OPERATION_RESULT_UNKNOWN", 4, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &profileRecheckIdentity{fakeIdentity: fakeIdentity{actor: originalActor}, failAt: tc.failAt, current: tc.actor, failure: tc.failure}
+			registrar, err := NewMerchantStoreRegistrar(identity, grants)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(tc.method, "/v1/stores/store-a/profile", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer token")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			NewMerchantStoreProfileHandler(registrar).ServeHTTP(w, req)
+			var failure map[string]string
+			if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &failure) != nil || len(failure) != 1 || failure["code"] != tc.code || identity.calls != tc.failAt {
+				t.Errorf("authority response status=%d calls=%d body=%s", w.Code, identity.calls, w.Body.String())
+			}
+			assertDurable(t, tc.version, tc.count)
+		})
+	}
+	if err := json.Unmarshal(call("PATCH", "store-a", string(fourthBody), 200), &replay); err != nil || !replay.Replay || replay.Profile.Version != 4 || replay.Profile.Name != fourth.Name {
+		t.Fatalf("unknown committed result did not recover original receipt: %+v %v", replay, err)
+	}
+	assertDurable(t, 4, 3)
+}
+
+type profileRecheckIdentity struct {
+	fakeIdentity
+	calls, failAt int
+	current       VerifiedActor
+	failure       error
+}
+
+func (i *profileRecheckIdentity) ResolveCurrentSession(ctx context.Context, token string) (VerifiedActor, error) {
+	i.calls++
+	if i.calls >= i.failAt {
+		return i.current, i.failure
+	}
+	return i.fakeIdentity.ResolveCurrentSession(ctx, token)
 }
