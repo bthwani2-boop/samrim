@@ -1,4 +1,4 @@
-import type { CustomerFundingHistory, CustomerWalletBalance } from "@bthwani/wlt";
+import { mergeCustomerFundingHistory, type CustomerFundingHistory, type CustomerWalletBalance } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
@@ -206,17 +206,13 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           hide("signed-out");
           return;
         }
-        const ids = new Set(history.history.items.map(item => item.fundingId));
-        if (next.history.nextCursor === cursor || next.history.items.some(item => ids.has(item.fundingId))) {
-          failed();
-          return;
-        }
+        const combined = mergeCustomerFundingHistory(history.history, next.history);
         scheduleExpiry(until);
         update({
           balance,
           history: {
             kind: "ready",
-            history: { ...next.history, items: [...history.history.items, ...next.history.items] },
+            history: combined,
             expiresAt: Math.min(history.expiresAt, next.expiresAt),
           },
           loadingMore: false, moreError: false,

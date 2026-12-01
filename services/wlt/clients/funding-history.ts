@@ -76,6 +76,47 @@ function admitTransaction(value: unknown): { transaction: CustomerFundingTransac
   return { transaction: { ...transaction, reversesFundingId: original }, key };
 }
 
+// One relationship rule for wire pages and the accumulated Customer history.
+// A partial history may omit the original, a complete history may not.
+function assertFundingRelationships(items: readonly CustomerFundingTransaction[], complete: boolean): void {
+  const byID = new Map<string, CustomerFundingTransaction>();
+  const reversed = new Set<string>();
+  for (const item of items) {
+    if (byID.has(item.fundingId)) throw new WltReadError(502);
+    byID.set(item.fundingId, item);
+    const target = item.reversesFundingId;
+    if (target !== undefined) {
+      if (target === item.fundingId || reversed.has(target)) throw new WltReadError(502);
+      reversed.add(target);
+    }
+  }
+  for (const item of items) {
+    const target = item.reversesFundingId;
+    if (target === undefined) continue;
+    const original = byID.get(target);
+    if (original === undefined) {
+      if (complete) throw new WltReadError(502);
+      continue;
+    }
+    const originalTime = postgresUtcInstant(original.postedAt);
+    const reversalTime = postgresUtcInstant(item.postedAt);
+    if (original.reversesFundingId !== undefined || original.amountYer !== item.amountYer ||
+        originalTime === null || reversalTime === null || originalTime > reversalTime) {
+      throw new WltReadError(502);
+    }
+  }
+}
+
+// Both inputs are previously admitted owner receipts. The caller retains
+// session and expiry authority; this function owns only financial history.
+export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
+  if (!current.hasMore || current.nextCursor === null || next.nextCursor === current.nextCursor ||
+      next.actorId !== current.actorId || next.currency !== current.currency) throw new WltReadError(502);
+  const items = [...current.items, ...next.items];
+  assertFundingRelationships(items, !next.hasMore);
+  return { ...next, items };
+}
+
 function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
   const { actorId, currency, items: rawItems, hasMore, nextCursor } =
     exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
@@ -86,33 +127,14 @@ function parsePage(value: unknown, boundary: FundingKey | null): CustomerFunding
   }
 
   const items: CustomerFundingTransaction[] = [];
-  const byID = new Map<string, { transaction: CustomerFundingTransaction; key: FundingKey }>();
-  const reversed = new Set<string>();
   let previous = boundary;
   for (const raw of entries) {
-    const admitted = admitTransaction(raw);
-    const { transaction, key } = admitted;
-    if (byID.has(key.fundingId) || key.fundingId === boundary?.fundingId ||
-        (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
-    const target = transaction.reversesFundingId;
-    if (target !== undefined) {
-      if (reversed.has(target)) throw new WltReadError(502);
-      reversed.add(target);
-    }
-    byID.set(key.fundingId, admitted);
+    const { transaction, key } = admitTransaction(raw);
+    if (key.fundingId === boundary?.fundingId || (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
     items.push(transaction);
     previous = key;
   }
-  // The original may be outside this page; never invent it. Visible pairs
-  // must nevertheless agree with the owner's immutable journal constraints.
-  for (const { transaction, key } of byID.values()) {
-    const target = transaction.reversesFundingId;
-    if (target === undefined) continue;
-    const original = byID.get(target);
-    if (original && (original.transaction.reversesFundingId !== undefined ||
-        original.transaction.amountYer !== transaction.amountYer ||
-        original.key.timestamp > key.timestamp)) throw new WltReadError(502);
-  }
+  assertFundingRelationships(items, boundary === null && !hasMore);
   if (hasMore) {
     if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) {
       throw new WltReadError(502);

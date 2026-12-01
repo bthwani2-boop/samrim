@@ -1163,7 +1163,8 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 	}{
 		{"exact maximum", "", func(*fundingHistory) {}, 200},
 		{"empty", "", func(p *fundingHistory) { p.Items = []fundingTransaction{} }, 200},
-		{"reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"partial reversal", cursor, func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"complete orphan reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 503},
 		{"equal instant lower ID", cursor, func(*fundingHistory) {}, 200},
 		{"full continuation", "", func(p *fundingHistory) {
 			for n := 98; n >= 90; n-- {

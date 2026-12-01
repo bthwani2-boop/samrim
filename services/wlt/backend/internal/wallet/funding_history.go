@@ -59,9 +59,9 @@ func (entry fundingTransaction) key() historyCursor {
 }
 
 // Validate the ordered, actor-scoped journal projection, including a SQL
-// lookahead when present. A page need not contain the referenced original,
+// lookahead when present. A partial page may omit the referenced original,
 // but every visible relationship must agree with the immutable ledger.
-func validHistoryRows(items []fundingTransaction, boundary *historyCursor) bool {
+func validHistoryRows(items []fundingTransaction, boundary *historyCursor, complete bool) bool {
 	byID := make(map[string]fundingTransaction, len(items))
 	reversed := make(map[string]bool, len(items))
 	previous := boundary
@@ -86,9 +86,10 @@ func validHistoryRows(items []fundingTransaction, boundary *historyCursor) bool 
 		if entry.ReversesFundingID == nil {
 			continue
 		}
-		if original, visible := byID[*entry.ReversesFundingID]; visible &&
+		original, visible := byID[*entry.ReversesFundingID]
+		if (!visible && complete) || (visible &&
 			(original.ReversesFundingID != nil || original.AmountYER != entry.AmountYER ||
-				original.PostedAt.After(entry.PostedAt)) {
+				original.PostedAt.After(entry.PostedAt))) {
 			return false
 		}
 	}
@@ -99,7 +100,7 @@ func validHistoryRows(items []fundingTransaction, boundary *historyCursor) bool 
 // financial domain and requested keyset boundary before any evidence escapes.
 func (page fundingHistory) validFor(actor string, boundary *historyCursor) bool {
 	if !validActorID(actor) || page.ActorID != actor || page.Currency != "YER" ||
-		page.Items == nil || len(page.Items) > historyPageSize || !validHistoryRows(page.Items, boundary) {
+		page.Items == nil || len(page.Items) > historyPageSize || !validHistoryRows(page.Items, boundary, boundary == nil && !page.HasMore) {
 		return false
 	}
 	if !page.HasMore {
@@ -166,7 +167,7 @@ func readFundingHistory(ctx context.Context, db *sql.DB, actor string, boundary 
 	if err := rows.Err(); err != nil {
 		return page, err
 	}
-	if !validHistoryRows(page.Items, boundary) {
+	if !validHistoryRows(page.Items, boundary, boundary == nil && len(page.Items) <= historyPageSize) {
 		return page, errors.New("invalid funding history")
 	}
 	if len(page.Items) == historyPageSize+1 {

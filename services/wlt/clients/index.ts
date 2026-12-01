@@ -3,7 +3,7 @@
 
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltReadError } from "./errors.ts";
-export { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+export { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 export {
   type AgreementDecisionInput, type AgreementDecisionReceipt, type AgreementProposalInput, type AgreementProposalReceipt,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,

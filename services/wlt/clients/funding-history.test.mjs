@@ -129,7 +129,8 @@ test("funding timestamps and cursors cannot exceed the PostgreSQL owner domain",
 
 test("reversal links and page continuation must be internally consistent", () => {
   const reversal = { ...older, reversesFundingId: "funding-original" };
-  assert.deepEqual(parseCustomerFundingHistory(page([reversal])), page([reversal]));
+  assert.deepEqual(parseCustomerFundingHistory(page([reversal]), cursor), page([reversal]));
+  assert.throws(() => parseCustomerFundingHistory(page([reversal])), { status: 502 });
   for (const original of [older.fundingId, "", null, 123]) {
     assert.throws(() => parseCustomerFundingHistory(page([{ ...older, reversesFundingId: original }])), { status: 502 });
   }

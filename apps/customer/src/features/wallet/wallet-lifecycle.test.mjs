@@ -348,3 +348,25 @@ test("a failed continuation cannot retain expired owner evidence before the expi
   await settle();
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });
+
+test("accumulated owner history rejects conflicting or missing originals across pages", async t => {
+  const first = history(["funding-reversal"], "next");
+  first.history.items[0].reversesFundingId = "funding-original";
+  const wrong = history(["funding-original"]);
+  wrong.history.items[0].amountYer = "1";
+  const repeat = history(["funding-repeated"]);
+  repeat.history.items[0].reversesFundingId = "funding-original";
+  const missing = history([]);
+  const good = history(["funding-original"]);
+  const h = harness(t, [balance()], [first, wrong, repeat, missing, good]);
+  await h.refresh();
+  for (let i = 0; i < 3; i++) {
+    await h.more();
+    assert.equal(h.view().moreError, true);
+    assert.equal(h.view().history.history.nextCursor, "next");
+    assert.equal(h.view().history.history.items.length, 1);
+  }
+  await h.more();
+  assert.equal(h.view().moreError, false);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-reversal", "funding-original"]);
+});
