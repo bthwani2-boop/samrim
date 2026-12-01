@@ -13,6 +13,7 @@ import InsightsScreen from "../insights/insights-screen";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
+  defaultMerchantDirectoryFilters,
   type MerchantPublicationFilter,
   type MerchantSection,
   type MerchantWorkspaceLocation,
@@ -37,7 +38,6 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
   const { section } = location;
   const target = "target" in location ? location.target : undefined;
   const scopedStoreId = workspaceStoreId(target, actorId, stores);
-  const initialPublication = location.section === "stores" ? location.publication ?? "all" : "all";
   const returnTo = "returnTo" in location ? location.returnTo : undefined;
   const staffStore = section === "staff" ? stores.find(store => store.id === scopedStoreId) : undefined;
   const navigate = (action: Parameters<typeof navigateMerchantWorkspace>[3]) => {
@@ -272,9 +272,17 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
             </>
           ) : section === "stores" ? (
             <>
-              <MerchantStoreDirectory key={JSON.stringify([actorId, initialPublication, scopedStoreId])}
-                actorId={actorId} stores={stores} initialPublication={initialPublication}
-                initialStoreId={scopedStoreId} onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
+              <MerchantStoreDirectory key={JSON.stringify([actorId, scopedStoreId])}
+                actorId={actorId} stores={stores}
+                filters={{
+                  query: location.query ?? defaultMerchantDirectoryFilters.query,
+                  publication: location.publication ?? defaultMerchantDirectoryFilters.publication,
+                  relation: location.relation ?? defaultMerchantDirectoryFilters.relation,
+                }}
+                selectedStoreId={scopedStoreId}
+                onFilterChange={filters => navigate({ type: "directory-filter", filters })}
+                onOpenStore={openStore} onCloseStore={() => navigate({ type: "directory-list" })}
+                onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
               <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
             </>
           ) : section === "products" || section === "inventory" ? (

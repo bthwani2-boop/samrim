@@ -8,7 +8,7 @@ import CommercialAgreement from "../finance/commercial-agreement";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import StoreAvailability from "../stores/store-availability";
 import StoreProfile from "../stores/store-profile";
-import { filterMerchantStores, type MerchantPublicationFilter, type MerchantRelationFilter } from "./merchant-workspace-model";
+import { defaultMerchantDirectoryFilters, filterMerchantStores, type MerchantDirectoryFilters } from "./merchant-workspace-model";
 
 const publicationOptions = [
   { id: "all", label: "الكل" },
@@ -30,21 +30,23 @@ function relationLabel(store: MerchantOwnedStore) {
   return store.relation === "MARKETPLACE" ? "ضمن سوق بثواني" : "متجر مباشر";
 }
 
-export default function MerchantStoreDirectory({ actorId, stores, initialPublication = "all", initialStoreId, onOpenCatalog, onOpenReport, onRefresh }: Readonly<{
+export default function MerchantStoreDirectory({
+  actorId, stores, filters, selectedStoreId, onFilterChange, onOpenStore, onCloseStore, onOpenCatalog, onOpenReport, onRefresh,
+}: Readonly<{
   actorId: string;
   stores: readonly MerchantOwnedStore[];
-  initialPublication?: MerchantPublicationFilter;
-  initialStoreId?: string | undefined;
+  filters: MerchantDirectoryFilters;
+  selectedStoreId: string | undefined;
+  onFilterChange: (filters: Partial<MerchantDirectoryFilters>) => void;
+  onOpenStore: (storeId: string) => void;
+  onCloseStore: () => void;
   onOpenCatalog: (storeId: string, priceStockOnly?: boolean) => void;
   onOpenReport: (storeId: string) => void;
   onRefresh?: (() => void) | undefined;
 }>) {
   const { theme } = useMobileAppearance();
-  const [query, setQuery] = useState("");
-  const [publication, setPublication] = useState<MerchantPublicationFilter>(initialPublication);
-  const [relation, setRelation] = useState<MerchantRelationFilter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(initialStoreId ?? null);
-  const selected = stores.find(store => store.id === selectedId);
+  const { query, publication, relation } = filters;
+  const selected = stores.find(store => store.id === selectedStoreId);
   const [teamScope,setTeamScope]=useState<string|null>(null);
   const currentTeamScope=JSON.stringify([actorId,selected?.id]);
   const [preparationScope, setPreparationScope] = useState<string | null>(null);
@@ -64,7 +66,7 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
   if (selected) {
     return (
       <View testID="merchant-store-details" style={{ gap: 12 }}>
-        <Pressable accessibilityRole="button" onPress={() => {setSelectedId(null);setTeamScope(null);setPreparationScope(null);}}
+        <Pressable accessibilityRole="button" onPress={onCloseStore}
           style={{ ...button, alignSelf: "flex-start" }}>
           <Text style={{ color: theme.interactiveText }}>العودة إلى المتاجر</Text>
         </Pressable>
@@ -121,7 +123,7 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
   const hasFilter = query.trim() !== "" || publication !== "all" || relation !== "all";
   return (
     <View testID="merchant-store-directory" style={{ gap: 12 }}>
-      <TextInput value={query} onChangeText={setQuery} maxLength={120}
+      <TextInput value={query} onChangeText={query => onFilterChange({ query })} maxLength={120}
         accessibilityLabel="البحث في متاجري" placeholder="ابحث باسم المتجر أو معرّفه"
         placeholderTextColor={theme.colorSecondary} returnKeyType="search"
         style={{ ...button, ...text, backgroundColor: theme.surface, fontSize: 16 }}
@@ -130,7 +132,7 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
         {publicationOptions.map(option => (
           <Pressable key={option.id} accessibilityRole="button"
             accessibilityState={{ selected: publication === option.id }}
-            onPress={() => setPublication(option.id)}
+            onPress={() => onFilterChange({ publication: option.id })}
             style={{ ...button, backgroundColor: publication === option.id ? theme.actionSoft : theme.surface }}
           >
             <Text style={{ color: publication === option.id ? theme.interactiveText : theme.color }}>{option.label}</Text>
@@ -141,14 +143,14 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
         {relationOptions.map(option => (
           <Pressable key={option.id} accessibilityRole="button"
             accessibilityState={{ selected: relation === option.id }}
-            onPress={() => setRelation(option.id)}
+            onPress={() => onFilterChange({ relation: option.id })}
             style={{ ...button, backgroundColor: relation === option.id ? theme.actionSoft : theme.surface }}>
             <Text style={{ color: relation === option.id ? theme.interactiveText : theme.color }}>{option.label}</Text>
           </Pressable>
         ))}
         {hasFilter ? (
           <Pressable accessibilityRole="button" style={button}
-            onPress={() => { setQuery(""); setPublication("all"); setRelation("all"); }}>
+            onPress={() => onFilterChange(defaultMerchantDirectoryFilters)}>
             <Text style={{ color: theme.interactiveText }}>مسح التصفية</Text>
           </Pressable>
         ) : null}
@@ -160,7 +162,7 @@ export default function MerchantStoreDirectory({ actorId, stores, initialPublica
         </View>
       ) : visible.map(store => (
         <Pressable key={store.id} accessibilityRole="button" accessibilityLabel={`عرض ${store.name}`}
-          onPress={() => {setSelectedId(store.id);setTeamScope(null);setPreparationScope(null);}} style={card}>
+          onPress={() => onOpenStore(store.id)} style={card}>
           <Text style={{ ...text, fontSize: 18, fontWeight: "700" }}>{store.name}</Text>
           <Text style={secondary}>{relationLabel(store)} · {publicationLabel(store)}</Text>
         </Pressable>

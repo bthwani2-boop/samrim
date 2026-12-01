@@ -26,6 +26,14 @@ export function merchantStoreSummary(stores: readonly MerchantOwnedStore[]) {
 
 export type MerchantPublicationFilter = "all" | "published" | "unpublished";
 export type MerchantRelationFilter = "all" | MerchantOwnedStore["relation"];
+export type MerchantDirectoryFilters = Readonly<{
+  query: string;
+  publication: MerchantPublicationFilter;
+  relation: MerchantRelationFilter;
+}>;
+export const defaultMerchantDirectoryFilters: MerchantDirectoryFilters = {
+  query: "", publication: "all", relation: "all",
+};
 
 export function filterMerchantStores(
   stores: readonly MerchantOwnedStore[],
@@ -44,9 +52,8 @@ export function filterMerchantStores(
 type StoreTarget = Readonly<{ actorId: string; storeId: string }>;
 type StoreDirectoryLocation = Readonly<{
   section: "stores";
-  publication?: MerchantPublicationFilter;
   target?: StoreTarget;
-}>;
+}> & Partial<MerchantDirectoryFilters>;
 type ReportLocation = Readonly<{
   section: "insights";
   target?: StoreTarget;
@@ -68,6 +75,8 @@ export type MerchantWorkspaceLocation =
 type WorkspaceAction =
   | Readonly<{ type: "section"; section: MerchantSection }>
   | Readonly<{ type: "stores"; publication: MerchantPublicationFilter }>
+  | Readonly<{ type: "directory-filter"; filters: Partial<MerchantDirectoryFilters> }>
+  | Readonly<{ type: "directory-list" }>
   | Readonly<{ type: "store"; section: "stores" | "products" | "inventory" | "insights" | "staff"; storeId: string }>
   | Readonly<{ type: "report-catalog"; storeId: string; status: MerchantCatalogStatus | undefined }>
   | Readonly<{ type: "back" }>;
@@ -81,6 +90,11 @@ export function workspaceStoreId(
     ? target.storeId : undefined;
 }
 
+function directoryList(location: StoreDirectoryLocation): StoreDirectoryLocation {
+  const { target: _target, ...list } = location;
+  return list;
+}
+
 export function navigateMerchantWorkspace(
   current: MerchantWorkspaceLocation,
   actorId: string,
@@ -92,10 +106,19 @@ export function navigateMerchantWorkspace(
       return current.section === action.section ? current : { section: action.section };
     case "stores":
       return { section: "stores", publication: action.publication };
+    case "directory-filter":
+      return current.section === "stores" && !workspaceStoreId(current.target, actorId, stores)
+        ? { ...directoryList(current), ...action.filters } : current;
+    case "directory-list":
+      return current.section === "stores" ? directoryList(current) : current;
     case "back": {
       if (!("returnTo" in current) || !current.returnTo) return current;
       const destination = current.returnTo;
-      if (!destination.target || !workspaceStoreId(destination.target, actorId, stores)) return { section: destination.section };
+      if (!destination.target) return destination;
+      if (!workspaceStoreId(destination.target, actorId, stores)) {
+        return destination.section === "stores" && destination.target.actorId === actorId
+          ? directoryList(destination) : { section: destination.section };
+      }
       if (destination.section === "insights" && destination.returnTo &&
           !workspaceStoreId(destination.returnTo.target, actorId, stores)) {
         return { section: "insights", target: destination.target };
@@ -112,8 +135,7 @@ export function navigateMerchantWorkspace(
       const target = { actorId, storeId: action.storeId };
       if (!workspaceStoreId(target, actorId, stores)) return current;
       const details: StoreDirectoryLocation = {
-        section: "stores",
-        publication: current.section === "stores" ? current.publication ?? "all" : "all",
+        ...(current.section === "stores" ? directoryList(current) : { section: "stores", publication: "all" }),
         target,
       };
       switch (action.section) {
