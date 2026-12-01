@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/lib/pq"
 )
 
 type catalogTestIdentity struct {
@@ -830,52 +831,96 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		}
 	}
 	t.Run("ExactActorOwnerDomain", func(t *testing.T) {
-		// This is exclusively the disposable fixture. Even if a historical
-		// Store row contains an inadmissible actor, it confers no permission.
-		for _, tc := range []struct {
-			subject string
-			want    int
-		}{
-			{strings.Repeat("ش", 64), http.StatusOK},
-			{strings.Repeat("ش", 65), http.StatusUnauthorized},
-			{"merchant\u0001", http.StatusUnauthorized},
-		} {
-			if _, err := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id=$1 WHERE id='catalog-a'", tc.subject); err != nil {
+		// Keep the real canonical SQL constraints enabled. A malformed actor
+		// must be rejected at both the persistence and owner-read boundaries.
+		const originalOwner = "merchant-a"
+		readOwner := func(t *testing.T) string {
+			t.Helper()
+			var stored string
+			if err := db.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+schema+".stores WHERE id='catalog-a'").Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
-			identity := catalogTestIdentity{actor: VerifiedActor{Subject: tc.subject, Role: MerchantRole}}
-			catalogHandler, err := NewMerchantCatalogHandler(identity, db, schema)
-			if err != nil {
-				t.Fatal(err)
-			}
-			historyHandler, err := NewMerchantCatalogDraftHistoryHandler(identity, db, schema)
-			if err != nil {
-				t.Fatal(err)
-			}
-			catalogStatus, catalog := get(catalogHandler, "/v1/stores/catalog-a/catalog")
-			inventoryStatus, inventory := getSummary(identity, summaryPath, "synthetic")
-			historyStatus, history := historyRoute(historyHandler, "catalog-a", draftOfferID, "")
-			if catalogStatus != tc.want || inventoryStatus != tc.want || historyStatus != tc.want {
-				t.Errorf("actor bytes=%d: catalog=%d inventory=%d history=%d want=%d", len(tc.subject), catalogStatus, inventoryStatus, historyStatus, tc.want)
-			}
-			if tc.want == http.StatusOK {
-				if catalog.ActorID != tc.subject || inventory.ActorID != tc.subject || history.ActorID != tc.subject {
-					t.Error("exact admitted owner identity was not preserved")
-				}
-			} else {
-				if _, err := readMerchantCatalog(ctx, db, schema, tc.subject, "catalog-a", 20, "", "", ""); !errors.Is(err, ErrUnauthorized) {
-					t.Errorf("direct catalog read accepted inadmissible actor: %v", err)
-				}
-				if _, err := readMerchantInventorySummary(ctx, db, schema, tc.subject, "catalog-a"); !errors.Is(err, ErrUnauthorized) {
-					t.Errorf("direct inventory read accepted inadmissible actor: %v", err)
-				}
-				if _, err := readMerchantCatalogDraftHistory(ctx, db, schema, tc.subject, "catalog-a", draftOfferID, 20, 0); !errors.Is(err, ErrUnauthorized) {
-					t.Errorf("direct history read accepted inadmissible actor: %v", err)
-				}
-			}
+			return stored
 		}
-		if _, err := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id='merchant-a' WHERE id='catalog-a'"); err != nil {
-			t.Fatal(err)
+		if stored := readOwner(t); stored != originalOwner {
+			t.Fatalf("unexpected initial fixture owner: %q", stored)
+		}
+		for _, tc := range []struct {
+			name, subject string
+			want          int
+		}{
+			{"ascii-128", strings.Repeat("a", 128), http.StatusOK},
+			{"arabic-128", strings.Repeat("\u0634", 64), http.StatusOK},
+			{"astral-128", strings.Repeat("\U0001f600", 32), http.StatusOK},
+			{"bom-opaque", "\ufeffmerchant", http.StatusOK},
+			{"ascii-129", strings.Repeat("a", 129), http.StatusUnauthorized},
+			{"arabic-130", strings.Repeat("\u0634", 65), http.StatusUnauthorized},
+			{"astral-132", strings.Repeat("\U0001f600", 33), http.StatusUnauthorized},
+			{"empty", "", http.StatusUnauthorized},
+			{"control-c0", "merchant\u0001", http.StatusUnauthorized},
+			{"control-c1", "merchant\u0085actor", http.StatusUnauthorized},
+			{"leading-space", "\u00a0merchant", http.StatusUnauthorized},
+			{"trailing-space", "merchant\u3000", http.StatusUnauthorized},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Cleanup(func() {
+					// Restore even after a fatal assertion, so later tests retain their
+					// own independent owner/terminal-version evidence.
+					if _, err := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id=$1 WHERE id='catalog-a'", originalOwner); err != nil {
+						t.Errorf("restore synthetic owner: %v", err)
+					}
+				})
+				_, writeErr := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id=$1 WHERE id='catalog-a'", tc.subject)
+				if tc.want == http.StatusOK {
+					if writeErr != nil {
+						t.Fatal(writeErr)
+					}
+					if got := readOwner(t); got != tc.subject {
+						t.Errorf("SQL normalized admitted actor: %q", got)
+					}
+				} else {
+					var violation *pq.Error
+					if !errors.As(writeErr, &violation) || violation.Code != "23514" || violation.Constraint != "stores_owner_actor_id_check" {
+						t.Fatalf("canonical SQL failed to deny actor at owner constraint: %v", writeErr)
+					}
+					if got := readOwner(t); got != originalOwner {
+						t.Fatalf("rejected actor changed durable owner: %q", got)
+					}
+				}
+				identity := catalogTestIdentity{actor: VerifiedActor{Subject: tc.subject, Role: MerchantRole}}
+				catalogHandler, err := NewMerchantCatalogHandler(identity, db, schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				historyHandler, err := NewMerchantCatalogDraftHistoryHandler(identity, db, schema)
+				if err != nil {
+					t.Fatal(err)
+				}
+				catalogStatus, catalog := get(catalogHandler, "/v1/stores/catalog-a/catalog")
+				inventoryStatus, inventory := getSummary(identity, summaryPath, "synthetic")
+				historyStatus, history := historyRoute(historyHandler, "catalog-a", draftOfferID, "")
+				if catalogStatus != tc.want || inventoryStatus != tc.want || historyStatus != tc.want {
+					t.Errorf("actor bytes=%d: catalog=%d inventory=%d history=%d want=%d", len(tc.subject), catalogStatus, inventoryStatus, historyStatus, tc.want)
+				}
+				if tc.want == http.StatusOK {
+					if catalog.ActorID != tc.subject || inventory.ActorID != tc.subject || history.ActorID != tc.subject {
+						t.Error("exact admitted owner identity was not preserved")
+					}
+				} else {
+					if _, err := readMerchantCatalog(ctx, db, schema, tc.subject, "catalog-a", 20, "", "", ""); !errors.Is(err, ErrUnauthorized) {
+						t.Errorf("direct catalog read accepted inadmissible actor: %v", err)
+					}
+					if _, err := readMerchantInventorySummary(ctx, db, schema, tc.subject, "catalog-a"); !errors.Is(err, ErrUnauthorized) {
+						t.Errorf("direct inventory read accepted inadmissible actor: %v", err)
+					}
+					if _, err := readMerchantCatalogDraftHistory(ctx, db, schema, tc.subject, "catalog-a", draftOfferID, 20, 0); !errors.Is(err, ErrUnauthorized) {
+						t.Errorf("direct history read accepted inadmissible actor: %v", err)
+					}
+				}
+			})
+		}
+		if stored := readOwner(t); stored != originalOwner {
+			t.Fatalf("fixture owner was not restored: %q", stored)
 		}
 	})
 
