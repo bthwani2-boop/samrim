@@ -4,33 +4,29 @@ package jsonwire
 
 import (
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 )
 
-// MediaType accepts a single JSON Content-Type, optionally declaring one
-// explicit UTF-8 charset. MIME's general parser also accepts extended and
-// identical repeated parameters; those are outside the DSH wire profile.
+// MediaType admits only the HTTP JSON profile shared by the owner contracts:
+// one media value, ASCII whitespace and at most one explicit UTF-8 charset.
 func MediaType(values []string) bool {
-	if len(values) != 1 {
+	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
+		return r != '\t' && (r < ' ' || r > '~')
+	}) {
 		return false
 	}
-	kind, params, err := mime.ParseMediaType(values[0])
-	if err != nil || kind != "application/json" {
+	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
+	if strings.Trim(media, " \t") != "application/json" {
 		return false
 	}
-	head, parameter, hasParameter := strings.Cut(values[0], ";")
-	if !strings.EqualFold(strings.Trim(head, " \t"), "application/json") {
-		return false
-	}
-	if !hasParameter {
+	if !found {
 		return true
 	}
-	name, _, assigned := strings.Cut(parameter, "=")
-	return assigned && !strings.Contains(parameter, ";") &&
-		strings.EqualFold(strings.Trim(name, " \t"), "charset") &&
-		len(params) == 1 && strings.EqualFold(params["charset"], "utf-8")
+	name, value, assigned := strings.Cut(parameter, "=")
+	value = strings.Trim(value, " \t")
+	return assigned && strings.Trim(name, " \t") == "charset" &&
+		(value == "utf-8" || value == `"utf-8"`)
 }
 
 // ReadCommand admits one bounded, unencoded JSON command representation.

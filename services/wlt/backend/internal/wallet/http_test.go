@@ -577,6 +577,9 @@ func TestOwnerJSONMediaAdmission(t *testing.T) {
 		{"extended charset", "application/json; charset*=utf-8''utf-8", 503},
 		{"trailing separator", "application/json;", 503},
 		{"non HTTP whitespace", "\u00a0application/json", 503},
+		{"Unicode whitespace after equals", "application/json; charset=\u00a0utf-8", 503},
+		{"Unicode whitespace at end", "application/json; charset=utf-8\u00a0", 503},
+		{"ASCII OWS", "Application/JSON \t;\tCharset \t=\t\"UTF-8\" ", 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

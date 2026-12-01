@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -25,28 +24,25 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
-// admitsJSONMedia owns the Identity HTTP JSON media profile for requests and
-// owner responses. The native MIME parser accepts identical duplicate and
-// extended parameters; only one explicit UTF-8 charset is admitted here.
+// admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
+// one media value, ASCII whitespace and at most one explicit UTF-8 charset.
 func admitsJSONMedia(values []string) bool {
-	if len(values) != 1 {
+	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
+		return r != '\t' && (r < ' ' || r > '~')
+	}) {
 		return false
 	}
-	kind, params, err := mime.ParseMediaType(values[0])
-	if err != nil || kind != "application/json" {
-		return false
-	}
-	head, parameter, found := strings.Cut(values[0], ";")
-	if !strings.EqualFold(strings.Trim(head, " \t"), "application/json") {
+	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
+	if strings.Trim(media, " \t") != "application/json" {
 		return false
 	}
 	if !found {
 		return true
 	}
-	name, _, assigned := strings.Cut(parameter, "=")
-	return assigned && !strings.Contains(parameter, ";") &&
-		strings.EqualFold(strings.Trim(name, " \t"), "charset") &&
-		len(params) == 1 && strings.EqualFold(params["charset"], "utf-8")
+	name, value, assigned := strings.Cut(parameter, "=")
+	value = strings.Trim(value, " \t")
+	return assigned && strings.Trim(name, " \t") == "charset" &&
+		(value == "utf-8" || value == `"utf-8"`)
 }
 
 // admitJSONRequest is the shared HTTP representation boundary for Identity

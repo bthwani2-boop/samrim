@@ -37,6 +37,8 @@ func TestIdentityJSONRequestMediaRejectedBeforeReadOrOwner(t *testing.T) {
 		{"extended charset", []string{"application/json; charset*=utf-8''utf-8"}, ""},
 		{"trailing separator", []string{"application/json;"}, ""},
 		{"non HTTP whitespace", []string{"\u00a0application/json"}, ""},
+		{"Unicode whitespace after equals", []string{"application/json; charset=\u00a0utf-8"}, ""},
+		{"Unicode whitespace at end", []string{"application/json; charset=utf-8\u00a0"}, ""},
 		{"encoded body", []string{"application/json"}, "gzip"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
