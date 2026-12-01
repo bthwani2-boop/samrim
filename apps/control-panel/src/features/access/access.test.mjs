@@ -118,3 +118,12 @@ test("canonical merchant and store labels remain without changing grants", () =>
     assert.doesNotMatch(source, /الشركاء|شريك/, relative);
   }
 });
+
+test("finance entry exposes the admitted agreement workflow instead of an unavailable placeholder", () => {
+  const source = readFileSync(new URL("../../../app/(workspace)/finance/page.tsx", import.meta.url), "utf8");
+  assert.match(source, /action="\/finance\/merchant-store-commissions"/);
+  assert.match(source, /name="storeId"/);
+  assert.match(source, /method="get"/);
+  assert.equal(canEnterOperatorWorkspace(["finance"], "/finance/merchant-store-commissions"), true);
+  assert.equal(canEnterOperatorWorkspace(["merchant"], "/finance/merchant-store-commissions"), false);
+});

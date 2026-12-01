@@ -103,6 +103,20 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
       permissions.clear();
       permissions.add("finance");
     }
+    const financeHome = await request("/finance");
+    assert.equal(financeHome.status, 200);
+    const financeHtml = await financeHome.text();
+    assert.match(financeHtml, /action="\/finance\/merchant-store-commissions"/);
+    assert.match(financeHtml, /name="storeId"/);
+    assert.equal(ownerCalls.filter(path => path.includes("/commercial-agreement")).length, 0);
+    permissions.clear();
+    permissions.add("merchant");
+    const deniedHome = await request("/finance");
+    const deniedHomeHtml = await deniedHome.text();
+    assert.match(deniedHomeHtml, /id="workspace-denied-title"/);
+    assert.doesNotMatch(deniedHomeHtml, /action="\/finance\/merchant-store-commissions"/);
+    permissions.clear();
+    permissions.add("finance");
     const review = await request("/finance/merchant-store-commissions?storeId=store-a");
     assert.equal(review.status,200);
     const html=await review.text();
