@@ -192,8 +192,9 @@ func (a decisionAuthority) current(ctx context.Context) (principal, financialSta
 	if status != http.StatusOK {
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
 	}
-	if verified.ActorID != actor.ActorID || !actor.Expires.After(time.Now()) {
-		return principal{}, financialStanding{}, ErrAgreementUnauthorized
+	verified, status = reconcilePrincipal(ctx, actor, verified)
+	if status != http.StatusOK {
+		return principal{}, financialStanding{}, agreementAuthorityError(status)
 	}
 	return verified, standing, nil
 }
@@ -255,23 +256,42 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority d
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
 		return empty, outcome
 	}
-	// A conflict also discloses the outcome of a Store-scoped owner read.
-	// Recheck authority for it before disclosing it, then roll it back.
-	current, currentStanding, err := authority.current(ctx)
-	if err != nil {
+	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome, tx.Commit)
+}
+
+// Proposal, consent and Finance review share one receipt boundary. Before
+// commit, a changed authority rejects the command (or its private conflict).
+// After an attempted commit, lost authority must never disclose a receipt or
+// assert a definite rejection. Recovery retains the original operation ID.
+func completeAgreementCommand[T any](ctx context.Context,
+	observe func(context.Context) (principal, financialStanding, error),
+	actor principal, standing financialStanding, result T, outcome error, commit func() error) (T, error) {
+	var empty T
+	confirm := func() error {
+		current, currentStanding, err := observe(ctx)
+		if err != nil {
+			return err
+		}
+		verified, status := reconcilePrincipal(ctx, actor, current)
+		if status != http.StatusOK {
+			return agreementAuthorityError(status)
+		}
+		if standing != currentStanding {
+			return ErrAgreementForbidden
+		}
+		actor = verified
+		return nil
+	}
+	if err := confirm(); err != nil {
 		return empty, err
-	}
-	now := time.Now()
-	if current.ActorID != actor.ActorID || !actor.Expires.After(now) || !current.Expires.After(now) {
-		return empty, ErrAgreementUnauthorized
-	}
-	if standing != currentStanding {
-		return empty, ErrAgreementForbidden
 	}
 	if outcome != nil {
 		return empty, outcome
 	}
-	if ctx.Err() != nil || tx.Commit() != nil {
+	if ctx.Err() != nil || commit() != nil {
+		return empty, ErrAgreementUnconfirmed
+	}
+	if err := confirm(); err != nil {
 		return empty, ErrAgreementUnconfirmed
 	}
 	return result, nil

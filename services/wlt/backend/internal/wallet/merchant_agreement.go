@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -98,18 +97,15 @@ func (a *merchantAgreementAuthority) verify(ctx context.Context, auth string) (p
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if ctx.Err() != nil {
-		return principal{}, http.StatusServiceUnavailable
-	}
-	now := time.Now()
-	if current.ActorID != actor.ActorID || !actor.Expires.After(now) || !current.Expires.After(now) {
-		return principal{}, http.StatusUnauthorized
+	verified, status := reconcilePrincipal(ctx, actor, current)
+	if status != http.StatusOK {
+		return principal{}, status
 	}
 	if a.relation != "" && a.relation != relation {
 		return principal{}, http.StatusForbidden
 	}
 	a.relation = relation
-	return current, http.StatusOK
+	return verified, http.StatusOK
 }
 
 func (a *merchantAgreementAuthority) read(ctx context.Context, agreement agreementReader) (any, error) {

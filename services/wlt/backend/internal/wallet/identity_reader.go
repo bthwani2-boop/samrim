@@ -162,12 +162,22 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	if status != http.StatusOK {
 		return principal{}, status
 	}
+	return reconcilePrincipal(ctx, before, after)
+}
+
+// Repeated observations narrow the same verified session's lifetime. A
+// later receipt cannot extend authority already admitted for this request.
+func reconcilePrincipal(ctx context.Context, before, after principal) (principal, int) {
 	if ctx.Err() != nil {
 		return principal{}, http.StatusServiceUnavailable
 	}
 	now := time.Now()
-	if before.ActorID != after.ActorID || !before.Expires.After(now) || !after.Expires.After(now) {
+	if before.ActorID != after.ActorID || before.Role != after.Role ||
+		!before.Expires.After(now) || !after.Expires.After(now) {
 		return principal{}, http.StatusUnauthorized
+	}
+	if before.Expires.Before(after.Expires) {
+		after.Expires = before.Expires
 	}
 	return after, http.StatusOK
 }
