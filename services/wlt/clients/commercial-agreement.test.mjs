@@ -238,3 +238,16 @@ test("both agreement reads preserve the exact PostgreSQL UTC instant domain", as
     await new Promise(resolve => owner.close(resolve));
   }
 });
+
+test("financial review rejects non-JSON own properties without evaluating accessors", () => {
+  let reads = 0;
+  const accessor = { ...proposal, get version() { reads++; return 2; } };
+  const hidden = Object.defineProperty({ ...proposal }, "hidden", { value: true });
+  const symbolic = { ...proposal, [Symbol("hidden")]: true };
+  for (const terms of [accessor, hidden, symbolic]) {
+    assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: terms }, "store-a"), { status: 502 });
+  }
+  assert.equal(reads, 0);
+  const plain = { storeId: "store-a", proposal: { ...proposal } };
+  assert.deepEqual(parseCommercialAgreementReview(plain, "store-a"), plain);
+});

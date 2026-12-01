@@ -1,13 +1,23 @@
 import { WltReadError } from "./errors.ts";
 
-// A financial projection is an exact JSON object: every required field must
-// be an enumerable own field and no undeclared fields may substitute for it.
+// Admit one detached record of exact own enumerable data fields. Reading a
+// financial value never calls an accessor or inherits an optional field.
 export function exactRecord(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new WltReadError(502);
-  const keys = Object.keys(value);
-  if (!required.every(key => keys.includes(key)) ||
-      !keys.every(key => required.includes(key) || optional.includes(key))) throw new WltReadError(502);
-  return value as Record<string, unknown>;
+  try {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    const record: Record<string, unknown> = Object.create(null);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      if (typeof key !== "string" || (!required.includes(key) && !optional.includes(key))) throw new Error();
+      const field = descriptors[key];
+      if (!field?.enumerable || !Object.hasOwn(field, "value")) throw new Error();
+      record[key] = field.value;
+    }
+    if (!required.every(key => Object.hasOwn(record, key))) throw new Error();
+    return record;
+  } catch {
+    throw new WltReadError(502);
+  }
 }
 
 // Identity owns the opaque actor reference. Bound its UTF-8 bytes, not

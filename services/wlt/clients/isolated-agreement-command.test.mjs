@@ -250,3 +250,19 @@ test("exact wire integer command receipts cannot confirm a rounded version", asy
     }
   }
 });
+
+test("agreement commands reject non-JSON own properties before transport", async t => {
+  let reads = 0;
+  const request = t.mock.method(globalThis, "fetch", async () => reply(proposed));
+  const accessor = { ...proposal, get reason() { reads++; return proposal.reason; } };
+  const hidden = Object.defineProperty({ ...proposal }, "hidden", { value: true });
+  const symbolic = { ...input, [Symbol("hidden")]: true };
+  for (const terms of [accessor, hidden]) {
+    await assert.rejects(sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, terms, AbortSignal.timeout(2000)),
+      { outcome: "NOT_SENT", status: 400 });
+  }
+  await assert.rejects(sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, symbolic, AbortSignal.timeout(2000)),
+    { outcome: "NOT_SENT", status: 400 });
+  assert.equal(reads, 0);
+  assert.equal(request.mock.callCount(), 0);
+});
