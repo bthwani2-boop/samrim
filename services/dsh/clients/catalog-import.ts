@@ -5,7 +5,7 @@ import { privateOwnerRequest } from "./private-owner-request.ts";
 export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
 export type MerchantCatalogImportChange = Readonly<{ sourceSha256: string; rows: readonly MerchantCatalogImportRow[] }>;
 export type MerchantCatalogImportOutcome = Readonly<{ row: number; status: "ACCEPTED" | "HELD" | "FAILED"; reason: string; offerId?: string; resultVersion?: number }>;
-export type MerchantCatalogImportResult = Readonly<{ actorId: string; storeId: string; runId: string; sourceSha256: string; total: number; processed: number; offset: number; outcomes: MerchantCatalogImportOutcome[] }>;
+export type MerchantCatalogImportResult = Readonly<{ actorId: string; storeId: string; runId: string; sourceSha256: string; total: number; processed: number; accepted: number; held: number; failed: number; offset: number; outcomes: MerchantCatalogImportOutcome[] }>;
 type ImportMethod = "GET" | "PUT" | "PATCH";
 
 const id = /^[a-z0-9-]{1,64}$/;
@@ -91,15 +91,19 @@ function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): b
 }
 
 export function parseMerchantCatalogImportResult(payload: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {
-  if (!record(payload) || !exact(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "offset", "outcomes"])) invalidReceipt();
-  const { sourceSha256, total, processed, offset, outcomes } = payload;
+  if (!record(payload) || !exact(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "accepted", "held", "failed", "offset", "outcomes"])) invalidReceipt();
+  const { sourceSha256, total, processed, accepted, held, failed, offset, outcomes } = payload;
   if (!validImportScope(actorId, storeId, runId) || payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
-    !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(offset, 0, processed)) invalidReceipt();
+    !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(accepted, 0, processed) || !integer(held, 0, processed) || !integer(failed, 0, processed) ||
+    accepted + held + failed !== processed || !integer(offset, 0, processed)) invalidReceipt();
   const length = Math.min(pageSize, processed - offset);
   if (!dense(outcomes, length, length)) invalidReceipt();
   const captured = outcomes.map((row, i) => outcomeFrom(row, offset + i + 2));
-  return { actorId, storeId, runId, sourceSha256, total, processed, offset, outcomes: captured };
+  const counts = { ACCEPTED: 0, HELD: 0, FAILED: 0 };
+  for (const outcome of captured) counts[outcome.status]++;
+  if (counts.ACCEPTED > accepted || counts.HELD > held || counts.FAILED > failed) invalidReceipt();
+  return { actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes: captured };
 }
 
 export function prepareMerchantCatalogImport(actorId: string, storeId: string, runId: string, method: ImportMethod, change?: MerchantCatalogImportChange, offset = 0) {
@@ -110,7 +114,12 @@ export function prepareMerchantCatalogImport(actorId: string, storeId: string, r
   const acceptResult = (payload: unknown): MerchantCatalogImportResult => {
     try {
       const result = parseMerchantCatalogImportResult(payload, actorId, storeId, runId);
-      if (result.offset !== Math.min(offset, result.processed)) invalidReceipt();
+      if (method === "PATCH") {
+        const completed = result.processed === result.total;
+        const lastChunk = Math.floor((result.processed - 1) / pageSize) * pageSize;
+        if (result.processed === 0 || (!completed && result.processed % pageSize !== 0) ||
+          (result.offset !== lastChunk && !(completed && result.offset === result.processed))) invalidReceipt();
+      } else if (result.offset !== Math.min(offset, result.processed)) invalidReceipt();
       if (captured) {
         if (result.sourceSha256 !== captured.sourceSha256 || result.total !== captured.rows.length) invalidReceipt();
         for (const outcome of result.outcomes) {

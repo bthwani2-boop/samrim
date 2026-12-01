@@ -215,7 +215,7 @@ components:
     MerchantCatalogImportResult:
       type: object
       additionalProperties: false
-      required: [actorId, storeId, runId, sourceSha256, total, processed, offset, outcomes]
+      required: [actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes]
       properties:
         actorId: { type: string, minLength: 1, maxLength: 128 }
         storeId: { $ref: '#/components/schemas/PublicId' }
@@ -223,6 +223,9 @@ components:
         sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
         total: { type: integer, minimum: 1, maximum: 5000 }
         processed: { type: integer, minimum: 0, maximum: 5000 }
+        accepted: { type: integer, minimum: 0, maximum: 5000, description: Accepted rows across the entire processed run. }
+        held: { type: integer, minimum: 0, maximum: 5000, description: Held rows across the entire processed run. }
+        failed: { type: integer, minimum: 0, maximum: 5000, description: Failed rows across the entire processed run. The three counts sum to processed independently of pagination. }
         offset: { type: integer, minimum: 0, maximum: 5000 }
         outcomes:
           type: array
