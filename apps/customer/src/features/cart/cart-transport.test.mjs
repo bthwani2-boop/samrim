@@ -90,8 +90,10 @@ test("browser recovers the exact uncertain command, refuses a different command 
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
   t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
   const realFetch = globalThis.fetch;
+  const admittedSession = session();
+  const expiresAt = Date.parse(admittedSession.sessionExpiresAt);
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: session() });
+    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: admittedSession });
     if (typeof url === "string" && url.startsWith(route)) {
       assert.equal(options.credentials, "same-origin"); assert.equal(options.headers.Authorization, undefined);
       const req = request(options.method, url, options.body ? JSON.parse(options.body) : undefined, options.headers);
@@ -99,14 +101,14 @@ test("browser recovers the exact uncertain command, refuses a different command 
     }
     return realFetch(url, options);
   });
-  assert.deepEqual(await readVerifiedCart(storeId, signal()), { kind: "ready", cart });
-  assert.deepEqual(await readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate });
+  assert.deepEqual(await readVerifiedCart(storeId, signal()), { kind: "ready", cart, expiresAt });
+  assert.deepEqual(await readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate, expiresAt });
   state.fail(503);
   await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal()), e => e instanceof DshCartError && e.code === "OPERATION_RESULT_UNKNOWN");
   assert.deepEqual(pendingCartChange(actorId, storeId), change);
   await assert.rejects(replaceVerifiedCart(storeId, { ...change, operationId: "cart-test-0002" }, actorId, signal()), e => e instanceof DshCartError && e.code === "CART_PENDING_RECONCILIATION");
   state.fail(0);
-  assert.deepEqual(await replaceVerifiedCart(storeId, change, actorId, signal()), receipt);
+  assert.deepEqual(await replaceVerifiedCart(storeId, change, actorId, signal()), { ...receipt, expiresAt });
   assert.equal(pendingCartChange(actorId, storeId), undefined);
   assert.deepEqual(state.calls.filter(c => c[0] === "PUT").map(c => c[2]), [change, change]);
 });
@@ -184,4 +186,62 @@ test("cart and estimate readbacks distinguish Identity from failed owner exchang
       }
     }
   }
+});
+test("cart, estimate and replacement preserve the earlier verified Identity expiry", async () => {
+  const before = new Date(Date.now() + 60000).toISOString();
+  const after = new Date(Date.now() + 30000).toISOString();
+  for (const pair of [[before, after], [after, before]]) {
+    let calls = 0;
+    const transport = createCartTransport({
+      admit: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: pair[calls++ % 2] } }),
+      cart: async () => cart,
+      estimate: async () => estimate,
+      replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return receipt; },
+    });
+    const expiresAt = Date.parse(after);
+    assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "ready", cart, expiresAt });
+    assert.deepEqual(await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate, expiresAt });
+    assert.deepEqual(await transport.replaceVerifiedCart(storeId, change, actorId, signal()), { ...receipt, expiresAt });
+  }
+});
+
+test("expired and malformed Identity evidence fails closed before owner dispatch", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  const actor = "customer-cart-expiry";
+  const good = { actorId: actor, role: "customer", sessionExpiresAt: "2026-12-01T00:01:00Z" };
+  const unread = async () => assert.fail("unauthorized owner dispatch");
+  for (const value of [null, { ...good, role: "merchant" }, { ...good, sessionExpiresAt: "2026-11-31T00:01:00Z" },
+    { ...good, sessionExpiresAt: "2026-12-01T00:00:00Z" }]) {
+    const transport = createCartTransport({
+      admit: async () => ({ enabled: true, session: value }), cart: unread, estimate: unread, replace: unread,
+    });
+    assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
+    await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "UNAUTHORIZED" });
+    assert.equal(pendingCartChange(actor, storeId), undefined);
+  }
+  const first = { ...good, sessionExpiresAt: "2026-12-01T00:00:01Z" };
+  let calls = 0;
+  const transport = createCartTransport({
+    admit: async () => ({ enabled: true, session: ++calls % 2 === 1 ? first : good }),
+    cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return { ...cart, actorId: actor }; },
+    estimate: unread,
+    replace: async (_store, _actor, _change, _signal, dispatch) => {
+      dispatch();
+      t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z"));
+      return { ...receipt, cart: { ...receipt.cart, actorId: actor } };
+    },
+  });
+  assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
+  t.mock.timers.setTime(Date.parse("2026-12-01T00:00:00Z"));
+  await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.deepEqual(pendingCartChange(actor, storeId), change);
+  const recovery = createCartTransport({
+    admit: async () => ({ enabled: true, session: good }), cart: unread, estimate: unread,
+    replace: async (_store, _actor, _change, _signal, dispatch) => {
+      dispatch();
+      return { ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true };
+    },
+  });
+  assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
+  assert.equal(pendingCartChange(actor, storeId), undefined);
 });

@@ -1,14 +1,15 @@
 import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, DshCartError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Crypto from "expo-crypto";
-import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
-import { pendingCartChange } from "./cart-session";
+import { type CartDisplayScope, pendingCartChange } from "./cart-session";
 import { type CartReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
+import { useCartForeground } from "./use-cart-foreground";
 
 export default function CartScreen() {
   const { theme } = useMobileAppearance();
@@ -31,22 +32,12 @@ export default function CartScreen() {
   const estimateRead = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const view = snapshot?.kind === "ready" && snapshot.cart.storeId !== storeId ? null : snapshot;
+  const displayScope = useRef<CartDisplayScope | null>(null);
+  const view = snapshot?.kind === "ready" && (snapshot !== currentView.current || snapshot.cart.storeId !== storeId || !displayScope.current?.isCurrent()) ? null : snapshot;
   const pending = view?.kind === "ready" ? pendingCartChange(view.cart.actorId, storeId) : undefined;
 
-  useEffect(() => {
-    const reload = () => refresh.current?.();
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => window.removeEventListener("focus", reload);
-    }
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active") reload();
-    });
-    return () => listener.remove();
-  }, []);
-
-  useFocusEffect(useCallback(() => {
+  useCartForeground(useCallback(scope => {
+    displayScope.current = scope;
     const epoch = ++generation.current;
     currentView.current = null;
     setView(null);
@@ -64,7 +55,8 @@ export default function CartScreen() {
       setOwnerMerchandise(null);
       setError("");
       void readVerifiedCart(storeId, controller.signal).then(next => {
-        if (!controller.signal.aborted && generation.current === epoch) {
+        if (!controller.signal.aborted && generation.current === epoch &&
+            (next.kind !== "ready" || scope.admitExpiry(next.expiresAt))) {
           currentView.current = next;
           setView(next);
         }
@@ -80,6 +72,7 @@ export default function CartScreen() {
     refresh.current = load;
     load();
     return () => {
+      displayScope.current = null;
       cartRead.current?.abort();
       cartRead.current = null;
       estimateRead.current?.abort();
@@ -90,14 +83,19 @@ export default function CartScreen() {
       generation.current++;
       currentView.current = null;
       setView(null);
+      selectCleanup(null);
+      setOwnerMerchandise(null);
+      setError("");
+      setBusy(false);
     };
   }, [storeId, selectCleanup]));
 
   useEffect(() => {
-    if (view?.kind !== "ready" || view.cart.lines.length === 0) {
+    if (view?.kind !== "ready" || currentView.current !== view || !displayScope.current?.isCurrent() || view.cart.lines.length === 0) {
       setOwnerMerchandise(null);
       return;
     }
+    const scope = displayScope.current;
     const controller = new AbortController();
     estimateRead.current = controller;
     const actor = view.cart.actorId;
@@ -105,13 +103,13 @@ export default function CartScreen() {
     setOwnerMerchandise(null);
     void readVerifiedCartMerchandiseEstimate(storeId, version, actor, controller.signal)
       .then(result => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || currentView.current !== view || displayScope.current !== scope || !scope.isCurrent()) return;
         if (result.kind === "signed-out") {
           setOwnerMerchandise(null);
           currentView.current = { kind: "signed-out" };
           setView(currentView.current);
         } else if (result.kind === "ready" && result.estimate.storeId === storeId &&
-          result.estimate.actorId === actor && result.estimate.cartVersion === version) {
+          result.estimate.actorId === actor && result.estimate.cartVersion === version && scope.admitExpiry(result.expiresAt)) {
           setOwnerMerchandise(result.estimate);
         }
       })
@@ -125,7 +123,7 @@ export default function CartScreen() {
   }, [storeId, view]);
 
   async function apply(change: CustomerCartChange, actorId: string) {
-    if (currentView.current !== view || view?.kind !== "ready" || view.cart.actorId !== actorId || mutation.current || cartRead.current) return;
+    if (currentView.current !== view || view?.kind !== "ready" || !displayScope.current?.isCurrent() || view.cart.actorId !== actorId || mutation.current || cartRead.current) return;
     estimateRead.current?.abort();
     const controller = new AbortController();
     const epoch = generation.current;
@@ -136,8 +134,8 @@ export default function CartScreen() {
     setError("");
     try {
       const result = await replaceVerifiedCart(storeId, change, actorId, controller.signal);
-      if (controller.signal.aborted || generation.current !== epoch) return;
-      currentView.current = { kind: "ready", cart: result.cart };
+      if (controller.signal.aborted || generation.current !== epoch || !displayScope.current?.admitExpiry(result.expiresAt)) return;
+      currentView.current = { kind: "ready", cart: result.cart, expiresAt: result.expiresAt };
       setView(currentView.current);
     } catch (reason) {
       if (controller.signal.aborted || generation.current !== epoch) return;
