@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const services = Object.freeze(["identity", "dsh", "wlt"]);
@@ -47,15 +47,26 @@ export function parseVersion(output) {
   return /^go version go(\d+\.\d+\.\d+)(?=\s|$)/m.exec(output)?.[1] ?? null;
 }
 
-// Choose an existing exact toolchain; never download or modify machine PATH.
+// Resolve one exact installed executable for workspace and source checks.
+// An explicit absolute selection is authoritative; native discovery is used
+// only when it is absent. Never execute a relative candidate or retry via PATH.
 export function resolvePinnedGo(expected, env = process.env, spawn = spawnSync, platform = process.platform) {
   const windows = platform === "win32";
-  const lookup = spawn(windows ? "where.exe" : "which", windows ? ["go"] : ["-a", "go"], {
-    encoding: "utf8", windowsHide: true, env, timeout: 20000,
-  });
-  const candidates = lookup.status === 0
-    ? [...new Set(lookup.stdout.split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
-    : ["go"];
+  const path = windows ? win32 : posix;
+  const absolute = value => typeof value === "string" && path.isAbsolute(value) &&
+    (!windows || path.parse(value).root.length > 1);
+  let candidates;
+  if (env.GO_EXECUTABLE !== undefined) {
+    if (!absolute(env.GO_EXECUTABLE)) throw new Error("Exact Go executable must be an absolute path");
+    candidates = [env.GO_EXECUTABLE];
+  } else {
+    const lookup = spawn(windows ? "where.exe" : "which", windows ? ["go"] : ["-a", "go"], {
+      encoding: "utf8", windowsHide: true, env, timeout: 20000,
+    });
+    candidates = lookup.status === 0
+      ? [...new Set((lookup.stdout ?? "").split(/\r?\n/).map(value => value.trim()).filter(absolute))]
+      : [];
+  }
   const observed = [];
   for (const executable of candidates) {
     const result = spawn(executable, ["version"], {
@@ -66,7 +77,7 @@ export function resolvePinnedGo(expected, env = process.env, spawn = spawnSync, 
     if (version === expected) return executable;
     observed.push(version ?? "unavailable");
   }
-  throw new Error("Go version mismatch: expected " + expected + ", found " + observed.join(", "));
+  throw new Error("Go version mismatch: expected " + expected + ", found " + (observed.join(", ") || "unavailable"));
 }
 
 // This environment belongs only to native source checks, never to the

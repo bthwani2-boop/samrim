@@ -45,20 +45,37 @@ test("Go resolver selects the exact installed pin rather than an older PATH cand
   assert.throws(() => resolvePinnedGo("1.27.5", { PATH: "synthetic" }, spawn, "win32"), /Go version mismatch/);
 });
 
-test("Go resolver admits native Unix lookup and checked fallback only", () => {
+test("Go resolver admits only absolute exact native executables", () => {
   const calls = [];
   const lookup = (binary, args) => {
     calls.push([binary, args]);
-    if (binary === "which") return { status: 0, stdout: "/old/go\n/old/go\n/current/go\n" };
+    if (binary === "which") return { status: 0, stdout: "/old/go\n/old/go\n./go\n/current/go\n" };
     if (binary === "/old/go") return { status: 1 };
     return { status: 0, stdout: "go version go1.27.4 linux/amd64" };
   };
   assert.equal(resolvePinnedGo("1.27.4", {}, lookup, "linux"), "/current/go");
   assert.deepEqual(calls, [["which", ["-a", "go"]], ["/old/go", ["version"]], ["/current/go", ["version"]]]);
   const fallback = binary => binary === "which" ? { status: 1 } : { status: 0, stdout: "go version go1.27.4 linux/amd64" };
-  assert.equal(resolvePinnedGo("1.27.4", {}, fallback, "linux"), "go");
-  assert.throws(() => resolvePinnedGo("1.27.4", {}, () => ({ status: 1 }), "linux"), /found unavailable/);
+  assert.throws(() => resolvePinnedGo("1.27.4", {}, fallback, "linux"), /Go version mismatch/);
+  assert.throws(() => resolvePinnedGo("1.27.4", {}, () => ({ status: 1 }), "linux"), /Go version mismatch/);
   assert.throws(() => resolvePinnedGo("1.27.4", {}, binary => binary === "which" ? { status: 0, stdout: "/unknown/go" } : { status: 0 }, "linux"), /found unavailable/);
+});
+
+test("explicit Go executable is the same authority for workspace and owner checks", () => {
+  const calls = [];
+  const spawn = (binary, args, options) => {
+    calls.push(binary);
+    assert.deepEqual(args, ["version"]);
+    assert.equal(options.env.GOTOOLCHAIN, "local");
+    return { status: 0, stdout: "go version go1.27.4 linux/amd64" };
+  };
+  assert.equal(resolvePinnedGo("1.27.4", { GO_EXECUTABLE: "/approved/go" }, spawn, "linux"), "/approved/go");
+  assert.deepEqual(calls, ["/approved/go"]);
+  for (const executable of ["go", "./go", ""]) {
+    assert.throws(() => resolvePinnedGo("1.27.4", { GO_EXECUTABLE: executable }, spawn, "linux"), /Exact Go executable must be an absolute path/);
+  }
+  assert.throws(() => resolvePinnedGo("1.27.5", { GO_EXECUTABLE: "/approved/go" }, spawn, "linux"), /Go version mismatch/);
+  assert.deepEqual(calls, ["/approved/go", "/approved/go"]);
 });
 
 test("complete discovery refuses missing owner modules; scoped discovery checks the requested owner", () => {

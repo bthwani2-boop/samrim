@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { resolvePinnedGo, sourceEnvironment } from "./check-go.mjs";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const owners = ["identity", "dsh", "wlt"];
@@ -265,15 +266,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   // No lock schema parser: ask the actual pinned resolver, with lifecycle scripts disabled.
   nativePnpm(base, pnpm, ["install", "--lockfile-only", "--frozen-lockfile", "--ignore-scripts"]);
   source.verify();
-  if (strict) {
-    const executable = process.env.GO_EXECUTABLE ?? (process.platform === "win32"
-      ? "C:\\Program Files\\Go\\bin\\go.exe"
-      : "/usr/local/go/bin/go");
-    assert.ok(isAbsolute(executable), "Exact Go executable must be an absolute path");
-    const version = execFileSync(executable, ["version"], { cwd: base, encoding: "utf8", timeout: 30000,
-      env: { ...process.env, GOTOOLCHAIN: "local" }, windowsHide: true }).trim();
-    assert.match(version, new RegExp("^go version go" + RegExp.escape(go) + " "), "Active Go pin mismatch");
-  }
+  if (strict) resolvePinnedGo(go, sourceEnvironment());
   return { node, pnpm, go, projects: actual.size, lock: "NATIVE_FROZEN_LOCK_ONLY", localGoVerified: strict };
 }
 
