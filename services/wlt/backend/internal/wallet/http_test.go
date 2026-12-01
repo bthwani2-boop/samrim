@@ -1284,3 +1284,70 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		})
 	}
 }
+
+func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
+	}))
+	defer owner.Close()
+	mux, err := newHandlerWithHistoryMode(owner.URL, func(context.Context, string) (walletAmounts, error) {
+		t.Fatal("unauthenticated request reached financial balance")
+		return walletAmounts{}, nil
+	}, nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedDecision := func(context.Context, string, AgreementDecision) (string, error) {
+		return "", ErrAgreementUnauthorized
+	}
+	deniedProposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+		return AgreementProposalReceipt{}, ErrAgreementUnauthorized
+	}
+	mountAgreementCommandRoutes(mux, deniedDecision, deniedDecision, deniedProposal)
+	handler := canonicalWalletPaths(mux)
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, "/v1/wallets/me", ""},
+		{http.MethodGet, "/v1/wallets/me/transactions", ""},
+		{http.MethodGet, "/v1/wallets/me/order-payment-allocations/checkout-0001", ""},
+		{http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", ""},
+		{http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", ""},
+		{http.MethodPost, merchantDecisionPath, validDecisionBody},
+		{http.MethodPost, financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)},
+		{http.MethodPost, proposalPath, proposalBody},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			for _, auth := range []string{"", "Bearer malformed", token} {
+				r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+				r.Header.Set("Authorization", auth)
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				challenges := w.Result().Header.Values("WWW-Authenticate")
+				if w.Code != http.StatusUnauthorized || len(challenges) != 1 || challenges[0] != `Bearer realm="wlt"` ||
+					w.Header().Get("Cache-Control") != "no-store" ||
+					w.Header().Get("Content-Type") != "application/json" ||
+					w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+					strings.TrimSpace(w.Body.String()) != `{"error":"UNAUTHORIZED"}` {
+					t.Errorf("unexpected authentication response: %d, challenge=%q, body=%s", w.Code, challenges, w.Body.String())
+				}
+			}
+		})
+	}
+	// Non-authentication failures retain their distinct status and body.
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{http.MethodGet, "/v1/wallets/me?actorId=foreign", http.StatusBadRequest},
+		{http.MethodPost, "/v1/wallets/me", http.StatusMethodNotAllowed},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.code || len(w.Result().Header.Values("WWW-Authenticate")) != 0 {
+			t.Fatalf("non-authentication rejection changed: %d %v", w.Code, w.Result().Header)
+		}
+	}
+}

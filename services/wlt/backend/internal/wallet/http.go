@@ -185,10 +185,16 @@ func identityFailure(w http.ResponseWriter, status int) {
 	}
 }
 
+// One owner representation for both read and command outcomes. A 401
+// advertises WLT's own bearer protection space, never Identity's challenge.
 func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	headers := w.Header()
+	headers.Set("Cache-Control", "no-store")
+	headers.Set("Content-Type", "application/json")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusUnauthorized {
+		headers.Set("WWW-Authenticate", `Bearer realm="wlt"`)
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
 }

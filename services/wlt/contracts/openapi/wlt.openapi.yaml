@@ -27,6 +27,24 @@ components:
     OpaqueSession:
       type: http
       scheme: bearer
+  responses:
+    Unauthorized:
+      description: A current verified Identity session is required
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
+        WWW-Authenticate:
+          required: true
+          schema: { type: string, const: 'Bearer realm="wlt"' }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { const: UNAUTHORIZED }
   schemas:
     IdentityActorId:
       type: string
