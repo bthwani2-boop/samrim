@@ -1,5 +1,6 @@
 import { DshPublicError, utf8Within, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
@@ -15,46 +16,38 @@ const maxRows = 5000;
 const pageSize = 25;
 const byteLimit = 8 * 1024 * 1024;
 const heldReasons = new Set(["UNSELECTED", "DUPLICATE", "INVALID_VALUES", "AMBIGUOUS_OR_CHANGED", "INELIGIBLE", "STALE_VERSION_OR_NAME"]);
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
 function integer(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 function boundedText(value: unknown, max: number): value is string {
   return typeof value === "string" && !value.includes(String.fromCharCode(0)) && utf8Within(value, max);
 }
-function dense(value: unknown, min: number, max: number): value is unknown[] {
-  if (!Array.isArray(value) || value.length < min || value.length > max || Object.keys(value).length !== value.length) return false;
-  for (let i = 0; i < value.length; i++) if (!Object.hasOwn(value, i)) return false;
-  return true;
-}
 
 function rowFrom(raw: unknown, index: number): MerchantCatalogImportRow | undefined {
-  if (!record(raw)) return undefined;
-  const { row, name, priceYer, stockUnits, offerId, expectedVersion, sourceIssue } = raw;
+  const value = ownerRecord(raw);
+  if (!value) return undefined;
+  const { row, name, priceYer, stockUnits, offerId, expectedVersion, sourceIssue } = value;
   if (row !== index + 2 || !boundedText(name, 4096) || !boundedText(priceYer, 128) || !boundedText(stockUnits, 128)) return undefined;
   const base = { row, name, priceYer, stockUnits };
   const keys = ["row", "name", "priceYer", "stockUnits"];
   if (sourceIssue !== undefined) {
-    return sourceIssue === "INVALID_ROW" && exact(raw, [...keys, "sourceIssue"]) ? Object.freeze({ ...base, sourceIssue }) : undefined;
+    return sourceIssue === "INVALID_ROW" && exactOwnerKeys(value, [...keys, "sourceIssue"]) ? Object.freeze({ ...base, sourceIssue }) : undefined;
   }
   if (offerId !== undefined) {
     return typeof offerId === "string" && id.test(offerId) && integer(expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) &&
-      exact(raw, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
+      exactOwnerKeys(value, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
   }
-  return exact(raw, keys) ? Object.freeze(base) : undefined;
+  return exactOwnerKeys(value, keys) ? Object.freeze(base) : undefined;
 }
 
 // One detached manifest binds validation, actual JSON and acknowledgement.
 // The owner, not this client, resolves identity and admits individual rows.
-function manifestFrom(value: unknown): MerchantCatalogImportChange | undefined {
-  if (!record(value) || !exact(value, ["sourceSha256", "rows"])) return undefined;
-  const { sourceSha256, rows } = value;
-  if (typeof sourceSha256 !== "string" || !digest.test(sourceSha256) || !dense(rows, 1, maxRows)) return undefined;
+function manifestFrom(raw: unknown): MerchantCatalogImportChange | undefined {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["sourceSha256", "rows"])) return undefined;
+  const { sourceSha256 } = value;
+  const rows = ownerList(value.rows, maxRows);
+  if (typeof sourceSha256 !== "string" || !digest.test(sourceSha256) || !rows || rows.length === 0) return undefined;
   const captured: MerchantCatalogImportRow[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rowFrom(rows[i], i);
@@ -71,14 +64,15 @@ export function validMerchantCatalogImportChange(input: unknown): input is Merch
 function invalidReceipt(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALID"); }
 
 function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOutcome {
-  if (!record(raw)) invalidReceipt();
-  const { row, status, reason, offerId, resultVersion } = raw;
+  const value = ownerRecord(raw);
+  if (!value) invalidReceipt();
+  const { row, status, reason, offerId, resultVersion } = value;
   if (row !== expectedRow || typeof reason !== "string") invalidReceipt();
-  if (status === "ACCEPTED" && reason === "UPDATED" && exact(raw, ["row", "status", "reason", "offerId", "resultVersion"]) &&
+  if (status === "ACCEPTED" && reason === "UPDATED" && exactOwnerKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
     typeof offerId === "string" && id.test(offerId) && integer(resultVersion, 2, Number.MAX_SAFE_INTEGER)) {
     return { row, status, reason, offerId, resultVersion };
   }
-  if (exact(raw, ["row", "status", "reason"]) &&
+  if (exactOwnerKeys(value, ["row", "status", "reason"]) &&
     ((status === "FAILED" && reason === "OPERATION_CONFLICT") || (status === "HELD" && heldReasons.has(reason)))) {
     return { row, status, reason };
   }
@@ -90,15 +84,17 @@ function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): b
     typeof runId === "string" && run.test(runId);
 }
 
-export function parseMerchantCatalogImportResult(payload: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {
-  if (!record(payload) || !exact(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "accepted", "held", "failed", "offset", "outcomes"])) invalidReceipt();
-  const { sourceSha256, total, processed, accepted, held, failed, offset, outcomes } = payload;
+export function parseMerchantCatalogImportResult(raw: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {
+  const payload = ownerRecord(raw);
+  if (!payload || !exactOwnerKeys(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "accepted", "held", "failed", "offset", "outcomes"])) invalidReceipt();
+  const { sourceSha256, total, processed, accepted, held, failed, offset } = payload;
   if (!validImportScope(actorId, storeId, runId) || payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
     !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(accepted, 0, processed) || !integer(held, 0, processed) || !integer(failed, 0, processed) ||
     accepted + held + failed !== processed || !integer(offset, 0, processed)) invalidReceipt();
   const length = Math.min(pageSize, processed - offset);
-  if (!dense(outcomes, length, length)) invalidReceipt();
+  const outcomes = ownerList(payload.outcomes, length);
+  if (!outcomes || outcomes.length !== length) invalidReceipt();
   const captured = outcomes.map((row, i) => outcomeFrom(row, offset + i + 2));
   const counts = { ACCEPTED: 0, HELD: 0, FAILED: 0 };
   for (const outcome of captured) counts[outcome.status]++;

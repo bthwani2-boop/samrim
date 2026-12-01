@@ -230,3 +230,52 @@ test("advance acknowledges the actual committed chunk, including completed retry
   reply = { ...result, offset: 24, outcomes: [{ row: 26, status: "HELD", reason: "UNSELECTED" }, ...result.outcomes] };
   await assert.rejects(advance(), { code: "OPERATION_RESULT_UNKNOWN" });
 });
+
+test("catalog import manifests admit only own plain data without invoking accessors", async t => {
+  let reads = 0;
+  const accessor = (value, key) => Object.defineProperty({...value}, key, {
+    enumerable: true, get() { reads++; return value[key]; },
+  });
+  const hidden = value => Object.defineProperty({...value}, "private", {value: true});
+  const symbol = value => ({...value, [Symbol("private")]: true});
+  const arrayAccessor = Object.defineProperty([...change.rows], "0", {
+    enumerable: true, get() { reads++; return change.rows[0]; },
+  });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid manifest must not dispatch"));
+  for (const input of [
+    accessor(change, "sourceSha256"), hidden(change), symbol(change),
+    {...change,rows:[accessor(change.rows[0],"offerId"),change.rows[1]]},
+    {...change,rows:[hidden(change.rows[0]),change.rows[1]]},
+    {...change,rows:[symbol(change.rows[0]),change.rows[1]]},
+    {...change,rows:arrayAccessor},
+    {...change,rows:Object.defineProperty([...change.rows], "private", {value:true})},
+    {...change,rows:Object.assign([...change.rows], {[Symbol("private")]:true})},
+    {...change,rows:[Object.assign(Object.create({offerId:"of-draft"}),change.rows[1],{row:2})]},
+  ]) {
+    assert.equal(validMerchantCatalogImportChange(input),false);
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",new AbortController().signal,input),{code:"INVALID_REQUEST"});
+  }
+  assert.equal(reads,0);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("catalog import receipt snapshots reject non-data records and arrays without invoking accessors", () => {
+  let reads=0;
+  const accessor=(value,key)=>Object.defineProperty({...value},key,{enumerable:true,get(){reads++;return value[key];}});
+  const hidden=value=>Object.defineProperty({...value},"private",{value:true});
+  const symbol=value=>({...value,[Symbol("private")]:true});
+  for(const value of [
+    accessor(complete,"actorId"),hidden(complete),symbol(complete),
+    {...complete,outcomes:[accessor(complete.outcomes[0],"resultVersion"),complete.outcomes[1]]},
+    {...complete,outcomes:[hidden(complete.outcomes[0]),complete.outcomes[1]]},
+    {...complete,outcomes:[symbol(complete.outcomes[0]),complete.outcomes[1]]},
+    {...complete,outcomes:Object.defineProperty([...complete.outcomes],"0",{enumerable:true,get(){reads++;return complete.outcomes[0];}})},
+    {...complete,outcomes:Object.defineProperty([...complete.outcomes],"private",{value:true})},
+    {...complete,outcomes:Object.assign([...complete.outcomes],{[Symbol("private")]:true})},
+  ]) assert.throws(()=>parseMerchantCatalogImportResult(value,actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+  assert.equal(reads,0);
+  const input=structuredClone(complete);
+  const accepted=parseMerchantCatalogImportResult(input,actor,store,run);
+  input.outcomes[0].offerId="changed";
+  assert.deepEqual(accepted,complete);
+});
