@@ -125,3 +125,42 @@ test("actual committed bytes, tracked deletion and untracked admission bind the 
     assert.equal(captureSourceSnapshot(dir).unsafeUntracked, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("source identity reports actual local bytes even when Git status omits tracked changes", async () => {
+  const { captureSourceSnapshot } = await import("./source-snapshot.mjs");
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "snapshot-hidden-local-"));
+  const executable = process.platform === "win32" ? "C:\\Program Files\\Git\\cmd\\git.exe" : "/usr/bin/git";
+  const git = (...args) => execFileSync(executable, args, { cwd: dir, stdio: "pipe" });
+  try {
+    git("init", "-q");
+    const file = join(dir, "sample.ts");
+    writeFileSync(file, "export const n=1;\n");
+    git("add", "sample.ts");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+dir, "commit", "-qm", "initial");
+    const clean = captureSourceSnapshot(dir, { requireCommitted: true });
+    assert.equal(clean.dirty, false);
+    git("update-index", "--assume-unchanged", "sample.ts");
+    assert.equal(captureSourceSnapshot(dir).dirty, false);
+    writeFileSync(file, "export const n=2;\n");
+    assert.equal(git("status", "--porcelain").length, 0);
+    const edited = captureSourceSnapshot(dir);
+    assert.notEqual(edited.worktree, clean.worktree);
+    assert.equal(edited.dirty, true);
+    assert.throws(() => captureSourceSnapshot(dir, { requireCommitted: true }), /CI_CANDIDATE_NOT_CLEAN_AND_ADMITTED/);
+    writeFileSync(file, "export const n=1;\n");
+    assert.equal(captureSourceSnapshot(dir).dirty, false);
+    git("update-index", "--no-assume-unchanged", "sample.ts");
+    git("update-index", "--skip-worktree", "sample.ts");
+    rmSync(file);
+    assert.equal(git("status", "--porcelain").length, 0);
+    const missing = captureSourceSnapshot(dir);
+    assert.deepEqual(missing.files, []);
+    assert.equal(missing.dirty, true);
+    assert.notEqual(missing.worktree, clean.worktree);
+    assert.throws(() => captureSourceSnapshot(dir, { requireCommitted: true }), /CI_CANDIDATE_NOT_CLEAN_AND_ADMITTED/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
