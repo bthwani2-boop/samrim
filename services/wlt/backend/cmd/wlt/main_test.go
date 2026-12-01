@@ -351,7 +351,6 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 		{"failed ping", failed, t.Context(), "GET", peer.URL, true, 503},
 		{"closed database", closed, t.Context(), "GET", peer.URL, true, 503},
 		{"nil database", nil, t.Context(), "GET", peer.URL, true, 503},
-		{"wrong method", healthy, t.Context(), "POST", peer.URL, true, 405},
 		{"local health", healthy, t.Context(), "GET", peer.URL, false, 200},
 		{"wrong origin", healthy, t.Context(), "GET", strings.Replace(peer.URL, "127.0.0.1", "localhost", 1), true, 503},
 		{"cancelled", healthy, cancelled, "GET", peer.URL, true, 503},
@@ -361,9 +360,6 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 			developmentHealth(tc.db, tc.origin, tc.container).ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, tc.method, "/health", nil))
 			if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("readiness=%d want=%d", response.Code, tc.want)
-			}
-			if tc.want == 405 && response.Header().Get("Allow") != "GET" {
-				t.Fatal("missing allowed method")
 			}
 			select {
 			case <-calls:
@@ -522,4 +518,80 @@ func TestServingListenerFailureAndPrecancel(t *testing.T) {
 			t.Fatal("cancelled server left listener open")
 		}
 	})
+}
+
+// Exercise the actual serving constructor, including the outer path admission,
+// rather than only the wallet package's inner mux.
+func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
+	db := sql.OpenDB(healthConnector{})
+	defer db.Close()
+	config := servingConfiguration{identityOrigin: "http://127.0.0.1:1", dshOrigin: "http://127.0.0.1:2"}
+	handler, err := config.handler(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HTTP2=%t", h2), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(handler)
+			if h2 {
+				server.EnableHTTP2 = true
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			for _, tc := range []struct {
+				method, target, body, media string
+				code                        int
+			}{
+				{"GET", "/v1//wallets/me", "", "", 400},
+				{"GET", "/v1/wallets/../wallets/me", "", "", 400},
+				{"GET", "/v1/./wallets/me", "", "", 400},
+				{"GET", "/%76%31/wallets/me", "", "", 400},
+				{"GET", "/v1/wallets/%6de", "", "", 400},
+				{"GET", "/v1", "", "", 404},
+				{"GET", "//health", "", "", 400},
+				{"GET", "/./health", "", "", 400},
+				{"GET", "/%68ealth", "", "", 400},
+				{"GET", "/health?", "", "", 400},
+				{"GET", "/health?actorId=foreign", "", "", 400},
+				{"GET", "/health", "x", "", 400},
+				{"GET", "/health", "", "application/json", 400},
+				{"POST", "/health", "", "", 405},
+				{"GET", "/health", "", "", 200},
+				{"GET", "/v1/wallets/me", "", "", 401},
+				{"GET", "/unknown", "", "", 404},
+			} {
+				t.Run(tc.method+tc.target+tc.body+tc.media, func(t *testing.T) {
+					req, err := http.NewRequest(tc.method, server.URL+tc.target, strings.NewReader(tc.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.media != "" {
+						req.Header.Set("Content-Type", tc.media)
+					}
+					response, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.code == 405 && (response.Header.Get("Allow") != "GET" || strings.TrimSpace(string(raw)) != "{\"error\":\"METHOD_NOT_ALLOWED\"}") {
+						t.Errorf("wrong method response: %s %q", response.Header.Get("Allow"), raw)
+					}
+					if tc.code == 400 && (response.Header.Get("Cache-Control") != "no-store" || strings.TrimSpace(string(raw)) != "{\"error\":\"INVALID_REQUEST\"}") {
+						t.Errorf("invalid request response: %q", raw)
+					}
+					if (response.ProtoMajor == 2) != h2 || response.StatusCode != tc.code || response.Header.Get("Location") != "" {
+						t.Errorf("serving admission status=%d want=%d redirect=%q body=%q", response.StatusCode, tc.code, response.Header.Get("Location"), raw)
+					}
+				})
+			}
+		})
+	}
 }

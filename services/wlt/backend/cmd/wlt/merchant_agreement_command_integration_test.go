@@ -199,7 +199,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 // replacement Identity/DSH servers or second financial fixture are introduced.
 func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, owner, reader, dsh *sql.DB, dshOrigin, identityOrigin, merchant, customer string) {
 	t.Helper()
-	handler, err := wallet.NewHandler(reader, identityOrigin, dshOrigin)
+	handler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(reader)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lib/pq"
 	"io"
 	"net"
 	"net/http"
@@ -20,9 +21,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
-	"github.com/lib/pq"
 )
 
 func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
@@ -310,12 +308,34 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
 		})
 	})
-	handler, err := wallet.NewHandler(reader, origin)
+	handler, err := (servingConfiguration{identityOrigin: origin}).handler(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(handler)
 	defer server.Close()
+	t.Run("canonical serving readiness and financial target", func(t *testing.T) {
+		client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+		for _, tc := range []struct {
+			target string
+			want   int
+		}{{"/health", 200}, {"/health?actorId=wallet-two", 400}, {"/%68ealth", 400}, {"/v1//wallets/me", 400}, {"/v1/wallets/../wallets/me", 400}} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+tc.target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != tc.want || response.Header.Get("Location") != "" || response.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("canonical readiness/financial target status=%d want=%d body=%q err=%v", response.StatusCode, tc.want, body, err)
+			}
+		}
+	})
 	t.Run("allocation readback is actor scoped", func(t *testing.T) {
 		const base = "/v1/wallets/me/order-payment-allocations/"
 		body := readWallet(t, ctx, server.URL, one, base+"checkout-exact-big", 200)

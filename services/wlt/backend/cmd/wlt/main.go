@@ -76,13 +76,10 @@ func validPort(port string) bool {
 	return err == nil && value > 0
 }
 
-// Both canonical constructors validate their peer origins without I/O.
+// The canonical constructor validates peer origins without I/O.
 // Construct the handler before querying the database admission contract.
 func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
-	if c.containerMode {
-		return wallet.NewContainerHandler(db, c.identityOrigin, c.dshOrigin)
-	}
-	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin)
+	return wallet.NewHandler(db, c.identityOrigin, c.containerMode, developmentHealth(db, c.identityOrigin, c.containerMode), c.dshOrigin)
 }
 
 // Core schema and effective privileges are independent admission invariants.
@@ -222,11 +219,6 @@ func checkDatabase(ctx context.Context, db *sql.DB) error {
 func developmentHealth(db *sql.DB, identityOrigin string, containerMode bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
 		// One shared deadline bounds both dependency observations.
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
@@ -305,11 +297,8 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	mux := http.NewServeMux()
-	mux.Handle("/v1/", handler)
-	mux.HandleFunc("/health", developmentHealth(db, config.identityOrigin, config.containerMode))
 	server := &http.Server{
-		Addr: config.address, Handler: mux, ReadHeaderTimeout: 3 * time.Second,
+		Addr: config.address, Handler: handler, ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second,
 		IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
 	}

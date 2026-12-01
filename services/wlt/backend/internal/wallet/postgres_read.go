@@ -19,20 +19,27 @@ func validFinancialInstant(at time.Time) bool {
 	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
 }
 
-func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	mux, err := newWalletHandler(db, identityOrigin, false, dshOrigin...)
+// NewHandler mounts one canonical serving mux in either isolated mode.
+// The entrypoint supplies the existing readiness callback; its database
+// admission remains independent of financial authorization.
+func NewHandler(db *sql.DB, identityOrigin string, containerMode bool, health http.HandlerFunc, dshOrigin ...string) (http.Handler, error) {
+	mux, err := newWalletHandler(db, identityOrigin, containerMode, dshOrigin...)
 	if err != nil {
 		return nil, err
 	}
-	return canonicalWalletPaths(mux), nil
-}
-
-// NewContainerHandler permits only the named, internal synthetic Identity service.
-// It does not expand the local CLI or preview origin trust boundary.
-func NewContainerHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	mux, err := newWalletHandler(db, identityOrigin, true, dshOrigin...)
-	if err != nil {
-		return nil, err
+	if health != nil {
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", "GET")
+				failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+				return
+			}
+			if !admitWalletRead(r, false) {
+				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+				return
+			}
+			health(w, r)
+		})
 	}
 	return canonicalWalletPaths(mux), nil
 }
