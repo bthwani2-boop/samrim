@@ -105,35 +105,49 @@ function admitsWireNumber(lexeme: string, numbers: NumberProfile): boolean {
 
 /** Admit the original JSON text after its transport has bounded and decoded it. */
 export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal"): unknown {
-  // Native JSON owns grammar. Check every original string and number token
-  // before returning the parsed document, including names, values and arrays.
+  // Native JSON alone owns grammar. Inspect its already validated text in a
+  // forward-only pass: no backtracking expression, recursive grammar parser
+  // or reserialization that could lose original names and number spellings.
   const value: unknown = JSON.parse(text);
   type ObjectFrame = { names: Set<string>; member?: string; parent: string | undefined };
   const objects: (ObjectFrame | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const { 0: lexeme, index } of text.matchAll(tokens)) {
+  let index = 0;
+  while (index < text.length) {
+    const start = index++;
+    const character = text.charAt(start);
     const frame = objects.at(-1);
-    switch (lexeme) {
+    switch (character) {
       case "{": objects.push({ names: new Set<string>(), parent: frame?.member }); continue;
       case "[": objects.push(null); continue;
       case "}":
       case "]": objects.pop(); continue;
+      case '"': {
+        // Grammar has already proved a closing quote and legal escapes.
+        // Consume each escaped character exactly once, including backslashes.
+        while (index < text.length) {
+          const unit = text.charAt(index++);
+          if (unit === "\\") index++;
+          else if (unit === '"') break;
+        }
+        const decoded = JSON.parse(text.slice(start, index)) as string;
+        // UTF-8 decoding alone cannot reject lone surrogates introduced by JSON
+        // escapes. In Unicode mode a valid surrogate pair is one code point.
+        if (/[\uD800-\uDFFF]/u.test(decoded)) throw new Error("Invalid JSON Unicode string");
+        while (index < text.length && " \t\r\n".includes(text.charAt(index))) index++;
+        if (text.charAt(index) !== ":") continue;
+        if (!frame || frame.names.has(decoded)) throw new Error("Ambiguous JSON member");
+        frame.names.add(decoded);
+        frame.member = decoded;
+        continue;
+      }
     }
-    if (!lexeme.startsWith('"')) {
+    // Only validated number tokens begin with a digit or minus sign. The
+    // remaining numeric characters cannot occur in a neighbouring JSON token.
+    if (character === "-" || "0123456789".includes(character)) {
+      while (index < text.length && "0123456789.eE+-".includes(text.charAt(index))) index++;
       const profile = typeof numbers === "function" ? numbers(frame?.member, frame?.parent) : numbers;
-      if (!admitsWireNumber(lexeme, profile)) throw new Error("Invalid JSON wire number");
-      continue;
+      if (!admitsWireNumber(text.slice(start, index), profile)) throw new Error("Invalid JSON wire number");
     }
-    const decoded = JSON.parse(lexeme) as string;
-    // UTF-8 decoding alone cannot reject lone surrogates introduced by JSON
-    // escapes. In Unicode mode a valid surrogate pair is one code point.
-    if (/[\uD800-\uDFFF]/u.test(decoded)) throw new Error("Invalid JSON Unicode string");
-    let next = index + lexeme.length;
-    while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-    if (text.charAt(next) !== ":") continue;
-    if (!frame || frame.names.has(decoded)) throw new Error("Ambiguous JSON member");
-    frame.names.add(decoded);
-    frame.member = decoded;
   }
   return value;
 }

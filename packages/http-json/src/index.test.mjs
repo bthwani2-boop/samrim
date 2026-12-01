@@ -487,3 +487,24 @@ test("body projection is within the original absolute lifetime, not a new deadli
   }), { kind: "deadline" });
   assert.equal(message.body.locked, false);
 });
+
+test("forward-only wire admission preserves escaped strings, nested names and exact number boundaries", () => {
+  const text = '\\"{}[]:,-0123eE+\t\n\r😀'.repeat(1024);
+  const document = { text, nested: [{ text, count: 42 }, [true, false, null, -2]], evidence: { distanceMetres: 1.25 }, version: 3 };
+  const raw = JSON.stringify(document);
+  const visited = [];
+  const policy = (member, parent) => {
+    visited.push([member, parent]);
+    return member === "distanceMetres" && parent === "evidence" ? "finite" : "integer";
+  };
+  assert.deepEqual(parseJSONDocument(raw, policy), document);
+  assert.deepEqual(visited, [["count", undefined], [undefined, undefined], ["distanceMetres", "evidence"], ["version", undefined]]);
+  for (const input of [JSON.stringify(text), "null", "true", "false", "  -2.0e+1  ", ' [ "1e9999" , 2, {} ] ']) {
+    assert.deepEqual(parseJSONDocument(input, "integer"), JSON.parse(input));
+  }
+  const key = JSON.stringify(text);
+  assert.throws(() => parseJSONDocument("{" + key + ":1," + key + ":2}"), /Ambiguous JSON member/);
+  assert.throws(() => parseJSONDocument('{"nested":{"a":1,"\\u0061":2}}'), /Ambiguous JSON member/);
+  assert.throws(() => parseJSONDocument('{"nested":[' + JSON.stringify(text) + ',"\\ud800"]}'), /Invalid JSON Unicode string/);
+  assert.throws(() => parseJSONDocument('{"text":' + JSON.stringify(text) + ',"version":1.00000000000000001}', "integer"), /Invalid JSON wire number/);
+});
