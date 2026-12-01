@@ -1,12 +1,11 @@
 import {
-  type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress,
+  type CustomerAddressChange, evaluateDeliveryServiceability, getCustomerAddress,
   isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
 } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
-import { definitiveAddressRejection } from "./address-session.ts";
+import { addressIdentityDenial, definitiveAddressRejection } from "./address-session.ts";
 
 type Command =
   | { kind: "list"; after?: string }
@@ -88,19 +87,14 @@ export async function handleCustomerAddressOwner(request: Request, method: Metho
     }
     if (outcome.value === null) {
       const cause = outcome.error;
-      if (dispatched) return definitiveAddressRejection(cause) ? reject(cause.status, cause.code) : unknown();
-      if (cause instanceof DshPublicError && (
-        (cause.status === 404 && cause.code === "ADDRESS_NOT_FOUND") ||
-        (cause.status === 400 && cause.code === "INVALID_REQUEST"))) return reject(cause.status, cause.code);
-      return unavailable();
+      if (definitiveAddressRejection(cause, command.kind)) return reject(cause.status, cause.code);
+      return dispatched ? unknown() : unavailable();
     }
     if (outcome.value.actorId !== before.actorId) return dispatched ? unknown() : unavailable();
     return Response.json(outcome.value, { headers });
   } catch (cause) {
     if (dispatched) return unknown();
-    if (cause instanceof IdentityClientError && [401, 403].includes(cause.status)) {
-      return reject(cause.status, cause.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN");
-    }
+    if (addressIdentityDenial(cause)) return reject(cause.status, cause.code);
     return unavailable();
   }
 }
