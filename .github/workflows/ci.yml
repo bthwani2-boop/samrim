@@ -147,7 +147,7 @@ jobs:
     name: Go Quality & Tests
     needs: workspace
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       GOTOOLCHAIN: local
       GOWORK: 'off'
@@ -159,6 +159,12 @@ jobs:
       - *go
       - name: Verify real Go modules with race detector and measured coverage
         run: node tools/dev/check-go.mjs --ci --sonar-report
+      - name: Verify isolated PostgreSQL owners and measure coverage
+        env:
+          BTHWANI_CI_POSTGRES_IMAGE: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
+        run: |
+          bash tests/infra/test-owner-postgres-output.sh
+          bash tests/infra/verify-owner-postgres-ci.sh --coverage
       - *source
       - name: Publish measured Go coverage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -168,6 +174,7 @@ jobs:
             coverage/identity-go.out
             coverage/dsh-go.out
             coverage/wlt-go.out
+            coverage/owner-postgres/*.out
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -204,7 +211,7 @@ jobs:
       - *source
       - name: Require every coverage report
         run: |
-          for report in coverage/lcov.info coverage/{identity,dsh,wlt}-go.out; do
+          for report in coverage/lcov.info coverage/{identity,dsh,wlt}-go.out coverage/owner-postgres/*.out; do
             if [[ ! -s "$report" ]]; then
               printf '::error::Missing or empty coverage report %s\n' "$report"
               exit 1

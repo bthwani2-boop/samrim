@@ -87,14 +87,21 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
     assert.equal(upload.with.name, "sonar-" + kind + "-" + checkoutRef);
     assert.equal(upload.with["if-no-files-found"], "error");
   }
+  const postgresReports = "coverage/owner-postgres/*.out";
+  assert.match(step("backend", "Verify isolated PostgreSQL owners and measure coverage"),
+    /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes(postgresReports));
+  const sonarProperties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8");
+  const goReportPaths = sonarProperties.match(/^sonar\.go\.coverage\.reportPaths=(.+)$/m);
+  assert.ok(goReportPaths?.[1].split(",").includes(postgresReports));
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
 });
 
-test("Sonar requires nonempty coverage from JavaScript and all three Go owners", t => {
+test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, "coverage"));
-  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out"]
+  mkdirSync(join(cwd, "coverage", "owner-postgres"), { recursive: true });
+  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out", "owner-postgres/dsh-storeavailability.test-1.out"]
     .map(name => join(cwd, "coverage", name));
   const check = () => run("", step("sonar", "Require every coverage report"), { cwd });
   for (const report of reports) writeFileSync(report, "fixture");
