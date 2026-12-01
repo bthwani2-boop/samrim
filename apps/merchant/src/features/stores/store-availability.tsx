@@ -1,51 +1,27 @@
-import type { StoreOperationalAvailability, StoreOperationalChange, StoreWeeklyWindow } from "@bthwani/dsh";
+import type { StoreOperationalAvailability } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { randomUUID } from "expo-crypto";
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
+import { clock, createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
+import type { RecoveryPort } from "./store-availability-recovery";
 import { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 
-type State = Readonly<{
-  storeId: string;
-  actorId: string;
-  snapshot?: StoreOperationalAvailability;
-  loading: boolean;
-  error?: string;
-}>;
-const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-const clock = (minutes: number) =>
-  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
-
-const latinDigits = (value: string) => value.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
-
-type ScheduleDraft = {
-  periods: { id: string; weekday: number; opens: string; closes: string }[];
-  preparation: string;
-  closedWeek: boolean;
+const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const recoveryPort: RecoveryPort = {
+  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
+  write: async (key, value) => {
+    if (Platform.OS === "web") window.localStorage.setItem(key, value);
+    else await SecureStore.setItemAsync(key, value, secureOptions);
+  },
+  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
+  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
+  randomUUID,
 };
-
-function parseClock(value: string, allowsMidnight: boolean): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(latinDigits(value).trim());
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (hours === 24 && minutes === 0 && allowsMidnight) return 1440;
-  return hours < 24 && minutes < 60 ? hours * 60 + minutes : null;
-}
-
-function scheduleFields(draft: ScheduleDraft): Pick<StoreOperationalChange, "weekly" | "preparationMinutes"> | null {
-  const preparation = latinDigits(draft.preparation).trim();
-  if (!/^\d{1,4}$/.test(preparation) || Number(preparation) > 1440) return null;
-  if (draft.periods.length === 0 && !draft.closedWeek) return null;
-  const weekly: StoreWeeklyWindow[] = [];
-  for (const period of draft.periods) {
-    const opens = parseClock(period.opens, false);
-    const closes = parseClock(period.closes, true);
-    if (opens === null || closes === null || opens === closes) return null;
-    weekly.push({ weekday: period.weekday, opens, closes });
-  }
-  return { preparationMinutes: Number(preparation), weekly };
-}
+const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 
 function pauseTime(snapshot: StoreOperationalAvailability): string {
   if (!snapshot.pausedUntil) return "لا يوجد إيقاف مؤقت مسجل";
@@ -56,152 +32,23 @@ function pauseTime(snapshot: StoreOperationalAvailability): string {
   } catch { return "تعذّر عرض وقت الإيقاف المسجل"; }
 }
 
-export default function StoreAvailability({ storeId = "", actorId = "" }: Readonly<{
-  storeId?: string;
-  actorId?: string;
-}> = {}) {
+function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorkspaceAccess; storeId: string; actorId: string }) {
   const { theme } = useMobileAppearance();
-  const [retry, setRetry] = useState(0);
-  const [state, setState] = useState<State>({ storeId: "", actorId: "", loading: false });
-  const [minutes, setMinutes] = useState("");
-  const [reason, setReason] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [pending, setPending] = useState<StoreOperationalChange | null>(null);
-  const [notice, setNotice] = useState("");
-  const [schedule, setSchedule] = useState<ScheduleDraft | null>(null);
-  const scope = useRef<AbortController | null>(null);
-  const inFlight = useRef(false);
-  useEffect(() => {
-    const reload = () => {
-      if (!inFlight.current && !saving && pending === null && schedule === null) {
-        setRetry(value => value + 1);
-      }
-    };
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => window.removeEventListener("focus", reload);
-    }
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active") reload();
-    });
-    return () => listener.remove();
-  }, [pending, saving, schedule]);
-  useEffect(() => {
-    if (!storeId || !actorId) return;
-    const controller = new AbortController();
-    scope.current = controller;
-    inFlight.current = false;
-    setMinutes("");
-    setReason("");
-    setSaving(false);
-    setPending(null);
-    setNotice("");
-    setSchedule(null);
-    return () => controller.abort();
-  }, [storeId, actorId]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry reloads the same selected Store from DSH.
-  useEffect(() => {
-    if (!storeId || !actorId) return;
-    const controller = new AbortController();
-    setState({ storeId, actorId, loading: true });
-    void readMerchantAvailability(storeId, controller.signal, actorId).then(snapshot => {
-      if (!controller.signal.aborted) setState({ storeId, actorId, loading: false, snapshot });
-    }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setState({ storeId, actorId, loading: false,
-        error: error && typeof error === "object" && "status" in error &&
-          (error.status === 401 || error.status === 403) ? "DENIED" : "UNAVAILABLE" });
-    });
-    return () => controller.abort();
-  }, [storeId, actorId, retry]);
-
-  const visible: State = state.storeId === storeId && state.actorId === actorId
-    ? state : { storeId, actorId, loading: true };
-  const snapshot = visible.snapshot;
+  const controller = useMemo(() => createStoreAvailabilityController({ actorId, storeId, port: recoveryPort,
+    read: readMerchantAvailability, save: saveMerchantAvailability }), [actorId, storeId]);
+  const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
+  const { snapshot, minutes, reason, schedule, saving, notice } = view;
+  const pending = view.recovery?.record && !view.recovery.record.attempt.settled ? view.recovery.record : null;
   const paused = Boolean(snapshot?.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
-  const asciiMinutes = latinDigits(minutes);
-  const duration = Number(asciiMinutes);
-  const validDuration = /^\d{1,6}$/.test(asciiMinutes) && duration > 0;
-  const newSchedule = schedule ? scheduleFields(schedule) : null;
-  const canSave = !saving && Boolean(pending || (reason.trim() && (schedule ? newSchedule : paused || validDuration)));
+  const canSave = controller.canSave(view, paused);
+  const visible = view;
   const text = { color: theme.color };
   const secondary = { color: theme.colorSecondary };
   const control = { minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 };
-
-  function editSchedule(current: StoreOperationalAvailability) {
-    setSchedule({
-      periods: (current.weekly ?? []).map(period => ({
-        id: randomUUID(), weekday: period.weekday, opens: clock(period.opens), closes: clock(period.closes),
-      })),
-      preparation: current.weekly === null ? "" : String(current.preparationMinutes),
-      closedWeek: current.weekly?.length === 0,
-    });
-    setReason("");
-    setNotice("");
-  }
-
-  async function saveAvailability() {
-    const signal = scope.current?.signal;
-    if (!signal || signal.aborted || inFlight.current || !canSave || !snapshot) return;
-    const fields = schedule ? newSchedule : snapshot.weekly === null ? null : {
-      weekly: snapshot.weekly,
-      preparationMinutes: snapshot.preparationMinutes,
-    };
-    const attempt = pending ?? (fields ? {
-      operationId: randomUUID(),
-      expectedVersion: snapshot.version,
-      ...fields,
-      pausedUntil: schedule ? (paused ? snapshot.pausedUntil ?? null : null)
-        : paused ? null : new Date(Date.now() + duration * 60000).toISOString(),
-      reason: reason.trim(),
-    } : null);
-    if (!attempt) return;
-    inFlight.current = true;
-    setPending(attempt);
-    setSaving(true);
-    setNotice("");
-    try {
-      await saveMerchantAvailability(storeId, actorId, attempt, signal);
-      if (signal.aborted) return;
-      setPending(null);
-      setReason("");
-      setMinutes("");
-      setSchedule(null);
-      // A replay may return the historical result. Display the current owner read.
-      setState({ storeId, actorId, loading: true });
-      setRetry(value => value + 1);
-    } catch (error) {
-      if (signal.aborted) return;
-      const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
-      if (status === 400) {
-        setPending(null);
-        setNotice(schedule ? "رفض DSH التغيير. راجع تداخل الفترات ومدة التجهيز وسياسة المدينة."
-          : "رفض DSH التغيير. راجع المدة والسبب وسياسة المدينة.");
-      } else if (pending && (status === 401 || status === 403 || status === 404)) {
-        // Denial on a later retry cannot prove the outcome of the original dispatch.
-        // Hide owner data until a fresh authorized read, retaining the exact command.
-        setState({ storeId, actorId, loading: true });
-        setNotice("لم تتأكد نتيجة الحفظ السابق. استعد صلاحية المتجر ثم أعد التحقق من العملية نفسها.");
-        setRetry(value => value + 1);
-      } else if (status === 401 || status === 403 || status === 404 || status === 409) {
-        setPending(null);
-        setSchedule(null);
-        setReason("");
-        setState({ storeId, actorId, loading: true });
-        setNotice(status === 409 ? "تغيّر سجل الإتاحة أو سياسته. تحقّق من بيانات المتجر المُحدّثة قبل الحفظ."
-          : "تعذّر حفظ التغيير بصلاحية الحساب الحالية.");
-        setRetry(value => value + 1);
-      } else {
-        setNotice("تعذّر تأكيد نتيجة الحفظ. أعد المحاولة للتحقق من العملية نفسها.");
-      }
-    } finally {
-      if (!signal.aborted) {
-        inFlight.current = false;
-        setSaving(false);
-      }
-    }
-  }
-
-  if (!storeId || !actorId) return <Text style={secondary}>اختر متجرًا من متاجري لعرض إتاحته التشغيلية.</Text>;
+  const setSchedule = (change: (current: ScheduleDraft | null) => ScheduleDraft | null) =>
+    controller.edit(view, current => ({ schedule: change(current.schedule) }));
+  if (!view.foreground) return <Text style={secondary}>تُحجب بيانات الإتاحة حتى التحقق من صلاحية الحساب والمتجر.</Text>;
   return (
     <View testID="merchant-store-availability" style={{
       padding: 16, gap: 12, borderRadius: 14, borderWidth: 1,
@@ -217,7 +64,7 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
       </Text> : null}
       {visible.error ? (
         <Pressable accessibilityRole="button" accessibilityLabel="إعادة محاولة قراءة إتاحة المتجر"
-          disabled={visible.loading || saving} onPress={() => setRetry(value => value + 1)}
+          disabled={visible.loading || saving} onPress={() => void controller.refresh(view)}
           style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
           <Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text>
         </Pressable>
@@ -239,10 +86,11 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
         <Text style={secondary}>هذا جدول التشغيل المسجل؛ قبول الطلبات يعتمد أيضًا على جاهزية المتجر والخدمة لدى DSH.</Text>
         {actorId && snapshot && !schedule ? (
           <Pressable accessibilityRole="button" disabled={saving || pending !== null}
-            onPress={() => editSchedule(snapshot)} style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
+            onPress={() => controller.beginSchedule(view)} style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
             <Text style={{ color: theme.interactiveText }}>{snapshot.weekly === null ? "إعداد الدوام" : "تعديل الدوام والتجهيز"}</Text>
           </Pressable>
         ) : null}
+        {pending ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>توجد عملية حفظ معلقة بالإصدار {pending.expectedVersion}. أعد إدخال الجدول ومدة التجهيز والسبب الأصليين. موعد الإيقاف الأصلي: {pending.pausedUntil ?? "لا يوجد"}؛ لن يُنشأ معرّف جديد.</Text> : null}
         {actorId && schedule ? (
           <View style={{ gap: 12 }}>
             <Text accessibilityRole="header" style={{ ...text, fontWeight: "700" }}>الدوام الأسبوعي</Text>
@@ -254,7 +102,7 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
                   <View key={period.id} style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                     {(["opens", "closes"] as const).map(field => {
                       const label = field === "opens" ? "الفتح" : "الإغلاق";
-                      return <TextInput key={field} editable={!pending} value={period[field]}
+                      return <TextInput key={field} editable={!saving} value={period[field]}
                         accessibilityLabel={`وقت ${label} يوم ${day} للفترة ${index + 1}`}
                         placeholder={label + " ٠٠:٠٠"} placeholderTextColor={theme.colorSecondary}
                         maxLength={5} onChangeText={value => setSchedule(current => current && ({
@@ -263,7 +111,7 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
                         }))} style={{ ...control, ...text, minWidth: 115 }} />;
                     })}
                     <Pressable accessibilityRole="button" accessibilityLabel={`حذف الفترة ${index + 1} يوم ${day}`}
-                      disabled={pending !== null} onPress={() => setSchedule(current => current && ({
+                      disabled={saving} onPress={() => setSchedule(current => current && ({
                         ...current, periods: current.periods.filter(item => item.id !== period.id),
                       }))} style={{ ...control, justifyContent: "center" }}>
                       <Text style={{ color: theme.dangerText }}>حذف</Text>
@@ -271,7 +119,7 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
                   </View>
                 ))}
                 <Pressable accessibilityRole="button" accessibilityLabel={`إضافة فترة يوم ${day}`}
-                  disabled={pending !== null} onPress={() => {
+                  disabled={saving} onPress={() => {
                     const period = { id: randomUUID(), weekday, opens: "", closes: "" };
                     setSchedule(current => current && ({
                       ...current, periods: [...current.periods, period], closedWeek: false,
@@ -283,13 +131,13 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
             ))}
             {schedule.periods.length === 0 ? (
               <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: schedule.closedWeek }}
-                disabled={pending !== null} onPress={() => setSchedule(current => current && ({
+                disabled={saving} onPress={() => setSchedule(current => current && ({
                   ...current, closedWeek: !current.closedWeek,
                 }))} style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
                 <Text style={text}>{schedule.closedWeek ? "✓ " : ""}إغلاق طوال الأسبوع</Text>
               </Pressable>
             ) : null}
-            <TextInput editable={!pending} value={schedule.preparation} keyboardType="number-pad" maxLength={4}
+            <TextInput editable={!saving} value={schedule.preparation} keyboardType="number-pad" maxLength={4}
               accessibilityLabel="مدة التجهيز بالدقائق" placeholder="مدة التجهيز بالدقائق"
               placeholderTextColor={theme.colorSecondary}
               onChangeText={value => setSchedule(current => current && ({ ...current, preparation: value }))}
@@ -301,25 +149,21 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
             {!schedule ? <Text accessibilityRole="header" style={{ ...text, fontWeight: "700" }}>
               {paused ? "إنهاء الإيقاف المؤقت" : "إيقاف استقبال الطلبات مؤقتًا"}
             </Text> : null}
-            {!schedule && !paused ? (
-              <TextInput value={minutes} onChangeText={setMinutes} editable={!pending}
+            {!pending && !schedule && !paused ? (
+              <TextInput value={minutes} onChangeText={value => controller.edit(view, () => ({ minutes: value }))} editable={!saving}
                 accessibilityLabel="مدة الإيقاف بالدقائق" placeholder="مدة الإيقاف بالدقائق"
                 keyboardType="number-pad" maxLength={6} placeholderTextColor={theme.colorSecondary} style={{ ...control, ...text }} />
             ) : null}
-            <TextInput value={reason} onChangeText={setReason} editable={!pending}
+            <TextInput value={reason} onChangeText={value => controller.edit(view, () => ({ reason: value }))} editable={!saving}
               accessibilityLabel="سبب التغيير" placeholder="سبب التغيير" maxLength={300}
               placeholderTextColor={theme.colorSecondary} style={{ ...control, ...text }} />
             <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave, busy: saving }}
-              disabled={!canSave} onPress={saveAvailability} style={{ ...control, justifyContent: "center",
+              disabled={!canSave} onPress={() => void controller.commit(view, paused)} style={{ ...control, justifyContent: "center",
                 alignSelf: "flex-start", backgroundColor: theme.actionBackground, opacity: canSave ? 1 : 0.6 }}>
               <Text style={{ color: theme.onAction }}>{saving ? "جارٍ التحقق…" : pending ? "إعادة التحقق من الحفظ"
                 : schedule ? "حفظ الدوام والتجهيز" : paused ? "إنهاء الإيقاف" : "تأكيد الإيقاف المؤقت"}</Text>
             </Pressable>
-            {schedule && !pending ? <Pressable accessibilityRole="button" onPress={() => {
-              setSchedule(null);
-              setReason("");
-              setNotice("");
-            }} style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
+            {schedule && !pending ? <Pressable accessibilityRole="button" onPress={() => controller.cancelSchedule(view)} style={{ ...control, alignSelf: "flex-start", justifyContent: "center" }}>
               <Text style={{ color: theme.interactiveText }}>إلغاء تعديل الدوام</Text>
             </Pressable> : null}
           </View>
@@ -327,4 +171,10 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
       </View> : null}
     </View>
   );
+}
+
+export default function StoreAvailability({ access, storeId = "", actorId = "" }: { access?: MerchantWorkspaceAccess; storeId?: string; actorId?: string } = {}) {
+  const { theme } = useMobileAppearance();
+  if (!access || !storeId || !actorId) return <Text style={{ color: theme.colorSecondary }}>اختر متجرًا من متاجري لعرض إتاحته التشغيلية.</Text>;
+  return <AvailabilityScope key={JSON.stringify([actorId, storeId])} access={access} storeId={storeId} actorId={actorId} />;
 }
