@@ -51,9 +51,14 @@ export function parsePublicCategoryQuery(params: QueryParams): StoreBrowse | nul
 
 type CatalogQuery =
   | { kind: "stores"; scope: StoreBrowse | null }
-  | { kind: "offers"; scope: OfferBrowse | null };
+  | { kind: "offers"; scope: OfferBrowse | null }
+  | { kind: "marketplace"; scope: StoreBrowse | null };
 
 export function parsePublicCatalogQuery(params: QueryParams, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
+  if (admitsRouteQuery(params, ["mode", "city", "vertical", "q", "cursor"]) && params.mode === "marketplace") {
+    const { mode: _mode, ...scope } = params;
+    return { kind: "marketplace", scope: parsePublicStoreBrowse(scope) };
+  }
   if (pathname === "/catalog/products" && admitsRouteQuery(params, ["city", "storeQ", "storeCursor"])) {
     return { kind: "stores", scope: parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor }) };
   }
@@ -95,5 +100,12 @@ export function publicStoreDetailHref(storeId: string, scope: StoreBrowse & Offe
 export function publishedOfferHref(scope: OfferBrowse, pathname: "/catalog" | "/catalog/products" = "/catalog"): string {
   const params = queryParams(scope, "store", scope.storeId);
   if (scope.cursor) params.set("cursor", scope.cursor);
+  return pathname + "?" + params.toString();
+}
+
+
+export function marketplaceOfferHref(scope: StoreBrowse, pathname: "/catalog" | "/catalog/products"): string {
+  const params = directoryParams(scope);
+  params.set("mode", "marketplace");
   return pathname + "?" + params.toString();
 }

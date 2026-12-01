@@ -71,6 +71,19 @@ test("production Operator UI rechecks isolated Identity grants on every document
     if (requestUrl.searchParams.get("city_id") !== "sanaa") {
       return send(400, { error: "INVALID_CITY" });
     }
+    if (route === "/v1/public/offers") {
+      const q = requestUrl.searchParams;
+      assert.equal(q.get("q"), "دقيق");
+      assert.equal(q.get("vertical_id"), "grocery");
+      assert.equal(q.get("limit"), "20");
+      const cursor = q.get("cursor");
+      if (cursor && cursor !== "market-offers-next") return send(409, { error: "STALE_CURSOR" });
+      const stores = cursor ? marketStores.slice(1, 2) : Array.from({ length: 20 }, (_, index) => ({ ...marketStores[0], offerIndex: index }));
+      return send(200, { revision: 3, items: stores.map(store => ({
+        storeName: store.name, cityId: store.cityId, verticalId: store.verticalId,
+        offer: { id: "offer-" + store.id + (store.offerIndex === undefined ? "" : "-" + store.offerIndex), storeId: store.id, variantId: "flour-sack", name: "دقيق السوق", priceYer: 1350, available: true },
+      })), ...(!cursor ? { nextCursor: "market-offers-next" } : {}) });
+    }
     if (route === "/v1/public/stores") {
       const limit = Number(requestUrl.searchParams.get("limit") ?? "20");
       const cursor = requestUrl.searchParams.get("cursor");
@@ -500,7 +513,24 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(productOffers, /1350/);
     assert.ok(publicReads.includes("/v1/public/stores/market-sanaa/offers"));
 
+    const marketplaceQuery = "/catalog/products?mode=marketplace&city=sanaa&vertical=grocery&q=" + encodeURIComponent("دقيق");
+    const marketplacePage = await read(marketplaceQuery);
+    assert.match(marketplacePage, /دقيق السوق/);
+    assert.match(marketplacePage, /متجر الاختبار المنشور/);
+    assert.match(marketplacePage, /cursor=market-offers-next/);
+    assert.ok(publicReads.includes("/v1/public/offers"));
+    const nextMarketplace = await read(marketplaceQuery + "&cursor=market-offers-next");
+    assert.match(nextMarketplace, /offer-market-sanaa-2/);
+    assert.doesNotMatch(nextMarketplace, /offer-market-sanaa<\/code>/);
+    const beforeInvalidMarket = publicReads.length;
+    assert.match(await read(marketplaceQuery + "&store=market-sanaa"), /role="alert"/);
+    assert.equal(publicReads.length, beforeInvalidMarket);
+    assert.match(await read(marketplaceQuery + "&cursor=expired"), /العودة إلى أول صفحة/);
+
     dshAvailable = false;
+    const marketOffline = await read(marketplaceQuery);
+    assert.match(marketOffline, /تعذّر تأكيد عروض السوق/);
+    assert.doesNotMatch(marketOffline, /دقيق السوق/);
     const productsOffline = await read(productQuery);
     assert.match(productsOffline, /تعذّر تأكيد المتجر أو عروضه المنشورة/);
     assert.doesNotMatch(productsOffline, /دقيق الاختبار/);
@@ -511,6 +541,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const revokedProducts = await read(productQuery);
     assert.match(revokedProducts, /الوصول إلى هذه المساحة غير متاح/);
     assert.doesNotMatch(revokedProducts, /دقيق الاختبار/);
+    assert.match(await read(marketplaceQuery), /الوصول إلى هذه المساحة غير متاح/);
     assert.equal(publicReads.length, readsBeforeRevocation, "catalog revocation stops Product reads");
 
     html = await read("/finance", { "x-bthwani-route": "/operations" });

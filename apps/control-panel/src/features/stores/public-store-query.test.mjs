@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicCategoryQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
+import { marketplaceOfferHref, parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicCategoryQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
 
 test("directory empty state and scoped filters round trip", () => {
   assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });
@@ -169,5 +169,23 @@ test("category pagination admits only its own city and cursor selectors", () => 
     { city: "sanaa", vertical: "grocery" }, { city: "sanaa", cursor: "." }, Object.create({ city: "sanaa" }),
     Object.defineProperty({ city: "sanaa" }, "q", { value: "foreign" })]) {
     assert.equal(parsePublicCategoryQuery(params), null);
+  }
+});
+
+
+test("catalog marketplace search is a separate exact city/vertical/query/cursor domain", () => {
+  const scope = { city: "sanaa", vertical: "grocery", query: "دقيق & +", cursor: "page_2" };
+  const params = { mode: "marketplace", city: "sanaa", vertical: "grocery", q: " دقيق & + ", cursor: "page_2" };
+  for (const route of ["/catalog", "/catalog/products"]) {
+    assert.deepEqual(parsePublicCatalogQuery(params, route), { kind: "marketplace", scope });
+    const url = new URL(marketplaceOfferHref(scope, route), "https://example.invalid");
+    assert.equal(url.pathname, route);
+    assert.deepEqual(parsePublicCatalogQuery(Object.fromEntries(url.searchParams), route), { kind: "marketplace", scope });
+    assert.deepEqual(parsePublicCatalogQuery({ mode: "marketplace" }, route), { kind: "marketplace", scope: { city: "", query: "" } });
+    for (const bad of [{ ...params, store: "other" }, { ...params, storeQ: "x" }, { ...params, city: ["sanaa", "aden"] },
+      { ...params, vertical: "../admin" }, { ...params, cursor: "." }, { mode: "marketplace", q: "x" },
+      { mode: "marketplace", cursor: "next" }, { ...params, mode: ["marketplace", "marketplace"] }]) {
+      assert.equal(parsePublicCatalogQuery(bad, route).scope, null);
+    }
   }
 });

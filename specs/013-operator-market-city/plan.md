@@ -1,2 +1,4 @@
 # Plan
 Reuse PublicMarketOverview and the existing typed listPublicCities/listPublicStores/listPublicVerticals client. Existing text+datalist supports bounded incomplete options and manual owner-validated city IDs. Add city read to selected-city concurrent Promise.allSettled group; preserve the no-city branch, invalid scope and product-only Store read. No dependency, persistence or API change. Existing five-second deadlines; no sequential latency. Test four view routes through shared component and permission guards. No claim of publication or orderability.
+
+For AC5 extend the existing catalog query union and shared Offers table; use the original listMarketplaceOffers SDK and independent bounded city/vertical reads. Keep existing grants, routes and Store-scoped reads. No new owner service, BFF, persistence or search engine.
