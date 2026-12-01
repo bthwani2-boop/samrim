@@ -31,8 +31,8 @@ function unwrap(node) {
   return node;
 }
 
-// Analyze only authored string expressions. Opaque values remain unknown;
-// exhausting the finite-domain budget is a distinct, rejecting outcome.
+// Resolve the same bounded string domain for every authored key and argument.
+// Babel owns lexical binding resolution; opaque and cyclic expressions stay unknown.
 const domainLimit = 32;
 const exhausted = Symbol("exhausted string domain");
 
@@ -47,35 +47,46 @@ function concatenate(left, right) {
   return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
 }
 
-function strings(value) {
-  const node = unwrap(value);
-  if (!node) return [null];
-  if (node.type === "StringLiteral") return [node.value];
-  if (node.type === "TemplateLiteral") {
-    let domain = [node.quasis[0].value.cooked];
-    for (let index = 0; index < node.expressions.length; index++) {
-      domain = concatenate(concatenate(domain, strings(node.expressions[index])),
-        [node.quasis[index + 1].value.cooked]);
+function unwrapPath(path) {
+  while (path?.node && unwrap(path.node) !== path.node) path = path.get("expression");
+  return path;
+}
+
+function strings(value, seen = new Set()) {
+  const path = unwrapPath(value);
+  if (!path?.node || seen.has(path.node)) return [null];
+  const active = new Set(seen).add(path.node);
+  if (path.isIdentifier()) {
+    const target = path.resolve();
+    return target.node === path.node ? [null] : strings(target, active);
+  }
+  if (path.isStringLiteral()) return [path.node.value];
+  if (path.isTemplateLiteral()) {
+    let domain = [path.node.quasis[0].value.cooked];
+    const expressions = path.get("expressions");
+    for (let index = 0; index < expressions.length; index++) {
+      domain = concatenate(concatenate(domain, strings(expressions[index], active)),
+        [path.node.quasis[index + 1].value.cooked]);
     }
     return domain;
   }
-  if (node.type === "ConditionalExpression") {
-    return union(strings(node.consequent), strings(node.alternate));
+  if (path.isConditionalExpression()) {
+    return union(strings(path.get("consequent"), active), strings(path.get("alternate"), active));
   }
-  if (node.type === "BinaryExpression" && node.operator === "+") {
-    return concatenate(strings(node.left), strings(node.right));
+  if (path.isBinaryExpression({ operator: "+" })) {
+    return concatenate(strings(path.get("left"), active), strings(path.get("right"), active));
   }
   return [null];
 }
 
-function propertyNames(node, computed = false) {
-  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return [node.name];
-  return strings(node);
+function propertyName(node) {
+  if (["Identifier", "JSXIdentifier"].includes(node?.type)) return node.name;
+  return node?.type === "StringLiteral" ? node.value : null;
 }
 
-function propertyName(node, computed = false) {
-  const names = propertyNames(node, computed);
-  return names.length === 1 && typeof names[0] === "string" ? names[0] : null;
+function resolvedNames(path) {
+  const key = path.get(memberTypes.has(path.node.type) ? "property" : "key");
+  return path.node.computed ? strings(key) : [propertyName(key.node)];
 }
 
 function documentRoot(program) {
@@ -117,12 +128,11 @@ function rootAttributesValid(opening) {
   return admitted.size === required.size;
 }
 
-function authorityNames(node, parent) {
-  if (memberTypes.has(node.type)) return propertyNames(node.property, node.computed);
-  if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return propertyNames(node.key, node.computed);
-  }
-  if (node.type === "ImportSpecifier") return propertyNames(node.imported);
+function authorityNames(path) {
+  const { node, parent } = path;
+  if (memberTypes.has(node.type) ||
+      (node.type === "ObjectProperty" && parent?.type === "ObjectPattern")) return resolvedNames(path);
+  if (node.type === "ImportSpecifier") return [propertyName(node.imported)];
   if (node.type === "Identifier" || node.type === "JSXIdentifier") return [node.name];
   return [];
 }
@@ -210,11 +220,6 @@ const domMethods = new Map([
   ["style", new Map([["setProperty", 0], ["removeProperty", 0]])],
 ]);
 
-function resolvedNames(path) {
-  const key = path.get(path.isObjectProperty() ? "key" : "property");
-  return path.node.computed ? strings(key.resolve().node) : propertyNames(key.node);
-}
-
 function memberAuthorities(owners, names) {
   return owners.flatMap(owner => names.flatMap(name => {
     const authority = domMembers.get(owner)?.get(name);
@@ -273,22 +278,27 @@ function browserDirectionIssue(path, writes, memo) {
     const forbidden = domWrites.get(authority);
     if (!forbidden) return false;
     const names = resolvedNames(path);
-    const rejects = name => name === null || name === exhausted || forbidden.has(name);
+    const unknown = name => name === null || name === exhausted;
+    const rejects = name => unknown(name) || forbidden.has(name);
     if (writes.has(node)) return names.some(rejects);
     if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
     const methods = domMethods.get(authority);
-    return names.some(name => methods?.has(name) && strings(parent.arguments[methods.get(name)]).some(key =>
+    if (!methods) return false;
+    // On a known mutable DOM authority an opaque method may be a direction setter.
+    if (names.some(unknown)) return true;
+    const args = path.parentPath.get("arguments");
+    return names.some(name => methods.has(name) && strings(args[methods.get(name)]).some(key =>
       rejects(key) || forbidden.has(key.toLowerCase())));
   });
 }
 
 function documentStyleIssue(attribute) {
-  const name = propertyName(attribute.name);
+  const name = propertyName(attribute.node.name);
   if (name === "direction" || name === "writingDirection") return true;
   if (name !== "style") return false;
-  const value = unwrap(attribute.value);
-  return value?.type === "ObjectExpression" && value.properties.some(property =>
-    propertyNames(property.key, property.computed).some(key => rootStyles.has(key)));
+  const value = unwrapPath(unwrapPath(attribute.get("value"))?.resolve());
+  return value?.isObjectExpression() && value.get("properties").some(property =>
+    !property.isSpreadElement() && resolvedNames(property).some(key => rootStyles.has(key)));
 }
 
 export function sourceViolations(source, filename) {
@@ -316,7 +326,7 @@ export function sourceViolations(source, filename) {
     traverse(tree, {
       enter(path) {
         const { node, parent } = path;
-        const names = authorityNames(node, parent);
+        const names = authorityNames(path);
         if (names.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
         if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
         if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
@@ -325,11 +335,11 @@ export function sourceViolations(source, filename) {
         const tag = propertyName(node.name);
         if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
         if (tag !== "html" && tag !== "body") return;
-        for (const attribute of node.attributes) {
-          if (attribute.type !== "JSXAttribute") continue;
-          const name = propertyName(attribute.name);
+        for (const attribute of path.get("attributes")) {
+          if (!attribute.isJSXAttribute()) continue;
+          const name = propertyName(attribute.node.name);
           if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {
-            issue(attribute, "noncanonical document direction override");
+            issue(attribute.node, "noncanonical document direction override");
           }
         }
       },
