@@ -70,6 +70,10 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 		{"revoked", "no-store", "", 401, 401},
 		{"unknown owner", "no-store", "", 503, 503},
 		{"cached", "max-age=60", session, 200, 503},
+		{"unknown role", "no-store", strings.Replace(session, `"customer"`, `"administrator"`, 1), 200, 503},
+		{"case altered role", "no-store", strings.Replace(session, `"customer"`, `"Customer"`, 1), 200, 503},
+		{"captain role", "no-store", strings.Replace(session, `"customer"`, `"captain"`, 1), 200, 403},
+		{"operator role", "no-store", strings.Replace(session, `"customer"`, `"operator"`, 1), 200, 403},
 		{"merchant role", "no-store", strings.Replace(session, `"customer"`, `"merchant"`, 1), 200, 403},
 		{"duplicate actor", "no-store", `{"actorId":"other","actorId":"verified-customer","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 503},
 		{"case variant role", "no-store", `{"actorId":"verified-customer","Role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 503},
@@ -135,6 +139,7 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 		{"revoked", "", http.StatusUnauthorized, http.StatusUnauthorized},
 		{"owner unavailable", "", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
 		{"different actor", strings.Replace(session, "verified-customer", "other-customer", 1), http.StatusOK, http.StatusUnauthorized},
+		{"invalid role after read", strings.Replace(session, `"customer"`, `"administrator"`, 1), http.StatusOK, http.StatusServiceUnavailable},
 		{"role changed", strings.Replace(session, `"customer"`, `"merchant"`, 1), http.StatusOK, http.StatusForbidden},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -445,6 +450,9 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 		{"revoked session", 401, 200, 401, ""},
 		{"revoked permission", 200, 403, 403, ""},
 		{"foreign actor", 200, 200, 403, `{"actorId":"other","permission":"finance"}`},
+		{"unregistered permission", 200, 200, 503, `{"actorId":"operator-a","permission":"administrator"}`},
+		{"empty permission", 200, 200, 503, `{"actorId":"operator-a","permission":""}`},
+		{"invalid grant actor", 200, 200, 503, `{"actorId":"","permission":"finance"}`},
 		{"wrong permission", 200, 200, 403, `{"actorId":"operator-a","permission":"operations"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

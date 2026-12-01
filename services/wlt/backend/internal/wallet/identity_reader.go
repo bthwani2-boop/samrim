@@ -117,7 +117,13 @@ func (identity identityReader) readRole(ctx context.Context, auth, role string) 
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) || actor.Role == "" {
+	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) {
+		return principal{}, http.StatusServiceUnavailable
+	}
+	// An unknown role is invalid owner evidence, not a verified denial.
+	switch actor.Role {
+	case "customer", "merchant", "captain", "operator":
+	default:
 		return principal{}, http.StatusServiceUnavailable
 	}
 	if actor.Role != role {
@@ -134,17 +140,23 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 		return principal{}, status
 	}
 	var grant struct {
-		ActorID    *string `json:"actorId"`
-		Permission *string `json:"permission"`
+		ActorID    string `json:"actorId"`
+		Permission string `json:"permission"`
 	}
 	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + financePermissionPath
 	if status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit, identityFinanceDocument); status != http.StatusOK {
 		return principal{}, status
 	}
-	if grant.ActorID == nil || grant.Permission == nil {
+	if !validActorID(grant.ActorID) {
 		return principal{}, http.StatusServiceUnavailable
 	}
-	if *grant.ActorID != before.ActorID || *grant.Permission != "finance" {
+	// Validate the owner contract before classifying a scope mismatch.
+	switch grant.Permission {
+	case "operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies":
+	default:
+		return principal{}, http.StatusServiceUnavailable
+	}
+	if grant.ActorID != before.ActorID || grant.Permission != "finance" {
 		return principal{}, http.StatusForbidden
 	}
 	after, status := identity.readRole(ctx, auth, "operator")
