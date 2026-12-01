@@ -61,7 +61,7 @@ paths:
   /v1/actors/me/merchant-session:
     post:
       operationId: resumeVerifiedCurrentCustomerMerchantSession
-      summary: Rotate an already-active Merchant session using the same verified Customer principal
+      summary: Open an independent Merchant session using the same verified Customer principal
       description: A verified current Customer bearer for an actor with an existing ACTIVE Merchant role may open an independent role-scoped Merchant session. Existing sessions retain their own expiry and revocation state. The new digest-only 256-bit bearer grants access to the existing role only. The first factor and verified Customer proof must pre-exist in canonical Identity.
       security:
         - OpaqueSession: []

@@ -500,10 +500,10 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		t.Fatalf("revoked newly-issued Merchant bearer retained DSH Store authority: %d", code)
 	}
 
-	// Re-enter using the same verified Customer identity. Identity must rotate
-	// Merchant credentials, not reuse a logged-out bearer or grant Store rights
-	// to the Customer session. DSH must re-check the current role and owner.
-	rotateMerchant := func() string {
+	// Re-entry creates independent Merchant sessions, not a role-wide rotation.
+	// Previously revoked credentials stay revoked; ordinary logout affects
+	// only the presented session. DSH still verifies role and Store ownership.
+	reenterMerchant := func() string {
 		t.Helper()
 		reentry, e := http.NewRequestWithContext(ctx, http.MethodPost, identityURL+"/v1/actors/me/merchant-session", nil)
 		if e != nil {
@@ -526,29 +526,58 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		}
 		return next.AccessToken
 	}
-	firstReentry := rotateMerchant()
-	if firstReentry == admission.AccessToken {
-		t.Fatal("Identity reused a revoked Merchant credential")
+	firstReentry, secondReentry := reenterMerchant(), reenterMerchant()
+	if firstReentry == admission.AccessToken || secondReentry == admission.AccessToken || firstReentry == secondReentry {
+		t.Fatal("Identity reused a Merchant credential")
 	}
-	if code, _ := request(http.MethodGet, firstReentry, nil); code != http.StatusOK {
-		t.Fatalf("rotated Merchant bearer did not regain independently owned Store: %d", code)
+	assertAccess := func(token string, want int) {
+		t.Helper()
+		if code, _ := request(http.MethodGet, token, nil); code != want {
+			t.Fatalf("independent session Store authorization: %d want %d", code, want)
+		}
 	}
-	secondReentry := rotateMerchant()
-	if secondReentry == firstReentry {
-		t.Fatal("Merchant session re-entry did not rotate credential")
+	assertAccess(admission.AccessToken, http.StatusUnauthorized)
+	assertAccess(firstReentry, http.StatusOK)
+	assertAccess(secondReentry, http.StatusOK)
+	assertAccess(tokenCustomer, http.StatusForbidden)
+	assertAccess(tokenB, http.StatusForbidden)
+	assertPersistedSession := func(token string, revoked bool) {
+		t.Helper()
+		secret, e := base64.RawURLEncoding.DecodeString(token)
+		if e != nil || len(secret) != 32 {
+			t.Fatal("invalid synthetic session credential")
+		}
+		digest := sha256.Sum256(secret)
+		var actor, role string
+		var isRevoked bool
+		if e = independent.QueryRowContext(ctx, "SELECT actor_id,role,revoked_at IS NOT NULL FROM "+identitySchema+".auth_sessions WHERE token_digest=$1", digest[:]).Scan(&actor, &role, &isRevoked); e != nil || actor != customer || role != "merchant" || isRevoked != revoked {
+			t.Fatalf("durable independent session mismatch: role=%q revoked=%t error=%v", role, isRevoked, e)
+		}
 	}
-	if code, _ := request(http.MethodGet, firstReentry, nil); code != http.StatusUnauthorized {
-		t.Fatalf("previous Merchant bearer remained valid after rotation: %d", code)
+	assertPersistedSession(admission.AccessToken, true)
+	assertPersistedSession(firstReentry, false)
+	assertPersistedSession(secondReentry, false)
+	scopedLogout, err := http.NewRequestWithContext(ctx, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := request(http.MethodGet, secondReentry, nil); code != http.StatusOK {
-		t.Fatalf("latest Merchant bearer lost current Store ownership: %d", code)
+	scopedLogout.Header.Set("Authorization", "Bearer "+firstReentry)
+	scopedResponse, err := (&http.Client{Timeout: time.Second}).Do(scopedLogout)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := request(http.MethodGet, tokenCustomer, nil); code != http.StatusForbidden {
-		t.Fatalf("Customer bearer gained Store authority after Merchant session rotation: %d", code)
+	_ = scopedResponse.Body.Close()
+	if scopedResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("scoped Merchant logout denied: %d", scopedResponse.StatusCode)
 	}
-	if code, _ := request(http.MethodGet, tokenB, nil); code != http.StatusForbidden {
-		t.Fatalf("unrelated Merchant gained Store authority during re-entry: %d", code)
-	}
+	assertAccess(firstReentry, http.StatusUnauthorized)
+	assertAccess(secondReentry, http.StatusOK)
+	assertAccess(admission.AccessToken, http.StatusUnauthorized)
+	assertAccess(tokenCustomer, http.StatusForbidden)
+	assertAccess(tokenB, http.StatusForbidden)
+	assertPersistedSession(firstReentry, true)
+	assertPersistedSession(secondReentry, false)
+
 	var currentOwner, issuedRole string
 	if err = independent.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+dshSchema+".stores WHERE id=$1", store).Scan(&currentOwner); err != nil {
 		t.Fatal(err)
