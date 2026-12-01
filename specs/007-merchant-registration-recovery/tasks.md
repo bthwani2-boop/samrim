@@ -7,3 +7,4 @@ Derived from [spec.md](spec.md) and [plan.md](plan.md); reuse valid existing pro
 - [x] T003 — Implement and verify owner-backed recovery after policy version supersession and removal of available registration choices; verify denial, uncertain absence and no duplicate Store creation in scoped source and isolated owner checks (AC5).
 - [ ] T004 — Complete authenticated actual Web/Android journey and stable native suite; scoped component, SDK/BFF and isolated DSH owner evidence does not substitute for runtime acceptance.
 - [ ] T005 — Verify mandatory CI on the accepted candidate and reconcile remaining criteria at the owner; publication alone is not closure.
+- [ ] T006 — Verify AC6 with native route resolution, removed route files, GET/HEAD redirect and non-navigation rejection on actual Web export, and native Android links.

@@ -9,5 +9,6 @@ Derived increment of PARTNER_ONBOARDING_STORE_PUBLICATION. Canonical authority: 
 - AC3: Arabic-Indic and Eastern Arabic-Indic digits with Arabic decimal separator normalize to the same decimal coordinates and replay fingerprint as ASCII. Reject invalid/nondecimal coordinates, names exceeding owner limits and control characters before transmission or new metadata persistence.
 - AC4: Preserve existing Identity/DSH scope, policy, consent, idempotency and private recovery metadata. Verify Web and Android, BFF and actual owner readback using authorized isolated runtime; no whole-journey acceptance without required proof.
 - AC5: Recovery after original registration policy removal or supersession requires scoped owner command readback or equivalent verified owner mechanism. Do not infer success from Store-list similarity or persist private payload in Web localStorage.
+- AC6: Legacy `/activate` and `/setup` links resolve to the single Merchant entry through native Expo Router redirects for GET/HEAD. Neither route renders a private registration component without its verified context or forwards a mutation. Keep the actual authenticated registration form and owner admission unchanged.
 
 No new writer, grant, SQL, policy or external activation is implied. Actual implementation/acceptance remains with the owner.
