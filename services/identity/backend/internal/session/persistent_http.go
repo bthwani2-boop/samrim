@@ -36,8 +36,7 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 		return
 	}
-	if r.URL.RawQuery != "" || r.ContentLength != 0 || len(r.TransferEncoding) > 0 ||
-		r.Header.Get("Content-Type") != "" {
+	if !admitEmptyRequest(r) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}

@@ -2,7 +2,14 @@ openapi: 3.1.0
 info:
   title: BThwani Identity API
   version: 0.2.0
-  description: Isolated Identity phone verification, session verification and logout, Operator permission reads and direct Merchant admission.
+  description: >
+    Isolated Identity phone and passkey verification, session and role admission,
+    credential recovery and Operator permission administration. Identity session,
+    role and permission operations without a requestBody, and passkey authentication
+    options, admit only a complete empty request: no query component (including an
+    empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding
+    or trailers. Content-Length may be absent or zero. Other request
+    representations are rejected before owner access.
 paths:
   /health:
     $ref: './paths/runtime.yaml#/paths/~1health'

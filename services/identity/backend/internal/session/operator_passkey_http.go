@@ -39,7 +39,7 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	if finish && !admitJSONRequest(r, 65536) {
+	if (start && !admitEmptyRequest(r)) || (finish && !admitJSONRequest(r, 65536)) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
@@ -50,10 +50,6 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	if start {
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-			return
-		}
 		options, err := h.owner.Begin(ctx)
 		if err != nil {
 			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
