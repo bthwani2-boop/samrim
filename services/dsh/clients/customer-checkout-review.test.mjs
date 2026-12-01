@@ -9,6 +9,7 @@ const result = { actorId: "customer-a", storeId: "store-a", cartVersion: 4,
     lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }],
     merchandiseSubtotalYer: "1100", checkoutReady: false },
   storeSchedule: { status: "OPEN_BY_SCHEDULE", version: 3 },
+  cityFulfillmentPolicy: { storeRelation: "DIRECT", status: "UNCONFIGURED" },
   checkoutReady: false, blockers: ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"] };
 const origin = "http://127.0.0.1:3202";
 const bearer = Buffer.alloc(32, 14).toString("base64url");
@@ -63,6 +64,12 @@ test("checkout accepts an exact UTC expiry only for a paused Store", () => {
     { ...pause, pausedUntil: null },
     { ...pause, reason: "internal" },
   ]) assert.throws(() => parseSchedule(schedule), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("checkout rejects a receipt missing the owner's city fulfillment evidence", () => {
+  const { cityFulfillmentPolicy: _policy, ...missing } = result;
+  assert.throws(() => parseCustomerCheckoutReview(missing, "store-a", "customer-a", input),
+    { status: 502, code: "OWNER_RESPONSE_INVALID" });
 });
 
 test("checkout keeps the city policy separate from the sales channel and overall eligibility", () => {

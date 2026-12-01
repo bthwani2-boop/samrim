@@ -17,6 +17,7 @@ const review = {
   actorId, storeId, cartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP",
   merchandise: { actorId, storeId, cartVersion: 4, lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }], merchandiseSubtotalYer: "1100", checkoutReady: false },
   storeSchedule: { status: "OPEN_BY_SCHEDULE", version: 3 }, checkoutReady: false,
+  cityFulfillmentPolicy: { storeRelation: "DIRECT", status: "UNCONFIGURED" },
   blockers: ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"],
 };
 const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
@@ -86,9 +87,12 @@ test("route rejects forged owner receipt and unavailable configuration", async t
   const state = await owners(t);
   state.setValue({ ...review, checkoutReady: true });
   assert.equal((await POST(request())).status, 503);
+  const { cityFulfillmentPolicy: _policy, ...missingPolicy } = review;
+  state.setValue(missingPolicy);
+  assert.equal((await POST(request())).status, 503);
   delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
   assert.equal((await POST(request())).status, 503);
-  assert.equal(state.calls.length, 1);
+  assert.equal(state.calls.length, 2);
 });
 test("browser sends exact same-origin input and rejects changed identity", async t => {
   const state = await owners(t);

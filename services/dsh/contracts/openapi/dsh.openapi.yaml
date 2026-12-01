@@ -497,7 +497,7 @@ components:
     CustomerCheckoutReview:
       type: object
       additionalProperties: false
-      required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule]
+      required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy]
       properties:
         actorId: { type: string, minLength: 1, maxLength: 128 }
         storeId: { $ref: '#/components/schemas/PublicId' }

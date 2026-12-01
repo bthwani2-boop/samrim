@@ -28,7 +28,7 @@ export type CustomerCheckoutReview = Readonly<{
     {status: "OPEN_BY_SCHEDULE" | "CLOSED_BY_SCHEDULE"; version: number} |
     {status: "PAUSED"; version: number; pausedUntil?: string}
   >;
-  cityFulfillmentPolicy?: CityFulfillmentPolicy;
+  cityFulfillmentPolicy: CityFulfillmentPolicy;
 }>;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -131,16 +131,14 @@ function feeFrom(value: unknown, delivery?: DeliveryServiceability): NonNullable
 function reviewFrom(raw: unknown, storeId: string, actorId: string, input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   if (!record(raw)) invalid();
   const keys = ["actorId", "storeId", "cartVersion", "salesChannel", "recipientPurpose", "fulfillmentMode",
-    "merchandise", "checkoutReady", "blockers", "storeSchedule"];
+    "merchandise", "checkoutReady", "blockers", "storeSchedule", "cityFulfillmentPolicy"];
   if (input.addressId !== undefined) keys.push("delivery");
   if (Object.hasOwn(raw, "distanceFeeEstimate")) keys.push("distanceFeeEstimate");
-  if (Object.hasOwn(raw, "cityFulfillmentPolicy")) keys.push("cityFulfillmentPolicy");
   if (!exact(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
     raw.salesChannel !== input.salesChannel || raw.recipientPurpose !== input.recipientPurpose ||
     raw.fulfillmentMode !== input.fulfillmentMode || raw.checkoutReady !== false) invalid();
   const storeSchedule = scheduleFrom(raw.storeSchedule);
-  const cityFulfillmentPolicy = Object.hasOwn(raw, "cityFulfillmentPolicy") ?
-    cityFulfillmentFrom(raw.cityFulfillmentPolicy, input.salesChannel) : undefined;
+  const cityFulfillmentPolicy = cityFulfillmentFrom(raw.cityFulfillmentPolicy, input.salesChannel);
   let merchandise: CustomerCartMerchandiseEstimate;
   let delivery: DeliveryServiceability | undefined;
   try {
@@ -159,7 +157,7 @@ function reviewFrom(raw: unknown, storeId: string, actorId: string, input: Custo
   return { actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,
     recipientPurpose: input.recipientPurpose, fulfillmentMode: input.fulfillmentMode, merchandise,
     ...(delivery ? { delivery } : {}), ...(distanceFeeEstimate ? { distanceFeeEstimate } : {}),
-    checkoutReady: false, blockers, storeSchedule, ...(cityFulfillmentPolicy ? { cityFulfillmentPolicy } : {}) };
+    checkoutReady: false, blockers, storeSchedule, cityFulfillmentPolicy };
 }
 
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
