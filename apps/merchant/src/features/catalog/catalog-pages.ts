@@ -9,34 +9,46 @@ export type CatalogReader = (
 const pageSize = 50;
 const maxRows = 5000;
 
-// Shared bounded traversal of the existing private DSH catalog. No local
-// business writer or snapshot guarantee. Never return a partial result.
+// The complete sequential owner traversal is shared by preview and export.
+// It is not a transactional snapshot. An advertised continuation that
+// disappears is an inconsistent observation, never a successful empty end.
 export async function collectMerchantCatalogOffers(
   actorId: string, storeId: string, signal: AbortSignal, read: CatalogReader,
   selectors: CatalogSelectors = {},
 ): Promise<MerchantCatalogOffer[]> {
-  const { query, status } = selectors;
+  const selection = {
+    limit: pageSize,
+    ...(selectors.query ? { query: selectors.query } : {}),
+    ...(selectors.status ? { status: selectors.status } : {}),
+  };
   const offers: MerchantCatalogOffer[] = [];
   let cursor: string | undefined;
-  for (let i = 0; i < maxRows / pageSize; i++) {
+
+  while (offers.length < maxRows) {
     signal.throwIfAborted();
-    const page = await read(storeId, actorId, signal, { limit: pageSize, ...(cursor ? { cursor } : {}),
-      ...(query ? { query } : {}), ...(status ? { status } : {}) });
+    const page = await read(storeId, actorId, signal, {
+      ...selection, ...(cursor === undefined ? {} : { cursor }),
+    });
     signal.throwIfAborted();
-    if (page.actorId !== actorId || page.storeId !== storeId || page.items.length > pageSize) {
+
+    const { items, nextCursor } = page;
+    if (page.actorId !== actorId || page.storeId !== storeId || items.length > pageSize ||
+      (cursor !== undefined && items.length === 0)) {
       throw new Error("CATALOG_EXPORT_SCOPE");
     }
+
     let last = cursor ?? "";
-    for (const item of page.items) {
+    for (const item of items) {
       if (item.storeId !== storeId || item.id <= last) throw new Error("CATALOG_EXPORT_SCOPE");
       last = item.id;
-      offers.push(item);
     }
-    if (!page.nextCursor) return offers;
-    if (page.items.length !== pageSize || page.nextCursor !== last || page.nextCursor === cursor) {
+    if (nextCursor !== undefined && (items.length !== pageSize || nextCursor !== last)) {
       throw new Error("CATALOG_EXPORT_SCOPE");
     }
-    cursor = page.nextCursor;
+
+    offers.push(...items);
+    if (nextCursor === undefined) return offers;
+    cursor = nextCursor;
   }
   throw new Error("CATALOG_EXPORT_LIMIT");
 }

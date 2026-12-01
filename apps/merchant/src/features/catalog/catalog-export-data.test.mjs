@@ -119,3 +119,18 @@ test("draft-edit CSV round trips exact values and excludes ambiguous or unsafe o
   await assert.rejects(collectCatalogExport("merchant-a","store-a",signal,async()=>page(items.slice(1,10)),{},"draft-edit"),/CATALOG_IMPORT_TEMPLATE_EMPTY/);
   await assert.rejects(collectCatalogExport("merchant-a","store-a",signal,async()=>{throw Error("403");},{},"draft-edit"),/403/);
 });
+
+test("export refuses a vanished advertised page but still accepts a true empty catalog and the exact maximum", async () => {
+  const first = Array.from({ length: 50 }, (_, i) => offer("of-" + String(i).padStart(5, "0")));
+  await assert.rejects(run(async (_s, _a, _signal, options) =>
+    options.cursor ? page([]) : page(first, first.at(-1).id)), /CATALOG_EXPORT_SCOPE/);
+  assert.equal((await run(async () => page([]))).count, 0);
+  let calls = 0;
+  const result = await run(async () => {
+    const items = Array.from({ length: 50 }, (_, i) => offer("of-" + String(calls * 50 + i).padStart(5, "0")));
+    calls++;
+    return page(items, calls < 100 ? items.at(-1).id : undefined);
+  });
+  assert.equal(calls, 100);
+  assert.equal(result.count, 5000);
+});

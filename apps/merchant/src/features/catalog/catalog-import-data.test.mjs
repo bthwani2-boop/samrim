@@ -270,3 +270,15 @@ test("re-review retains the exact local source and re-resolves all owner observa
   assert.equal(manifest.rows[1].expectedVersion,2);
   assert.throws(()=>createCatalogImportSource(header+"قهوة,1,0","invalid"),/CSV_FORMAT/);
 });
+
+test("import preview rejects a vanished advertised continuation rather than approving incomplete identity observations", async () => {
+  const rows = previewCatalogCsv(header + "قهوة,10,1");
+  const items = Array.from({ length: 50 }, (_, i) => ({ id: "of-" + String(i).padStart(2, "0"), storeId: "store-a", name: "قهوة" }));
+  const signal = new AbortController().signal;
+  const read = async (_store, _actor, _signal, options) => ({
+    actorId: "merchant-a", storeId: "store-a",
+    ...(options.cursor ? { items: [] } : { items, nextCursor: "of-49" }),
+  });
+  await assert.rejects(reviewCatalogImportRows(rows, "merchant-a", "store-a", signal, read), /CATALOG_EXPORT_SCOPE/);
+  assert.equal(rows[0].reason, "owner-review");
+});
