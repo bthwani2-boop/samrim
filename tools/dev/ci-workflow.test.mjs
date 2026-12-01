@@ -163,3 +163,15 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
   writeFileSync(receipt, manifest);
   assert.equal(check().status, 0);
 });
+
+test("CI admits development pushes without broadening PR targets or archive pushes", () => {
+  assert.deepEqual(workflow.on, {
+    push: { branches: ["main", "codex/development-*"] },
+    pull_request: { branches: ["main"] },
+  });
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref"));
+  assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  assert.equal(workflow.jobs.sonar.if,
+    expression("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"));
+});
