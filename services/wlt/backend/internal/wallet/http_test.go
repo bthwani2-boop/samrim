@@ -564,6 +564,39 @@ func TestOwnerJSONWireAdmission(t *testing.T) {
 	}
 }
 
+func TestOwnerJSONMediaAdmission(t *testing.T) {
+	const body = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, media string
+		want        int
+	}{
+		{"plain", "application/json", 200},
+		{"quoted utf8", "Application/JSON; Charset=\"UTF-8\"", 200},
+		{"duplicate charset", "application/json; charset=utf-8; charset=utf-8", 503},
+		{"extended charset", "application/json; charset*=utf-8''utf-8", 503},
+		{"trailing separator", "application/json;", 503},
+		{"non HTTP whitespace", "\u00a0application/json", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.media)
+				w.Header().Set("Cache-Control", "no-store")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			reader, err := newIdentityReader(server.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, status := reader.read(t.Context(), token)
+			if status != tc.want {
+				t.Fatalf("status=%d want=%d", status, tc.want)
+			}
+		})
+	}
+}
+
 func TestOwnerJSONNormalizedFrame(t *testing.T) {
 	const body = "{}"
 	for _, tc := range []struct {
@@ -974,6 +1007,9 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 				{"cached", body, "public", "application/json", "", validChallenge, 503},
 				{"wrong media", body, "no-store", "text/html", "", validChallenge, 503},
 				{"wrong charset", body, "no-store", "application/json; charset=iso-8859-1", "", validChallenge, 503},
+				{"duplicate charset", body, "no-store", "application/json; charset=utf-8; charset=utf-8", "", validChallenge, 503},
+				{"extended charset", body, "no-store", "application/json; charset*=utf-8''utf-8", "", validChallenge, 503},
+				{"trailing separator", body, "no-store", "application/json;", "", validChallenge, 503},
 				{"unknown media parameter", body, "no-store", "application/json; profile=unknown", "", validChallenge, 503},
 				{"wrong encoding", body, "no-store", "application/json", "gzip", validChallenge, 503},
 				{"oversize", strings.Repeat(" ", int(maxOwnerReplyLimit)) + body, "no-store", "application/json", "", validChallenge, 503},

@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -80,19 +79,10 @@ func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
 
 func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
 	types := r.Header.Values("Content-Type")
-	if len(types) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
+	if !admitsJSONMedia(types) || len(r.Header.Values("Content-Encoding")) != 0 ||
 		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil ||
 		r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody {
 		return false
-	}
-	media, params, err := mime.ParseMediaType(types[0])
-	if err != nil || media != "application/json" {
-		return false
-	}
-	for name, value := range params {
-		if name != "charset" || !strings.EqualFold(value, "utf-8") {
-			return false
-		}
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
 	if err != nil || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {

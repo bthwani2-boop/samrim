@@ -283,6 +283,28 @@ func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, 
 	return nil
 }
 
+// admitsJSONMedia owns WLT's JSON representation profile for commands and owner replies.
+func admitsJSONMedia(values []string) bool {
+	if len(values) != 1 {
+		return false
+	}
+	kind, params, err := mime.ParseMediaType(values[0])
+	if err != nil || kind != "application/json" {
+		return false
+	}
+	head, parameter, found := strings.Cut(values[0], ";")
+	if !strings.EqualFold(strings.Trim(head, " \t"), "application/json") {
+		return false
+	}
+	if !found {
+		return true
+	}
+	name, _, assigned := strings.Cut(parameter, "=")
+	return assigned && !strings.Contains(parameter, ";") &&
+		strings.EqualFold(strings.Trim(name, " \t"), "charset") &&
+		len(params) == 1 && strings.EqualFold(params["charset"], "utf-8")
+}
+
 // net/http owns HTTP framing. Admit one complete bounded JSON object and
 // its initial metadata, never a late redefinition of response controls.
 func decodeBoundedOwnerReply(response *http.Response, destination any, limit int64) error {
@@ -299,17 +321,8 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 			(len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || length != -1)) {
 		return errors.New("invalid owner response representation")
 	}
-	if len(contentTypes) != 1 {
-		return errors.New("invalid owner response metadata")
-	}
-	media, params, err := mime.ParseMediaType(contentTypes[0])
-	if err != nil || media != "application/json" {
+	if !admitsJSONMedia(contentTypes) {
 		return errors.New("invalid owner response media type")
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return errors.New("invalid owner response media parameter")
-		}
 	}
 	ceiling := limit
 	if length >= 0 {
