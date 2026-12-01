@@ -431,3 +431,13 @@ test("catalog transports a complete bounded fifty-row Unicode owner page", async
     await new Promise(resolve => server.close(resolve));
   }
 });
+test("catalog owner projection admits only exact database stock and revision domains", () => {
+  for (const invalid of [
+    { stockUnits: 2147483648 }, { stockUnits: -1 }, { stockUnits: 0.5 },
+    { draftVersion: 0 }, { draftVersion: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, ...invalid }] }, "merchant-a", "store-a"), { message: "OWNER_RESPONSE_INVALID" });
+  }
+  const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [terminal] }, "merchant-a", "store-a").items, [terminal]);
+});
