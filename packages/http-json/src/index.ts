@@ -1,5 +1,19 @@
-/** Domain-neutral bounded same-origin HTTP JSON admission. */
-type Message = Pick<Request, "headers" | "body">;
+/** Domain-neutral bounded HTTP representation admission. */
+type Message = Pick<Request, "headers" | "body"> & Partial<Pick<Request, "bodyUsed">>;
+export type BodyOptions = Readonly<{
+  mode: "json" | "form" | "empty";
+  maxBytes: number;
+  timeoutMs: number;
+  signal?: AbortSignal | null;
+  expiresAt?: number;
+  allowEncoded?: boolean;
+  boundEncoded?: boolean;
+  canonicalEmptyLength?: boolean;
+  allowEmptyChunks?: boolean;
+  requireNullBody?: boolean;
+  discardUnacquired?: boolean;
+  admitHeaders?: (headers: Headers) => void;
+}>;
 type Options = Readonly<{
   direction: "request" | "response";
   signal: AbortSignal;
@@ -8,48 +22,60 @@ type Options = Readonly<{
   expectedDocument?: string;
 }>;
 type Frame = { ceiling: number; expected: number | null };
-type Cancelable = { cancel(): Promise<void> };
-
-async function discard(acquire: () => Cancelable | null): Promise<void> {
-  try {
-    await acquire()?.cancel();
-  } catch {
-    // Cleanup cannot change the established outcome.
+export class HttpBodyError extends Error {
+  constructor(readonly kind: "media" | "bounds" | "length" | "framing" | "stream" | "deadline" | "cancelled" | "text", message: string, readonly jsonMedia = false) {
+    super(message);
+    this.name = "HttpBodyError";
   }
 }
-
-export function discardResponse(response: Pick<Response, "body" | "bodyUsed">): void {
+async function discard(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
+  try { await acquire()?.cancel(); } catch { /* Cleanup cannot change the established outcome. */ }
+}
+export function discardResponse(response: Pick<Response, "body"> & Partial<Pick<Response, "bodyUsed">>): void {
   void discard(() => {
+    if (response.bodyUsed) return null;
     const body = response.body;
-    return body && !body.locked && !response.bodyUsed ? body : null;
+    return body && !body.locked ? body : null;
   });
 }
-
-/** One UTF-8 JSON representation, with no ambiguous or unsupported parameters. */
-export function admitsJSONMediaType(headers: Headers): boolean {
-  const media = headers.get("Content-Type");
+function jsonMedia(media: string | null): boolean {
   return media !== null && /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
 }
-
-function admitFrame(headers: Headers, options: Options): Frame | null {
-  const { maxBytes, timeoutMs, direction } = options;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) return null;
-  if (!admitsJSONMediaType(headers)) return null;
+export function admitsJSONMediaType(headers: Headers): boolean { return jsonMedia(headers.get("Content-Type")); }
+export function admitsFormMediaType(headers: Headers): boolean {
+  const media = headers.get("Content-Type");
+  return media !== null && /^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
+}
+function admitFrame(headers: Headers, options: BodyOptions): Frame {
+  const { maxBytes, timeoutMs, mode } = options;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0) ||
+      !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
+    throw new HttpBodyError("bounds", "Invalid body bounds");
+  }
+  options.admitHeaders?.(headers);
+  if (mode === "json") {
+    const media = headers.get("Content-Type");
+    if (!jsonMedia(media)) throw new HttpBodyError("media", "Invalid JSON media", media?.split(";")[0]?.trim().toLowerCase() === "application/json");
+  } else if (mode === "form" && !admitsFormMediaType(headers)) throw new HttpBodyError("media", "Invalid form media");
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
-  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
+  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
+  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) throw new HttpBodyError("framing", "Invalid body framing");
   const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) || declared <= 0)) return null;
-
-  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? null;
-  if (encoding === null || encoding === "identity") {
-    if (declared !== null && declared > maxBytes) return null;
+  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared))) throw new HttpBodyError("length", "invalid body length");
+  if (mode === "empty") {
+    if (maxBytes !== 0 || transfer !== null || encoding !== "identity" || (declared !== null && declared !== 0) ||
+        (options.canonicalEmptyLength && length !== null && length !== "0")) throw new HttpBodyError("framing", "Invalid empty body framing");
+    return { ceiling: 0, expected: 0 };
+  }
+  if (declared === 0) throw new HttpBodyError("length", "invalid body length");
+  if (encoding === "identity") {
+    if (declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized body");
     return { ceiling: declared ?? maxBytes, expected: declared };
   }
-  // Fetch decodes response bytes; the wire length is not the decoded length.
-  // A request body has no such guarantee.
-  if (direction !== "response" || !["gzip", "deflate", "br", "zstd"].includes(encoding)) return null;
+  // Fetch exposes decoded bytes; wire Content-Length is not the decoded size.
+  if (!options.allowEncoded || !["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new HttpBodyError("framing", "Invalid body encoding");
+  if (options.boundEncoded && declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized encoded body");
   return { ceiling: maxBytes, expected: null };
 }
 
@@ -84,7 +110,7 @@ export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal
   const value: unknown = JSON.parse(text);
   type ObjectFrame = { names: Set<string>; member?: string; parent: string | undefined };
   const objects: (ObjectFrame | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
   for (const { 0: lexeme, index } of text.matchAll(tokens)) {
     const frame = objects.at(-1);
     switch (lexeme) {
@@ -112,78 +138,91 @@ export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal
   return value;
 }
 
-async function consume(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  frame: Frame,
-  current: () => boolean,
-  onEnd: () => void,
-): Promise<Uint8Array | null> {
-  const buffer = new Uint8Array(frame.ceiling);
-  let used = 0;
-  while (current()) {
-    const { done, value } = await reader.read();
-    if (done) onEnd();
-    if (!current()) return null;
-    if (done) {
-      return frame.expected === null || frame.expected === used ? buffer.subarray(0, used) : null;
-    }
-    if (!(value instanceof Uint8Array) || value.byteLength > buffer.length - used) return null;
-    buffer.set(value, used);
-    used += value.byteLength;
-  }
-  return null;
+/** Strict original UTF-8 bytes; reject BOM rather than normalize wire text. */
+export function decodeHTTPText(bytes: Uint8Array, maxTextLength?: number): string {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new HttpBodyError("text", "Invalid body BOM");
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  if (!decoder.fatal) throw new HttpBodyError("text", "Strict UTF-8 decoder unavailable");
+  const text = decoder.decode(bytes);
+  if (maxTextLength !== undefined && (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0 || text.length > maxTextLength)) throw new HttpBodyError("bounds", "Oversized text");
+  return text;
 }
 
-/** Admit one bounded JSON document; domain owners still validate its meaning. */
-export async function readBoundedJSON(message: Message, options: Options): Promise<unknown> {
-  const started = performance.now();
+/** The single framing, byte-stream ownership and deadline engine. Owner policy
+ * is admitted before acquisition; projection is part of the same lifetime. */
+export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T): Promise<T> {
+  const expires = Math.min(performance.now() + options.timeoutMs, options.expiresAt ?? Infinity);
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let lifetime: AbortSignal | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let interrupt: (() => void) | undefined;
   let ended = false;
   let finished = false;
+  const assertCurrent = () => {
+    if (options.signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
+    if (finished || performance.now() >= expires) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+  };
   try {
     body = message.body;
-    if (!body || body.locked) return null;
+    assertCurrent();
     const frame = admitFrame(message.headers, options);
-    if (!frame || options.signal.aborted) return null;
-    const expires = started + options.timeoutMs;
-    if (performance.now() >= expires) return null;
+    assertCurrent();
+    if (body === null && options.mode === "empty") {
+      const result = project(new Uint8Array(0));
+      assertCurrent();
+      return result;
+    }
+    if (options.requireNullBody) throw new HttpBodyError("stream", "Unexpected body stream");
+    if (!body?.getReader || body.locked) throw new HttpBodyError("stream", "Body stream unavailable");
     reader = body.getReader();
-    const remaining = Math.ceil(expires - performance.now());
-    if (remaining <= 0) return null;
-    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]);
-    lifetime = signal;
-    // Timers interrupt a pending read; monotonic time also rejects ready
-    // microtasks that outlive the deadline before a timer callback can run.
-    const current = () => !finished && !signal.aborted && performance.now() < expires;
-    const stopped = new Promise<null>(resolve => { interrupt = () => resolve(null); });
-    if (interrupt) signal.addEventListener("abort", interrupt, { once: true });
-    if (!current()) return null;
-    const bytes = await Promise.race([consume(reader, frame, current, () => { ended = true; }), stopped]);
-    if (bytes === null || !current()) return null;
-    // RFC8259 senders must not add a BOM. Preserve it in the decoded text
-    // so native JSON rejects it rather than silently normalizing the wire.
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    if (!current() || (options.expectedDocument !== undefined && text !== options.expectedDocument)) return null;
-    const result = parseJSONDocument(text);
-    return current() ? result : null;
-  } catch {
-    return null;
+    const acquired = reader;
+    assertCurrent();
+    const stopped = new Promise<never>((_, reject) => {
+      interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
+      options.signal?.addEventListener("abort", interrupt, { once: true });
+      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.max(1, Math.ceil(expires - performance.now())));
+    });
+    const result = await Promise.race([stopped, (async () => {
+      const buffer = new Uint8Array(frame.ceiling);
+      let used = 0;
+      for (;;) {
+        assertCurrent();
+        const chunk = await acquired.read();
+        if (chunk.done) ended = true;
+        assertCurrent();
+        if (chunk.done) {
+          if (frame.expected !== null && frame.expected !== used) throw new HttpBodyError("length", "Body length mismatch");
+          return project(buffer.subarray(0, used));
+        }
+        if (!(chunk.value instanceof Uint8Array) || (options.mode === "empty" && !options.allowEmptyChunks)) throw new HttpBodyError("stream", "Invalid body chunk");
+        if (chunk.value.byteLength > buffer.length - used) throw new HttpBodyError(frame.expected === null ? "bounds" : "length", frame.expected === null ? "Oversized body" : "Body length mismatch");
+        buffer.set(chunk.value, used);
+        used += chunk.value.byteLength;
+      }
+    })()]);
+    assertCurrent();
+    return result;
   } finally {
     finished = true;
-    if (lifetime && interrupt) lifetime.removeEventListener("abort", interrupt);
+    if (timer !== undefined) clearTimeout(timer);
+    if (interrupt) options.signal?.removeEventListener("abort", interrupt);
     if (reader) {
       const acquired = reader;
       if (!ended) void discard(() => acquired);
-      try {
-        acquired.releaseLock();
-      } catch {
-        // Preserve the admitted or rejected outcome.
-      }
-    } else {
-      void discard(() => body && !body.locked ? body : null);
+      try { acquired.releaseLock(); } catch { /* Cleanup cannot change the established outcome. */ }
+    } else if (options.discardUnacquired !== false) {
+      void discard(() => !message.bodyUsed && body && !body.locked ? body : null);
     }
   }
+}
+
+/** Existing same-origin JSON boundary: malformed input returns null. */
+export async function readBoundedJSON(message: Message, options: Options): Promise<unknown> {
+  try {
+    return await readBoundedBody(message, { mode: "json", maxBytes: options.maxBytes, timeoutMs: options.timeoutMs, signal: options.signal, allowEncoded: options.direction === "response" }, bytes => {
+      const text = decodeHTTPText(bytes);
+      if (options.expectedDocument !== undefined && text !== options.expectedDocument) return null;
+      return parseJSONDocument(text);
+    });
+  } catch { return null; }
 }

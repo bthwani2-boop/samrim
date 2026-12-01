@@ -1,4 +1,4 @@
-import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
@@ -105,24 +105,6 @@ export function isDateTime(value: unknown): value is string {
 
 const bodyDeadlineMs = 5_000;
 
-// One best-effort cancellation boundary handles native synchronous access and
-// asynchronous cancellation alike. Callers never wait for transport cleanup.
-async function discardStream(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
-  try {
-    await acquire()?.cancel();
-  } catch {
-    // Cleanup failure must not replace the established owner outcome.
-  }
-}
-
-function discardUnread(response: Response): void {
-  void discardStream(() => {
-    if (response.bodyUsed) return null;
-    const body = response.body;
-    return body && !body.locked ? body : null;
-  });
-}
-
 // A response body has its own established byte and read budget. Header
 // acquisition must also settle even when a native fetch ignores cancellation.
 const headerDeadlineMs = 10_000;
@@ -150,14 +132,14 @@ export async function fetchOwnerHeaders(input: string | URL, init: RequestInit):
     const pending = (async () => {
       const response = await fetch(input, { ...init, signal: transport.signal });
       if (interrupted) {
-        discardUnread(response);
+        discardResponse(response);
         throw stale();
       }
       return response;
     })();
     const response = await Promise.race([pending, stopped]);
     if (caller?.aborted) {
-      discardUnread(response);
+      discardResponse(response);
       throw stale();
     }
     return response;
@@ -175,114 +157,27 @@ export async function consumeOwnerResponse<T>(
   try {
     return await consume();
   } finally {
-    discardUnread(response);
+    discardResponse(response);
   }
 }
 
-type OwnerFrame = { ceiling: number; expected: number | null };
-
-function admitOwnerFrame(
-  headers: Headers, maxTextLength: number, maxBytes: number, representation: "json" | "private-json",
-): OwnerFrame {
-  if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0 ||
-      !Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid DSH owner reply bounds");
-  if (!admitsJSONMediaType(headers) ||
-      (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
-    throw new Error("Invalid DSH owner representation");
-  }
-  const length = headers.get("Content-Length");
-  const transfer = headers.get("Transfer-Encoding");
-  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) {
-    throw new Error("Invalid DSH owner reply framing");
-  }
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
-      declared <= 0 || declared > maxBytes)) throw new Error("Oversized or invalid DSH owner reply length");
-  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
-  if (encoding === "identity") return { ceiling: declared ?? maxBytes, expected: declared };
-  // Fetch returns decoded content, while Content-Length describes encoded octets.
-  if (!["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new Error("Invalid DSH owner content encoding");
-  return { ceiling: maxBytes, expected: null };
-}
-
-function decodeOwnerBytes(bytes: Uint8Array, maxTextLength: number): unknown {
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("Invalid DSH owner BOM");
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  if (!decoder.fatal) throw new Error("DSH owner strict UTF-8 decoder unavailable");
-  const text = decoder.decode(bytes);
-  if (text.length > maxTextLength) throw new Error("Oversized DSH owner reply");
-  // Only the owner contract's coordinates and measured evidence use binary64.
-  return parseJSONDocument(text, (member, parent) =>
-    member === "latitude" || member === "longitude" ||
-    (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer");
-}
-
-// One native byte-stream owner for public, private and same-origin DSH replies.
-// Preserve both independent bounds and the absolute deadline on every read.
+// DSH owns its independent text/byte limits and numeric wire policy, not the stream engine.
 export async function readBoundedOwnerJSON(
   response: Response, maxTextLength: number, strictByteLimit?: number, signal?: AbortSignal,
   representation: "json" | "private-json" = "json",
 ): Promise<unknown> {
-  const maxBytes = strictByteLimit ?? 3 * maxTextLength;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let ended = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
   try {
-    if (signal?.aborted) throw new Error("DSH owner read cancelled");
-    const frame = admitOwnerFrame(response.headers, maxTextLength, maxBytes, representation);
-    const body = response.body;
-    if (!body?.getReader || typeof TextDecoder !== "function") throw new Error("DSH owner reply stream unavailable");
-    const acquired = body.getReader();
-    reader = acquired;
-    const expires = performance.now() + bodyDeadlineMs;
-    const assertCurrent = () => {
-      if (signal?.aborted) throw new Error("DSH owner read cancelled");
-      if (performance.now() >= expires) throw new Error("DSH owner body deadline exceeded");
-    };
-    const stopped = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("DSH owner body deadline exceeded")), bodyDeadlineMs);
-      if (signal) {
-        onAbort = () => reject(new Error("DSH owner read cancelled"));
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      }
-    });
-    const result = await Promise.race([
-      stopped,
-      (async () => {
-        const bytes = new Uint8Array(frame.ceiling);
-        let size = 0;
-        for (;;) {
-          assertCurrent();
-          const chunk = await acquired.read();
-          assertCurrent();
-          if (chunk.done) {
-            ended = true;
-            if (frame.expected !== null && size !== frame.expected) throw new Error("DSH owner reply length mismatch");
-            return decodeOwnerBytes(bytes.subarray(0, size), maxTextLength);
-          }
-          if (!(chunk.value instanceof Uint8Array)) throw new Error("Invalid DSH owner byte stream");
-          if (chunk.value.byteLength > bytes.length - size) {
-            throw new Error(frame.expected === null ? "Oversized DSH owner reply" : "DSH owner reply length mismatch");
-          }
-          bytes.set(chunk.value, size);
-          size += chunk.value.byteLength;
-        }
-      })(),
-    ]);
-    assertCurrent();
-    return result;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener("abort", onAbort);
-    const acquired = reader;
-    if (acquired) {
-      if (!ended) void discardStream(() => acquired);
-      try { acquired.releaseLock(); } catch { /* Cleanup cannot replace the established result. */ }
-    } else if (representation === "json") {
-      // Private replies are enclosed by consumeOwnerResponse.
-      discardUnread(response);
-    }
+    return await readBoundedBody(response, {
+      mode: "json", maxBytes: strictByteLimit ?? 3 * maxTextLength, timeoutMs: bodyDeadlineMs, signal: signal ?? null,
+      allowEncoded: true, boundEncoded: true, discardUnacquired: representation === "json",
+      admitHeaders(headers) {
+        if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0) throw new Error("Invalid DSH owner reply bounds");
+        if (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new Error("Invalid DSH owner representation");
+      },
+    }, bytes => parseJSONDocument(decodeHTTPText(bytes, maxTextLength), (member, parent) =>
+      member === "latitude" || member === "longitude" || (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer"));
+  } catch (error) {
+    if (error instanceof HttpBodyError && error.kind === "bounds") throw new Error("Oversized DSH owner reply", { cause: error });
+    throw error;
   }
 }

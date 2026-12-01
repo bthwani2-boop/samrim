@@ -1,12 +1,11 @@
 import { isPublicId } from "@bthwani/dsh";
-import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid } from "./validation.ts";
 
 const readBudgetMs = 12_000;
-type Frame = { limit: number; declared: number | null };
 
 type OwnerMode = "read" | "command";
 
@@ -76,62 +75,6 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
   return { url, token, maxBytes: method === "GET" && history ? 8192 : 4096 };
 }
 
-// Finalization is best effort: neither cancellation nor lock release may
-// replace the established transport outcome or extend the read deadline.
-function cancelStream(stream: { cancel(): Promise<void> }): void {
-  try {
-    // Normalize adapter settlement at the native Promise boundary. Neither a
-    // synchronous exception nor a rejected thenable may escape finalization.
-    void Promise.resolve(stream.cancel()).catch(() => {});
-  } catch {
-    // A noncooperative adapter cannot delay or replace the caller's result.
-  }
-}
-
-function discardResponse(response: Response): void {
-  try {
-    const body = response.body;
-    if (body && !body.locked) cancelStream(body);
-  } catch {
-    // The response has not been admitted.
-  }
-}
-
-function finalizeReader(reader: ReadableStreamDefaultReader<Uint8Array>, complete: boolean): void {
-  if (!complete) cancelStream(reader);
-  try {
-    reader.releaseLock();
-  } catch {
-    // A faulty adapter cannot change already established owner evidence.
-  }
-}
-
-function admitFrame(response: Response, limit: number, statuses: readonly number[]): Frame {
-  const headers = response.headers;
-  if (!statuses.includes(response.status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") {
-    throw new WltReadError(503);
-  }
-  // The shared predicate decides admission from its first observed media
-  // value. Further reads only classify an already rejected response.
-  if (!admitsJSONMediaType(headers)) {
-    const media = headers.get("Content-Type");
-    throw new WltReadError(media?.split(";")[0]?.trim().toLowerCase() === "application/json" ? 502 : 503);
-  }
-  const length = headers.get("Content-Length");
-  const transfer = headers.get("Transfer-Encoding");
-  const encoding = headers.get("Content-Encoding");
-  if ((encoding !== null && encoding.toLowerCase() !== "identity") ||
-    (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked"))) {
-    throw new WltReadError(502);
-  }
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^[0-9]+$/.test(length ?? "") ||
-    !Number.isSafeInteger(declared) || declared <= 0 || declared > limit)) {
-    throw new WltReadError(502);
-  }
-  return { limit: declared ?? limit, declared };
-}
-
 // The shared parser owns wire syntax, Unicode and exact integer admission.
 // WLT additionally requires an object; whole-YER amounts remain strings.
 function admitDocument(text: string): unknown {
@@ -142,63 +85,30 @@ function admitDocument(text: string): unknown {
   return document;
 }
 
-function decodeFinancialBytes(bytes: Uint8Array): string {
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new WltReadError(502);
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  if (!decoder.fatal) throw new WltReadError(502);
-  return decoder.decode(bytes);
-}
-
 // The one request lifetime includes dispatch, metadata, reader acquisition,
 // every read and decoding. A queued timer alone cannot establish freshness.
 type ExchangeLifetime = {
   signal: AbortSignal;
-  stopped: Promise<never>;
+  expires: number;
   assertCurrent: () => void;
 };
 
-// A single byte-stream path for Web, Node and admitted Expo Native Fetch.
 async function consumeResponse(response: Response, limit: number, lifetime: ExchangeLifetime,
   statuses: readonly number[]): Promise<unknown> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let complete = false;
   try {
-    lifetime.assertCurrent();
-    const frame = admitFrame(response, limit, statuses);
-    lifetime.assertCurrent();
-    const body = response.body;
-    if (!body?.getReader || typeof TextDecoder !== "function") throw new WltReadError(502);
-    lifetime.assertCurrent();
-    reader = body.getReader();
-    const source = reader;
-    const bytes = await Promise.race([(async () => {
-      const buffer = new Uint8Array(frame.limit);
-      let size = 0;
-      for (;;) {
-        lifetime.assertCurrent();
-        const chunk = await source.read();
-        if (chunk.done) complete = true;
-        lifetime.assertCurrent();
-        if (chunk.done) break;
-        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
-          throw new WltReadError(502);
-        }
-        buffer.set(chunk.value, size);
-        size += chunk.value.byteLength;
-      }
-      if (frame.declared !== null && size !== frame.declared) throw new WltReadError(502);
-      return buffer.subarray(0, size);
-    })(), lifetime.stopped]);
-    lifetime.assertCurrent();
-    const document = admitDocument(decodeFinancialBytes(bytes));
-    lifetime.assertCurrent();
-    return document;
+    return await readBoundedBody(response, {
+      mode: "json", maxBytes: limit, timeoutMs: readBudgetMs, expiresAt: lifetime.expires, signal: lifetime.signal,
+      admitHeaders(headers) {
+        if (!statuses.includes(response.status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new WltReadError(503);
+      },
+    }, bytes => admitDocument(decodeHTTPText(bytes)));
   } catch (error) {
-    if (!reader) discardResponse(response);
     lifetime.assertCurrent();
+    if (error instanceof HttpBodyError) {
+      if (error.kind === "cancelled" || error.kind === "deadline") throw new WltReadError(503);
+      if (error.kind === "media" && !error.jsonMedia) throw new WltReadError(503);
+    }
     throw error instanceof WltReadError ? error : new WltReadError(502);
-  } finally {
-    if (reader) finalizeReader(reader, complete);
   }
 }
 
@@ -243,7 +153,7 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
   const assertCurrent = () => {
     if (!current()) throw new WltReadError(503);
   };
-  const lifetime: ExchangeLifetime = { signal: controller.signal, stopped, assertCurrent };
+  const lifetime: ExchangeLifetime = { signal: controller.signal, expires, assertCurrent };
   signal.addEventListener("abort", stop, { once: true });
   const deadline = setTimeout(stop, readBudgetMs);
 

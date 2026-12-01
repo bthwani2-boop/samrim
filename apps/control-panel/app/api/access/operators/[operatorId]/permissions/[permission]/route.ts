@@ -1,9 +1,10 @@
+import { admitsFormMediaType } from "@bthwani/http-json";
 import { changeOriginalOperatorPermission, IdentityClientError, isOperatorActorId } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { isOperatorPermission } from "../../../../../../../src/features/session/operator-permissions";
 import { currentOriginalOperatorPermissionState } from "../../../../../../../src/server/current-operator-access";
 import { isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
-import { admitsOperatorPermissionForm, boundedOperatorPermissionCommand } from "../../../../../../../src/server/operator-passkey-transport";
+import { boundedOperatorPermissionCommand } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
@@ -18,7 +19,7 @@ export async function PATCH(request: Request, { params }: {
 
   const { operatorId, permission } = await params;
   if (!isOperatorActorId(operatorId) || !isOperatorPermission(permission) ||
-      !admitsOperatorPermissionForm(request.headers)) {
+      !admitsFormMediaType(request.headers)) {
     return failure(400, "INVALID_REQUEST");
   }
 

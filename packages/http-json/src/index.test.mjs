@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discardResponse, parseJSONDocument, readBoundedJSON } from "./index.ts";
+import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody, readBoundedJSON } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -450,4 +450,40 @@ test("wire number policy distinguishes decoded member and enclosing object names
   for (const raw of ['{"version":1.25}','{"distanceFeeEstimate":{"distanceMetres":126.00000000000000001}}','{"evidence":[{"distanceMetres":1.25}]}','{"latitude":[1.25]}','{"evidence":{"distanceMetres":1e9999}}']) {
     assert.throws(() => parseJSONDocument(raw, policy), /Invalid JSON wire number/);
   }
+});
+
+test("one body reader preserves independent representation and encoded-wire policies", async () => {
+  const json = { mode: "json", maxBytes: 32, timeoutMs: 1000 };
+  const compressed = () => new Response("{}", { headers: { ...Object.fromEntries(headers), "Content-Encoding": "gzip", "Content-Length": "64" } });
+  const parse = bytes => parseJSONDocument(decodeHTTPText(bytes));
+  assert.deepEqual(await readBoundedBody(compressed(), { ...json, allowEncoded: true }, parse), {});
+  await assert.rejects(readBoundedBody(compressed(), { ...json, allowEncoded: true, boundEncoded: true }, parse), { kind: "bounds" });
+  await assert.rejects(readBoundedBody(compressed(), json, parse), { kind: "framing" });
+  const form = new Request("http://127.0.0.1/", { method: "POST", body: "a=b", headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" } });
+  assert.equal(await readBoundedBody(form, { ...json, mode: "form" }, decodeHTTPText), "a=b");
+  assert.equal(await readBoundedBody(new Response(null), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), 0);
+  const emptyChunk = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(0)); c.close(); } }));
+  await assert.rejects(readBoundedBody(new Response(new ReadableStream({ start(c) { c.close(); } })), { ...json, mode: "empty", maxBytes: 0, requireNullBody: true }, bytes => bytes.length), { kind: "stream" });
+  await assert.rejects(readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), { kind: "stream" });
+  assert.equal(await readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0, allowEmptyChunks: true }, bytes => bytes.length), 0);
+});
+
+test("body reader cancels only the original unacquired stream, not a substituted accessor", async () => {
+  let original = 0, substitute = 0, reads = 0;
+  const first = { locked: false, async cancel() { original++; } };
+  const second = { locked: false, async cancel() { substitute++; } };
+  const message = { get body() { return reads++ === 0 ? first : second; }, headers: new Headers() };
+  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000 }, decodeHTTPText), { kind: "media" });
+  assert.deepEqual({ original, substitute, reads }, { original: 1, substitute: 0, reads: 1 });
+});
+
+test("body projection is within the original absolute lifetime, not a new deadline", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const message = new Response("{}", { headers });
+  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt: 50 }, bytes => {
+    now = 50;
+    return decodeHTTPText(bytes);
+  }), { kind: "deadline" });
+  assert.equal(message.body.locked, false);
 });

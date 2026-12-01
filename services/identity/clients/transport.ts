@@ -1,4 +1,4 @@
-import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
 
@@ -172,14 +172,12 @@ function invalidReply(scope: RequestScope): IdentityClientError {
   return new IdentityClientError(502, scope.mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
 }
 
-async function within<T>(signal: AbortSignal, run: () => Promise<T>, bodyBudget?: number): Promise<T> {
+async function within<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   if (signal.aborted) throw new Error("Owner request ended");
   let stop: (() => void) | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_resolve, reject) => {
     stop = () => reject(new Error("Owner request ended"));
     signal.addEventListener("abort", stop, { once: true });
-    if (bodyBudget !== undefined) timer = setTimeout(stop, bodyBudget);
   });
   try {
     return await Promise.race([Promise.resolve().then(() => {
@@ -188,105 +186,16 @@ async function within<T>(signal: AbortSignal, run: () => Promise<T>, bodyBudget?
     }), deadline]);
   } finally {
     if (stop) signal.removeEventListener("abort", stop);
-    if (timer !== undefined) clearTimeout(timer);
   }
-}
-
-async function discard(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
-  try { await acquire()?.cancel(); } catch { /* Cleanup cannot change owner evidence. */ }
-}
-
-function discardReply(reply: Response): void {
-  void discard(() => {
-    const stream = reply.body;
-    return stream && !stream.locked ? stream : null;
-  });
-}
-
-type OwnerFrame = Readonly<{ ceiling: number; expectedBytes: number | null }>;
-
-function ownerFrame(headers: Headers, representation: Representation): OwnerFrame | null {
-  // Identity publishes one exact no-store directive, not a list of hints.
-  if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") return null;
-  const length = headers.get("Content-Length");
-  const transfer = headers.get("Transfer-Encoding");
-  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
-
-  if (representation === "empty") {
-    return (length === null || length === "0") && transfer === null && encoding === "identity"
-      ? { ceiling: 0, expectedBytes: 0 } : null;
-  }
-
-  if (!admitsJSONMediaType(headers)) return null;
-  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
-      declared <= 0 || declared > responseByteLimit)) return null;
-
-  if (encoding === "identity") {
-    return { ceiling: declared ?? responseByteLimit, expectedBytes: declared };
-  }
-  // Fetch exposes decoded bytes for supported content codings; the declared
-  // length describes the encoded representation, not the decoded stream.
-  return ["gzip", "deflate", "br", "zstd"].includes(encoding)
-    ? { ceiling: responseByteLimit, expectedBytes: null } : null;
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let ended = false;
-  try {
-    const frame = ownerFrame(reply.headers, representation);
-    if (!frame) throw new Error("Invalid owner representation");
-    const body = reply.body;
-    // Browser fetch uses null for an empty response; Expo fetch exposes a stream.
-    if (representation === "empty" && body === null) return undefined;
-    if (!body?.getReader) throw new Error("Missing owner byte stream");
-    reader = body.getReader();
-    const source = reader;
-    const expires = performance.now() + responseBodyBudget;
-    const bytes = await within(signal, async () => {
-      const buffer = new Uint8Array(frame.ceiling);
-      let size = 0;
-      const assertCurrent = () => {
-        if (signal.aborted || performance.now() >= expires) throw new Error("Owner body deadline");
-      };
-      for (;;) {
-        assertCurrent();
-        const chunk = await source.read();
-        assertCurrent();
-        if (chunk.done) {
-          ended = true;
-          if (frame.expectedBytes !== null && size !== frame.expectedBytes) {
-            throw new Error("Owner length mismatch");
-          }
-          return buffer.subarray(0, size);
-        }
-        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
-          throw new Error("Owner byte limit");
-        }
-        buffer.set(chunk.value, size);
-        size += chunk.value.byteLength;
-      }
-    }, responseBodyBudget);
-    if (representation === "empty") return undefined;
-    // Keep the BOM visible to the native JSON parser, which rejects it.
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    return parseJSONDocument(text, "integer");
-  } finally {
-    if (reader) {
-      const acquired = reader;
-      if (!ended) void discard(() => acquired);
-      try {
-        acquired.releaseLock();
-      } catch {
-        // Adapter cleanup cannot change admitted or rejected owner evidence.
-      }
-    } else {
-      // Acquisition failed or was not needed; only discard an unlocked body.
-      discardReply(reply);
-    }
-  }
+  return readBoundedBody(reply, {
+    mode: representation, maxBytes: representation === "empty" ? 0 : responseByteLimit,
+    timeoutMs: responseBodyBudget, signal, allowEncoded: true, boundEncoded: true,
+    canonicalEmptyLength: true, allowEmptyChunks: true,
+    admitHeaders(headers) { if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new Error("Invalid owner representation"); },
+  }, bytes => representation === "empty" ? undefined : parseJSONDocument(decodeHTTPText(bytes), "integer"));
 }
 
 async function dispatch(
@@ -305,7 +214,7 @@ async function dispatch(
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
-      if (scope.signal.aborted) discardReply(response);
+      if (scope.signal.aborted) discardResponse(response);
       return response;
     });
   } catch {
@@ -315,7 +224,7 @@ async function dispatch(
 
 async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method): Promise<unknown> {
   if (scope.signal.aborted) {
-    discardReply(reply);
+    discardResponse(reply);
     throw interrupted(scope);
   }
   if (reply.status === expectedStatus) {
@@ -328,7 +237,7 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
     }
   }
   if (reply.ok) {
-    discardReply(reply);
+    discardResponse(reply);
     throw invalidReply(scope);
   }
   let code: string | undefined;

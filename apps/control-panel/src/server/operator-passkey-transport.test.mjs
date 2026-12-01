@@ -586,3 +586,30 @@ test("Operator permission commands require their one UTF-8 form media profile", 
     });
   }
 });
+
+test("Operator body budget includes metadata before acquiring a reader", async t => {
+  let elapsed = 0, cancelled = 0, acquired = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  const response = {
+    get headers() {
+      elapsed = 5000;
+      return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+    },
+    body: {
+      locked: false,
+      async cancel() { cancelled++; },
+      getReader() {
+        acquired++;
+        let reads = 0;
+        return {
+          async read() { return reads++ === 0 ? { done: false, value: new TextEncoder().encode("{}") } : { done: true }; },
+          async cancel() { cancelled++; },
+          releaseLock() {},
+        };
+      },
+    },
+  };
+  await assert.rejects(boundedResponseJSON(response), /deadline/i);
+  assert.equal(acquired, 0);
+  assert.equal(cancelled, 1);
+});
