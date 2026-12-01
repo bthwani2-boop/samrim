@@ -150,27 +150,36 @@ function decodeFinancialBytes(bytes: Uint8Array): string {
   return decoder.decode(bytes);
 }
 
+// The one request lifetime includes dispatch, metadata, reader acquisition,
+// every read and decoding. A queued timer alone cannot establish freshness.
+type ExchangeLifetime = {
+  signal: AbortSignal;
+  stopped: Promise<never>;
+  assertCurrent: () => void;
+};
+
 // A single byte-stream path for Web, Node and admitted Expo Native Fetch.
-// An opaque text bridge cannot prove the original representation or bound
-// its allocation. Refuse it rather than normalize financial evidence.
-async function consumeResponse(response: Response, limit: number, signal: AbortSignal,
-  stopped: Promise<never>, statuses: readonly number[]): Promise<unknown> {
+async function consumeResponse(response: Response, limit: number, lifetime: ExchangeLifetime,
+  statuses: readonly number[]): Promise<unknown> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let complete = false;
   try {
-    if (signal.aborted) throw new WltReadError(503);
+    lifetime.assertCurrent();
     const frame = admitFrame(response, limit, statuses);
+    lifetime.assertCurrent();
     const body = response.body;
     if (!body?.getReader || typeof TextDecoder !== "function") throw new WltReadError(502);
+    lifetime.assertCurrent();
     reader = body.getReader();
     const source = reader;
     const bytes = await Promise.race([(async () => {
       const buffer = new Uint8Array(frame.limit);
       let size = 0;
       for (;;) {
-        if (signal.aborted) throw new WltReadError(503);
+        lifetime.assertCurrent();
         const chunk = await source.read();
-        if (signal.aborted) throw new WltReadError(503);
+        if (chunk.done) complete = true;
+        lifetime.assertCurrent();
         if (chunk.done) break;
         if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
           throw new WltReadError(502);
@@ -178,15 +187,16 @@ async function consumeResponse(response: Response, limit: number, signal: AbortS
         buffer.set(chunk.value, size);
         size += chunk.value.byteLength;
       }
-      complete = true;
       if (frame.declared !== null && size !== frame.declared) throw new WltReadError(502);
       return buffer.subarray(0, size);
-    })(), stopped]);
-    if (signal.aborted) throw new WltReadError(503);
-    return admitDocument(decodeFinancialBytes(bytes));
+    })(), lifetime.stopped]);
+    lifetime.assertCurrent();
+    const document = admitDocument(decodeFinancialBytes(bytes));
+    lifetime.assertCurrent();
+    return document;
   } catch (error) {
     if (!reader) discardResponse(response);
-    if (signal.aborted) throw new WltReadError(503);
+    lifetime.assertCurrent();
     throw error instanceof WltReadError ? error : new WltReadError(502);
   } finally {
     if (reader) finalizeReader(reader, complete);
@@ -221,14 +231,20 @@ export async function requestIsolatedAgreementCommand(origin: string, bearer: st
 async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
   maxBytes: number, statuses: readonly number[], body?: string): Promise<{ status: number; value: unknown }> {
   if (signal.aborted) throw new WltReadError(503);
-
+  const expires = performance.now() + readBudgetMs;
   const controller = new AbortController();
   let rejectStop!: (error: WltReadError) => void;
   const stopped = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
   const stop = () => {
+    if (controller.signal.aborted) return;
     controller.abort();
     rejectStop(new WltReadError(503));
   };
+  const current = () => !signal.aborted && !controller.signal.aborted && performance.now() < expires;
+  const assertCurrent = () => {
+    if (!current()) throw new WltReadError(503);
+  };
+  const lifetime: ExchangeLifetime = { signal: controller.signal, stopped, assertCurrent };
   signal.addEventListener("abort", stop, { once: true });
   const deadline = setTimeout(stop, readBudgetMs);
 
@@ -236,14 +252,14 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     let response: Response;
     try {
       response = await Promise.race([Promise.resolve().then(async () => {
-        if (controller.signal.aborted) throw new WltReadError(503);
+        assertCurrent();
         const reply = await fetch(url, {
-          method, signal: controller.signal, redirect: "error", credentials: "omit", cache: "no-store",
+          method, signal: lifetime.signal, redirect: "error", credentials: "omit", cache: "no-store",
           headers: { Accept: "application/json", Authorization: "Bearer " + bearer,
             ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
           ...(body === undefined ? {} : { body }),
         });
-        if (controller.signal.aborted) {
+        if (!current()) {
           discardResponse(reply);
           throw new WltReadError(503);
         }
@@ -252,11 +268,15 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     } catch {
       throw new WltReadError(503);
     }
-    const value = await consumeResponse(response, maxBytes, controller.signal, stopped, statuses);
-    if (controller.signal.aborted) throw new WltReadError(503);
-    return { status: response.status, value };
+    const value = await consumeResponse(response, maxBytes, lifetime, statuses);
+    const status = response.status;
+    assertCurrent();
+    return { status, value };
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
+    // Once elapsed or cancelled, stop the original native request even when
+    // a ready microtask observed the deadline before the queued timer.
+    if (!current() && !controller.signal.aborted) controller.abort();
   }
 }

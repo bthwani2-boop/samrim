@@ -652,3 +652,54 @@ test("WLT preserves the original result and releases the reader for non-Promise 
   t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
   assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
 });
+
+test("WLT refuses replies after the elapsed deadline even before the timer callback", async t => {
+  for (const phase of ["headers", "metadata", "acquire", "chunk", "end", "decode"]) {
+    await t.test(phase, async t => {
+      let elapsed = 0, released = 0, cancelled = 0, reads = 0;
+      const caller = new AbortController();
+      t.mock.method(performance, "now", () => elapsed);
+      const bytes = Buffer.from(JSON.stringify(agreement));
+      const body = {
+        locked: false,
+        async cancel() { cancelled++; },
+        getReader() {
+          if (phase === "acquire") elapsed = 12000;
+          return {
+            async read() {
+              reads++;
+              if (phase === "chunk" || phase === "end" && reads === 2) elapsed = 12000;
+              return reads === 1 ? {done:false,value:bytes} : {done:true};
+            },
+            async cancel() { cancelled++; },
+            releaseLock() { released++; },
+          };
+        },
+      };
+      if (phase === "decode") {
+        const decode = TextDecoder.prototype.decode;
+        t.mock.method(TextDecoder.prototype, "decode", function(...args) {
+          elapsed = 12000;
+          return decode.apply(this,args);
+        });
+      }
+      t.mock.method(globalThis, "fetch", async () => {
+        if (phase === "headers") elapsed = 12000;
+        return {status:200, get headers() {
+          if (phase === "metadata") elapsed = 12000;
+          return new Headers(opts.headers);
+        }, body};
+      });
+      await assert.rejects(() => readAgreement(caller.signal), {status:503});
+      assert.equal(caller.signal.aborted,false);
+      assert.equal(getEventListeners(caller.signal,"abort").length,0);
+      assert.equal(released, ["headers","metadata"].includes(phase) ? 0 : 1);
+      assert.equal(cancelled, ["end","decode"].includes(phase) ? 0 : 1);
+      if (phase === "acquire") assert.equal(reads,0);
+      elapsed = 0;
+      t.mock.restoreAll();
+      t.mock.method(globalThis,"fetch",async()=>Response.json(agreement,opts));
+      assert.deepEqual(await readAgreement(caller.signal),agreement);
+    });
+  }
+});
