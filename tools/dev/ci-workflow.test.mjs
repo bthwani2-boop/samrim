@@ -90,11 +90,11 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
 });
 
-test("Sonar requires nonempty coverage from JavaScript and all three Go owners", t => {
+test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, "coverage"));
-  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out"]
+  mkdirSync(join(cwd, "coverage", "owner-postgres"), { recursive: true });
+  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out", "owner-postgres/dsh-storeavailability.test-1.out"]
     .map(name => join(cwd, "coverage", name));
   const check = () => run("", step("sonar", "Require every coverage report"), { cwd });
   for (const report of reports) writeFileSync(report, "fixture");
