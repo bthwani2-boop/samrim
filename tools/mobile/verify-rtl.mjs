@@ -109,14 +109,20 @@ function documentRoot(program) {
 }
 
 function rootAttributesValid(opening) {
-  const attributes = opening.attributes;
-  for (const [name, value] of [["lang", "ar"], ["dir", "rtl"]]) {
-    const entries = attributes.filter(attr => attr.type === "JSXAttribute" && propertyName(attr.name) === name);
-    const literal = unwrap(entries[0]?.value);
-    if (entries.length !== 1 || literal?.type !== "StringLiteral" || literal.value !== value) return false;
-    if (attributes.slice(attributes.indexOf(entries[0]) + 1).some(attr => attr.type === "JSXSpreadAttribute")) return false;
+  const required = new Map([["lang", "ar"], ["dir", "rtl"]]);
+  const admitted = new Set();
+  for (const attribute of opening.attributes) {
+    if (attribute.type === "JSXSpreadAttribute") {
+      if (admitted.size > 0) return false;
+      continue;
+    }
+    const name = propertyName(attribute.name);
+    if (!required.has(name)) continue;
+    const literal = unwrap(attribute.value);
+    if (admitted.has(name) || literal?.type !== "StringLiteral" || literal.value !== required.get(name)) return false;
+    admitted.add(name);
   }
-  return true;
+  return admitted.size === required.size;
 }
 
 function authorityNames(node, parent) {

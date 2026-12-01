@@ -78,6 +78,15 @@ test("only the actual exported Arabic document root owns explicit direction", ()
   rejected(rootDocument, "apps/captain/app/+html.tsx");
 });
 
+test("canonical document attributes admit either order, but reject duplicates and late spreads", () => {
+  const wrap = attributes => 'export default function Document(){return <html ' + attributes + '><body /></html>;}';
+  for (const attributes of ['dir="rtl" lang="ar"', 'id="root" {...attrs} dir="rtl" lang="ar"', 'lang={"ar"} dir={"rtl"}']) {
+    assert.deepEqual(sourceViolations(wrap(attributes), document), []);
+  }
+  for (const attributes of ['lang="ar" lang="ar" dir="rtl"', 'dir="rtl" lang="ar" dir="rtl"', 'lang="ar" {...attrs} dir="rtl"', 'dir="rtl" {...attrs} lang="ar"', 'lang="ar" dir="rtl" {...attrs}', 'lang="ar" dir={direction}', 'lang dir="rtl"']) {
+    rejected(wrap(attributes), document);
+  }
+});
 test("invalid syntax fails closed, while valid JS, TS and JSX are admitted", () => {
   rejected('const x = {', screen);
   for (const file of ["screen.ts", "screen.mts", "screen.cts", "screen.js", "screen.mjs", "screen.cjs", "screen.jsx", "screen.tsx"]) {
