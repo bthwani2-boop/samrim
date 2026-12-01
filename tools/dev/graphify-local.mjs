@@ -1,7 +1,7 @@
 // Graphify is a local analysis index, never a source of business truth.
-// Explicit refresh/sync own publication; readers never rebuild.
+// Sync reuses verified native incremental state; explicit refresh rebuilds it. Readers never write.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -17,15 +17,16 @@ const lock = join(outputDir, ".local-refresh.lock");
 const candidate = join(outputDir, ".candidate");
 const candidateGraph = join(candidate, "graph.json");
 const graphifyExe = process.platform === "win32" ? "graphify.exe" : "graphify";
-const graphLimit = 64 * 1024 * 1024;
+const graphLimit = 512 * 1024 * 1024; // Native graph format limit.
 const busyCode = "GRAPHIFY_REFRESH_LOCK_EXISTS";
 const stampVersion = 2;
 const engineVersionPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
-function execute(program, args, timeout = 30000, env = process.env) {
+function execute(program, args, timeout = 0, env = process.env, live = false) {
   const result = spawnSync(program, args, {
     cwd: root, env, encoding: "buffer", shell: false, windowsHide: true,
     timeout, maxBuffer: graphLimit,
+    ...(live ? { stdio: ["ignore", "inherit", "inherit"] } : {}),
   });
   if (result.error || result.status !== 0) {
     const message = result.error?.code || (result.stderr || Buffer.alloc(0)).toString("utf8").slice(0, 500);
@@ -36,19 +37,19 @@ function execute(program, args, timeout = 30000, env = process.env) {
     }
     throw failure;
   }
-  return result.stdout;
+  return result.stdout ?? Buffer.alloc(0);
 }
 
 export function evaluateIndex(stored, current, graphHash) {
   const blocked = (reason) => ({ status: "BLOCKED", queryable: false, reason });
   if (stored?.version !== stampVersion || !engineVersionPattern.test(stored.engineVersion ?? ""))
-    return blocked("unverified local Graphify index; explicit refresh required");
-  if (stored.engineVersion !== current.engineVersion) return blocked("indexed engine differs");
+    return blocked("unverified local Graphify index; run sync");
   if (stored.repository !== current.repository) return blocked("indexed repository differs");
-  if (stored.branch !== current.branch) return blocked("indexed branch differs");
   if (!graphHash) return blocked("local graph file is absent");
   if (stored.graphSha256 !== graphHash) return blocked("graph changed since last verified local stamp; revision is unverified");
   const gaps = [];
+  if (stored.engineVersion !== current.engineVersion) gaps.push("indexed engine differs");
+  if (stored.branch !== current.branch) gaps.push("indexed branch differs");
   if (current.unsafeTracked || current.unsafeUntracked) gaps.push("source paths require safe admission");
   if (stored.head !== current.head) gaps.push("indexed HEAD differs from current HEAD");
   if (stored.worktree !== current.worktree) gaps.push("local tracked, staged or untracked changes are not proven indexed");
@@ -56,11 +57,11 @@ export function evaluateIndex(stored, current, graphHash) {
 }
 
 function currentState() {
-  const version = execute(graphifyExe, ["--version"], 30000, canonicalGitEnvironment())
+  const version = execute(graphifyExe, ["--version"], 0, canonicalGitEnvironment())
     .toString("utf8").trim();
   const engineVersion = /^graphify (\S+)$/.exec(version)?.[1];
   if (!engineVersionPattern.test(engineVersion ?? "")) throw new Error("BLOCKED: unverified native Graphify engine version");
-  return { ...captureSourceSnapshot(root, { requireBranch: true }), engineVersion };
+  return { ...captureSourceSnapshot(root), engineVersion };
 }
 
 function assertRealDirectory(path) {
@@ -69,24 +70,54 @@ function assertRealDirectory(path) {
     throw new Error("BLOCKED: redirected local Graphify directory");
 }
 
-// The exclusive refresh writer owns this generated scratch tree. Reject
-// special/linked content instead of deleting a path with uncertain ownership.
-function clearCandidate() {
-  if (!lstatSync(candidate, { throwIfNoEntry: false })) return;
-  function verify(path) {
+// Only verified native state can seed a later incremental update.
+function inspectCandidate() {
+  if (!lstatSync(candidate, { throwIfNoEntry: false })) return null;
+  const digest = createHash("sha256");
+  function visit(path, prefix = "") {
     assertRealDirectory(path);
-    for (const name of readdirSync(path)) {
+    for (const name of readdirSync(path).sort()) {
       const child = join(path, name);
+      const relative = prefix + name;
       const info = lstatSync(child);
-      if (info.isDirectory() && !info.isSymbolicLink()) verify(child);
-      else if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 ||
-          !samePath(realpathSync(child), resolve(child))) {
-        throw new Error("BLOCKED: non-regular candidate content");
+      if (info.isDirectory() && !info.isSymbolicLink()) {
+        digest.update("directory\0").update(relative).update("\0");
+        visit(child, relative + "/");
+      } else {
+        if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 ||
+            !samePath(realpathSync(child), resolve(child))) {
+          throw new Error("BLOCKED: non-regular candidate content");
+        }
+        digest.update("file\0").update(relative).update("\0")
+          .update(sha256(readVerifiedFile(child, graphLimit).bytes)).update("\0");
       }
     }
   }
-  verify(candidate);
-  rmSync(candidate, { recursive: true });
+  visit(candidate);
+  return digest.digest("hex");
+}
+
+function clearCandidate() {
+  if (inspectCandidate() !== null) rmSync(candidate, { recursive: true });
+}
+
+function prepareCandidate(stored, current, graphDigest, force) {
+  const nativeDigest = inspectCandidate();
+  const reuse = !force && nativeDigest !== null && Boolean(graphDigest) &&
+    stored?.version === stampVersion && stored.repository === current.repository &&
+    stored.engineVersion === current.engineVersion &&
+    stored.graphSha256 === graphDigest && stored.nativeStateSha256 === nativeDigest;
+  if (!reuse) {
+    clearCandidate();
+    mkdirSync(candidate);
+    assertRealDirectory(candidate);
+  } else {
+    // Keep native content-keyed extraction; re-read working bytes instead of
+    // trusting persisted file timestamps across distinct source snapshots.
+    const statIndex = join(candidate, "cache", "stat-index.json");
+    if (existsSync(statIndex)) unlinkSync(statIndex);
+  }
+  return reuse;
 }
 
 function readPublishedGraph() {
@@ -97,7 +128,7 @@ function readStamp() {
   const record = readVerifiedFile(stamp, 65536, { allowMissing: true });
   if (!record) return null;
   try { return JSON.parse(record.bytes.toString("utf8")); }
-  catch { throw new Error("BLOCKED: local Graphify index stamp is unreadable"); }
+  catch { return null; }
 }
 
 function validate() {
@@ -110,9 +141,7 @@ function validate() {
 }
 
 export function planSync(indexed, current, graphDigest) {
-  if (indexed?.version !== stampVersion || !engineVersionPattern.test(indexed.engineVersion ?? ""))
-    throw new Error("BLOCKED: unverified local Graphify index; explicit refresh required");
-  if (indexed.repository !== current.repository) throw new Error("BLOCKED: indexed repository differs");
+  if (indexed?.repository && indexed.repository !== current.repository) throw new Error("BLOCKED: indexed repository differs");
   if (current.unsafeTracked || current.unsafeUntracked) return "deferred";
   return evaluateIndex(indexed, current, graphDigest).status === "PASS" ? "current" : "refresh";
 }
@@ -219,34 +248,33 @@ export function withSyncRefreshLock(path, operation, assertNoWriters) {
   }
 }
 
-function refresh(sync = false) {
+function refresh(force = false) {
   mkdirSync(outputDir, { recursive: true });
   assertRealDirectory(outputDir);
-  const acquire = sync
-    ? operation => withSyncRefreshLock(lock, operation, assertNoLocalGraphifyWriters)
-    : operation => withRefreshLock(lock, operation);
-  return acquire(() => {
+  return withSyncRefreshLock(lock, () => {
     const before = currentState();
     const stored = readStamp();
     const oldGraph = readPublishedGraph();
     const oldDigest = oldGraph ? sha256(oldGraph) : null;
-    if (stored && stored.repository !== before.repository) throw new Error("BLOCKED: indexed repository differs");
-    if (before.unsafeTracked || before.unsafeUntracked) throw new Error("BLOCKED: source paths require safe admission");
-    if (sync && planSync(stored, before, oldDigest) === "current") {
+    const plan = planSync(stored, before, oldDigest);
+    if (plan === "deferred") throw new Error("BLOCKED: source paths require safe admission");
+    if (!force && plan === "current") {
       process.stdout.write("PASS: local Graphify index already matches current checkout\n");
       return;
     }
-    // The native incremental manifest/cache can retain the previous engine's
-    // extraction even when the published graph digest is valid. Every changed
-    // candidate is rebuilt in an empty scratch tree. A current sync above is
-    // still a no-op; the last published graph remains untouched until proof.
-    clearCandidate();
-    mkdirSync(candidate);
-    assertRealDirectory(candidate);
+    const reuse = prepareCandidate(stored, before, oldDigest, force);
     const env = { ...canonicalGitEnvironment(), GRAPHIFY_OUT: "graphify-out/.candidate" };
     delete env.GRAPHIFY_CHANGED;
     delete env.GRAPHIFY_FORCE;
-    const output = execute(graphifyExe, ["update", ".", "--no-cluster"], 180000, env);
+    const rebuild = () => execute(graphifyExe, ["update", ".", "--no-cluster"], 0, env, true);
+    try {
+      rebuild();
+    } catch (error) {
+      if (!reuse || error.preserveRefreshLock) throw error;
+      process.stderr.write("Native incremental update failed; retrying from clean generated state: " + error.message + "\n");
+      prepareCandidate(stored, before, oldDigest, true);
+      rebuild();
+    }
     const after = currentState();
     if (after.unsafeTracked || after.unsafeUntracked || JSON.stringify(before) !== JSON.stringify(after)) {
       throw new Error("INVALIDATED: checkout changed during local Graphify indexing");
@@ -256,8 +284,8 @@ function refresh(sync = false) {
     if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0 || !Array.isArray(parsed.links))
       throw new Error("FAIL: local Graphify refresh produced an invalid graph");
     const next = { version: stampVersion, repository: after.repository, branch: after.branch,
-      head: after.head, worktree: after.worktree, engineVersion: after.engineVersion, graphSha256: sha256(graphBytes) };
-    clearCandidate();
+      head: after.head, worktree: after.worktree, engineVersion: after.engineVersion,
+      graphSha256: sha256(graphBytes), nativeStateSha256: inspectCandidate() };
     const tempGraph = graph + "." + process.pid + ".tmp";
     const tempStamp = stamp + "." + process.pid + ".tmp";
     const rollback = graph + "." + process.pid + ".rollback";
@@ -278,24 +306,26 @@ function refresh(sync = false) {
     } finally {
       for (const path of [tempGraph, tempStamp, rollback]) if (existsSync(path)) unlinkSync(path);
     }
-    process.stdout.write(output.toString("utf8"));
     process.stdout.write("\nPASS: local index matches " + after.branch + " @ " + after.head.slice(0, 12) +
       (after.dirty ? " (including current local edits)" : "") + "\n");
-  });
+  }, assertNoLocalGraphifyWriters);
 }
 
-function query(question) {
+function query(action, args) {
+  if (args.some(arg => arg === "--graph" || arg.startsWith("--graph="))) {
+    throw new Error("Use the local published graph; --graph is managed by the runner");
+  }
   const before = validate();
   if (!before.assessment.queryable) throw new Error("BLOCKED: " + before.assessment.reason);
   let output;
   try {
-    output = execute(graphifyExe, ["query", question, "--graph", graph], 45000, canonicalGitEnvironment());
+    output = execute(graphifyExe, [action, ...args, "--graph", graph], 0, canonicalGitEnvironment());
   } catch (error) {
     throw new Error("BLOCKED: local Graphify CLI query failed: " + error.message);
   }
   const after = validate();
-  if (!after.assessment.queryable || before.current.repository !== after.current.repository || before.current.branch !== after.current.branch) {
-    throw new Error("BLOCKED: repository, branch or index trust changed during query");
+  if (!after.assessment.queryable || before.current.repository !== after.current.repository) {
+    throw new Error("BLOCKED: repository or index trust changed during query");
   }
   const changedDuringQuery = JSON.stringify(before) !== JSON.stringify(after);
   if (before.assessment.status === "INVALIDATED" || changedDuringQuery) {
@@ -362,7 +392,7 @@ function coverage(paths) {
     process.stdout.write(JSON.stringify({
       ...result, coverageKind: "FILE_NODE_MEMBERSHIP_ONLY",
       branch: before.current.branch, head: before.current.head,
-      indexedHead: before.indexed?.head ?? null, graphSha256: before.graphDigest,
+      indexedHead: before.indexed?.head ?? null, indexedBranch: before.indexed?.branch ?? null, graphSha256: before.graphDigest,
       sourceFingerprint: before.current.worktree, engineVersion: before.current.engineVersion,
       indexedEngineVersion: before.indexed?.engineVersion ?? null,
     }, null, 2) + "\n");
@@ -387,22 +417,20 @@ function coverage(paths) {
 
 
 function main() {
-  const [action, ...args] = process.argv.slice(2);
+  const [action = "sync", ...args] = process.argv.slice(2);
   if (action === "recover-lock" && args.length === 1) {
-    const { assessment } = validate();
-    if (!assessment.queryable) throw new Error("BLOCKED: unverified index provenance");
     recoverRefreshLock(lock, args[0], assertNoLocalGraphifyWriters);
     process.stdout.write("PASS: reviewed orphan lock archived; existing sync remains the index writer\n");
     return;
   }
-  if (action === "refresh" && args.length === 0) return refresh();
-  if (action === "sync" && args.length === 0) return refresh(true);
+  if (action === "refresh" && args.length === 0) return refresh(true);
+  if (action === "sync" && args.length === 0) return refresh();
   if (action === "status" && args.length === 0) {
     const { current, indexed, graphDigest, assessment } = validate();
     process.stdout.write(JSON.stringify({
       status: assessment.status, queryable: assessment.queryable,
       reason: assessment.reason, branch: current.branch, head: current.head,
-      indexedHead: indexed?.head ?? null, dirty: current.dirty,
+      indexedHead: indexed?.head ?? null, indexedBranch: indexed?.branch ?? null, dirty: current.dirty,
       engineVersion: current.engineVersion, indexedEngineVersion: indexed?.engineVersion ?? null,
       graphSha256: graphDigest, sourceFingerprint: current.worktree,
       refreshing: existsSync(lock), unsafeTracked: current.unsafeTracked, unsafeUntracked: current.unsafeUntracked,
@@ -418,8 +446,8 @@ function main() {
     return;
   }
   if (action === "coverage" && args.length > 0) return coverage(args);
-  if (action === "query" && args.length === 1 && args[0].trim()) return query(args[0]);
-  throw new Error("Usage: node tools/dev/graphify-local.mjs status | refresh | sync | recover-lock <reviewed SHA-256> | coverage <repo-relative paths...> | query \"question\"");
+  if (["query", "path", "explain", "affected", "god-nodes", "cycles"].includes(action)) return query(action, args);
+  throw new Error("Usage: node tools/dev/graphify-local.mjs [sync | refresh | status | recover-lock <reviewed SHA-256> | coverage <repo-relative paths...> | query/path/explain/affected/god-nodes/cycles <native arguments>]");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

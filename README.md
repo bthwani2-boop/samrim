@@ -84,18 +84,20 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-When Graphify adds useful relationship or dependency analysis, follow the authoritative lifecycle in [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance). The previous source watcher is retired. On the canonical Surface checkout, inspect the available index, explicitly refresh only when needed, then verify the current graph:
+Graphify is optional and local-only; follow the [authoritative lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, one command creates, updates or repairs the index, including safe local changes:
+
+    node tools/dev/graphify-local.mjs
+
+Explore the published graph without rebuilding it:
+
+    node tools/dev/graphify-local.mjs query "task-relevant source and consumers" --budget 4000
+    node tools/dev/graphify-local.mjs affected "symbol"
+    node tools/dev/graphify-local.mjs cycles
+
+The default command is `sync`: it reuses exact current output and verified native incremental state, rebuilding cleanly when necessary. Use `refresh` only for a deliberate full rebuild. Verified older graphs remain queryable with an INVALIDATED warning. No fixed extraction deadline, automatic scheduler, Git hook or CI gate is required. If relying on the graph as current evidence, verify the actual query, exact provenance and supported-path membership:
 
     node tools/dev/graphify-local.mjs status
-    # For an initially absent/unverified index, use refresh; for a known index, use sync.
-    node tools/dev/graphify-local.mjs refresh
-    # Or, instead of refresh:
-    node tools/dev/graphify-local.mjs sync
-    node tools/dev/graphify-local.mjs status
-    node tools/dev/graphify-local.mjs query "task-relevant source and consumers"
     node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
-
-Do not run refresh and sync as a routine pair. Read-only operations never rebuild; no replacement watcher or automated scheduler is admitted. A legacy stamp needs explicit refresh; sync reuses only matching source, graph and engine identity, otherwise rebuilding from clean scratch output. Follow the owner's lock recovery and provenance requirements; INVALIDATED graph evidence can aid diagnosis but cannot establish acceptance.
 
 For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
 

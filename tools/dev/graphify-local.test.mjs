@@ -31,26 +31,17 @@ test("missing or incompatible index provenance blocks a query", () => {
   }
 });
 
-test("a different native extractor cannot certify or query a graph from the previous engine", async () => {
-  const changed = { ...current, engineVersion: "0.9.124" };
-  const result = evaluateIndex(indexed, changed, "indexed-graph");
-  assert.equal(result.status, "BLOCKED");
-  assert.equal(result.queryable, false);
-  assert.match(result.reason, /engine/);
+test("verified older engine and branch are diagnostic-only, foreign repository is blocked", async () => {
   const { planSync } = await import("./graphify-local.mjs");
-  assert.equal(planSync(indexed, changed, "indexed-graph"), "refresh");
+  for (const changed of [{ ...current, engineVersion: "0.9.124" }, { ...current, branch: "another-dev" }]) {
+    const result = evaluateIndex(indexed, changed, "indexed-graph");
+    assert.equal(result.status, "INVALIDATED");
+    assert.equal(result.queryable, true);
+    assert.match(result.reason, /engine|branch/);
+    assert.equal(planSync(indexed, changed, "indexed-graph"), "refresh");
+  }
+  assert.equal(evaluateIndex(indexed, { ...current, repository: "d:/another-repo" }, "indexed-graph").queryable, false);
 });
-
-for (const [field, different] of [
-  ["repository", "d:/another-repo"],
-  ["branch", "main"],
-]) {
-  test("a different " + field + " must not be queried as the active checkout", () => {
-    const result = evaluateIndex(indexed, { ...current, [field]: different }, "indexed-graph");
-    assert.equal(result.queryable, false);
-    assert.equal(result.status, "BLOCKED");
-  });
-}
 
 test("a newer local HEAD does not block querying the older graph", () => {
   const result = evaluateIndex(indexed, { ...current, head: "new-commit" }, "indexed-graph");
@@ -114,7 +105,9 @@ test("explicit sync refreshes safe dirty and clean known checkouts and handles s
   assert.equal(runner.planSync(indexed, { ...current, dirty: false }, "changed"), "refresh");
   assert.equal(runner.planSync(indexed, { ...current, dirty: true, worktree: "dirty" }, "indexed-graph"), "refresh");
   assert.throws(() => runner.planSync(indexed, { ...current, dirty: false, repository: "d:/foreign" }, "indexed-graph"), /repository differs/);
-  assert.throws(() => runner.planSync(null, current, "indexed-graph"), /unverified/);
+  assert.equal(runner.planSync(null, current, "indexed-graph"), "refresh");
+  assert.equal(runner.planSync({ ...indexed, version: 1 }, current, "indexed-graph"), "refresh");
+  assert.equal(runner.planSync(null, { ...current, unsafeUntracked: 1 }, null), "deferred");
 });
 
 test("one exclusive lock covers the complete sync and is released on failure", async () => {
@@ -214,7 +207,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
   skip: process.env.BTHWANI_GRAPHIFY_INTEGRATION !== "1",
   timeout: 600000,
 }, async () => {
-  const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { spawnSync } = await import("node:child_process");
@@ -244,7 +237,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
   };
   try {
     mkdirSync(join(dir, "tools", "dev"), { recursive: true });
-    // Explicit refresh must admit an initially absent output directory.
+    // Default sync admits an initially absent output directory.
     writeFileSync(join(dir, script), readFileSync(new URL("./graphify-local.mjs", import.meta.url)));
     writeFileSync(join(dir,"tools/dev/source-snapshot.mjs"),readFileSync(new URL("./source-snapshot.mjs",import.meta.url)));
     mkdirSync(join(dir, "tools", "security"), { recursive: true });
@@ -258,24 +251,24 @@ test("Git events never write the local index; the sole sync path reconciles chan
     git("config", "core.autocrlf", "false");
     git("add", ".gitignore", script, "example.ts");
     git("commit", "-m", "fixture initial");
-    cli(["refresh"]);
+    cli([]);
     const first = proof();
     const initialStamp = readFileSync(stamp, "utf8");
+    assert.match(JSON.parse(initialStamp).nativeStateSha256, /^[a-f0-9]{64}$/);
     cli(["sync"]);
     assert.equal(readFileSync(stamp, "utf8"), initialStamp, "an exact current graph is reused without a build");
     writeFileSync(stamp, JSON.stringify({ ...JSON.parse(initialStamp), engineVersion: "0.0.0" }));
-    assert.equal(JSON.parse(cli(["status"], 2)).status, "BLOCKED");
-    cli(["query", "example_example"], 2);
+    assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
+    cli(["query", "example_example", "--budget", "3000"]);
     const { existsSync } = await import("node:fs");
-    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), false);
-    mkdirSync(join(dir, "graphify-out", ".candidate"));
+    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), true);
     writeFileSync(join(dir, "graphify-out", ".candidate", "graph.json"), JSON.stringify({
       nodes: [{ id: "previousEngineOnly", label: "previousEngineOnly", source_file: "example.ts" }],
       links: [],
     }));
     cli(["sync"]);
     proof();
-    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), false);
+    assert.equal(existsSync(join(dir, "graphify-out", ".candidate")), true);
     assert.ok(!JSON.parse(readFileSync(join(dir, "graphify-out", "graph.json"), "utf8")).nodes.some(n => n.id === "previousEngineOnly"));
     const previousIndex = process.env.GIT_INDEX_FILE;
     try {
@@ -308,14 +301,21 @@ test("Git events never write the local index; the sole sync path reconciles chan
     const { linkSync } = await import("node:fs");
     cli(["install-hooks"], 2);
     git("switch", "-c", "fixture-b");
-    assert.equal(JSON.parse(cli(["status"], 2)).status, "BLOCKED");
+    const stale = JSON.parse(cli(["status"]));
+    assert.equal(stale.status, "INVALIDATED");
+    assert.equal(stale.indexedBranch, "fixture-a");
+    assert.equal(stale.queryable, true);
+    const staleQuery = spawnSync(process.execPath, [script, "query", "example_example"], { cwd: dir, encoding: "utf8", windowsHide: true });
+    assert.equal(staleQuery.status, 0);
+    assert.match(staleQuery.stderr, /INVALIDATED.*branch differs/);
+    assert.equal(JSON.parse(cli(["coverage", "example.ts"], 2)).coverage, "INVALIDATED");
     cli(["sync"]);
     assert.equal(proof().head, first.head);
     writeFileSync(join(dir, "example.ts"), "export function example() { return 2; }\n");
     const seedPath = join(dir, "graphify-out", ".candidate", "graph.json");
     const outsideSeed = join(dir, "graphify-out", "unrelated-seed");
     writeFileSync(outsideSeed, "must not overwrite");
-    mkdirSync(join(dir, "graphify-out", ".candidate"));
+    rmSync(seedPath);
     linkSync(outsideSeed, seedPath);
     cli(["sync"], 2);
     assert.equal(readFileSync(outsideSeed, "utf8"), "must not overwrite");
@@ -338,6 +338,15 @@ test("Git events never write the local index; the sole sync path reconciles chan
     cli(["sync"]);
     assert.ok(JSON.parse(readFileSync(join(dir,"graphify-out","graph.json"),"utf8")).nodes.some(n=>String(n.label).includes("newGraphFixture")));
     assert.equal(JSON.parse(cli(["coverage", "apps/new.ts"])).coverage, "PASS");
+    const times = statSync(added);
+    writeFileSync(added, "export function oldGraphFixture() { return 1; }\n");
+    utimesSync(added, times.atime, times.mtime);
+    assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
+    const warm = cli(["sync"]);
+    assert.match(warm, /Incremental: re-extracting|AST cache: [1-9]/);
+    const warmNodes = JSON.parse(readFileSync(publishedGraph, "utf8")).nodes;
+    assert.ok(warmNodes.some(n => String(n.label).includes("oldGraphFixture")));
+    assert.ok(!warmNodes.some(n => String(n.label).includes("newGraphFixture")));
     writeFileSync(added, "export function changedNewGraphFixture() { return 2; }\n");
     assert.equal(JSON.parse(cli(["status"])).status,"INVALIDATED");
     assert.equal(JSON.parse(cli(["coverage", "apps/new.ts"], 2)).coverage, "INVALIDATED");
@@ -354,7 +363,14 @@ test("Git events never write the local index; the sole sync path reconciles chan
     assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
     cli(["sync"]);
     assert.notEqual(proof().head, first.head);
-    cli(["query", "example_example"]);
+    cli(["query", "example_example", "--budget", "3000", "--depth", "1"]);
+    cli(["god-nodes", "--top", "2", "--json"]);
+    cli(["cycles", "--json"]);
+    cli(["query", "example_example", "--graph", "foreign.json"], 2);
+    writeFileSync(stamp, "{");
+    assert.equal(JSON.parse(cli(["status"], 2)).status, "BLOCKED");
+    cli(["sync"]);
+    proof();
     const verified = readFileSync(stamp, "utf8");
     const wrong = { ...JSON.parse(verified), repository: "foreign" };
     writeFileSync(stamp, JSON.stringify(wrong));
