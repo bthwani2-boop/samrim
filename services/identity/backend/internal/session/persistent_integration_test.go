@@ -247,22 +247,29 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 				replacement, err = captain.Resume(ctx, "Bearer "+customer)
 			}
 			if err != nil {
-				t.Fatalf("role reentry failed to retire future access: %v", err)
+				t.Fatalf("role reentry failed with a future-dated credential: %v", err)
 			}
 			if p, err := NewVerifier(owner).Verify(ctx, "Bearer "+replacement.AccessToken); err != nil || p.ActorID != actor || p.Role != role {
 				t.Fatalf("replacement incorrect: %+v %v", p, err)
 			}
-			if _, err = owner.RotatePersistent(ctx, refresh); !errors.Is(err, ErrUnauthorized) {
-				t.Fatalf("old role family survived: %v", err)
+			expectedSessions, expectedFamilies := 1, 0
+			_, err = owner.RotatePersistent(ctx, refresh)
+			if role == "merchant" {
+				if err != nil {
+					t.Fatalf("Merchant reentry blocked renewal of the existing family: %v", err)
+				}
+				expectedSessions, expectedFamilies = 2, 1
+			} else if !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("old Captain family survived: %v", err)
 			}
 			if _, err = owner.Lookup(ctx, customerDigest); err != nil {
 				t.Fatalf("unrelated Customer revoked: %v", err)
 			}
 			var live, liveFamilies int
-			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_sessions WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&live); err != nil || live != 1 {
+			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_sessions WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&live); err != nil || live != expectedSessions {
 				t.Fatalf("live access=%d %v", live, err)
 			}
-			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&liveFamilies); err != nil || liveFamilies != 0 {
+			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&liveFamilies); err != nil || liveFamilies != expectedFamilies {
 				t.Fatalf("live families=%d %v", liveFamilies, err)
 			}
 		})
@@ -402,15 +409,18 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			t.Fatalf("concurrent reentry failed after lock gate: %v", reentry.err)
 		}
 		if rotation.err == nil {
-			if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+rotation.value.AccessToken); !errors.Is(err, ErrUnauthorized) {
-				t.Errorf("refresh access survived completed reentry: %v", err)
+			if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+rotation.value.AccessToken); err != nil {
+				t.Errorf("reentry invalidated the other device's refreshed access: %v", err)
 			}
 			d, err := bearerDigest("Bearer " + rotation.value.RefreshToken)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err = owner.EndPersistent(ctx, d); err != nil {
+				t.Errorf("could not end the refreshed device session: %v", err)
+			}
 			if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
-				t.Errorf("refresh family survived completed reentry: %v", err)
+				t.Errorf("logged-out device family remained usable: %v", err)
 			}
 		}
 		if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+reentry.value.AccessToken); err != nil {

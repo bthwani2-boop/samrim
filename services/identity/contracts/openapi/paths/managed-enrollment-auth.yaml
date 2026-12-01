@@ -62,12 +62,12 @@ paths:
     post:
       operationId: resumeVerifiedCurrentCustomerMerchantSession
       summary: Rotate an already-active Merchant session using the same verified Customer principal
-      description: A verified current Customer bearer for an actor with existing ACTIVE Merchant role may rotate into a new role-scoped Merchant session. All earlier Merchant sessions for the actor are revoked atomically with the new digest-only 256-bit bearer. Does not create, reactivate or grant a role or Store. The first factor and verified Customer proof must pre-exist in canonical Identity.
+      description: A verified current Customer bearer for an actor with an existing ACTIVE Merchant role may open an independent role-scoped Merchant session. Existing sessions retain their own expiry and revocation state. The new digest-only 256-bit bearer grants access to the existing role only. The first factor and verified Customer proof must pre-exist in canonical Identity.
       security:
         - OpaqueSession: []
       responses:
         '200':
-          description: New Merchant bearer for the same already-active role; all prior Merchant credentials revoked
+          description: New independent Merchant bearer for the same active role
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:

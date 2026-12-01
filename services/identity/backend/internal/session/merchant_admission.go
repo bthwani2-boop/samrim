@@ -98,10 +98,9 @@ func (r *PostgresReader) AdmitMerchant(ctx context.Context, sourceDigest [32]byt
 	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
 }
 
-// ResumeMerchant serializes all session rotation for one verified actor.
-// A disabled/suspended/absent role cannot self-reactivate; the previous
-// Merchant bearer is revoked atomically with issuance of its replacement.
-// The original Customer credential and all non-Merchant roles stay untouched.
+// ResumeMerchant revalidates the verified Customer and their active Merchant
+// role before issuing an independent Merchant session. Lock both owner records
+// so session issuance is serialized with actor and role changes.
 func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]byte) (MerchantAdmission, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
@@ -120,9 +119,6 @@ func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]by
 		return MerchantAdmission{}, ErrMerchantNotActive
 	}
 	if err != nil {
-		return MerchantAdmission{}, err
-	}
-	if err = retireRoleSessionsTx(ctx, tx, actorID, "merchant"); err != nil {
 		return MerchantAdmission{}, err
 	}
 	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)

@@ -38,21 +38,27 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 		t.Fatal("incorrect proof did not reject:", err)
 	}
 	var wg sync.WaitGroup
-	results := make(chan error, 12)
+	type proofResult struct {
+		admission MerchantAdmission
+		err       error
+	}
+	results := make(chan proofResult, 12)
 	for range cap(results) {
 		wg.Go(func() {
-			_, err := owner.verifyPhoneChallenge(ctx, key, ticket, code)
-			results <- err
+			admission, err := owner.verifyPhoneChallenge(ctx, key, ticket, code)
+			results <- proofResult{admission, err}
 		})
 	}
 	wg.Wait()
 	close(results)
 	winners := 0
-	for err := range results {
-		if err == nil {
+	var first MerchantAdmission
+	for result := range results {
+		if result.err == nil {
 			winners++
-		} else if !errors.Is(err, ErrUnauthorized) {
-			t.Fatal(err)
+			first = result.admission
+		} else if !errors.Is(result.err, ErrUnauthorized) {
+			t.Fatal(result.err)
 		}
 	}
 	if winners != 1 {
@@ -70,6 +76,14 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 		t.Fatalf("unexpected durable attempt count %d: %v", attempts, err)
 	}
 
+	firstAccess, err := bearerDigest("Bearer " + first.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstFamily, err := owner.StartPersistent(ctx, firstAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
 	exec("UPDATE "+schema+".customer_phone_challenges SET issued_at=clock_timestamp()-interval '2 minutes' WHERE phone=$1", phone)
 	reentry, reentryCode, err := owner.issuePhoneChallenge(ctx, key, phone)
 	if err != nil {
@@ -87,8 +101,44 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil || principal.ActorID != actor || principal.Role != "customer" {
 		t.Fatal("repeat phone proof selected a different actor or role")
 	}
+	if principal, err = reader.Lookup(ctx, firstAccess); err != nil || principal.ActorID != actor || principal.Role != "customer" {
+		t.Fatalf("second phone proof invalidated the first Customer session: %+v %v", principal, err)
+	}
+	secondAccess, err := bearerDigest("Bearer " + issued.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondFamily, err := owner.StartPersistent(ctx, secondAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRefresh, err := bearerDigest("Bearer " + secondFamily.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = owner.EndPersistent(ctx, secondRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = reader.Lookup(ctx, secondAccess); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("logout left the second Customer session usable: %v", err)
+	}
+	firstRefresh, err := bearerDigest("Bearer " + firstFamily.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := owner.RotatePersistent(ctx, firstRefresh)
+	if err != nil {
+		t.Fatalf("logout prevented renewal on the other Customer device: %v", err)
+	}
+	renewedAccess, err := bearerDigest("Bearer " + renewed.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	exec("UPDATE "+schema+".actor_roles SET status='SUSPENDED' WHERE actor_id=$1 AND role='customer'", actor)
+	if _, err = reader.Lookup(ctx, renewedAccess); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("suspended Customer kept a usable session: %v", err)
+	}
 	exec("UPDATE "+schema+".customer_phone_challenges SET issued_at=clock_timestamp()-interval '2 minutes' WHERE phone=$1", phone)
 	suspended, suspendedCode, err := owner.issuePhoneChallenge(ctx, key, phone)
 	if err != nil {
