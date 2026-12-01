@@ -43,7 +43,9 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 		merchantEndpoint = dsh + merchantStandingPath
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", merchantAgreementHandler(identity, merchantEndpoint, agreement))
+	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
+	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
+	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
 	mux.HandleFunc("/v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
@@ -90,16 +92,6 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			return
 		}
 		serveAuthorizedRead(w, r, identity.read, nil, false)
-	})
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", func(w http.ResponseWriter, r *http.Request) {
-		store := r.PathValue("storeID")
-		if !storeIDRule.MatchString(store) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		serveAuthorizedRead(w, r, identity.finance, func(ctx context.Context, _ string) (any, error) {
-			return readAdmittedAgreement(ctx, agreement, store)
-		}, false)
 	})
 	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")

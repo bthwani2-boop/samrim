@@ -147,17 +147,19 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 			var got principal
 			var status int
 			switch mode {
-			case "finance-read":
-				got, status = peers.identity.finance(t.Context(), auth)
-			case "merchant-read":
-				a := merchantAgreementAuthority{identity: peers.identity, endpoint: peers.merchantEndpoint, storeID: "store-a"}
+			case "finance-read", "merchant-read":
+				stage := merchantStage
+				if role == "operator" {
+					stage = financeStage
+				}
+				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: "store-a"}}
 				got, status = a.verify(t.Context(), auth)
 			default:
 				stage := merchantStage
 				if role == "operator" {
 					stage = financeStage
 				}
-				a := decisionAuthority{agreementPeers: peers, stage: stage, auth: auth, store: "store-a"}
+				a := agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: "store-a"}
 				got, _, err = a.current(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -260,6 +262,8 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 					fmt.Fprintf(w, `{"actorId":%q,"permission":"finance"}`, actor)
 				case "/v1/stores/mine":
 					fmt.Fprintf(w, `{"actorId":%q,"stores":[{"id":"store-a","name":"Shop","relation":"DIRECT","published":true}]}`, actor)
+				case "/v1/operators/stores/store-a/financial-standing":
+					_ = json.NewEncoder(w).Encode(financialStanding{ActorID: actor, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"})
 				default:
 					t.Errorf("unexpected owner path %s", r.URL.Path)
 					w.WriteHeader(404)
@@ -362,6 +366,101 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+// The read-only Finance route must admit the same current Store facts as
+// the existing agreement command authority, including recheck at disclosure.
+func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, relation string
+		noOrigin                      bool
+		want, reads, standingCalls    int
+	}{
+		{name: "current standing", first: "current", second: "current", relation: "DIRECT", want: 200, reads: 1, standingCalls: 2},
+		{name: "missing DSH", noOrigin: true, relation: "DIRECT", want: 503},
+		{name: "unknown Store", first: "absent", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "denied Store", first: "forbidden", relation: "DIRECT", want: 403, standingCalls: 1},
+		{name: "wrong actor", first: "actor", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "wrong Store", first: "store", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "invalid owner", first: "owner", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "owner transfer", first: "current", second: "transfer", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "relation change", first: "current", second: "relation", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "final standing unavailable", first: "current", second: "absent", relation: "DIRECT", want: 503, reads: 1, standingCalls: 2},
+		{name: "final standing denied", first: "current", second: "forbidden", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "proposal relation mismatch", first: "current", second: "current", relation: "MARKETPLACE", want: 503, reads: 1, standingCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case sessionPath:
+					_ = json.NewEncoder(w).Encode(principal{ActorID: "operator-one", Role: "operator", Expires: time.Now().Add(time.Hour)})
+				case financePermissionPath:
+					fmt.Fprint(w, "{\"actorId\":\"operator-one\",\"permission\":\"finance\"}")
+				case "/v1/operators/stores/store-a/financial-standing":
+					state := tc.first
+					if calls.Add(1) > 1 {
+						state = tc.second
+					}
+					actor, store, relation, merchant := "operator-one", "store-a", "DIRECT", "merchant-one"
+					switch state {
+					case "absent":
+						w.WriteHeader(404)
+						fmt.Fprint(w, "{\"code\":\"STORE_NOT_FOUND\"}")
+						return
+					case "forbidden":
+						w.WriteHeader(403)
+						fmt.Fprint(w, "{\"code\":\"STORE_OPERATION_FORBIDDEN\"}")
+						return
+					case "actor":
+						actor = "operator-two"
+					case "store":
+						store = "store-b"
+					case "owner":
+						merchant = ""
+					case "transfer":
+						merchant = "merchant-two"
+					case "relation":
+						relation = "MARKETPLACE"
+					}
+					_ = json.NewEncoder(w).Encode(financialStanding{ActorID: actor, StoreID: store, Relation: relation, OwnerActorID: merchant})
+				default:
+					t.Errorf("unexpected owner path %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer owner.Close()
+			reads := 0
+			dsh := owner.URL
+			if tc.noOrigin {
+				dsh = ""
+			}
+			h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+				reads++
+				p := validAgreementReadFixture()
+				p.Relation = tc.relation
+				return agreementResult{StoreID: store, Proposal: p}, nil
+			}, nil, false, dsh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", nil)
+			req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want || reads != tc.reads || int(calls.Load()) != tc.standingCalls {
+				t.Fatalf("status=%d reads=%d standing=%d want=%d/%d/%d", rec.Code, reads, calls.Load(), tc.want, tc.reads, tc.standingCalls)
+			}
+			if tc.want != 200 {
+				var denial map[string]string
+				if json.Unmarshal(rec.Body.Bytes(), &denial) != nil || len(denial) != 1 || denial["error"] == "" {
+					t.Fatal("private proposal escaped denial")
+				}
 			}
 		})
 	}

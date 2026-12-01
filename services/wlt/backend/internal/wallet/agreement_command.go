@@ -153,14 +153,14 @@ func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (ag
 	return agreementPeers{identity: identity, dshOrigin: origin, merchantEndpoint: origin + merchantStandingPath, containerMode: containerMode}, nil
 }
 
-type decisionAuthority struct {
+type agreementAuthority struct {
 	agreementPeers
 	stage decisionStage
 	auth  string
 	store string
 }
 
-func (a decisionAuthority) current(ctx context.Context) (principal, financialStanding, error) {
+func (a agreementAuthority) current(ctx context.Context) (principal, financialStanding, error) {
 	var actor principal
 	var standing financialStanding
 	var status int
@@ -223,15 +223,15 @@ func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOri
 // Both stages share the same isolated command principal, owner lock, durable
 // operation identity and authority recheck. Unknown commit results are retried
 // only using the original operation ID and identical payload.
-func agreementCommandAuthority(peers agreementPeers, token, store string, stage decisionStage) (decisionAuthority, error) {
+func agreementCommandAuthority(peers agreementPeers, token, store string, stage decisionStage) (agreementAuthority, error) {
 	auth := "Bearer " + token
 	if !validBearer(auth) {
-		return decisionAuthority{}, ErrAgreementUnauthorized
+		return agreementAuthority{}, ErrAgreementUnauthorized
 	}
-	return decisionAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store}, nil
+	return agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store}, nil
 }
 
-func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority decisionAuthority,
+func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority agreementAuthority,
 	write func(context.Context, *sql.Tx, principal, financialStanding) (T, error)) (T, error) {
 	var empty T
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)

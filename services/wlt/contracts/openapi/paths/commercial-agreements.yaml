@@ -3,7 +3,7 @@ paths:
     get:
       operationId: getOperatorCommercialAgreementReview
       summary: Read the latest Store agreement proposal and its review state
-      description: Requires a current Operator session and explicit Identity finance grant, rechecked after the WLT owner read. Missing proposal is null. No actor/reason history, effective agreement, checkout authority or money mutation is returned or inferred.
+      description: Requires a current Operator session, explicit Identity finance grant and canonical DSH Store standing (owner and relation) before and after the WLT read. Missing proposal is null only for a currently admitted Store. No actor/reason history, effective agreement, checkout authority or money mutation is returned or inferred.
       security:
         - OpaqueSession: []
       parameters:
@@ -27,7 +27,7 @@ paths:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
         '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
-          description: Explicit current Finance permission required
+          description: Explicit current Finance permission and unchanged Store standing required
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }

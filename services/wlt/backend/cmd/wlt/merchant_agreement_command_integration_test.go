@@ -46,6 +46,8 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	for _, store := range []string{"command-store", "command-rollback", "command-grant", "command-relation", "command-concurrent", "command-decline", "finance-approve", "finance-reject", "finance-pending", "finance-revoked", "finance-relation", "finance-transfer", "proposal-owner", "proposal-lock"} {
 		executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES($1,'wallet-one','command-city','grocery','DIRECT','Synthetic',false)", store)
 	}
+	// WLT's existing readback fixtures must resolve actual DSH Store facts.
+	executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('store-a','wallet-one','command-city','grocery','MARKETPLACE','Synthetic',false),('store-b','wallet-one','command-city','grocery','DIRECT','Synthetic',false),('absent','wallet-one','command-city','grocery','DIRECT','Synthetic',false)")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

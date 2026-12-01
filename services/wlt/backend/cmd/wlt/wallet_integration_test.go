@@ -308,7 +308,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
 		})
 	})
-	handler, err := (servingConfiguration{identityOrigin: origin}).handler(reader)
+	handler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,6 +438,39 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, merchant, path, 403)
 		readWallet(t, ctx, server.URL, one, path, 403)
 		readWallet(t, ctx, server.URL, finance, path+"?actorId=other-operator", 400)
+		readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-unregistered/commercial-agreement", http.StatusServiceUnavailable)
+		// A valid WLT proposal cannot override DSH's current relation.
+		executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET relation='DIRECT' WHERE id='store-a'")
+		readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
+		executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='store-a'")
+		t.Run("Store transfer during Finance read", func(t *testing.T) {
+			lock, err := owner.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Rollback()
+			if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			pending := make(chan *httptest.ResponseRecorder, 1)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+finance)
+			go func() { rec := httptest.NewRecorder(); handler.ServeHTTP(rec, req); pending <- rec }()
+			waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+			executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='store-a'")
+			defer executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-one' WHERE id='store-a'")
+			if err = lock.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case rec := <-pending:
+				if rec.Code != 403 || strings.Contains(rec.Body.String(), "\"proposal\"") {
+					t.Fatalf("changed Store authority leaked Finance review: %d %s", rec.Code, rec.Body.String())
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
 		// A corrupt owner projection must fail closed, not return a zero or
 		// unencodable timestamp as a successful review. Only this disposable
 		// owner fixture is changed; the original view is restored and checked.
