@@ -170,11 +170,22 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 
 func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handler {
 	mux := http.NewServeMux()
-	serve := func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/stores/{storeID}/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		// ServeMux's GET pattern also matches HEAD. Only the explicitly
+		// contracted PATCH method may reach the profile command owner.
+		switch r.Method {
+		case http.MethodGet, http.MethodPatch:
+		default:
+			w.Header().Set("Allow", "GET, PATCH")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "METHOD_NOT_ALLOWED"})
+			return
+		}
+
 		storeID := r.PathValue("storeID")
-		if !registrationPublicID.MatchString(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
+		if !registrationPublicID.MatchString(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+			(r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}
 		token, ok := bearerToken(r)
@@ -184,43 +195,43 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		if r.Method == http.MethodGet {
+
+		switch r.Method {
+		case http.MethodGet:
 			profile, err := service.ReadStoreProfile(ctx, token, storeID)
 			if err != nil {
 				writeFailure(w, err)
 				return
 			}
-			writeJSON(w, 200, profile)
-			return
+			writeJSON(w, http.StatusOK, profile)
+		case http.MethodPatch:
+			var input struct {
+				OperationID     *string `json:"operationId"`
+				ExpectedVersion *int64  `json:"expectedVersion"`
+				Name            *string `json:"name"`
+				Description     *string `json:"description"`
+			}
+			if decodeUniqueJSON(w, r, 16*1024, &input) != nil || input.OperationID == nil || input.ExpectedVersion == nil || input.Name == nil || input.Description == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
+				return
+			}
+			change := MerchantStoreProfileChange{OperationID: *input.OperationID, ExpectedVersion: *input.ExpectedVersion, Name: *input.Name, Description: *input.Description}
+			if !validateProfileChange(change) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
+				return
+			}
+			result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
+			switch {
+			case errors.Is(err, ErrStoreProfilePublished):
+				writeJSON(w, http.StatusForbidden, map[string]string{"code": ErrStoreProfilePublished.Error()})
+			case errors.Is(err, ErrStoreProfileVersionConflict):
+				writeJSON(w, http.StatusConflict, map[string]string{"code": ErrStoreProfileVersionConflict.Error()})
+			case err != nil:
+				writeFailure(w, err)
+			default:
+				writeJSON(w, http.StatusOK, result)
+			}
 		}
-		var input struct {
-			OperationID     *string `json:"operationId"`
-			ExpectedVersion *int64  `json:"expectedVersion"`
-			Name            *string `json:"name"`
-			Description     *string `json:"description"`
-		}
-		if decodeUniqueJSON(w, r, 16*1024, &input) != nil || input.OperationID == nil || input.ExpectedVersion == nil || input.Name == nil || input.Description == nil {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
-			return
-		}
-		change := MerchantStoreProfileChange{OperationID: *input.OperationID, ExpectedVersion: *input.ExpectedVersion, Name: *input.Name, Description: *input.Description}
-		if !validateProfileChange(change) {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
-			return
-		}
-		result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
-		switch {
-		case errors.Is(err, ErrStoreProfilePublished):
-			writeJSON(w, 403, map[string]string{"code": ErrStoreProfilePublished.Error()})
-		case errors.Is(err, ErrStoreProfileVersionConflict):
-			writeJSON(w, 409, map[string]string{"code": ErrStoreProfileVersionConflict.Error()})
-		case err != nil:
-			writeFailure(w, err)
-		default:
-			writeJSON(w, 200, result)
-		}
-	}
-	mux.HandleFunc("GET /v1/stores/{storeID}/profile", serve)
-	mux.HandleFunc("PATCH /v1/stores/{storeID}/profile", serve)
+	})
 	return mux
 }

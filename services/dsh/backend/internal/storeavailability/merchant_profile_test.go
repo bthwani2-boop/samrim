@@ -18,6 +18,13 @@ func TestMerchantStoreProfileHTTPBoundary(t *testing.T) {
 		name, method, path, body, token, origin string
 		status                                  int
 	}{
+		{"head without body", "HEAD", path, "", "token", "", 405},
+		{"head with command", "HEAD", path, valid, "token", "", 405},
+		{"read with command", "GET", path, valid, "token", "", 400},
+		{"post with command", "POST", path, valid, "token", "", 405},
+		{"put with command", "PUT", path, valid, "token", "", 405},
+		{"delete with command", "DELETE", path, valid, "token", "", 405},
+		{"options", "OPTIONS", path, "", "", "", 405},
 		{"anonymous read", "GET", path, "", "", "", 401},
 		{"anonymous write", "PATCH", path, valid, "", "", 401},
 		{"forged actor", "PATCH", path + "?actorId=merchant-b", valid, "token", "", 400},
@@ -44,6 +51,9 @@ func TestMerchantStoreProfileHTTPBoundary(t *testing.T) {
 			handler.ServeHTTP(w, req)
 			if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if tc.status == 405 && (w.Header().Get("Allow") != "GET, PATCH" || w.Body.String() != "{\"code\":\"METHOD_NOT_ALLOWED\"}\n") {
+				t.Fatalf("method rejection did not identify admitted operations: %v %s", w.Header(), w.Body.String())
 			}
 		})
 	}
@@ -93,6 +103,19 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	change := string(body)
+	// A safe or unsupported HTTP method cannot create or replay a command.
+	call("HEAD", "store-a", change, 405)
+	call("HEAD", "store-a", "", 405)
+	call("GET", "store-a", change, 400)
+	call("POST", "store-a", change, 405)
+	var initial MerchantStoreProfile
+	if err := json.Unmarshal(call("GET", "store-a", "", 200), &initial); err != nil || initial.Version != 1 || initial.Name != "Original" || initial.Published {
+		t.Fatalf("rejected method changed current profile: %+v %v", initial, err)
+	}
+	var before int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_profile_commands").Scan(&before); err != nil || before != 0 {
+		t.Fatalf("rejected method created a command: count=%d %v", before, err)
+	}
 	call("GET", "store-c", "", 403)
 	call("PATCH", "store-c", change, 403)
 	call("PATCH", "store-b", change, 403)
