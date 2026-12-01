@@ -609,3 +609,27 @@ test("WLT reader finalization cannot replace established success, denial or canc
   t.mock.method(globalThis,"fetch",async()=>Response.json(agreement,opts));
   assert.deepEqual(await readAgreement(caller.signal),agreement);
 });
+
+
+test("WLT preserves the original result and releases the reader for non-Promise cleanup adapters", async t => {
+  for (const cleanup of [undefined, null, {}]) {
+    let cancels = 0, releases = 0;
+    t.mock.method(globalThis, "fetch", async () => ({
+      status: 200, headers: new Headers(opts.headers), body: {
+        getReader: () => ({
+          async read() { return { done: false, value: new Uint8Array(4097) }; },
+          cancel() { cancels++; return cleanup; },
+          releaseLock() { releases++; },
+        }),
+      },
+    }));
+    const caller = new AbortController();
+    await assert.rejects(() => readAgreement(caller.signal), { status: 502 });
+    assert.equal(cancels, 1);
+    assert.equal(releases, 1);
+    assert.equal(getEventListeners(caller.signal, "abort").length, 0);
+    t.mock.restoreAll();
+  }
+  t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
+  assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
+});
