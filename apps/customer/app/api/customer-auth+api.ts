@@ -8,7 +8,7 @@ import {
   type CustomerCookies, customerCookieName, customerRefreshCookieName, readCustomerCookies,
 } from "../../src/features/access/customer-session-cookie.ts";
 
-import { type CustomerWebConfig as Config, customerWebConfig as config, readCurrentCustomer as current, trustedCustomerRequest } from "../../src/features/access/customer-web-boundary.ts";
+import { type CustomerWebConfig as Config, customerWebConfig as config, readCurrentCustomer as current, readCustomerContext, trustedCustomerRequest } from "../../src/features/access/customer-web-boundary.ts";
 
 type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
@@ -132,16 +132,19 @@ export async function DELETE(request: Request): Promise<Response> {
   if (!trustedCustomerRequest(request, target, "DELETE", "/api/customer-auth")) return error("FORBIDDEN", 403);
   if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
     request.headers.has("Transfer-Encoding")) return error("INVALID_REQUEST", 400);
+  const expected = readCustomerContext(request);
   const saved = readCustomerCookies(request);
-  if (!saved) return error("INVALID_REQUEST", 400);
+  if (!expected || !saved) return error("INVALID_REQUEST", 400);
+  // The rendered actor is an expectation, never an authorization. Resolve
+  // the actual current browser credential before revoking either credential.
+  const { access, refresh } = saved;
+  if (!access) return error("CUSTOMER_CONTEXT_CHANGED", 409);
   try {
-    const { access, refresh } = saved;
-    if (access) {
-      try { await current(target, access, request.signal); }
-      catch (cause) { if (!denied(cause)) throw cause; }
-    }
+    const session = await current(target, access, request.signal);
+    if (session.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
+    request.signal.throwIfAborted();
     if (refresh) await confirmRevocation(() => revokePersistentIdentitySession(target.owner, refresh, request.signal));
-    if (access) await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
+    await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
     return credentials(new Response(null, { status: 204, headers }));
   } catch (cause) { return ownerFailure(cause); }
 }

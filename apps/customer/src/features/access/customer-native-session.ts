@@ -90,8 +90,13 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         saved.binding?.actorId !== actor) throw unknown();
     await removeConfirmed(pendingKey);
   }
-  async function recover(signal: AbortSignal) {
+  function sameCredentials(before: Awaited<ReturnType<typeof snapshot>>, after: Awaited<ReturnType<typeof snapshot>>) {
+    return before.access === after.access && before.refresh === after.refresh &&
+      before.binding?.actorId === after.binding?.actorId && before.binding?.origin === after.binding?.origin;
+  }
+  async function recover(signal: AbortSignal, logout?: Awaited<ReturnType<typeof snapshot>>) {
     const saved = await snapshot();
+    if (logout && (saved.pending !== "sign-out" || !sameCredentials(logout, saved))) throw stale();
     if (!saved.pending) return;
     signal.throwIfAborted();
     const { access, refresh, binding } = saved;
@@ -213,14 +218,24 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       }
     });
   }
-  async function signOut(signal: AbortSignal) {
+  async function signOut(signal: AbortSignal, expectedActorId: string) {
     return serial(async () => {
       owner();
+      const changed = () => new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+      if (!isIdentityActorId(expectedActorId)) throw changed();
+      signal.throwIfAborted();
       const saved = await snapshot();
-      if (saved.access || saved.refresh || saved.pending || saved.binding) {
-        await mark("sign-out");
-        await recover(signal);
-      }
+      if (!saved.access && !saved.refresh && !saved.pending && !saved.binding) return;
+      if (!saved.access || saved.binding?.actorId !== expectedActorId) throw changed();
+      // Do not authorize a new logout by local storage alone or by a denied
+      // access read. An existing quarantined operation has its own recovery.
+      const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
+      if (verified.role !== "customer" || verified.actorId !== expectedActorId) throw changed();
+      const before = await snapshot();
+      if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
+      signal.throwIfAborted();
+      await mark("sign-out");
+      await recover(signal, before);
     });
   }
   async function withRead<T extends { actorId: string }>(

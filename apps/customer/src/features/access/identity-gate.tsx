@@ -17,6 +17,7 @@ function friendlyError(error: unknown): string {
     if (error.code === "PHONE_CHALLENGE_LIMIT") return "انتظر قليلًا قبل طلب رمز آخر.";
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت صلاحية المحاولة.";
     if (error.code === "SIGN_OUT_REQUIRED") return "سجّل الخروج قبل تبديل الحساب.";
+    if (error.code === "CUSTOMER_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق قبل تسجيل الخروج.";
     if (error.code === "INVALID_REQUEST") return "تحقّق من صيغة الرقم أو الرمز.";
     if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة؛ أعد قراءة الجلسة قبل إعادة المحاولة.";
   }
@@ -161,15 +162,20 @@ export default function CustomerIdentityGate() {
     setCode("");
     setPhone("");
   });
-  const signOut = () => void run(async signal => {
-    await signOutCustomer(signal);
-    if (!signal.aborted && foreground.current()) {
-      setSession(null);
-      setTicket("");
-      setCode("");
-      setPhone("");
-    }
-  });
+  const signOut = () => {
+    if (!session) return;
+    const expectedActorId = session.actorId;
+    void run(async signal => {
+      conceal();
+      await signOutCustomer(signal, expectedActorId);
+      if (!signal.aborted && foreground.current()) {
+        setEnabled(true);
+        setTicket("");
+        setCode("");
+        setPhone("");
+      }
+    });
+  };
 
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;

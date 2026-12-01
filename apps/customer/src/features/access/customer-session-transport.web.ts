@@ -1,6 +1,6 @@
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import {
-  IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
+  IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 
 type State = { enabled: boolean; session: VerifiedIdentitySession | null };
@@ -13,7 +13,7 @@ function customer(value: unknown): VerifiedIdentitySession {
   if (result.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   return result;
 }
-async function webRequest(method: "GET" | "POST" | "DELETE", status: number, signal: AbortSignal, data?: object) {
+async function webRequest(method: "GET" | "POST" | "DELETE", status: number, signal: AbortSignal, data?: object, expectedActorId?: string) {
   const mutation = method !== "GET";
   const invalid = () => new IdentityClientError(502, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
   signal.throwIfAborted();
@@ -24,7 +24,11 @@ async function webRequest(method: "GET" | "POST" | "DELETE", status: number, sig
   try {
     reply = await fetch("/api/customer-auth", {
       method, signal: lifetime, credentials: "same-origin", redirect: "error", cache: "no-store",
-      ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+      headers: {
+        ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(expectedActorId === undefined ? {} : { "X-Customer-Context": encodeURIComponent(expectedActorId) }),
+      },
+      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
     });
   } catch { throw new IdentityClientError(0, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE"); }
   try {
@@ -88,6 +92,7 @@ export async function verifyCustomerCode(ticket: string, code: string, signal: A
     } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
   });
 }
-export async function signOutCustomer(signal: AbortSignal): Promise<void> {
-  await webSerial(signal, () => webRequest("DELETE", 204, signal));
+export async function signOutCustomer(signal: AbortSignal, expectedActorId: string): Promise<void> {
+  if (!isIdentityActorId(expectedActorId)) throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+  await webSerial(signal, () => webRequest("DELETE", 204, signal, undefined, expectedActorId));
 }
