@@ -1,11 +1,11 @@
 import type { NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { bindCustomerForeground } from "../../src/features/access/customer-foreground";
-import CustomerDeviceNotificationSettings from "../../src/features/notifications/device-notification-settings";
 import { acknowledgeNotification, readNotifications } from "../../src/features/notifications/inbox-transport";
 import { createNotificationInbox, emptyNotificationInbox } from "../../src/features/notifications/inbox-view";
 
@@ -43,7 +43,7 @@ export default function NotificationsInbox() {
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 720, width: "100%", alignSelf: "center" }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>
-        <CustomerDeviceNotificationSettings />
+        <DeviceNotificationSettings testIdPrefix="customer" />
         <View testID="customer-notification-inbox" style={{ gap: 12, padding: 16, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, backgroundColor: theme.surface }}>
           <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>إشعارات الحساب</Text>
           <Text style={{ color: theme.colorSecondary }}>يتضمن هذا الصندوق حاليًا قرارات اعتماد الكابتن. تحديثات الطلبات والإرسال إلى الجهاز غير مفعّلة.</Text>

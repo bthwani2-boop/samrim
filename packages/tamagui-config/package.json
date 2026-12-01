@@ -10,10 +10,12 @@
     "./appearance": "./src/appearance.tsx",
     "./navigation": "./src/navigation.tsx",
     "./appearance-preferences": "./src/appearance-preferences.tsx",
-    "./radio-group": "./src/radio-group.ts"
+    "./radio-group": "./src/radio-group.ts",
+    "./notification-settings": "./src/notification-settings.tsx"
   },
   "dependencies": {
     "@bthwani/design-system": "workspace:*",
+    "@bthwani/device-readiness": "workspace:*",
     "@tamagui/config": "3.3.1",
     "tamagui": "3.3.1"
   },
@@ -24,10 +26,14 @@
   "devDependencies": {
     "typescript": "7.0.2",
     "@types/react": "19.3.0",
+    "expo-notifications": "58.1.10",
+    "expo-router": "58.0.33",
     "react": "19.3.0",
     "react-native": "0.88.1"
   },
   "peerDependencies": {
+    "expo-notifications": "58.1.10",
+    "expo-router": "58.0.33",
     "react": "19.3.0",
     "react-native": "0.88.1"
   }

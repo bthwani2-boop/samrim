@@ -2,6 +2,7 @@ import type { MerchantCatalogStatus, MerchantDSHStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
 import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
+import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -9,7 +10,6 @@ import MerchantPrivateCatalog from "../catalog/merchant-private-catalog";
 import EmployeesScreen from "../employees/employees-screen";
 import WalletScreen from "../finance/wallet-screen";
 import InsightsScreen from "../insights/insights-screen";
-import MerchantDeviceNotificationSettings from "../notifications/device-notification-settings";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
@@ -316,12 +316,12 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
           ) : section === "account" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
-              <MerchantDeviceNotificationSettings />
+              <DeviceNotificationSettings testIdPrefix="merchant" />
             </View>
           ) : section === "more" && !web ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
-              <MerchantDeviceNotificationSettings />
+              <DeviceNotificationSettings testIdPrefix="merchant" />
               {merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
                 .map(item => navigationButton(item))}
             </View>

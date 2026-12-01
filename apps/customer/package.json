@@ -16,7 +16,6 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@bthwani/device-readiness": "workspace:*",
     "@bthwani/dsh": "workspace:*",
     "@bthwani/http-json": "workspace:*",
     "@bthwani/identity": "workspace:*",
