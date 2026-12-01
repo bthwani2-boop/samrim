@@ -177,6 +177,49 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatalf("revoked Captain could be reinstated: %v", err)
 	}
 
+	t.Run("exact revisions reserve safety transitions", func(t *testing.T) {
+		const max int64 = 9007199254740991
+		const subject = "captain-version-boundary"
+		if _, e := db.ExecContext(ctx, "INSERT INTO "+queryBase+"captain_standing(actor_id,status,version,changed_by_actor,change_reason) VALUES ($1,'APPROVED',$2,'operations-reviewer-s02','synthetic numeric boundary')", subject, max-2); e != nil {
+			t.Fatal(e)
+		}
+		for _, v := range []int64{max - 1, max, max + 1} {
+			if _, e := db.ExecContext(ctx, "UPDATE "+queryBase+"captain_standing SET version=$2 WHERE actor_id=$1", subject, v); e == nil {
+				t.Fatalf("SQL admitted unsafe active revision %d", v)
+			}
+		}
+		command := Change{ActorID: subject, Status: Suspended, ExpectedVersion: max - 2, OperationID: "boundary-suspend-01", Reason: "synthetic safety transition"}
+		got, e := svc.Change(ctx, "operator-opaque", command)
+		if e != nil || got.Version != max-1 || got.Status != Suspended {
+			t.Fatalf("final suspension: %+v %v", got, e)
+		}
+		command.Status = Approved
+		command.ExpectedVersion = max - 1
+		command.OperationID = "boundary-restore-01"
+		if _, e = svc.Change(ctx, "operator-opaque", command); !errors.Is(e, ErrInvalidChange) {
+			t.Fatalf("unsafe restoration admitted: %v", e)
+		}
+		command.Status = Revoked
+		command.OperationID = "boundary-revoke-01"
+		got, e = svc.Change(ctx, "operator-opaque", command)
+		if e != nil || got.Version != max || got.Status != Revoked {
+			t.Fatalf("final revocation: %+v %v", got, e)
+		}
+		replay, e := svc.Change(ctx, "operator-opaque", command)
+		if e != nil || replay != got {
+			t.Fatalf("last revision replay: %+v %v", replay, e)
+		}
+		stored, e := independentRepo.Read(ctx, subject)
+		if e != nil || stored != got {
+			t.Fatalf("durable final revision: %+v %v", stored, e)
+		}
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit"} {
+			var count int
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+table+" WHERE actor_id=$1", subject).Scan(&count); e != nil || count != 2 {
+				t.Fatalf("exactly two effects %s: %d %v", table, count, e)
+			}
+		}
+	})
 	inbox, err := notifications.NewRepository(independent, schema)
 	if err != nil {
 		t.Fatal(err)

@@ -1035,3 +1035,13 @@ test("Captain standing admits only data snapshots without invoking accessors", (
   assert.equal(calls, 0);
   assert.deepEqual(captainStandingFrom(valid, actor), valid);
 });
+
+test("Captain eligibility refuses revisions reserved for safety decisions", () => {
+  const actorId = "captain-exact-revision";
+  const max = Number.MAX_SAFE_INTEGER;
+  const last = { actorId, status: "APPROVED", version: max - 2 };
+  assert.deepEqual(captainStandingFrom(last, actorId), last);
+  for (const version of [max - 1, max, max + 1]) {
+    assert.throws(() => captainStandingFrom({ ...last, version }, actorId), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+});

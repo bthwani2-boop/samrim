@@ -25,7 +25,7 @@ var reviewedFreshBaseline = map[string]string{
 	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
 	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",
 	"45_customer_addresses.sql": "362d3664b50a1e4d9487d0095b5bc151d14a8bc3117309885c0a4bf1cee05f40",
-	"50_captains.sql":           "3404b8f8ddec0e9f1f38ba3ae8778c98dec503dfb3170a7e7638f3fb88de9dd8",
+	"50_captains.sql":           "8b27f38a5e3553f038733eabed04c57359c99f292221ecf5b68d4738e8ce0d74",
 	"60_employees.sql":          "d98c969d4444dabe4e81036c28f931da7cc6dec21038ef2c245934ff3448a26b",
 	"70_notifications.sql":      "9d2b9b87e342fb25e24a9e7838ba1791e22ad8cd3f82e3d0e46569582f8e0b57",
 }

@@ -48,6 +48,9 @@ test("Captain review mutation refuses invalid actor, status, version, operation 
       [actorId, { ...change, status: "PENDING" }],
       [actorId, { ...change, expectedVersion: 0 }],
       [actorId, { ...change, expectedVersion: 1.5 }],
+      [actorId, { ...change, expectedVersion: Number.MAX_SAFE_INTEGER }],
+      [actorId, { ...change, expectedVersion: Number.MAX_SAFE_INTEGER - 2 }],
+      [actorId, { ...change, status: "SUSPENDED", expectedVersion: Number.MAX_SAFE_INTEGER - 1 }],
       [actorId, { ...change, operationId: 12345678 }],
       [actorId, { ...change, operationId: ["op-captain-12345"] }],
       [actorId, { ...change, operationId: { toString: "op-captain-12345" } }],
@@ -117,4 +120,18 @@ test("Captain page admission rejects invalid cursor and row status before return
   assert.equal(sdk.operatorCaptainStandingPageFrom({ ...valid, nextCursor: 123 }, "APPROVED", 1), undefined);
   assert.equal(sdk.operatorCaptainStandingPageFrom({ items: [null] }, "APPROVED", 1), undefined);
   assert.equal(sdk.operatorCaptainStandingFrom({ ...standing, version: "3" }), undefined);
+});
+
+test("Captain standing preserves the final exact suspension and revocation revisions", async () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const suspended = { ...change, status: "SUSPENDED", expectedVersion: max - 2 };
+  const revoked = { ...change, status: "REVOKED", expectedVersion: max - 1 };
+  for (const payload of [suspended, revoked]) {
+    const result = { actorId, status: payload.status, version: payload.expectedVersion + 1 };
+    await withFetch(async () => ownerJSON(result), async () =>
+      assert.deepEqual(await sdk.changeOperatorCaptainStanding(base, actorId, bearer, payload), result));
+  }
+  assert.equal(sdk.operatorCaptainStandingFrom({ actorId, status: "APPROVED", version: max - 1 }), undefined);
+  assert.equal(sdk.operatorCaptainStandingFrom({ actorId, status: "SUSPENDED", version: max }), undefined);
+  assert.deepEqual(sdk.operatorCaptainStandingFrom({ actorId, status: "REVOKED", version: max }), { actorId, status: "REVOKED", version: max });
 });

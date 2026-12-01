@@ -415,3 +415,32 @@ func TestCaptainPrivateReadDoesNotDiscloseMissingRecordAfterRevocation(t *testin
 		t.Fatalf("missing record disclosure after revocation: %+v %v", result, err)
 	}
 }
+
+func TestCaptainRevisionDomain(t *testing.T) {
+	const max int64 = 9007199254740991
+	id := &fakeIdentity{actor: Actor{ID: "captain-test", Role: "captain"}}
+	for _, v := range []int64{0, max + 1, 9223372036854775807} {
+		repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-test", Status: Approved, Version: v}}
+		if _, err := NewService(id, repo).ReadSelf(t.Context(), "opaque", "captain"); !errors.Is(err, ErrOwnerUnavailable) {
+			t.Errorf("unrepresentable standing %d: %v", v, err)
+		}
+	}
+	id.actor = Actor{ID: "operator-test", Role: "operator"}
+	id.allow = true
+	for _, v := range []int64{0, max, max + 1, 9223372036854775807} {
+		repo := &fakeStandingRepository{}
+		cmd := Change{ActorID: "captain-test", Status: Revoked, ExpectedVersion: v, OperationID: "operation-1234", Reason: "synthetic review"}
+		if _, err := NewService(id, repo).Change(t.Context(), "opaque", cmd); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
+			t.Errorf("inadmissible expected version %d reached repository: %v / %d", v, err, repo.changes)
+		}
+		cmd.ActingActorID = id.actor.ID
+		if validDecision(cmd) {
+			t.Errorf("repository admitted %d", v)
+		}
+	}
+	// Keep exact last-version revocation and replay representable.
+	cmd := Change{ActorID: "captain-test", Status: Revoked, ExpectedVersion: max - 1, OperationID: "operation-1234", Reason: "synthetic review"}
+	if got, err := NewService(id, &fakeStandingRepository{}).Change(t.Context(), "opaque", cmd); err != nil || got.Version != max {
+		t.Errorf("last exact successor unavailable: %+v %v", got, err)
+	}
+}

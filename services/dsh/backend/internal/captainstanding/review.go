@@ -94,7 +94,7 @@ func (s *Service) ListForOperator(ctx context.Context, bearer string, status Sta
 	}
 	previous := after
 	for _, item := range items {
-		if !reviewActorID(item.ActorID) || item.Status != status || item.Version < 1 || item.ActorID <= previous {
+		if !reviewActorID(item.ActorID) || item.Status != status || !validStandingVersion(item.Status, item.Version) || item.ActorID <= previous {
 			return StandingPage{}, ErrOwnerUnavailable
 		}
 		previous = item.ActorID
@@ -125,7 +125,7 @@ func (s *Service) ReadForOperator(ctx context.Context, bearer, actorID string) (
 	if errors.Is(err, ErrNotEligible) {
 		return Standing{}, ErrNotFound
 	}
-	if err != nil || standing.ActorID != actorID || !reviewStatus(standing.Status) || standing.Version < 1 {
+	if err != nil || standing.ActorID != actorID || !reviewStatus(standing.Status) || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	return standing, nil

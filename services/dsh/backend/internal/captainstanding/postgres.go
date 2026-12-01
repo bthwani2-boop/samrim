@@ -32,7 +32,13 @@ func NewPostgresRepository(db *sql.DB, schema string) (*PostgresRepository, erro
 func scanStanding(row interface{ Scan(...any) error }) (Standing, error) {
 	var result Standing
 	err := row.Scan(&result.ActorID, &result.Status, &result.Version)
-	return result, err
+	if err != nil {
+		return Standing{}, err
+	}
+	if !identityaccess.ValidActorID(result.ActorID) || !validStandingVersion(result.Status, result.Version) {
+		return Standing{}, ErrOwnerUnavailable
+	}
+	return result, nil
 }
 
 func (r *PostgresRepository) Read(ctx context.Context, actorID string) (Standing, error) {
@@ -107,7 +113,7 @@ func hashCommand(c Change) (string, error) {
 
 func validDecision(c Change) bool {
 	return reviewActorID(c.ActorID) && identityaccess.ValidActorID(c.ActingActorID) &&
-		c.ExpectedVersion >= 1 && operationID.MatchString(c.OperationID) &&
+		validChangeVersion(c.Status, c.ExpectedVersion) && operationID.MatchString(c.OperationID) &&
 		(c.Status == Approved || c.Status == Suspended || c.Status == Revoked) &&
 		strings.TrimSpace(c.Reason) != "" && len([]rune(c.Reason)) <= 300
 }
@@ -145,6 +151,9 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 		}
 		var priorStatus Status
 		if err := tx.QueryRowContext(ctx, "SELECT new_status FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing_audit WHERE actor_id=$1 AND operation_id=$2 AND version=$3", c.ActorID, c.OperationID, priorVersion).Scan(&priorStatus); err != nil {
+			return Standing{}, ErrOwnerUnavailable
+		}
+		if priorStatus != c.Status || !validStandingVersion(priorStatus, priorVersion) || priorVersion != c.ExpectedVersion+1 || priorVersion > old.Version {
 			return Standing{}, ErrOwnerUnavailable
 		}
 		if tx.Commit() != nil {

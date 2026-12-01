@@ -1,4 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
+import { captainStandingVersionValid } from "./captain-standing.ts";
 import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -50,7 +51,7 @@ export function operatorCaptainStandingFrom(value: unknown): OperatorCaptainStan
   const v = ownerRecord(value);
   if (!v || !exactOwnerKeys(v, ["actorId", "status", "version"]) ||
       !isCaptainStandingActorId(v.actorId) || !captainStandingStatuses.includes(v.status as CaptainStandingStatus) ||
-      typeof v.version !== "number" || !Number.isSafeInteger(v.version) || v.version < 1) return undefined;
+      !captainStandingVersionValid(v.status as CaptainStandingStatus, v.version)) return undefined;
   return { actorId: v.actorId, status: v.status as CaptainStandingStatus, version: v.version };
 }
 // PostgreSQL C collation and Go string comparison both order UTF-8 bytes.
@@ -92,11 +93,18 @@ export function operatorCaptainStandingPageFrom(
       captainCursorActor(nextCursor, status) !== previous || nextCursor === cursor) return undefined;
   return { items, nextCursor };
 }
+/** A review decision must leave an exactly representable successor. */
+export function captainStandingChangeVersionValid(status: unknown, expectedVersion: unknown): expectedVersion is number {
+  return (status === "APPROVED" || status === "SUSPENDED" || status === "REVOKED") &&
+    typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion) && expectedVersion >= 1 &&
+    captainStandingVersionValid(status, expectedVersion + 1);
+}
+
 export function operatorCaptainStandingChangeFrom(value: unknown): OperatorCaptainStandingChange | undefined {
   const v = ownerRecord(value);
   if (!v || !exactOwnerKeys(v, ["status", "expectedVersion", "operationId", "reason"]) ||
       (v.status !== "APPROVED" && v.status !== "SUSPENDED" && v.status !== "REVOKED") ||
-      typeof v.expectedVersion !== "number" || !Number.isSafeInteger(v.expectedVersion) || v.expectedVersion < 1 ||
+      !captainStandingChangeVersionValid(v.status, v.expectedVersion) ||
       typeof v.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(v.operationId) ||
       typeof v.reason !== "string" || v.reason.trim() !== v.reason ||
       Array.from(v.reason).length < 1 || Array.from(v.reason).length > 300) return undefined;

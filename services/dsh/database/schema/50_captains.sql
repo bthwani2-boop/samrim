@@ -3,7 +3,7 @@
 CREATE TABLE __SCHEMA__.captain_standing (
     actor_id text PRIMARY KEY CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     status text NOT NULL CHECK (status IN ('PENDING','APPROVED','SUSPENDED','REVOKED')),
-    version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
+    version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND CASE status WHEN 'REVOKED' THEN 9007199254740991 WHEN 'SUSPENDED' THEN 9007199254740990 ELSE 9007199254740989 END),
     changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -12,16 +12,17 @@ CREATE TABLE __SCHEMA__.captain_standing_commands (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
-    resulting_version bigint NOT NULL CHECK (resulting_version >= 2),
+    resulting_version bigint NOT NULL CHECK (resulting_version BETWEEN 2 AND 9007199254740991),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (actor_id, operation_id)
 );
 CREATE TABLE __SCHEMA__.captain_standing_audit (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,
-    version bigint NOT NULL CHECK (version >= 2),
+    version bigint NOT NULL CHECK (version BETWEEN 2 AND 9007199254740991),
     operation_id text NOT NULL,
     previous_status text NOT NULL CHECK (previous_status IN ('PENDING','APPROVED','SUSPENDED','REVOKED')),
     new_status text NOT NULL CHECK (new_status IN ('APPROVED','SUSPENDED','REVOKED')),
+    CHECK (version <= CASE new_status WHEN 'REVOKED' THEN 9007199254740991 WHEN 'SUSPENDED' THEN 9007199254740990 ELSE 9007199254740989 END),
     acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),

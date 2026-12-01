@@ -143,7 +143,7 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 		Version int64  `json:"version"`
 	}
 	if json.Unmarshal(raw, &body, json.RejectUnknownMembers(true)) != nil || ctx.Err() != nil ||
-		body.ActorID != actorID || body.Status != "APPROVED" || body.Version < 1 {
+		body.ActorID != actorID || body.Status != "APPROVED" || body.Version < 1 || body.Version > 9007199254740989 {
 		return ErrCaptainStandingOwnerUnavailable
 	}
 	return nil

@@ -104,15 +104,15 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		page.Items[0].Phone != candidate.Phone || page.Items[0].Contacted {
 		t.Fatalf("durable readback with dedupe: %+v %v", page, err)
 	}
-	_, err = NewInterestService(interestIdentity{allow: false}, repo).List(ctx, "operator-test-token", InterestFilter{Limit: 20})
+	_, err = NewInterestService(interestIdentity{allow: false}, repo).List(ctx, testfixture.Bearer("operator-test-token"), InterestFilter{Limit: 20})
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("unpermitted operator could read personal data: %v", err)
 	}
-	entry, err := svc.MarkContacted(ctx, "operator-test-token", page.Items[0].ID)
+	entry, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
 	if err != nil || !entry.Contacted {
 		t.Fatalf("mark contacted: %+v %v", entry, err)
 	}
-	again, err := svc.MarkContacted(ctx, "operator-test-token", page.Items[0].ID)
+	again, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
 	if err != nil || !again.Contacted {
 		t.Fatalf("repeat marking: %+v %v", again, err)
 	}

@@ -31,6 +31,29 @@ const (
 	Revoked   Status = "REVOKED"
 )
 
+// Reserve exact JSON revisions for withdrawal of eligibility and terminal
+// revocation. Never grant a standing that cannot be suspended and revoked.
+const maxStandingVersion int64 = 9007199254740991
+
+func validStandingVersion(status Status, version int64) bool {
+	if version < 1 {
+		return false
+	}
+	switch status {
+	case Pending, Approved:
+		return version <= maxStandingVersion-2
+	case Suspended:
+		return version <= maxStandingVersion-1
+	case Revoked:
+		return version <= maxStandingVersion
+	default:
+		return false
+	}
+}
+func validChangeVersion(status Status, expected int64) bool {
+	return expected >= 1 && expected < maxStandingVersion && validStandingVersion(status, expected+1)
+}
+
 type Actor struct {
 	ID   string
 	Role string
@@ -166,7 +189,7 @@ func (s *Service) ReadSelfApplication(ctx context.Context, bearer string) (Stand
 }
 
 func applicationStanding(standing Standing, actorID string) (Standing, error) {
-	if standing.ActorID != actorID || standing.Version < 1 {
+	if standing.ActorID != actorID || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	switch standing.Status {
@@ -196,7 +219,7 @@ func (s *Service) ReadSelf(ctx context.Context, bearer, requiredRole string) (St
 	if errors.Is(err, ErrNotEligible) {
 		return Standing{}, ErrNotEligible
 	}
-	if err != nil || standing.ActorID != actor.ID || standing.Version < 1 {
+	if err != nil || standing.ActorID != actor.ID || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	if standing.Status != Approved {
@@ -210,7 +233,7 @@ var operationID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 // Change requires current Operations authority and a distinct approving actor.
 // The repository owns the immutable decision, replay record and audit.
 func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
-	if !reviewActorID(cmd.ActorID) || cmd.ExpectedVersion < 1 ||
+	if !reviewActorID(cmd.ActorID) || !validChangeVersion(cmd.Status, cmd.ExpectedVersion) ||
 		(cmd.Status != Approved && cmd.Status != Suspended && cmd.Status != Revoked) ||
 		!operationID.MatchString(cmd.OperationID) ||
 		len(strings.TrimSpace(cmd.Reason)) < 1 || len([]rune(cmd.Reason)) > 300 ||
@@ -233,7 +256,7 @@ func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standi
 		return Standing{}, err
 	}
 	if standing.ActorID != cmd.ActorID || standing.Status != cmd.Status ||
-		standing.Version < 2 || standing.Version-1 != cmd.ExpectedVersion {
+		!validStandingVersion(standing.Status, standing.Version) || standing.Version != cmd.ExpectedVersion+1 {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	return standing, nil

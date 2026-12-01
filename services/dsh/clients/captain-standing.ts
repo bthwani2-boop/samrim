@@ -31,13 +31,24 @@ export class CaptainStandingError extends Error {
   }
 }
 
+// DSH owns the exact numeric domain and reserves the final safety revisions.
+export function captainStandingVersionValid(status: string, version: unknown): version is number {
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return false;
+  switch (status) {
+    case "PENDING": case "APPROVED": return version <= Number.MAX_SAFE_INTEGER - 2;
+    case "SUSPENDED": return version <= Number.MAX_SAFE_INTEGER - 1;
+    case "REVOKED": return true;
+    default: return false;
+  }
+}
+
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
   const record = ownerRecord(value);
   if (!isIdentityActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
-    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw invalid();
+    !captainStandingVersionValid(status, version)) throw invalid();
   return { actorId, status, version };
 }
 

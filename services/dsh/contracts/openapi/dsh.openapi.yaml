@@ -1152,7 +1152,7 @@ components:
       properties:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, const: APPROVED }
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740989 }
     Standing:
       type: object
       additionalProperties: false
@@ -1160,7 +1160,20 @@ components:
       properties:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, enum: [PENDING, APPROVED, SUSPENDED, REVOKED] }
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      allOf:
+        - if:
+            properties:
+              status: { enum: [PENDING, APPROVED] }
+          then:
+            properties:
+              version: { maximum: 9007199254740989 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              version: { maximum: 9007199254740990 }
     OperatorCaptainStandingPage:
       type: object
       additionalProperties: false
@@ -1177,9 +1190,22 @@ components:
       required: [status, expectedVersion, operationId, reason]
       properties:
         status: { type: string, enum: [APPROVED, SUSPENDED, REVOKED] }
-        expectedVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         reason: { type: string, minLength: 1, maxLength: 300 }
+      allOf:
+        - if:
+            properties:
+              status: { const: APPROVED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740988 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740989 }
     CaptainInterestInput:
       type: object
       additionalProperties: false
