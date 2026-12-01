@@ -48,7 +48,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, address]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   address: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }

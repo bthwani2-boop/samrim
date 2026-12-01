@@ -129,6 +129,18 @@ components:
       required: true
       schema: { $ref: '#/components/schemas/PublicId' }
   schemas:
+    IdentityActorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
+      description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
+    CaptainStandingPathActorId:
+      allOf:
+        - { $ref: '#/components/schemas/IdentityActorId' }
+      pattern: '^[^/\\]+$'
+      not: { enum: ['.', '..'] }
+      description: Canonical Identity actor ID addressable as a Captain review path segment.
     PositiveInt64Yer:
       type: string
       description: Canonical positive whole YER as decimal text, from 1 through 9223372036854775807.
@@ -153,7 +165,7 @@ components:
       required: [storeId, actorId, name, description, published, version]
       properties:
         storeId: { $ref: '#/components/schemas/PublicId' }
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         name: { type: string, minLength: 1, maxLength: 120 }
         description: { type: string, maxLength: 1000 }
         published: { type: boolean }
@@ -171,7 +183,7 @@ components:
           maxItems: 3
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         reason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
       if:
@@ -227,7 +239,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         runId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
@@ -306,7 +318,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, totalOffers, publishedOffers, availableOffers, unavailableOffers, stockoutOffers]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         totalOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         publishedOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
@@ -318,7 +330,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, items]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         items:
           type: array
@@ -330,7 +342,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, addressId, status]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
         status: { type: string, enum: [SERVICEABLE, UNSERVICEABLE, UNAVAILABLE] }
@@ -373,7 +385,7 @@ components:
       additionalProperties: false
       required: [actorId, items]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         items:
           type: array
           maxItems: 20
@@ -384,7 +396,7 @@ components:
       additionalProperties: false
       required: [actorId, address, replay]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         address: { $ref: '#/components/schemas/CustomerAddress' }
         replay: { type: boolean }
     CustomerCartLine:
@@ -403,7 +415,7 @@ components:
       additionalProperties: false
       required: [actorId, carts]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         carts:
           type: array
           maxItems: 20
@@ -422,7 +434,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, version, lines]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         version: { type: integer, minimum: 0, maximum: 9007199254740991 }
         lines:
@@ -462,7 +474,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, cartVersion, lines, merchandiseSubtotalYer, checkoutReady]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         lines:
@@ -514,7 +526,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
@@ -655,7 +667,7 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryEntry:
@@ -668,7 +680,7 @@ components:
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryPage:
@@ -775,7 +787,7 @@ components:
       additionalProperties: false
       required: [actorId, stores]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         stores:
           type: array
           maxItems: 100
@@ -862,7 +874,7 @@ components:
         version: { type: integer, minimum: 1 }
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     CityStoreOperationalPolicyHistoryPage:
@@ -925,8 +937,20 @@ components:
         pausedUntil: { type: string, format: date-time, description: Omitted when the Store has no explicit pause }
         preparationMinutes: { type: integer, minimum: 0 }
         version: { type: integer, minimum: 1 }
-        actingActorId: { type: string, maxLength: 128 }
+        actingActorId:
+          oneOf:
+            - { const: '' }
+            - { $ref: '#/components/schemas/IdentityActorId' }
         reason: { type: string, maxLength: 300 }
+      if:
+        properties:
+          weekly: { type: 'null' }
+      then:
+        properties:
+          actingActorId: { const: '' }
+      else:
+        properties:
+          actingActorId: { $ref: '#/components/schemas/IdentityActorId' }
     OperationalAvailabilityChange:
       type: object
       additionalProperties: false
@@ -1037,7 +1061,7 @@ components:
       additionalProperties: false
       required: [actorId, status, version]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, const: APPROVED }
         version: { type: integer, minimum: 1 }
     Standing:
@@ -1045,7 +1069,7 @@ components:
       additionalProperties: false
       required: [actorId, status, version]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, enum: [PENDING, APPROVED, SUSPENDED, REVOKED] }
         version: { type: integer, minimum: 1 }
     OperatorCaptainStandingPage:

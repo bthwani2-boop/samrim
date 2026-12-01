@@ -175,7 +175,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
+                  registeredByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
         '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
@@ -383,7 +383,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
+                  registeredByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
         '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
@@ -453,7 +453,7 @@ components:
       properties:
         employeeId: { $ref: '#/components/schemas/EmployeeId' }
         version: { type: integer, minimum: 2, maximum: 9007199254740991 }
-        changedByActorId: { type: string, minLength: 1, maxLength: 128 }
+        changedByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         recordedAt: { type: string, format: date-time }
         reason: { type: string, minLength: 1, maxLength: 240 }
         before: { $ref: '#/components/schemas/EmployeeProfile' }

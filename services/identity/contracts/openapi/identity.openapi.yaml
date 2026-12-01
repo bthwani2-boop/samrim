@@ -49,12 +49,18 @@ components:
       scheme: bearer
       description: Identity-issued opaque high-entropy session secret, never a client-asserted actor or role header
   schemas:
+    IdentityActorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
+      description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
     Principal:
       type: object
       additionalProperties: false
       required: [actorId, role, sessionExpiresAt]
       properties:
-        actorId: {type: string, minLength: 1, maxLength: 128}
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
         sessionExpiresAt: {type: string, format: date-time}
     MerchantAdmission:

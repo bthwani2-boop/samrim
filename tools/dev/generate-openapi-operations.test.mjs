@@ -18,6 +18,56 @@ function fixture(t, owner) {
   return { base, contract: path.join(base, dir) };
 }
 
+test("owner actor schemas share the same Unicode contract and references", () => {
+  const schemas = [];
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    const folder = path.join(root, "services", owner, "contracts", "openapi");
+    const entry = YAML.parse(readFileSync(path.join(folder, owner + ".openapi.yaml"), "utf8"));
+    const schema = entry.components.schemas.IdentityActorId;
+    assert.ok(schema, owner + " actor schema");
+    schemas.push(schema);
+    assert.equal(schema.type, "string");
+    assert.equal(schema.minLength, 1);
+    assert.equal(schema.maxLength, 128);
+    assert.match(schema.description, /128 UTF-8 bytes/);
+    const pattern = new RegExp(schema.pattern, "u");
+    for (const value of ["a", "a b", "\u0639", "\u{1F600}", "\ufeff", "e\u0301", "\u00e9", "a/b"]) assert.ok(pattern.test(value), JSON.stringify(value));
+    for (const value of ["", " a", "a ", "\u0085a", "a\u0000b", "a\u007fb", "a\u00a0", "a\u2028", "\u3000a"]) assert.ok(!pattern.test(value), JSON.stringify(value));
+    const documents = [[owner + ".openapi.yaml", entry], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+      ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+    let count = 0;
+    for (const [name, doc] of documents) {
+      const expected = (name.startsWith("paths/") ? "../" + owner + ".openapi.yaml" : "") + "#/components/schemas/IdentityActorId";
+      const visit = value => {
+        if (!value || typeof value !== "object") return;
+        for (const [key, child] of Object.entries(value)) {
+          if (["actorId", "ownerActorId", "changedByActor", "registeredByActorId", "changedByActorId"].includes(key)) {
+            assert.equal(child.$ref, expected, owner + " " + name + " " + key);
+            count++;
+          }
+          visit(child);
+        }
+      };
+      visit(doc);
+    }
+    assert.ok(count > 0);
+    if (owner === "dsh") {
+      const availability = entry.components.schemas.OperationalAvailability;
+      assert.equal(availability.then.properties.actingActorId.const, "");
+      assert.equal(availability.else.properties.actingActorId.$ref, "#/components/schemas/IdentityActorId");
+      const captain = documents.find(([name]) => name === "paths/captain-standing.yaml")[1].paths["/v1/operators/captains/{actorId}/standing"];
+      for (const method of ["get", "patch"]) assert.equal(captain[method].parameters.find(p => p.name === "actorId").schema.$ref, "../dsh.openapi.yaml#/components/schemas/CaptainStandingPathActorId");
+      const route = entry.components.schemas.CaptainStandingPathActorId;
+      assert.equal(route.allOf[0].$ref, "#/components/schemas/IdentityActorId");
+      assert.deepEqual(route.not.enum, [".", ".."]);
+      assert.ok(!new RegExp(route.pattern, "u").test("a/b"));
+      assert.ok(!new RegExp(route.pattern, "u").test("a\\b"));
+    }
+  }
+  assert.deepEqual(schemas[0], schemas[1]);
+  assert.deepEqual(schemas[0], schemas[2]);
+});
+
 // Compatibility floor, not another source of current operations. New owner operations
 // need not change a count; deleting or changing a previously admitted endpoint
 // requires deliberate consumer migration and an explicit compatibility-test update.

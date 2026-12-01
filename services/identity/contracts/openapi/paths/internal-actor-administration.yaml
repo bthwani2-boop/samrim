@@ -25,7 +25,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, permission]
                 properties:
-                  actorId: {type: string, minLength: 1, maxLength: 128}
+                  actorId: { $ref: '../identity.openapi.yaml#/components/schemas/IdentityActorId' }
                   permission:
                     type: string
                     enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
