@@ -164,9 +164,9 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
   assert.equal(check().status, 0);
 });
 
-test("CI admits development pushes without broadening PR targets or archive pushes", () => {
+test("CI admits one route for development PRs and main pushes", () => {
   assert.deepEqual(workflow.on, {
-    push: { branches: ["main", "codex/development-*"] },
+    push: { branches: ["main"] },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
