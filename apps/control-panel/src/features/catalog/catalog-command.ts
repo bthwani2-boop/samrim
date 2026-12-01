@@ -5,8 +5,6 @@ import { useEffect, useRef, useState } from "react";
 
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type Attempt<C> = Readonly<{ id: string; change: C }>;
-export type CategoryAttempt = Attempt<CatalogCategoryChange>;
-export type VerticalAttempt = Attempt<CatalogVerticalChange>;
 type Outcome<R> = { status: "confirmed"; receipt: R } | { status: "rejected" | "denied" | "conflict" | "unknown" };
 
 function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string, input: unknown) => C | undefined,

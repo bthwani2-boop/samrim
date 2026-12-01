@@ -131,10 +131,15 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
   }
 });
 
-test("shared HTTP JSON source selects exactly its package and both application consumers", () => {
+test("shared HTTP JSON source selects the complete owner and application consumer chain", () => {
+  // The package is shared by Identity, DSH and WLT SDKs as well as the
+  // browser consumers. Captain reaches it transitively through its SDKs.
+  // Native owner projects explicitly depend on their respective SDKs.
   assert.deepEqual(affected("packages/http-json/src/index.ts"), [
-    "@bthwani/customer", "@bthwani/http-json", "@bthwani/merchant",
-  ]);
+    "@bthwani/captain", "@bthwani/control-panel", "@bthwani/customer",
+    "@bthwani/dsh", "@bthwani/http-json", "@bthwani/identity",
+    "@bthwani/merchant", "@bthwani/wlt", ...goProjects,
+  ].sort());
 });
 
 test("merchant-local feature change does not select unrelated owner or app tests", () => {
