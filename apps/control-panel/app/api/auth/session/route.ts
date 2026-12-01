@@ -2,12 +2,11 @@ import {
   IdentityClientError,
   identityOperations,
   readVerifiedIdentitySession,
-  reviewOriginalOperatorPermissions,
   revokePersistentIdentitySession,
   rotatePersistentIdentitySession,
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
-import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
+import { readOperatorAccessState, readOriginalOperatorPermissionState } from "../../../../src/server/operator-passkey-access";
 import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, type OperatorPasskeyConfig, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 import { isEmptyRequestBody, operatorIdentityRequest } from "../../../../src/server/operator-passkey-transport";
 import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
@@ -54,19 +53,11 @@ function denied(error: unknown): boolean {
   return error instanceof IdentityClientError && [401, 403].includes(error.status);
 }
 
-async function originalAuthority(config: OperatorPasskeyConfig, bearer: string, actorId: string): Promise<boolean | null> {
-  try {
-    await reviewOriginalOperatorPermissions(config.identityOrigin, bearer, actorId, AbortSignal.timeout(4000));
-    return true;
-  } catch (error) {
-    return error instanceof IdentityClientError && [403, 404].includes(error.status) ? false : null;
-  }
-}
-
 async function admitted(config: OperatorPasskeyConfig, bearer: string, access: Access): Promise<NextResponse> {
-  const originalOperator = await originalAuthority(config, bearer, access.actorId);
-  return originalOperator === null ? rejected(503) : NextResponse.json({
-    authenticated: true, role: "operator", ...access, originalOperator,
+  const original = await readOriginalOperatorPermissionState(config, bearer, access.actorId);
+  if (original.status !== "verified" && original.status !== "denied") return rejected(503);
+  return NextResponse.json({
+    authenticated: true, role: "operator", ...access, originalOperator: original.status === "verified",
   }, {status: 200, headers: privateHeaders});
 }
 

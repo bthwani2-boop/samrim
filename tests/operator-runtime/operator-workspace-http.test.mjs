@@ -14,6 +14,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   const expiry = new Date(Date.now() + 15 * 60_000).toISOString();
   let role = "operator";
   let ownerAvailable = true;
+  let originalReviewStatus = 403;
   let actorMismatch = false;
   let revoked = false;
   let revokeCalls = 0;
@@ -89,7 +90,12 @@ test("production Operator UI rechecks isolated Identity grants on every document
       }
       if (cursor) return send(400, { error: "INVALID_CURSOR" });
       return send(200, {
-        items: verticalPageIncomplete ? marketVerticals.slice(0, 1) : marketVerticals,
+        items: verticalPageIncomplete
+          ? [marketVerticals[0], ...Array.from(
+            { length: Number(requestUrl.searchParams.get("limit") ?? "20") - 1 },
+            (_, index) => ({ id: `grocery-extra-${String(index + 1).padStart(2, "0")}`, storeCount: 1 }),
+          )]
+          : marketVerticals,
         revision: verticalRevision,
         ...(verticalPageIncomplete ? { nextCursor: "fixture-vertical-next" } : {}),
       });
@@ -175,7 +181,13 @@ test("production Operator UI rechecks isolated Identity grants on every document
         : send(403, { error: "FORBIDDEN" });
     }
     if (route === "/v1/operators/operator-synthetic/permissions" && request.method === "GET") {
-      // This fixture is an ordinary Operator, not the original Root Owner.
+      // Synthetic authority decisions; never use the real original account.
+      if (originalReviewStatus === 200) return send(200, { targetActorId: "operator-synthetic", permissions: [
+        { permission: "operations", state: "ACTIVE", version: 1 },
+      ] });
+      if (originalReviewStatus === 401) return unauthorized();
+      if (originalReviewStatus === 404) return send(404, { error: "NOT_FOUND" });
+      if (originalReviewStatus === 503) return send(503, { error: "OWNER_UNAVAILABLE" });
       return send(403, { error: "FORBIDDEN" });
     }
     return send(404, { error: "NOT_FOUND" });
@@ -339,6 +351,33 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(html, /href="\/operations"/);
     assert.match(html, /href="\/captains"/);
     assert.doesNotMatch(html, /href="\/(?:finance|access|policies)"/);
+
+    const permissionRoute = "/api/access/operators/synthetic-target/permissions/operations";
+    const permissionAttempt = () => fetch(base + permissionRoute, {
+      method: "PATCH",
+      headers: { origin: base, cookie: `bthwani_operator_session=${token}`,
+        "X-BThwani-Operator": "operator-synthetic" },
+      body: new URLSearchParams({ state: "ACTIVE", expectedVersion: "0",
+        operationId: "synthetic-op-001", reason: "isolated authority check only" }),
+      signal: AbortSignal.timeout(7000),
+    });
+    for (const [status, expected] of [[403,403], [503,503], [404,503], [401,401]]) {
+      originalReviewStatus = status;
+      const denied = await permissionAttempt();
+      assert.equal(denied.status, expected, "original review must preserve the actual owner outcome");
+      const accessPage = await read("/access");
+      assert.match(accessPage, /الوصول إلى هذه المساحة غير متاح/);
+      if (expected === 503) {
+        assert.match(accessPage, /تعذّر التحقق من الجلسة والصلاحيات لدى Identity/);
+        assert.doesNotMatch(await read("/operations"), /الوصول إلى هذه المساحة غير متاح/,
+          "original-authority outage does not revoke independent effective grants");
+      }
+    }
+    assert.ok(!calls.includes("/v1/operators/synthetic-target/permissions/operations"),
+      "no unauthorized original permission mutation may reach Identity");
+    originalReviewStatus = 200;
+    assert.match(await read("/access"), /صلاحيات حسابك/);
+    originalReviewStatus = 403;
 
     // The same real document requests exercise admission, the owner's
     // complete category total, bounded page counts and independent revisions.

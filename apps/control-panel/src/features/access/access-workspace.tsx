@@ -1,6 +1,6 @@
 import { isOperatorActorId } from "@bthwani/identity";
 import { redirect } from "next/navigation";
-import { currentOriginalOperatorPermissions } from "../../server/current-operator-access";
+import { currentOriginalOperatorPermissionState } from "../../server/current-operator-access";
 import styles from "../operator-shell/operator-shell.module.css";
 import { admitsRouteQuery } from "../route-admission/query.ts";
 import OperatorPermissionSummary from "./operator-permission-summary";
@@ -9,8 +9,9 @@ import OperatorWorkspaceGate from "./operator-workspace-gate";
 export default async function AccessWorkspace({ searchParams }: Readonly<{
   searchParams: Promise<{ actorId?: string | string[] }>;
 }>) {
-  const original = await currentOriginalOperatorPermissions();
-  if (!original) return <OperatorWorkspaceGate hasWorkspace />;
+  const original = await currentOriginalOperatorPermissionState();
+  if (original.status !== "verified") return <OperatorWorkspaceGate
+    hasWorkspace={original.status !== "signed-out"} identityUnavailable={original.status === "unavailable"} />;
   const query = await searchParams;
   const admitted = admitsRouteQuery(query, ["actorId"]);
   const actorId = admitted ? query.actorId : undefined;
