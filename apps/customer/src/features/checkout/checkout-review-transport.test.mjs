@@ -269,3 +269,61 @@ test("unclassified commerce and Identity errors cannot discard the review draft"
     assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw error; }), { kind: "unavailable" });
   }
 });
+
+test("all admitted checkout conflicts survive the owner and browser boundary with current Identity", async t => {
+  const state = await owners(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const realFetch = globalThis.fetch;
+  let reads = 0, lost = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/customer-auth") {
+      reads++;
+      return json({ enabled: true, renewalRequired: false, session: lost && reads > 1 ? null : session() });
+    }
+    if (typeof url === "string" && url.startsWith(route)) return POST(request(JSON.parse(options.body), options.headers));
+    return realFetch(url, options);
+  });
+  state.setStatus(409);
+  for (const code of ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE",
+    "MERCHANDISE_AMOUNT_OUT_OF_RANGE", "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"]) {
+    state.setValue({ error: code });
+    const response = await POST(request());
+    assert.equal(response.status, 409, code);
+    assert.deepEqual(await response.json(), { error: code });
+    reads = 0;
+    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "conflict", code });
+    assert.equal(reads, 2);
+  }
+  for (const invalid of [{ error: "UNKNOWN" }, { error: "CART_VERSION_CONFLICT", actorId }, { error: "__proto__" }]) {
+    state.setValue(invalid); reads = 0;
+    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "unavailable" });
+  }
+  state.setValue({ error: "CART_VERSION_CONFLICT" }); reads = 0; lost = true;
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
+});
+
+test("conflict recovery is finite and preserves only owner-admitted reasons", async () => {
+  const { DshPublicError } = await import("@bthwani/dsh");
+  const { checkoutConflictRecovery, checkoutReviewFailure, parseCheckoutReviewConflict } = await import("./checkout-review-read.ts");
+  const targets = {
+    CART_VERSION_CONFLICT: "cart", CART_EMPTY_OR_TOO_LARGE: "cart", CART_LINE_UNAVAILABLE: "cart",
+    MERCHANDISE_AMOUNT_OUT_OF_RANGE: "cart", SALES_CHANNEL_NOT_ELIGIBLE: "channel",
+    ADDRESS_OR_SERVICEABILITY_UNAVAILABLE: "address", ADDRESS_VERSION_CONFLICT: "address",
+  };
+  assert.deepEqual(Object.keys(checkoutConflictRecovery).sort(), Object.keys(targets).sort());
+  for (const [code, target] of Object.entries(targets)) {
+    assert.equal(checkoutConflictRecovery[code].target, target);
+    assert.ok(checkoutConflictRecovery[code].message.length > 0);
+    assert.deepEqual(checkoutReviewFailure(new DshPublicError(409, code)), { kind: "conflict", code });
+    assert.deepEqual(parseCheckoutReviewConflict({ error: code }), { kind: "conflict", code });
+    assert.deepEqual(checkoutReviewFailure(new DshPublicError(403, code)), { kind: "unavailable" });
+  }
+  for (const body of [null, [], 42, {}, { error: null }, { error: "__proto__" }, { error: "CART_VERSION_CONFLICT", actorId }]) {
+    assert.deepEqual(parseCheckoutReviewConflict(body), { kind: "unavailable" });
+  }
+  for (const error of [new Error("CART_VERSION_CONFLICT"), new DshPublicError(409, "UNKNOWN")]) {
+    assert.deepEqual(checkoutReviewFailure(error), { kind: "unavailable" });
+  }
+});

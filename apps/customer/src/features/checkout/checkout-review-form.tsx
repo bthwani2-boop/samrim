@@ -8,10 +8,12 @@ import {
   validCustomerCheckoutReviewInput,
 } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { Link } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { verifyAddressSession } from "../addresses/address-transport";
+import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
 import { readCheckoutReview } from "./checkout-review-transport";
 import DeliveryAddressReview from "./delivery-address-review";
 import FulfillmentChoice from "./fulfillment-choice";
@@ -25,7 +27,8 @@ export type CheckoutInputDraft = Readonly<{
   salesChannel: CheckoutSalesChannel | null;
 }>;
 type ReviewState = { kind: "idle" } | { kind: "pending" } |
-  { kind: "ready"; result: CustomerCheckoutReview } | { kind: "failed"; message: string };
+  { kind: "ready"; result: CustomerCheckoutReview } | { kind: "failed"; message: string } |
+  { kind: "conflict"; code: CheckoutReviewConflict };
 
 const channels: readonly (readonly [CheckoutSalesChannel, string])[] = [
   ["DIRECT", "البيع الخاص المباشر"],
@@ -76,11 +79,12 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     const prior = active.current;
     active.current = null;
     prior?.abort();
-    setState({ kind: "idle" });
+    setState(previous => previous.kind === "conflict" ? previous : { kind: "idle" });
   }, []);
   const conceal = useCallback(() => {
     admission.current = false;
     cancelReview();
+    setState({ kind: "idle" });
     setAddress(null);
     setAdmitted(false);
   }, [cancelReview]);
@@ -195,7 +199,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
   }
 
   const input = reviewInput(draft, address, cartVersion);
-  const valid = admitted && input !== null && validCustomerCheckoutReviewInput(input);
+  const valid = admitted && state.kind !== "conflict" && input !== null && validCustomerCheckoutReviewInput(input);
   const busy = state.kind === "pending";
   async function submitReview() {
     if (!admission.current || !valid || !input || active.current) return;
@@ -210,6 +214,8 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         setState({ kind: "failed", message: "انتهت جلسة العميل. أعد فتح المراجعة." });
       } else if (read.kind === "ready") {
         setState({ kind: "ready", result: read.review });
+      } else if (read.kind === "conflict") {
+        setState(read);
       } else {
         setState({ kind: "failed", message: "تعذّر التحقق من المراجعة لدى DSH. راجع السلة والعنوان وحاول مجددًا." });
       }
@@ -229,6 +235,33 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
       dateStyle: "medium", timeStyle: "medium",
     }) : undefined;
   if (!admitted) return <Text style={{ color: theme.colorSecondary }}>{error || "جارٍ التحقق من جلسة العميل للمراجعة."}</Text>;
+
+  if (state.kind === "conflict") {
+    const recovery = checkoutConflictRecovery[state.code];
+    function recover() {
+      if (!admission.current) return;
+      if (recovery.target === "channel") changeDraft({ ...draft, salesChannel: null });
+      setAddress(null);
+      setState({ kind: "idle" });
+    }
+    return (
+      <View testID="checkout-review-conflict" style={{ gap: 8 }}>
+        <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{recovery.message}</Text>
+        {recovery.target === "cart" ? (
+          <Link href={{ pathname: "/cart/[storeId]", params: { storeId } }}
+            testID="checkout-recover-review" style={{ color: theme.interactiveText, padding: 12, minHeight: 44 }}>
+            العودة إلى السلة وتحديثها
+          </Link>
+        ) : (
+          <Pressable accessibilityRole="button" testID="checkout-recover-review"
+            style={{ minHeight: 44, padding: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 8 }}
+            onPress={recover}>
+            <Text style={{ color: theme.interactiveText }}>{recovery.target === "address" ? "تحديث العناوين" : "إعادة اختيار القناة"}</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
 
   return (
     <View testID="checkout-review-inputs" style={{ gap: 12 }}>
