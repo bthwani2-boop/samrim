@@ -1309,7 +1309,9 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 
 func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing.T) {
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	var ownerCalls atomic.Int32
 	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ownerCalls.Add(1)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
@@ -1322,10 +1324,13 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	var commandCalls atomic.Int32
 	deniedDecision := func(context.Context, string, AgreementDecision) (string, error) {
+		commandCalls.Add(1)
 		return "", ErrAgreementUnauthorized
 	}
 	deniedProposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+		commandCalls.Add(1)
 		return AgreementProposalReceipt{}, ErrAgreementUnauthorized
 	}
 	mountAgreementCommandRoutes(mux, deniedDecision, deniedDecision, deniedProposal)
@@ -1341,14 +1346,29 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		{http.MethodPost, proposalPath, proposalBody},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
-			for _, auth := range []string{"", "Bearer malformed", token} {
+			for _, tc := range []struct {
+				values    []string
+				canonical bool
+			}{
+				{nil, false}, {[]string{""}, false}, {[]string{"Bearer malformed"}, false},
+				{[]string{token, token}, false}, {[]string{token + "="}, false},
+				{[]string{"Bearer " + strings.Repeat("A", 42) + "B"}, false},
+				{[]string{token + " "}, false}, {[]string{"bearer " + strings.TrimPrefix(token, "Bearer ")}, false},
+				{[]string{token + "," + token}, false}, {[]string{token}, true},
+			} {
+				beforeOwner, beforeCommand := ownerCalls.Load(), commandCalls.Load()
 				r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
-				r.Header.Set("Authorization", auth)
+				for _, auth := range tc.values {
+					r.Header.Add("Authorization", auth)
+				}
 				if route.method == http.MethodPost {
 					r.Header.Set("Content-Type", "application/json")
 				}
 				w := httptest.NewRecorder()
 				handler.ServeHTTP(w, r)
+				if !tc.canonical && (ownerCalls.Load() != beforeOwner || commandCalls.Load() != beforeCommand) {
+					t.Fatal("invalid credential reached an owner")
+				}
 				challenges := w.Result().Header.Values("WWW-Authenticate")
 				if w.Code != http.StatusUnauthorized || len(challenges) != 1 || challenges[0] != `Bearer realm="wlt"` ||
 					w.Header().Get("Cache-Control") != "no-store" ||

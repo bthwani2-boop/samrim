@@ -163,8 +163,8 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 || !validBearer(auth[0]) {
+	auth, admitted := admitAuthorization(r.Header)
+	if !admitted {
 		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
@@ -174,7 +174,7 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	actor, status := verify(ctx, auth[0])
+	actor, status := verify(ctx, auth)
 	if status != http.StatusOK {
 		identityFailure(w, status)
 		return
@@ -188,7 +188,7 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	current, status := verify(ctx, auth[0])
+	current, status := verify(ctx, auth)
 	if status != http.StatusOK {
 		identityFailure(w, status)
 		return

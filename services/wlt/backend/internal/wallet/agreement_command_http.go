@@ -126,8 +126,8 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
-		auth := r.Header.Values("Authorization")
-		if len(auth) != 1 || !validBearer(auth[0]) {
+		auth, admitted := admitAuthorization(r.Header)
+		if !admitted {
 			failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
@@ -142,7 +142,7 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 			return
 		}
-		result, err := execute(ctx, strings.TrimPrefix(auth[0], "Bearer "), input)
+		result, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
 		switch {
 		case errors.Is(err, ErrAgreementInvalid):
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")

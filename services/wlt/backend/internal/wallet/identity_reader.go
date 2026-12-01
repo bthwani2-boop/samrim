@@ -100,6 +100,16 @@ func validBearer(header string) bool {
 	return err == nil && len(digest) == 32
 }
 
+// admitAuthorization applies the same unambiguous credential boundary to all
+// HTTP reads and commands. The actual session and authority remain with Identity.
+func admitAuthorization(headers http.Header) (string, bool) {
+	values := headers.Values("Authorization")
+	if len(values) != 1 || !validBearer(values[0]) {
+		return "", false
+	}
+	return values[0], true
+}
+
 // Identity owns the opaque actor identifier; never normalize it in WLT.
 func validActorID(id string) bool {
 	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
