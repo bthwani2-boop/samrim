@@ -1,4 +1,43 @@
 paths:
+  /v1/public/offers:
+    get:
+      operationId: listMarketplaceOffers
+      summary: Discover eligible Offers across published MARKETPLACE Stores in one city
+      description: Excludes DIRECT, withdrawn or inactive Stores and ineligible Offers. The query uses the same literal normalized name matching as Store Offer search. Cursor binds city, optional vertical, query and revision. Prices are current display prices, not checkout quotes.
+      security: []
+      parameters:
+        - name: city_id
+          in: query
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: vertical_id
+          in: query
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 80 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      responses:
+        '200':
+          description: Current bounded city Offer page
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MarketplaceOfferPage' }
+        '400':
+          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
+        '409':
+          $ref: '../dsh.openapi.yaml#/components/responses/StaleCursor'
+        '503':
+          $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
   /v1/public/stores/{id}/offers:
     get:
       operationId: listPublicOffers

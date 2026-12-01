@@ -1,34 +1,44 @@
-import { listPublicStores, listPublicVerticals, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
+import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type MarketplaceOffer, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { formatExactYer } from "../../components/format-exact-yer";
 import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 import ServiceCityScope from "../location/service-city-scope";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
 
 const INITIAL_CITY = process.env.EXPO_PUBLIC_DSH_CITY_ID ?? "sanaa";
-type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicStore[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
+type BrowseItem = PublicStore | MarketplaceOffer;
+type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: BrowseItem[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
 type VerticalState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicVertical[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
+function browseItemId(item: BrowseItem): string {
+  return "offer" in item ? item.offer.id : item.id;
+}
+function readBrowsePage(api: string, city: string, mode: "stores" | "offers", options: Parameters<typeof listPublicStores>[2]): Promise<PublicPage<BrowseItem>> {
+  return mode === "offers" ? listMarketplaceOffers(api, city, options) : listPublicStores(api, city, options);
+}
 function isCursorRejection(code?: string) {
   return code === "STALE_CURSOR" || code === "INVALID_CURSOR";
 }
 
 function message(code?: string) {
-  if (isCursorRejection(code)) return "تغيّرت البيانات. أعد تحميل المتاجر.";
-  if (code === "DSH_ENDPOINT_NOT_CONFIGURED") return "خدمة المتاجر غير متاحة حاليًا.";
+  if (isCursorRejection(code)) return "تغيّرت البيانات. أعد تحميل النتائج.";
+  if (code === "DSH_ENDPOINT_NOT_CONFIGURED") return "خدمة الاكتشاف غير متاحة حاليًا.";
   if (code === "INVALID_SEARCH") return INVALID_PUBLIC_SEARCH_MESSAGE;
-  return "تعذّر تحميل المتاجر. تحقّق من الاتصال وحاول مجددًا.";
+  return "تعذّر تحميل النتائج. تحقّق من الاتصال وحاول مجددًا.";
 }
 type Props = Readonly<{ variant?: "home" | "directory" }>;
 
 export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const { theme } = useMobileAppearance();
   const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
-  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; chooseCity?: string | string[] }>();
+  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; chooseCity?: string | string[] }>();
   const initial = readStoreBrowseScope(params, INITIAL_CITY);
+  const initialMode = initial.mode ?? "stores";
+  const [mode, setMode] = React.useState<"stores" | "offers">(initialMode);
   const [cityId, setCityId] = React.useState(initial.city);
   const chooseCity = params.chooseCity === "1";
   const [showCityPicker, setShowCityPicker] = React.useState(chooseCity);
@@ -36,16 +46,17 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const [draftQuery, setDraftQuery] = React.useState(initial.q);
   const [query, setQuery] = React.useState(initial.q);
   const [vertical, setVertical] = React.useState(initial.vertical ?? "");
-  const routeScope = JSON.stringify([initial.city, initial.q, initial.vertical ?? ""]);
+  const routeScope = JSON.stringify([initial.city, initial.q, initial.vertical ?? "", initialMode]);
   const [appliedRouteScope, setAppliedRouteScope] = React.useState(routeScope);
   React.useEffect(() => {
     if (appliedRouteScope === routeScope) return;
+    setMode(initialMode);
     setCityId(initial.city);
     setDraftQuery(initial.q);
     setQuery(initial.q);
     setVertical(initial.vertical ?? "");
     setAppliedRouteScope(routeScope);
-  }, [appliedRouteScope, routeScope, initial.city, initial.q, initial.vertical]);
+  }, [appliedRouteScope, routeScope, initial.city, initial.q, initial.vertical, initialMode]);
   React.useEffect(() => {
     if (chooseCity) { setShowCityPicker(true); setShowSearch(false); }
   }, [chooseCity]);
@@ -111,7 +122,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
         : { ...old, loadingMore: false, error: code });
     }
   };
-  const scope = JSON.stringify([api, cityId, query, vertical]);
+  const scope = JSON.stringify([api, cityId, query, vertical, mode]);
   const [retry, setRetry] = React.useState(0);
   const [state, setState] = React.useState<PageState>({ scope: "", loading: true, loadingMore: false, items: [] });
   const generation = React.useRef(0);
@@ -123,7 +134,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
     pageAbort.current?.abort();
     pageAbort.current = abort;
     setState({ scope, loading: true, loadingMore: false, items: [] });
-    listPublicStores(api, cityId, { query, ...(vertical ? { verticalId: vertical } : {}), limit: 20, signal: abort.signal })
+    readBrowsePage(api, cityId, mode, { query, ...(vertical ? { verticalId: vertical } : {}), limit: 20, signal: abort.signal })
       .then((page) => {
         if (!abort.signal.aborted && generation.current === current)
           setState({ scope, loading: false, loadingMore: false, items: page.items, cursor: page.nextCursor, revision: page.revision });
@@ -133,7 +144,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
           setState({ scope, loading: false, loadingMore: false, items: [], error: publicFailureCode(error) });
       });
     return () => { generation.current++; pageAbort.current?.abort(); };
-  }, [api, cityId, query, vertical, scope, retry]);
+  }, [api, cityId, query, vertical, mode, scope, retry]);
   const visible: PageState = appliedRouteScope === routeScope && state.scope === scope
     ? state : { scope, loading: true, loadingMore: false, items: [] };
   const renderedGeneration = generation.current;
@@ -147,11 +158,11 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
     pageAbort.current = abort;
     setState((old) => ({ ...old, loadingMore: true, error: undefined }));
     try {
-      const page: PublicPage<PublicStore> = await listPublicStores(api, scopedCity, { query, ...(vertical ? { verticalId: vertical } : {}), cursor: visible.cursor, limit: 20, signal: abort.signal });
+      const page = await readBrowsePage(api, scopedCity, mode, { query, ...(vertical ? { verticalId: vertical } : {}), cursor: visible.cursor, limit: 20, signal: abort.signal });
       if (generation.current !== current || abort.signal.aborted) return;
       setState((old) => {
         if (old.scope !== scope) return old;
-        const items = mergePublicPage(old.items, old.revision, visible.cursor, page, item => item.id);
+        const items = mergePublicPage(old.items, old.revision, visible.cursor, page, browseItemId);
         if (items === null) {
           // Do not expose a mixed owner snapshot after an invalid continuation.
           return { scope, loading: false, loadingMore: false, items: [], error: "STALE_CURSOR" };
@@ -175,7 +186,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
     borderRadius: 10, borderWidth: 1, borderColor: theme.borderColor } as const;
   const headerAction = { ...buttonStyle, justifyContent: "center",
     alignItems: "center", backgroundColor: theme.surface } as const;
-  const browseParams = { city: cityId, ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
+  const browseParams = { city: cityId, ...(mode === "offers" ? { mode } : {}), ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
   const admittedDraft = normalizePublicSearch(draftQuery);
   const submitSearch = () => {
     if (admittedDraft !== null) setQuery(admittedDraft);
@@ -203,7 +214,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
               {variant === "home" ? "بثواني" : "متاجر بثواني"}
             </Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <Pressable accessibilityRole="button" accessibilityLabel="البحث عن متجر"
+              <Pressable accessibilityRole="button" accessibilityLabel={mode === "offers" ? "البحث عن منتج" : "البحث عن متجر"}
                 accessibilityState={{ expanded: showSearch }} style={headerAction}
                 onPress={() => { setShowSearch(value => !value); setShowCityPicker(false); }}>
                 <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>بحث</Text>
@@ -244,7 +255,10 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
           {showSearch ? (
             <View style={{ gap: 6 }}>
               <View style={{ flexDirection: "row", gap: 8 }}>
-                <TextInput testID="stores-search" accessibilityLabel="البحث باسم المتجر" placeholder="ابحث باسم المتجر"
+                {(["stores", "offers"] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => setMode(value)} style={{ ...buttonStyle, backgroundColor: mode === value ? theme.actionSoft : theme.surface }}><Text style={textStyle}>{value === "stores" ? "متاجر" : "منتجات"}</Text></Pressable>)}
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <TextInput testID="stores-search" accessibilityLabel={mode === "offers" ? "البحث باسم المنتج" : "البحث باسم المتجر"} placeholder={mode === "offers" ? "ابحث باسم المنتج" : "ابحث باسم المتجر"}
                   placeholderTextColor={theme.colorSecondary} value={draftQuery}
                   autoFocus={variant === "home" && !initial.q}
                   onChangeText={value => setDraftQuery(capturePublicSearchDraft(value))}
@@ -307,14 +321,25 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
         {variant === "home" ? (
           <Link href={{ pathname: "/stores", params: browseParams }} asChild>
             <Pressable accessibilityRole="link" style={{ minHeight: 44, justifyContent: "center" }}>
-              <Text style={{ color: theme.interactiveText, fontSize: 16, fontWeight: "700" }}>جميع المتاجر</Text>
+              <Text style={{ color: theme.interactiveText, fontSize: 16, fontWeight: "700" }}>{mode === "offers" ? "جميع المنتجات" : "جميع المتاجر"}</Text>
             </Pressable>
           </Link>
         ) : null}
-        {visible.loading ? <ActivityIndicator accessibilityLabel="جارٍ تحميل المتاجر" color={theme.actionBackground} /> : null}
+        {visible.loading ? <ActivityIndicator accessibilityLabel={mode === "offers" ? "جارٍ تحميل المنتجات" : "جارٍ تحميل المتاجر"} color={theme.actionBackground} /> : null}
         {!visible.loading && visible.items.length === 0 && !visible.error
-          ? <Text testID="stores-empty" style={textStyle}>{query || vertical ? "لا توجد متاجر مطابقة لاختيارك. جرّب تغيير البحث أو اختيار الكل." : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}</Text> : null}
+          ? <Text testID="stores-empty" style={textStyle}>{mode === "offers" ? "لا توجد منتجات متاحة مطابقة لاختيارك." : query || vertical ? "لا توجد متاجر مطابقة لاختيارك. جرّب تغيير البحث أو اختيار الكل." : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}</Text> : null}
         {visible.items.map((store) => {
+          if ("offer" in store) {
+            const { offer, storeName } = store;
+            return <Link key={offer.id} href={{ pathname: "/store/[id]", params: { ...browseParams, id: offer.storeId, offer: offer.id } }} asChild>
+              <Pressable testID={`marketplace-offer-${offer.id}`} accessibilityRole="link"
+                style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 6 }}>
+                <Text style={{ ...textStyle, fontSize: 19, fontWeight: "600" }}>{offer.name}</Text>
+                <Text style={{ color: theme.colorSecondary }}>{storeName}</Text>
+                <Text style={textStyle}>{formatExactYer(String(offer.priceYer))} ريال يمني — سعر عرض</Text>
+              </Pressable>
+            </Link>;
+          }
           const availability = describeStoreOrderability(store);
           return (
             <Link key={store.id} href={{ pathname: "/store/[id]", params: { ...browseParams, id: store.id } }} asChild>

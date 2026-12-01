@@ -120,6 +120,7 @@ const (
 	publicCities
 	publicVerticals
 	publicStores
+	publicMarketplaceOffers
 	publicStoreDetail
 	publicOffers
 	publicOfferDetail
@@ -144,6 +145,8 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 			return publicRoute{kind: publicVerticals}, true
 		case "stores":
 			return publicRoute{kind: publicStores}, true
+		case "offers":
+			return publicRoute{kind: publicMarketplaceOffers}, true
 		}
 	}
 	if len(parts) < 5 || parts[3] != "stores" || !validID(parts[4]) {
@@ -180,7 +183,7 @@ func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
 		return false
 	}
 	switch kind {
-	case publicCities, publicVerticals, publicStores, publicOffers, publicEstimate:
+	case publicCities, publicVerticals, publicStores, publicMarketplaceOffers, publicOffers, publicEstimate:
 		return true
 	default:
 		return r.URL.RawQuery == ""
@@ -265,7 +268,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listStores(ctx, w, r)
 	case publicStoreDetail:
 		s.storeDetail(ctx, w, route.storeID)
-	case publicOffers:
+	case publicMarketplaceOffers, publicOffers:
 		s.listOffers(ctx, w, r, route.storeID)
 	case publicOfferDetail:
 		s.offerDetail(ctx, w, route.storeID, route.offerID)
@@ -296,7 +299,7 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 	if err := stores.Err(); err != nil {
 		return err
 	}
-	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements)
+	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
 	if err != nil {
 		return err
 	}

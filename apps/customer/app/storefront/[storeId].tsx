@@ -14,7 +14,7 @@ export const generateMetadata: GenerateMetadataFunction = () => ({
 
 export default function FullStorefrontRoute() {
   const { storeId: value, ...params } = useLocalSearchParams<{
-    storeId?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; offer?: string | string[];
+    storeId?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[];
   }>();
   const storeId = readPublicStoreId(value);
   const browse = readStoreBrowseScope(params, "");

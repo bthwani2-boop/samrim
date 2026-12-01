@@ -75,3 +75,12 @@ test("public labels preserve exact owner IDs without inherited object properties
     assert.equal(publicVerticalLabel(id), expected);
   }
 });
+
+
+test("marketplace Offer search mode survives return navigation without coercion", () => {
+  assert.deepEqual(readStoreBrowseScope({ city: "aden", q: "flour", vertical: "grocery", mode: "offers" }, "sanaa"),
+    { city: "aden", q: "flour", vertical: "grocery", mode: "offers" });
+  for (const mode of [undefined, "stores", "OFFERS", ["offers"]]) {
+    assert.equal(readStoreBrowseScope({ mode }, "sanaa").mode, undefined);
+  }
+});

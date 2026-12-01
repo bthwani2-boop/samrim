@@ -73,6 +73,7 @@ const retainedOperations = {
     ["listOperatorStorePublicationReview", "GET", "/v1/operators/cities/{cityID}/store-publication-review/{relation}"],
     ["listOperatorStoreRegistrationPolicyHistory", "GET", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history"],
     ["listPublicCities", "GET", "/v1/public/cities"],
+    ["listMarketplaceOffers", "GET", "/v1/public/offers"],
     ["listPublicOffers", "GET", "/v1/public/stores/{id}/offers"],
     ["listPublicStores", "GET", "/v1/public/stores"],
     ["listPublicVerticals", "GET", "/v1/public/verticals"],

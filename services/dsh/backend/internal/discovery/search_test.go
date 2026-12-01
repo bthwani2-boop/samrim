@@ -25,6 +25,26 @@ func TestPublicDirectorySearchAdmission(t *testing.T) {
 			t.Fatalf("Offer route %s: got %d want %d", tc.suffix, w.Code, tc.code)
 		}
 	}
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{"/v1/public/offers?city_id=sanaa", 503},
+		{"/v1/public/offers?city_id=sanaa&vertical_id=grocery&q=flour", 503},
+		{"/v1/public/offers", 400},
+		{"/v1/public/offers?city_id=sanaa&city_id=aden", 400},
+		{"/v1/public/offers?city_id=sanaa&vertical_id=FOOD", 400},
+		{"/v1/public/offers?city_id=sanaa&store_id=direct-sanaa", 400},
+		{"/v1/public/offers?city_id=sanaa&limit=51", 400},
+		{"/v1/public/offers?city_id=sanaa&cursor=bad", 400},
+		{"/v1/public/offers/?city_id=sanaa", 404},
+	} {
+		w := httptest.NewRecorder()
+		(&Server{}).ServeHTTP(w, httptest.NewRequest("GET", tc.path, nil))
+		if w.Code != tc.code {
+			t.Fatalf("marketplace search %s: got %d want %d", tc.path, w.Code, tc.code)
+		}
+	}
 	const stores = "/v1/public/stores?city_id=sanaa"
 	const offers = "/v1/public/stores/store-a/offers"
 	for _, route := range []string{stores, offers} {
@@ -277,6 +297,86 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 			}
 		}
 	}
+	t.Run("marketplace", func(t *testing.T) {
+		// Add independently eligible and excluded Offers to other Stores in the
+		// disposable owner fixture. All share the search term, but only
+		// published MARKETPLACE in the selected city/vertical may appear.
+		schema := pq.QuoteIdentifier(owner.Schema)
+		for _, store := range []string{"market-sanaa-paused", "direct-sanaa", "draft-sanaa", "market-aden", "disabled-vertical-store"} {
+			product, variant, offer := "p-"+store, "v-"+store, "z-"+store
+			if _, err := owner.DB.ExecContext(t.Context(), "INSERT INTO "+schema+".products(id,store_id,name,active) VALUES($1,$2,'flour',true)", product, store); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := owner.DB.ExecContext(t.Context(), "INSERT INTO "+schema+".variants(id,product_id,sellable,required_attributes_valid) VALUES($1,$2,true,true)", variant, product); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := owner.DB.ExecContext(t.Context(), "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units) VALUES($1,$2,$3,$4,true,true,9223372036854775807,1)", offer, store, product, variant); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const route = "/v1/public/offers?city_id=sanaa&vertical_id=grocery&q=flour&limit=1"
+		var first, second page[map[string]any]
+		readDiscoveryJSON(t, server, route, 200, &first)
+		if len(first.Items) != 1 || first.NextCursor == "" {
+			t.Fatalf("first marketplace page: %+v", first)
+		}
+		hit := first.Items[0]
+		offer, ok := hit["offer"].(map[string]any)
+		if !ok || len(hit) != 4 || len(offer) != 6 || offer["id"] != "of-flour" ||
+			offer["storeId"] != "market-sanaa" || hit["cityId"] != "sanaa" || hit["verticalId"] != "grocery" || hit["storeName"] == "" {
+			t.Fatalf("wrong marketplace projection: %+v", hit)
+		}
+		cursor := url.QueryEscape(first.NextCursor)
+		readDiscoveryJSON(t, server, route+"&cursor="+cursor, 200, &second)
+		if len(second.Items) != 1 || second.Items[0]["offer"].(map[string]any)["id"] != "of-water" || second.NextCursor == "" || first.Revision != second.Revision {
+			t.Fatalf("wrong marketplace continuation: %+v", second)
+		}
+		var third page[map[string]any]
+		readDiscoveryJSON(t, server, route+"&cursor="+url.QueryEscape(second.NextCursor), 200, &third)
+		if len(third.Items) != 1 || third.NextCursor != "" || third.Revision != first.Revision {
+			t.Fatalf("third marketplace page: %+v", third)
+		}
+		last := third.Items[0]["offer"].(map[string]any)
+		if last["storeId"] != "market-sanaa-paused" || last["priceYer"] != "9223372036854775807" {
+			t.Fatalf("wrong other Store or exact amount: %+v", last)
+		}
+		for _, changed := range []string{
+			"/v1/public/offers?city_id=aden&vertical_id=grocery&q=flour",
+			"/v1/public/offers?city_id=sanaa&q=flour",
+			"/v1/public/offers?city_id=sanaa&vertical_id=grocery&q=water",
+			path + "?q=flour",
+		} {
+			var denied map[string]string
+			readDiscoveryJSON(t, server, changed+"&cursor="+cursor, 400, &denied)
+			if denied["error"] != "INVALID_CURSOR" {
+				t.Fatalf("cross-scope continuation: %v", denied)
+			}
+		}
+		for _, query := range []string{"city_id=sanaa&vertical_id=disabled-vertical&q=flour", "city_id=sanaa&q=%25"} {
+			var empty page[map[string]any]
+			readDiscoveryJSON(t, server, "/v1/public/offers?"+query, 200, &empty)
+			if len(empty.Items) != 0 {
+				t.Fatalf("out-of-scope offers: %+v", empty)
+			}
+		}
+		var aden page[map[string]any]
+		readDiscoveryJSON(t, server, "/v1/public/offers?city_id=aden&q=flour", 200, &aden)
+		if len(aden.Items) != 1 || aden.Items[0]["offer"].(map[string]any)["storeId"] != "market-aden" {
+			t.Fatalf("city isolation: %+v", aden)
+		}
+		// Existing Store-only tests require DIRECT to remain empty.
+		for _, store := range []string{"market-sanaa-paused", "direct-sanaa", "draft-sanaa", "market-aden", "disabled-vertical-store"} {
+			if _, err := owner.DB.ExecContext(t.Context(), "DELETE FROM "+schema+".offers WHERE id=$1", "z-"+store); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := owner.DB.ExecContext(t.Context(), "DELETE FROM "+schema+".variants WHERE id=$1", "v-"+store); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := owner.DB.ExecContext(t.Context(), "DELETE FROM "+schema+".products WHERE id=$1", "p-"+store); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	target := path + "?limit=1&q=flour"
 	var first, second page[map[string]any]
 	readDiscoveryJSON(t, server, target, 200, &first)

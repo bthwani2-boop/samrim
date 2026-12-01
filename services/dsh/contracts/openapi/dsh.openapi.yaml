@@ -14,6 +14,8 @@ paths:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores'
   /v1/public/stores/{id}:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores~1{id}'
+  /v1/public/offers:
+    $ref: './paths/offers.yaml#/paths/~1v1~1public~1offers'
   /v1/public/stores/{id}/offers:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers'
   /v1/public/stores/{id}/offers/{offerId}:
@@ -992,6 +994,26 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/PublicStore' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+    MarketplaceOffer:
+      type: object
+      additionalProperties: false
+      required: [offer, storeName, cityId, verticalId]
+      properties:
+        offer: { $ref: '#/components/schemas/PublicOffer' }
+        storeName: { type: string, minLength: 1, maxLength: 120 }
+        cityId: { $ref: '#/components/schemas/PublicId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+    MarketplaceOfferPage:
+      type: object
+      additionalProperties: false
+      required: [items, revision]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MarketplaceOffer' }
         revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     OfferPage:

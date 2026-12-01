@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: e2239325a0a5568d884ab0ec442b099378855e3753f3bd639ed7cf359794d7ff
+// Normalized OpenAPI SHA-256: 9341caa153a7515f2eb89cf486929cde10d741cc05e36c05d8563d7a9e074ad7
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -46,6 +46,7 @@ export const dshOperations = {
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
   listCurrentMerchantStoreCatalog: { method: "GET", path: "/v1/stores/{storeID}/catalog" },
   listCurrentMerchantStores: { method: "GET", path: "/v1/stores/mine" },
+  listMarketplaceOffers: { method: "GET", path: "/v1/public/offers" },
   listMerchantEmployeeProfileChanges: { method: "GET", path: "/v1/stores/{storeID}/employees/{id}/profile-changes" },
   listMerchantEmployees: { method: "GET", path: "/v1/stores/{storeID}/employees" },
   listOperatorCaptainInterest: { method: "GET", path: "/v1/operators/captain-interest" },

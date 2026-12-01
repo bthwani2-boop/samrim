@@ -893,3 +893,25 @@ test("Offer links and exact owner reads admit only current scoped public facts",
     assert.equal(calls, before);
   });
 });
+
+
+test("marketplace search binds owner results to city and optional vertical", async () => {
+  const { listMarketplaceOffers } = await import("./index.ts");
+  const hit = { offer, storeName: store.name, cityId: store.cityId, verticalId: store.verticalId };
+  const payload = { items: [hit], revision: 1 };
+  await withFetch(async input => {
+    const url = new URL(input);
+    assert.equal(url.pathname, "/v1/public/offers");
+    assert.equal(url.searchParams.get("city_id"), "sanaa");
+    assert.equal(url.searchParams.get("vertical_id"), "grocery");
+    assert.equal(url.searchParams.get("q"), "flour");
+    return new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  }, async () => assert.deepEqual(await listMarketplaceOffers(base, "sanaa", { query: "flour", verticalId: "grocery" }), payload));
+  for (const item of [{ ...hit, cityId: "aden" }, { ...hit, verticalId: "pharmacy" },
+    { ...hit, privateActor: "x" }, { ...hit, offer: { ...offer, available: false } }]) {
+    await withFetch(async () => new Response(JSON.stringify({ items: [item], revision: 1 }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }), () =>
+      rejectsAs(() => listMarketplaceOffers(base, "sanaa", { verticalId: "grocery" }), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => { throw new Error("unexpected request"); }, () =>
+    rejectsAs(() => listMarketplaceOffers(base, "sanaa", { verticalId: "UPPER" }), 400, "INVALID_VERTICAL"));
+});
