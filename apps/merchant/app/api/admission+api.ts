@@ -13,7 +13,6 @@ type Data = Record<string, unknown>;
 const path = "/api/admission";
 const accessCookie = "bthwani_merchant_admission";
 const refreshCookie = accessCookie + ".refresh";
-const opaque = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
 const failure = (code: string, status: number) => json({ code }, status);
@@ -58,8 +57,7 @@ function trusted(request: Request, target: Config, method: Method): boolean {
 function decodeMerchantActor(encoded: string): string | null {
   try {
     const actor = decodeURIComponent(encoded);
-    if (!actor || [...actor].length > 128 || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(actor) ||
-        encodeURIComponent(actor) !== encoded) return null;
+    if (!identity.isIdentityActorId(actor) || encodeURIComponent(actor) !== encoded) return null;
     return actor;
   } catch {
     return null;
@@ -73,7 +71,7 @@ function decodeMerchantActor(encoded: string): string | null {
 function boundCredential(value: string, target: Config): { token: string; actorId: string } | null {
   const fields = value.split("|");
   const [token, encodedOrigin, encodedActor] = fields;
-  if (fields.length !== 3 || !token || !opaque.test(token) || !encodedOrigin || !encodedActor) return null;
+  if (fields.length !== 3 || !identity.isIdentityCredential(token) || !encodedOrigin || !encodedActor) return null;
   try {
     const origin = decodeURIComponent(encodedOrigin);
     const actorId = decodeMerchantActor(encodedActor);
@@ -380,10 +378,15 @@ async function serve(request: Request, method: Method): Promise<Response> {
     if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
     const session = await current(target, saved.access, signal, saved.actorId);
     if (session.actorId !== actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
-    const result = await ownerProjection(op, q, method, target, actor, saved.access, body, signal);
-    // No successful response survives a revoked session or a changed actor.
-    // A mutation may already have committed: never turn lost confirmation into
-    // a definitive command rejection that would authorize a replacement key.
+    // Both successful and rejected owner decisions belong to the same actor.
+    // Capture either outcome, then verify the authority before releasing it.
+    let outcome: { ok: true; value: Awaited<ReturnType<typeof ownerProjection>> } | { ok: false; error: unknown };
+    try {
+      outcome = { ok: true, value: await ownerProjection(op, q, method, target, actor, saved.access, body, signal) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    // Lost confirmation after dispatch cannot prove a mutation was rejected.
     try {
       const after = await current(target, saved.access, signal, saved.actorId);
       if (after.actorId !== actor) throw new identity.IdentityClientError(403, "FORBIDDEN");
@@ -391,7 +394,8 @@ async function serve(request: Request, method: Method): Promise<Response> {
       if (writing) return failure("OPERATION_RESULT_UNKNOWN", 503);
       throw error;
     }
-    return json(result.data, result.status);
+    if (!outcome.ok) throw outcome.error;
+    return json(outcome.value.data, outcome.value.status);
   } catch (error) { return ownerFailure(error, writing); }
 }
 export const GET = (request: Request) => serve(request, "GET");

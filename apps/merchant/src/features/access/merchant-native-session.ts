@@ -1,6 +1,6 @@
-import { DshPublicError, validOwnerActorId } from "@bthwani/dsh";
+import { DshPublicError } from "@bthwani/dsh";
 import {
-  establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
@@ -20,7 +20,7 @@ const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
-const opaque = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
+type Pending = "issuing" | "refreshing" | "sign-out" | "owner-denied";
 
 export function isolatedMerchantNativeOrigin(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -56,7 +56,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       try {
         const value = JSON.parse(raw) as Partial<Binding> | null;
         if (value && Object.keys(value).length === 2 && value.origin === identity &&
-          validOwnerActorId(value.actorId)) {
+          isIdentityActorId(value.actorId)) {
           binding = { origin: value.origin, actorId: value.actorId };
         }
       } catch { /* Preserve unknown stored state; never send it to another owner. */ }
@@ -64,34 +64,51 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     // Legacy/unbound or malformed credentials require authorized recovery,
     // not automatic migration, deletion, or transmission to a new owner.
     if ((access !== null || refresh !== null) && (!binding ||
-      (access !== null && !opaque.test(access)) || (refresh !== null && !opaque.test(refresh)))) {
+      (access !== null && !isIdentityCredential(access)) || (refresh !== null && !isIdentityCredential(refresh)))) {
       throw signOutRequired();
     }
     if (raw !== null && !binding) throw signOutRequired();
     if (pending !== null && !["issuing", "in-flight", "refreshing", "sign-out", "owner-denied"].includes(pending)) throw signOutRequired();
     return { access, refresh, pending, binding };
   }
+  async function mark(marker: Pending) {
+    await store.put(pendingKey, marker).catch(() => undefined);
+    if (await store.get(pendingKey) !== marker) throw unknown();
+  }
+  async function removeConfirmed(key: string) {
+    await store.remove(key).catch(() => undefined);
+    if (await store.get(key) !== null) throw unknown();
+  }
   async function clear() {
-    await store.remove(refreshKey);
-    await store.remove(accessKey);
-    await store.remove(bindingKey);
-    await store.remove(pendingKey);
+    // Keep recovery authority until both credentials are confirmed absent.
+    await removeConfirmed(refreshKey);
+    await removeConfirmed(accessKey);
+    await removeConfirmed(bindingKey);
+    await removeConfirmed(pendingKey);
   }
   async function recover(signal: AbortSignal) {
     const saved = await snapshot();
     if (!saved.pending) return;
     signal.throwIfAborted();
-    const { access, refresh } = saved;
+    const { access, refresh, binding } = saved;
+    if (access) {
+      try {
+        const verified = await readVerifiedIdentitySession(owner(), access, signal);
+        if (verified.role !== "merchant" || verified.actorId !== binding?.actorId) throw stale();
+      } catch (error) {
+        if (!revoked(error)) throw error;
+      }
+    }
     if (refresh) await confirmRevocation(() => revokePersistentIdentitySession(owner(), refresh, signal));
     if (access) await confirmRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
     signal.throwIfAborted();
     await clear();
   }
-  async function release(access: string, refresh: string, marker: string) {
+  async function release(access: string, refresh: string, actor: string, marker: Pending) {
     const saved = await snapshot();
-    if (saved.pending !== marker || saved.access !== access || saved.refresh !== refresh) throw unknown();
-    await store.remove(pendingKey).catch(() => undefined);
-    if (await store.get(pendingKey) !== null) throw unknown();
+    if (saved.pending !== marker || saved.access !== access || saved.refresh !== refresh ||
+        saved.binding?.actorId !== actor) throw unknown();
+    await removeConfirmed(pendingKey);
   }
   async function readCurrent(signal: AbortSignal) {
     signal.throwIfAborted();
@@ -105,12 +122,13 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         async () => {
           signal.throwIfAborted();
           const before = await snapshot();
-          if (before.pending || before.access !== saved.access || before.binding?.actorId !== actor) throw stale();
-          await store.put(pendingKey, "refreshing");
+          if (before.pending || before.access !== saved.access || before.refresh !== saved.refresh ||
+              before.binding?.actorId !== actor) throw stale();
+          await mark("refreshing");
         },
         async (issued, previous, rotated) => {
           const now = await snapshot();
-          if (now.access !== previous || now.binding?.actorId !== actor ||
+          if (now.access !== previous || now.refresh !== saved.refresh || now.binding?.actorId !== actor ||
             (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
           // A refresh token can never switch the device's bound actor.
           const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
@@ -118,7 +136,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
           await store.put(refreshKey, issued.refreshToken);
           if (rotated) {
             await store.put(accessKey, issued.accessToken);
-            await release(issued.accessToken, issued.refreshToken, "refreshing");
+            await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
           return true;
         });
@@ -129,7 +147,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       return current;
     } catch (error) {
       if (!revoked(error) || signal.aborted) throw error;
-      await store.put(pendingKey, "owner-denied");
+      await mark("owner-denied");
       await recover(signal);
       return null;
     }
@@ -155,7 +173,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       const saved = await snapshot();
       if (saved.access || saved.refresh) throw signOutRequired();
       signal.throwIfAborted();
-      await store.put(pendingKey, "issuing");
+      await mark("issuing");
       let bearer: string | undefined;
       let refresh: string | undefined;
       let binding: Binding | undefined;
@@ -171,7 +189,8 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         await store.put(refreshKey, refresh);
         signal.throwIfAborted();
         if (Date.parse(issued.session.sessionExpiresAt) <= Date.now()) throw unknown();
-        await release(bearer, refresh, "issuing");
+        await release(bearer, refresh, binding.actorId, "issuing");
+        signal.throwIfAborted();
         return issued.session;
       } catch (error) {
         // An issued family is not released from quarantine without confirmed
@@ -185,7 +204,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         } catch { confirmed = false; }
         if (confirmed && a) await clear();
         else if (binding && a) {
-          await store.put(pendingKey, "issuing");
+          await mark("issuing");
           await store.put(bindingKey, JSON.stringify(binding));
           await store.put(accessKey, a);
           if (r) await store.put(refreshKey, r);
@@ -198,8 +217,8 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     return serial(async () => {
       owner();
       const saved = await snapshot();
-      if (saved.access || saved.refresh || saved.pending) {
-        await store.put(pendingKey, "sign-out");
+      if (saved.access || saved.refresh || saved.pending || saved.binding) {
+        await mark("sign-out");
         await recover(signal);
       }
     });
@@ -207,13 +226,18 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
   async function withSession<T>(
     signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
   ): Promise<T> {
-    if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     if (!identity || !dsh || new URL(dsh).port === new URL(identity).port) throw unavailable();
     const before = await serial(() => readCurrent(signal));
     if (!before) throw new IdentityClientError(401, "UNAUTHORIZED");
     if (before.session.actorId !== actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     signal.throwIfAborted();
-    const result = await run(before.bearer, dsh);
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+    try {
+      outcome = { ok: true, value: await run(before.bearer, dsh) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
     try {
       await serial(async () => {
         signal.throwIfAborted();
@@ -226,7 +250,8 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     } catch {
       throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     }
-    return result;
+    if (!outcome.ok) throw outcome.error;
+    return outcome.value;
   }
   return { read, requestCode, verify, signOut, withSession };
 }
