@@ -23,27 +23,36 @@ func (b *observedJSONRequestBody) Read(p []byte) (int, error) {
 }
 func (*observedJSONRequestBody) Close() error { return nil }
 
-func TestIdentityJSONRequestMediaRejectedBeforeReadOrOwner(t *testing.T) {
+func TestIdentityJSONRequestRepresentationRejectedBeforeReadOrOwner(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		headers  []string
-		encoding string
+		name    string
+		headers []string
+		prepare func(*http.Request)
 	}{
-		{"missing", nil, ""},
-		{"wrong media", []string{"text/plain"}, ""},
-		{"malformed parameter", []string{"application/json; charset"}, ""},
-		{"duplicate conflicting fields", []string{"application/json", "text/plain"}, ""},
-		{"duplicate identical fields", []string{"application/json", "application/json"}, ""},
-		{"combined fields", []string{"application/json, application/json"}, ""},
-		{"foreign charset", []string{"application/json; charset=iso-8859-1"}, ""},
-		{"unknown parameter", []string{"application/json; profile=other"}, ""},
-		{"duplicate charset", []string{"application/json; charset=utf-8; charset=utf-8"}, ""},
-		{"extended charset", []string{"application/json; charset*=utf-8''utf-8"}, ""},
-		{"trailing separator", []string{"application/json;"}, ""},
-		{"non HTTP whitespace", []string{"\u00a0application/json"}, ""},
-		{"Unicode whitespace after equals", []string{"application/json; charset=\u00a0utf-8"}, ""},
-		{"Unicode whitespace at end", []string{"application/json; charset=utf-8\u00a0"}, ""},
-		{"encoded body", []string{"application/json"}, "gzip"},
+		{"missing", nil, nil},
+		{"wrong media", []string{"text/plain"}, nil},
+		{"malformed parameter", []string{"application/json; charset"}, nil},
+		{"duplicate conflicting fields", []string{"application/json", "text/plain"}, nil},
+		{"duplicate identical fields", []string{"application/json", "application/json"}, nil},
+		{"combined fields", []string{"application/json, application/json"}, nil},
+		{"foreign charset", []string{"application/json; charset=iso-8859-1"}, nil},
+		{"unknown parameter", []string{"application/json; profile=other"}, nil},
+		{"duplicate charset", []string{"application/json; charset=utf-8; charset=utf-8"}, nil},
+		{"extended charset", []string{"application/json; charset*=utf-8''utf-8"}, nil},
+		{"trailing separator", []string{"application/json;"}, nil},
+		{"non HTTP whitespace", []string{"\u00a0application/json"}, nil},
+		{"Unicode whitespace after equals", []string{"application/json; charset=\u00a0utf-8"}, nil},
+		{"Unicode whitespace at end", []string{"application/json; charset=utf-8\u00a0"}, nil},
+		{"encoded body", []string{"application/json"}, func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }},
+		{"declared trailer", []string{"application/json"}, func(r *http.Request) { r.Trailer = http.Header{"X-Role": nil} }},
+		{"trailer header", []string{"application/json"}, func(r *http.Request) { r.Header.Set("Trailer", "X-Role") }},
+		{"conflicting transfer", []string{"application/json"}, func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }},
+		{"empty query", []string{"application/json"}, func(r *http.Request) { r.URL.ForceQuery = true }},
+		{"cancelled", []string{"application/json"}, func(r *http.Request) {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			*r = *r.WithContext(ctx)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spy := &operatorPermissionManagerSpy{}
@@ -67,8 +76,8 @@ func TestIdentityJSONRequestMediaRejectedBeforeReadOrOwner(t *testing.T) {
 					for _, v := range tc.headers {
 						req.Header.Add("Content-Type", v)
 					}
-					if tc.encoding != "" {
-						req.Header.Set("Content-Encoding", tc.encoding)
+					if tc.prepare != nil {
+						tc.prepare(req)
 					}
 					if route.method == http.MethodPatch {
 						req.Header.Set("Authorization", canonicalTestBearer(t))
@@ -264,6 +273,109 @@ func TestIdentityBodylessNativeHTTPAdmission(t *testing.T) {
 			}
 			if reads.Load() != 1 {
 				t.Fatalf("owner reads=%d want=1", reads.Load())
+			}
+		})
+	}
+}
+
+type identityJSONLateTrailerBody struct {
+	io.Reader
+	request *http.Request
+}
+
+func (b *identityJSONLateTrailerBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.request.Trailer = http.Header{"X-Role": []string{"operator"}}
+	}
+	return n, err
+}
+func (*identityJSONLateTrailerBody) Close() error { return nil }
+
+func TestIdentityJSONCompleteRepresentationBeforeOwner(t *testing.T) {
+	path := "/v1/operators/synthetic-operator-b/permissions/operations"
+	for _, tc := range []struct {
+		name        string
+		prepare     func(*http.Request)
+		want, calls int
+	}{
+		{"canonical", func(*http.Request) {}, 200, 1},
+		{"chunked no trailers", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"chunked"} }, 200, 1},
+		{"unknown length no transfer coding", func(r *http.Request) { r.ContentLength = -1 }, 200, 1},
+		{"declared trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Role": nil} }, 400, 0},
+		{"trailer header", func(r *http.Request) { r.Header.Set("Trailer", "X-Role") }, 400, 0},
+		{"late trailer", func(r *http.Request) { r.Body = &identityJSONLateTrailerBody{Reader: r.Body, request: r} }, 400, 0},
+		{"declared shorter", func(r *http.Request) { r.ContentLength-- }, 400, 0},
+		{"declared longer", func(r *http.Request) { r.ContentLength++ }, 400, 0},
+		{"conflicting transfer framing", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }, 400, 0},
+		{"unsupported transfer coding", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"gzip"} }, 400, 0},
+		{"cancelled", func(r *http.Request) {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			*r = *r.WithContext(ctx)
+		}, 400, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			req := operatorAdminTestRequest(t, path, validOperatorAdminBody())
+			tc.prepare(req)
+			rec := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rec, req)
+			if rec.Code != tc.want || spy.called != tc.calls {
+				t.Fatalf("status=%d want=%d calls=%d want=%d", rec.Code, tc.want, spy.called, tc.calls)
+			}
+		})
+	}
+}
+
+func TestIdentityJSONNativeHTTPRepresentation(t *testing.T) {
+	for _, useHTTP2 := range []bool{false, true} {
+		name := "HTTP1"
+		if useHTTP2 {
+			name = "HTTP2"
+		}
+		t.Run(name, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			server := httptest.NewUnstartedServer(NewOperatorPermissionManagementHandler(spy))
+			server.EnableHTTP2 = useHTTP2
+			server.StartTLS()
+			defer server.Close()
+			client := server.Client()
+			client.Timeout = 3 * time.Second
+			for _, tc := range []struct {
+				name             string
+				unknown, trailer bool
+				want             int
+			}{
+				{"fixed", false, false, 200},
+				{"streamed", true, false, 200},
+				{"streamed with trailer", true, true, 400},
+			} {
+				req, err := http.NewRequest(http.MethodPatch, server.URL+"/v1/operators/synthetic-operator-b/permissions/operations", strings.NewReader(validOperatorAdminBody()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Authorization", canonicalTestBearer(t))
+				req.Header.Set("Content-Type", "application/json")
+				if tc.unknown {
+					req.ContentLength = -1
+				}
+				if tc.trailer {
+					req.Trailer = http.Header{"X-Role": []string{"operator"}}
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				_, readErr := io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if readErr != nil || resp.StatusCode != tc.want || (resp.ProtoMajor == 2) != useHTTP2 {
+					t.Fatalf("%s status=%d want=%d protocol=%s read=%v", tc.name, resp.StatusCode, tc.want, resp.Proto, readErr)
+				}
+			}
+			server.Close()
+			if spy.called != 2 {
+				t.Fatalf("owner calls=%d want=2", spy.called)
 			}
 		})
 	}

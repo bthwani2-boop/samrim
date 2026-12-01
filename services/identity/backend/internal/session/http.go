@@ -46,15 +46,21 @@ func admitsJSONMedia(values []string) bool {
 		(value == "utf-8" || value == `"utf-8"`)
 }
 
-// admitEmptyRequest is the canonical representation boundary for all bodyless
-// Identity operations. Native net/http owns framing; confirm EOF before an
-// owner read or mutation (including an HTTP/2 stream with Content-Length: 0).
-// Body metadata and trailers have no meaning in this profile.
+// admitsRequestEnvelope covers the common request-target and metadata profile.
+// Native net/http owns transfer decoding and canonical header names. No
+// authority or representation metadata may arrive in trailers.
+func admitsRequestEnvelope(r *http.Request) bool {
+	return r.Context().Err() == nil &&
+		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		len(r.Header.Values("Content-Encoding")) == 0 &&
+		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
+}
+
+// admitEmptyRequest confirms EOF before owner access, including HTTP/2
+// streams whose declared length is zero.
 func admitEmptyRequest(r *http.Request) bool {
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
-		len(r.Header.Values("Content-Type")) != 0 || len(r.Header.Values("Content-Encoding")) != 0 ||
-		len(r.Header.Values("Trailer")) != 0 || len(r.Trailer) != 0 {
+	if !admitsRequestEnvelope(r) || r.ContentLength != 0 ||
+		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
 		return false
 	}
 	if r.Body != nil {
@@ -63,16 +69,36 @@ func admitEmptyRequest(r *http.Request) bool {
 			return false
 		}
 	}
-	return len(r.Trailer) == 0 && r.Context().Err() == nil
+	return admitsRequestEnvelope(r)
 }
 
-// admitJSONRequest is the shared HTTP representation boundary for Identity
-// commands. Go net/http owns transfer framing and native JSON owns syntax.
+// admitJSONRequest is the header-only admission step used before credential
+// and owner checks. Chunked transfer or native HTTP/2 streaming may carry a
+// bounded document; neither can change its representation after EOF.
 func admitJSONRequest(r *http.Request, maxBody int64) bool {
-	return admitsJSONMedia(r.Header.Values("Content-Type")) &&
-		len(r.Header.Values("Content-Encoding")) == 0 &&
-		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
-		r.Body != nil && r.ContentLength != 0 && r.ContentLength >= -1 && r.ContentLength <= maxBody
+	if !admitsRequestEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
+		r.Body == nil || r.ContentLength == 0 || r.ContentLength < -1 || r.ContentLength > maxBody {
+		return false
+	}
+	return len(r.TransferEncoding) == 0 ||
+		(len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1)
+}
+
+// readJSONRequest is the only bounded request-body reader for Identity JSON
+// commands. Return the original complete bytes for the native strict decoder,
+// never a normalized or re-encoded credential. Native server read timeouts
+// bound the stream; the existing per-operation byte limits remain in force.
+func readJSONRequest(w http.ResponseWriter, r *http.Request, maxBody int64) ([]byte, bool) {
+	if !admitJSONRequest(r, maxBody) {
+		return nil, false
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil || len(raw) == 0 ||
+		(r.ContentLength >= 0 && int64(len(raw)) != r.ContentLength) ||
+		!admitsRequestEnvelope(r) {
+		return nil, false
+	}
+	return raw, true
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

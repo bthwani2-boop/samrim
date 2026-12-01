@@ -8,8 +8,12 @@ info:
     role and permission operations without a requestBody, and passkey authentication
     options, admit only a complete empty request: no query component (including an
     empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding
-    or trailers. Content-Length may be absent or zero. Other request
-    representations are rejected before owner access.
+    or trailers. Content-Length may be absent or zero. JSON commands admit
+    one complete bounded UTF-8 JSON document with exactly one application/json
+    Content-Type (an optional UTF-8 charset), no query component, fragment,
+    Content-Encoding or trailers, and exact declared length when present.
+    Native chunked or HTTP/2 streaming is allowed within the operation's
+    byte limit. Other representations are rejected before owner access.
 paths:
   /health:
     $ref: './paths/runtime.yaml#/paths/~1health'

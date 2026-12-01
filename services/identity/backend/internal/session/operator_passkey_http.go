@@ -58,14 +58,18 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusOK, options)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 65536)
+	raw, ok := readJSONRequest(w, r, 65536)
+	if !ok {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
 	// Decode the full bounded document with the native strict decoder, including
 	// nested credential JSON. Preserve its exact bytes for WebAuthn verification.
 	var body struct {
 		CeremonyID string         `json:"ceremonyId"`
 		Credential jsontext.Value `json:"credential"`
 	}
-	if err := jsonv2.UnmarshalRead(r.Body, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
+	if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		body.Credential.Kind() != '{' {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return

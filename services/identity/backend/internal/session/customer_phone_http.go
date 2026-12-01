@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -70,7 +69,11 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	body := http.MaxBytesReader(w, r.Body, 512)
+	body, ok := readJSONRequest(w, r, 512)
+	if !ok {
+		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
 	switch r.URL.Path {
 	case PhoneChallengePath:
 		h.challenge(ctx, w, body)
@@ -81,11 +84,11 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, body io.Reader) {
+func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, body []byte) {
 	var input struct {
 		Phone string `json:"phone"`
 	}
-	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil {
+	if jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) != nil {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -115,12 +118,12 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	respond(w, http.StatusCreated, map[string]string{"ticket": ticket})
 }
 
-func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body io.Reader) {
+func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body []byte) {
 	var input struct {
 		Ticket string `json:"ticket"`
 		Code   string `json:"code"`
 	}
-	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
+	if jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
 		!phoneTicket.MatchString(input.Ticket) || !phoneCode.MatchString(input.Code) {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return

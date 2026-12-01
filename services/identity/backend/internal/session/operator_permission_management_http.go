@@ -4,7 +4,6 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -28,14 +27,14 @@ func NewOperatorPermissionManagementHandler(owner OperatorPermissionManager) htt
 
 // Native strict JSON rejects duplicate names, invalid UTF-8 and invalid
 // Unicode escapes without normalizing distinct permission commands.
-func decodeOperatorPermissionPayload(body io.Reader, target, permission string) (OperatorPermissionCommand, error) {
+func decodeOperatorPermissionPayload(body []byte, target, permission string) (OperatorPermissionCommand, error) {
 	var wire struct {
 		State           *string `json:"state"`
 		ExpectedVersion *int64  `json:"expectedVersion"`
 		OperationID     *string `json:"operationId"`
 		Reason          *string `json:"reason"`
 	}
-	if err := jsonv2.UnmarshalRead(body, &wire, jsonv2.RejectUnknownMembers(true)); err != nil ||
+	if err := jsonv2.Unmarshal(body, &wire, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		wire.State == nil || wire.ExpectedVersion == nil || wire.OperationID == nil || wire.Reason == nil {
 		return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
 	}
@@ -84,8 +83,12 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-	cmd, err := decodeOperatorPermissionPayload(r.Body, parts[0], parts[2])
+	raw, ok := readJSONRequest(w, r, maxBody)
+	if !ok {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
+	cmd, err := decodeOperatorPermissionPayload(raw, parts[0], parts[2])
 	if err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return

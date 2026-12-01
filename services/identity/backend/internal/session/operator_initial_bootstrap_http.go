@@ -5,7 +5,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 )
@@ -21,7 +20,7 @@ func NewOperatorInitialRegistrationHandler(owner *OperatorPasskeyAuth) http.Hand
 	return &operatorInitialRegistrationHandler{owner: owner}
 }
 
-func parseInitialRegistrationBody(r io.Reader, finish bool) (string, string, jsontext.Value, error) {
+func parseInitialRegistrationBody(raw []byte, finish bool) (string, string, jsontext.Value, error) {
 	// Options and completion have distinct closed request schemas. Raw
 	// credential objects retain browser extension fields and original bytes,
 	// while native JSON v2 rejects malformed or ambiguous nested values.
@@ -29,7 +28,7 @@ func parseInitialRegistrationBody(r io.Reader, finish bool) (string, string, jso
 		var body struct {
 			Proof string `json:"proof"`
 		}
-		if err := jsonv2.UnmarshalRead(r, &body, jsonv2.RejectUnknownMembers(true)); err != nil {
+		if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return "", "", nil, ErrUnauthorized
 		}
 		if _, ok := decodeInitialProof(body.Proof); !ok {
@@ -42,7 +41,7 @@ func parseInitialRegistrationBody(r io.Reader, finish bool) (string, string, jso
 		CeremonyID string         `json:"ceremonyId"`
 		Credential jsontext.Value `json:"credential"`
 	}
-	if err := jsonv2.UnmarshalRead(r, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
+	if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		body.Credential.Kind() != '{' {
 		return "", "", nil, ErrUnauthorized
 	}
@@ -82,8 +81,12 @@ func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r 
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 65536)
-	proof, ceremonyID, credential, err := parseInitialRegistrationBody(r.Body, finish)
+	raw, ok := readJSONRequest(w, r, 65536)
+	if !ok {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
+	proof, ceremonyID, credential, err := parseInitialRegistrationBody(raw, finish)
 	if err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
