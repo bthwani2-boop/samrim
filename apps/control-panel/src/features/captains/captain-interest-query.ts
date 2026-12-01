@@ -1,14 +1,13 @@
 /** Browser URL state only; DSH SDK owns filter semantics and wire admission. */
 import { type CaptainVehicleType, captainInterestFilterQuery, type OperatorCaptainInterestFilter } from "@bthwani/dsh";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 
 type Query = Record<string, string | string[] | undefined>;
 export const captainInterestRoute = "/captains/registrations";
 const browserKeys = ["city", "vehicle", "contacted", "before"];
 
 export function parseCaptainInterestQuery(query: Query): OperatorCaptainInterestFilter | null {
-  if (!query || typeof query !== "object" || Array.isArray(query) ||
-      Reflect.ownKeys(query).some(key => typeof key !== "string" || !browserKeys.includes(key)) ||
-      browserKeys.some(key => key in query && !Object.hasOwn(query, key))) return null;
+  if (!admitsRouteQuery(query, browserKeys)) return null;
   const { city, vehicle, contacted, before } = query;
   if ((city !== undefined && typeof city !== "string") ||
       (vehicle !== undefined && typeof vehicle !== "string") ||

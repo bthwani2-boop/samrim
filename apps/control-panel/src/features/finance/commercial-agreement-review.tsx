@@ -5,6 +5,7 @@ import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 
 const states = {
   AWAITING_MERCHANT_CONSENT: "بانتظار موافقة التاجر",
@@ -30,9 +31,9 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
   if (!access?.grants.includes("finance")) {
     return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية finance الحالية." owner="Identity" />;
   }
-  const raw = Object.hasOwn(query, "storeId") ? query.storeId : undefined;
-  const valid = Reflect.ownKeys(query).every(key => key === "storeId") &&
-    (raw === undefined || isPublicId(raw));
+  const admitted = admitsRouteQuery(query, ["storeId"]);
+  const raw = admitted && Object.hasOwn(query, "storeId") ? query.storeId : undefined;
+  const valid = admitted && (raw === undefined || isPublicId(raw));
   const storeId = valid && isPublicId(raw) ? raw : "";
   let result: CommercialAgreementReview | null = null;
   let standing: StandingRead | null = null;

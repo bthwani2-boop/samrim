@@ -2,6 +2,7 @@ import { isOperatorActorId } from "@bthwani/identity";
 import { redirect } from "next/navigation";
 import { currentOriginalOperatorPermissions } from "../../server/current-operator-access";
 import styles from "../operator-shell/operator-shell.module.css";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";
 
@@ -10,7 +11,9 @@ export default async function AccessWorkspace({ searchParams }: Readonly<{
 }>) {
   const original = await currentOriginalOperatorPermissions();
   if (!original) return <OperatorWorkspaceGate hasWorkspace />;
-  const { actorId } = await searchParams;
+  const query = await searchParams;
+  const admitted = admitsRouteQuery(query, ["actorId"]);
+  const actorId = admitted ? query.actorId : undefined;
   if (isOperatorActorId(actorId)) redirect(`/access/operators/${actorId}`);
   return (
     <main className={styles.workspace}>
@@ -21,7 +24,7 @@ export default async function AccessWorkspace({ searchParams }: Readonly<{
           maxLength={128} spellCheck={false} autoComplete="off" />{" "}
         <button type="submit">عرض الصلاحيات</button>
       </form>
-      {actorId !== undefined && <p role="alert">أدخل معرّف مشغّل صالحًا.</p>}
+      {(!admitted || actorId !== undefined) && <p role="alert">أدخل معرّف مشغّل صالحًا.</p>}
       <h2>صلاحيات حسابك</h2>
       <OperatorPermissionSummary permissions={original.permissions} />
     </main>

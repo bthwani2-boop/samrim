@@ -1,6 +1,7 @@
 import { DshPublicError, isCompanyEmployeeId, listCompanyEmployees, validEmployeeEndState } from "@bthwani/dsh";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { admitsRouteQuery } from "../route-admission/query.ts";
 import { employeeOwner } from "./employee-owner";
 import EmployeeRegistration from "./employee-registration";
 import styles from "./employees.module.css";
@@ -16,9 +17,10 @@ export default async function EmployeesWorkspace({
     return <WorkspaceUnavailable title="الموظفون" description={description} owner={owner.status === "denied" ? "Identity" : "DSH"} />;
   }
   const query = await searchParams;
-  const cursor = query.cursor;
-  const endState = query.endState;
-  if (Object.keys(query).some(key => key !== "cursor" && key !== "endState") || (cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) {
+  const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
+  const cursor = admitted ? query.cursor : undefined;
+  const endState = admitted ? query.endState : undefined;
+  if (!admitted || (cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) {
     return <main className={shellStyles.workspace}><h1>موظفو بثواني</h1><p role="alert">رابط الصفحة غير صالح.</p>
       <a href="/hr/employees">صفحة الموظفين الأولى</a></main>;
   }
