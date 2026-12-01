@@ -29,6 +29,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let verticalPageIncomplete = false;
   let verticalRevision = 3;
   const publicReads = [];
+  let lastPublicStoreQuery = null;
   const calls = [];
 
   // The DSH fixture represents twelve published Marketplace Stores in the
@@ -73,13 +74,20 @@ test("production Operator UI rechecks isolated Identity grants on every document
       const cursor = requestUrl.searchParams.get("cursor");
       const start = cursor === "fixture-market-next" ? 10 : 0;
       if (cursor && cursor !== "fixture-market-next") return send(400, { error: "INVALID_CURSOR" });
-      const items = marketStores.slice(start, start + limit);
+      lastPublicStoreQuery = requestUrl.searchParams.get("q");
+      const matches = marketStores.filter(store => !lastPublicStoreQuery || store.name.includes(lastPublicStoreQuery));
+      const items = matches.slice(start, start + limit);
       return send(200, {
         items, revision: 3,
-        ...(start + items.length < marketStores.length ? { nextCursor: "fixture-market-next" } : {}),
+        ...(start + items.length < matches.length ? { nextCursor: "fixture-market-next" } : {}),
       });
     }
     if (route === "/v1/public/verticals") {
+      const cursor = requestUrl.searchParams.get("cursor");
+      if (cursor === "fixture-vertical-next" && verticalPageIncomplete) {
+        return send(200, { items: marketVerticals.slice(1), revision: verticalRevision });
+      }
+      if (cursor) return send(400, { error: "INVALID_CURSOR" });
       return send(200, {
         items: verticalPageIncomplete ? marketVerticals.slice(0, 1) : marketVerticals,
         revision: verticalRevision,
@@ -410,6 +418,37 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(products, /action="\/catalog\/products"/);
     const productStores = await read("/catalog/products?city=sanaa");
     assert.match(productStores, /href="\/catalog\/products\?store=market-sanaa"/);
+    const pickerSearch = marketStores[0].name;
+    const searchedProducts = await read("/catalog/products?city=sanaa&storeQ=" + encodeURIComponent(pickerSearch));
+    assert.equal(lastPublicStoreQuery, pickerSearch);
+    assert.ok(searchedProducts.includes('href="/catalog/products?store=market-sanaa"'));
+    assert.ok(!searchedProducts.includes('href="/catalog/products?store=market-sanaa-2"'));
+
+    verticalPageIncomplete = true;
+    const categories = await read("/catalog/categories?city=sanaa");
+    assert.match(categories, /<strong>grocery<\/strong>/);
+    assert.match(categories, /cursor=fixture-vertical-next/);
+    const nextCategories = await read("/catalog/categories?city=sanaa&cursor=fixture-vertical-next");
+    assert.match(nextCategories, /<strong>pharmacy<\/strong>/);
+    assert.doesNotMatch(nextCategories, /<strong>grocery<\/strong>/);
+    verticalPageIncomplete = false;
+
+    const readsBeforeInvalidScope = publicReads.length;
+    for (const route of [
+      "/catalog/products?city=sanaa&store=market-sanaa",
+      "/catalog/products?city=sanaa&city=aden",
+      "/catalog/products?city=sanaa&storeCursor=.",
+      "/catalog/products?storeQ=tea",
+      "/catalog/categories?city=sanaa&q=tea",
+      "/catalog/categories?city=sanaa&vertical=grocery",
+      "/catalog/categories?cursor=fixture-vertical-next",
+      "/catalog/categories?city=sanaa&cursor=.",
+    ]) {
+      const invalid = await read(route);
+      assert.match(invalid, /role="alert"/, route);
+      assert.equal(publicReads.length, readsBeforeInvalidScope, route + " must not dispatch a DSH read");
+    }
+
     const productQuery = "/catalog/products?store=market-sanaa&q=%D8%AF%D9%82%D9%8A%D9%82";
     const productOffers = await read(productQuery);
     assert.match(productOffers, /دقيق الاختبار/);
