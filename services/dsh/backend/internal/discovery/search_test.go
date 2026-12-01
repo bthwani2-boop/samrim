@@ -12,6 +12,19 @@ import (
 )
 
 func TestPublicDirectorySearchAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		suffix string
+		code   int
+	}{
+		{"/offer-a", 503}, {"/offer-a?quantity=1", 400}, {"/offer-a?", 400},
+		{"/offer-a/", 404}, {"/%6ffer-a", 404}, {"/OFFER", 404},
+	} {
+		w := httptest.NewRecorder()
+		(&Server{}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/public/stores/store-a/offers"+tc.suffix, nil))
+		if w.Code != tc.code {
+			t.Fatalf("Offer route %s: got %d want %d", tc.suffix, w.Code, tc.code)
+		}
+	}
 	const stores = "/v1/public/stores?city_id=sanaa"
 	const offers = "/v1/public/stores/store-a/offers"
 	for _, route := range []string{stores, offers} {

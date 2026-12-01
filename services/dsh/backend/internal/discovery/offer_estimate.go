@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-
-	"github.com/lib/pq"
 )
 
 type offerEstimate struct {
@@ -43,27 +41,22 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	}
 	defer tx.Rollback()
 	if _, err := s.visibleStore(ctx, tx.QueryContext, storeID); err != nil {
-		estimateReadError(w, err)
+		publicOfferReadError(w, err)
 		return
 	}
 	result := offerEstimate{StoreID: storeID, OfferID: offerID, Quantity: quantity}
 	var available bool
 	// The estimate shares the same Store, product and Offer eligibility as listing.
 	query := `SELECT o.variant_id, o.price_yer::text,
-		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer
-		FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.offers o
-		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
-		WHERE o.store_id=$1 AND p.active AND v.sellable AND v.required_attributes_valid
-			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0
-			AND o.id=$2`
+		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer` +
+		s.publicEligibleOffersSQL() + " AND o.id=$2"
 	if err := tx.QueryRowContext(ctx, query, storeID, offerID, quantity).
 		Scan(&result.VariantID, &result.UnitYER, &result.SubtotalYER, &available); err != nil {
-		estimateReadError(w, err)
+		publicOfferReadError(w, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		estimateReadError(w, err)
+		publicOfferReadError(w, err)
 		return
 	}
 	if !available {
@@ -73,7 +66,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	jsonResponse(w, http.StatusOK, result)
 }
 
-func estimateReadError(w http.ResponseWriter, err error) {
+func publicOfferReadError(w http.ResponseWriter, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return

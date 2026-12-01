@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DshPublicError, estimatePublicOffer, getPublicStore,
-  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontPath, publicStorefrontUrl,
+  DshPublicError, estimatePublicOffer, getPublicOffer, getPublicStore,
+  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./index.ts";
 
 test("canonical public Store path and URL use the owner string contract without private context", () => {
@@ -801,4 +801,47 @@ test("all public directory projections reject impossible continuation envelopes"
       await withFetch(async () => json(value), async () => assert.deepEqual(await read(options), value));
     }
   }
+});
+
+test("Offer links and exact owner reads admit only current scoped public facts", async () => {
+  const origin = "https://customer.example";
+  assert.equal(publicStorefrontOfferUrl(store.id, offer.id, origin), origin + "/storefront/" + store.id + "?offer=" + offer.id);
+  for (const id of ["", "../private", ["of-flour"], "UPPER", null]) {
+    assert.equal(publicStorefrontOfferUrl(store.id, id, origin), null);
+  }
+  assert.equal(publicStorefrontOfferUrl(store.id, offer.id, "https://customer.example/private"), null);
+  let body = offer;
+  let cache = "no-store";
+  let status = 200;
+  let calls = 0;
+  await withFetch(async (url, init) => {
+    calls++;
+    assert.equal(url, base + "/v1/public/stores/" + store.id + "/offers/" + offer.id);
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    return Response.json(body, { status, headers: { "Cache-Control": cache } });
+  }, async () => {
+    const read = () => getPublicOffer(base, store.id, offer.id);
+    assert.deepEqual(await read(), offer);
+    for (const bad of [{ id: "other" }, { storeId: "other" }, { available: false }, { stock: 1 }, { priceYer: 0 }]) {
+      body = { ...offer, ...bad };
+      await rejectsAs(read, 502, "OWNER_RESPONSE_INVALID");
+    }
+    body = { ...offer, priceYer: "9223372036854775807" };
+    assert.deepEqual(await read(), body);
+    cache = "public";
+    await rejectsAs(read, 502, "OWNER_RESPONSE_INVALID");
+    cache = "no-store";
+    status = 404;
+    body = { error: "NOT_FOUND" };
+    await rejectsAs(read, 404, "NOT_FOUND");
+    const before = calls;
+    await rejectsAs(() => getPublicOffer(base, store.id, "../private"), 400, "INVALID_REQUEST");
+    const abort = new AbortController();
+    abort.abort();
+    await rejectsAs(() => getPublicOffer(base, store.id, offer.id, abort.signal), 0, "OWNER_RESPONSE_STALE");
+    assert.equal(calls, before);
+  });
 });

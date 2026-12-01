@@ -16,6 +16,8 @@ paths:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores~1{id}'
   /v1/public/stores/{id}/offers:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers'
+  /v1/public/stores/{id}/offers/{offerId}:
+    $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers~1{offerId}'
   /v1/public/stores/{id}/offers/{offerId}/estimate:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers~1{offerId}~1estimate'
   /v1/carts/{storeID}/serviceability:

@@ -77,6 +77,15 @@ export function publicStorefrontUrl(storeId: unknown, origin?: unknown): string 
     return null;
   }
 }
+/** A public Offer link contains only owner identifiers, never a quote or private context. */
+export function publicStorefrontOfferUrl(storeId: unknown, offerId: unknown, origin?: unknown): string | null {
+  if (!isPublicId(offerId)) return null;
+  const storefront = publicStorefrontUrl(storeId, origin);
+  if (!storefront) return null;
+  const url = new URL(storefront);
+  url.searchParams.set("offer", offerId);
+  return url.href;
+}
 // Public owner text is bounded in Unicode scalars, not UTF-16 units.
 // PostgreSQL UTF-8 text cannot contain NUL or isolated surrogate halves.
 // Apply the same representation boundary to queries and projected names.
@@ -122,7 +131,7 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
 }
 
 const publicResponseByteLimit = 65536;
-type PublicReadKind = "page" | "detail" | "estimate";
+type PublicReadKind = "page" | "detail" | "offer" | "estimate";
 
 function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
   // Withdrawal is authoritative even when a gateway replaces the error body.
@@ -165,7 +174,7 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       throw publicFailure(response.status, kind, code);
     }
     if (response.status !== 200 || mediaType !== "application/json" ||
-      (kind === "estimate" && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
+      ((kind === "estimate" || kind === "offer") && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
       throw invalidReceipt();
     }
     let value: unknown;
@@ -305,6 +314,17 @@ export async function getPublicStore(baseUrl: string, storeId: string, signal?: 
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
   const value = await ownerRead(url, "detail", signal);
   if (!isStore(value) || value.id !== storeId) throw invalidReceipt();
+  return value;
+}
+
+export async function getPublicOffer(
+  baseUrl: string, storeId: string, offerId: string, signal?: AbortSignal,
+): Promise<PublicOffer> {
+  validateStoreId(storeId);
+  if (!isPublicId(offerId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const path = dshOperations.getPublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
+  const value = await ownerRead(endpoint(baseUrl, path), "offer", signal);
+  if (!isOffer(value) || value.storeId !== storeId || value.id !== offerId) throw invalidReceipt();
   return value;
 }
 

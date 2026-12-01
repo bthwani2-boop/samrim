@@ -58,8 +58,8 @@ export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistra
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 export type { PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicVertical } from "./public-discovery.ts";
 export {
-  estimatePublicOffer, getPublicStore,
-  isPublicId, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontPath, publicStorefrontUrl,
+  estimatePublicOffer, getPublicOffer, getPublicStore,
+  isPublicId, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
 export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
 export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
