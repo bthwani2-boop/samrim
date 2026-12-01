@@ -42,6 +42,10 @@ func validProfileText(s string, min, max int) bool {
 	length := utf8.RuneCountInString(s)
 	return utf8.ValidString(s) && s == strings.TrimSpace(s) && length >= min && length <= max && !strings.ContainsFunc(s, unicode.IsControl)
 }
+func (p MerchantStoreProfile) valid() bool {
+	return p.Version >= 1 && p.Version <= 9007199254740991 && validProfileText(p.Name, 1, 120) && validProfileText(p.Description, 0, 1000)
+}
+
 func validateProfileChange(c MerchantStoreProfileChange) bool {
 	return operationIDRule.MatchString(c.OperationID) && c.ExpectedVersion >= 1 && c.ExpectedVersion < 9007199254740991 && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
 }
@@ -56,7 +60,7 @@ func (s *MerchantStoreRegistrar) readProfile(ctx context.Context, queryRow func(
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantStoreProfile{}, ErrForbidden
 	}
-	if err != nil {
+	if err != nil || !p.valid() {
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
 	return p, nil
@@ -70,17 +74,14 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 	if !registrationPublicID.MatchString(storeID) {
 		return MerchantStoreProfile{}, ErrRegistrationInvalid
 	}
-	if s.grants == nil {
+	if s.grants == nil || s.grants.db == nil {
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
-	profile, err := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
-	if err != nil {
-		return MerchantStoreProfile{}, err
-	}
+	profile, decisionErr := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
 	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 		return MerchantStoreProfile{}, err
 	}
-	return profile, nil
+	return profile, decisionErr
 }
 
 func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
@@ -91,7 +92,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if !registrationPublicID.MatchString(storeID) || !validateProfileChange(change) {
 		return MerchantStoreProfileResult{}, ErrRegistrationInvalid
 	}
-	if s.grants == nil {
+	if s.grants == nil || s.grants.db == nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
 	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -105,6 +106,23 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84933,hashtext($1))", actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
+	result, decisionErr := s.changeProfileInTransaction(ctx, tx, actor, storeID, change)
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+		return MerchantStoreProfileResult{}, err
+	}
+	if decisionErr != nil {
+		return MerchantStoreProfileResult{}, decisionErr
+	}
+	if err := tx.Commit(); err != nil {
+		return MerchantStoreProfileResult{}, ErrUnknownResult
+	}
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+		return MerchantStoreProfileResult{}, ErrUnknownResult
+	}
+	return result, nil
+}
+
+func (s *MerchantStoreRegistrar) changeProfileInTransaction(ctx context.Context, tx *sql.Tx, actor, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
 	p, err := s.readProfile(ctx, tx.QueryRowContext, actor, storeID, true)
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
@@ -114,12 +132,12 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	var priorExpected, priorVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+schema+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
 	replay := err == nil
+	if replay && (priorExpected < 1 || priorExpected >= 9007199254740991 || priorVersion != priorExpected+1 || !validProfileText(priorName, 1, 120) || !validProfileText(priorDescription, 0, 1000) || (priorStore == storeID && priorVersion > p.Version)) {
+		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
+	}
 	switch {
 	case replay:
 		if priorStore != storeID || priorExpected != change.ExpectedVersion || priorName != change.Name || priorDescription != change.Description {
-			if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
-				return MerchantStoreProfileResult{}, err
-			}
 			return MerchantStoreProfileResult{}, ErrOperationConflict
 		}
 		// Commands were committed only for unpublished Stores. A receipt
@@ -131,9 +149,6 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		// Publication denies a fresh write, but is not a terminal command
 		// receipt: a future withdrawal may reopen profile editing.
 		if p.Published || p.Version != change.ExpectedVersion {
-			if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
-				return MerchantStoreProfileResult{}, err
-			}
 			if p.Published {
 				return MerchantStoreProfileResult{}, ErrStoreProfilePublished
 			}
@@ -154,17 +169,6 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 		}
 		p.Name, p.Description, p.Version = change.Name, change.Description, p.Version+1
-	}
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
-		return MerchantStoreProfileResult{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return MerchantStoreProfileResult{}, ErrUnknownResult
-	}
-	// The committed result cannot be recast as a rejection. Recover it
-	// with the original operation key if authority is no longer provable.
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
-		return MerchantStoreProfileResult{}, ErrUnknownResult
 	}
 	return MerchantStoreProfileResult{Profile: p, Replay: replay}, nil
 }

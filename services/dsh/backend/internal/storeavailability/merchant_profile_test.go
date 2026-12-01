@@ -273,6 +273,7 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 		t.Fatalf("unknown committed result did not recover original receipt: %+v %v", replay, err)
 	}
 	assertDurable(t, 4, 3)
+	t.Run("durable history admission", testStoreProfileDurableHistoryAdmission)
 }
 
 type profileRecheckIdentity struct {
@@ -288,4 +289,60 @@ func (i *profileRecheckIdentity) ResolveCurrentSession(ctx context.Context, toke
 		return i.current, i.failure
 	}
 	return i.fakeIdentity.ResolveCurrentSession(ctx, token)
+}
+
+func testStoreProfileDurableHistoryAdmission(t *testing.T) {
+	db, ctx, schema, _ := merchantFixture(t, "profile_history", 45*time.Second)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)")
+	exec("INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',true)")
+	stores := schema + ".stores"
+	commands := schema + ".store_profile_commands"
+	exec("INSERT INTO " + stores + "(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES('store-a','merchant-a','sanaa','grocery','DIRECT','Original')")
+	reject := func(name string, statements ...string) {
+		t.Run(name, func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			for _, statement := range statements {
+				if _, err = tx.ExecContext(ctx, statement); err != nil {
+					break
+				}
+			}
+			if err == nil {
+				err = tx.Commit()
+			}
+			if err == nil {
+				t.Errorf("invalid profile history committed")
+			}
+		})
+	}
+	for _, value := range []string{"", "a", "a b", "\u00a0a", "a\u3000", "a\u0085b", "\ufeff", "e\u0301", "\u00e9", strings.Repeat("\u0639", 120), strings.Repeat("\u0639", 121), strings.Repeat("\U0001f600", 120), strings.Repeat("\U0001f600", 121), strings.Repeat("a", 1000), strings.Repeat("a", 1001)} {
+		for _, bounds := range [][2]int{{1, 120}, {0, 1000}} {
+			var actual bool
+			if err := db.QueryRowContext(ctx, "SELECT "+schema+".valid_store_profile_text($1,$2,$3)", value, bounds[0], bounds[1]).Scan(&actual); err != nil || actual != validProfileText(value, bounds[0], bounds[1]) {
+				t.Errorf("profile Unicode domain mismatch %q: got %t error %v", value, actual, err)
+			}
+		}
+	}
+	reject("unlogged-update", "UPDATE "+stores+" SET name='Unlogged',profile_version=2 WHERE id='store-a'")
+	reject("audit-only", "INSERT INTO "+commands+"(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES('merchant-a','audit-only','store-a',1,2,'Original','','Fabricated','')")
+	reject("false-before-snapshot", "UPDATE "+stores+" SET name='New',profile_version=2 WHERE id='store-a'", "INSERT INTO "+commands+"(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES('merchant-a','false-before','store-a',1,2,'Fabricated','','New','')")
+	reject("foreign-actor", "UPDATE "+stores+" SET name='New',profile_version=2 WHERE id='store-a'", "INSERT INTO "+commands+"(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES('merchant-b','foreign-actor','store-a',1,2,'Original','','New','')")
+	reject("published-change", "UPDATE "+stores+" SET published=true WHERE id='store-a'", "UPDATE "+stores+" SET published=false,name='New',profile_version=2 WHERE id='store-a'", "INSERT INTO "+commands+"(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES('merchant-a','published-change','store-a',1,2,'Original','','New','')")
+	reject("initial-version", "INSERT INTO "+stores+"(id,owner_actor_id,city_id,vertical_id,relation,name,profile_version) VALUES('forged','merchant-a','sanaa','grocery','DIRECT','Forged',4)")
+	reject("edge-whitespace", "INSERT INTO "+stores+"(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES('invalid','merchant-a','sanaa','grocery','DIRECT',' Invalid')")
+	reject("control-description", "INSERT INTO "+stores+"(id,owner_actor_id,city_id,vertical_id,relation,name,description) VALUES('invalid-description','merchant-a','sanaa','grocery','DIRECT','Valid',chr(133))")
+	var name string
+	var version, count int
+	if err := db.QueryRowContext(ctx, "SELECT name,profile_version,(SELECT count(*) FROM "+commands+") FROM "+stores+" WHERE id='store-a'").Scan(&name, &version, &count); err != nil || name != "Original" || version != 1 || count != 0 {
+		t.Fatalf("invalid durable effect: %s %d %d %v", name, version, count, err)
+	}
 }

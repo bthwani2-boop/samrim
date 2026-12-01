@@ -365,7 +365,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	owner, server := seededDiscoveryFixture(t)
 	ctx := t.Context()
 	table := owner.Schema + ".public_revision"
-	store := owner.Schema + ".stores"
+	offer := owner.Schema + ".offers"
 	setRevision := func(v int64) {
 		t.Helper()
 		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", v); err != nil {
@@ -379,17 +379,17 @@ func testPublicRevisionDomain(t *testing.T) {
 			t.Fatalf("revision readback=%d, want=%d, error=%v", got, want, err)
 		}
 	}
-	setName := func(name string) {
+	setPrice := func(price int64) {
 		t.Helper()
-		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+store+" SET name=$1 WHERE id='market-sanaa'", name); err != nil {
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+offer+" SET price_yer=$1 WHERE id='of-flour'", price); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readName := func(want string) {
+	readPrice := func(want int64) {
 		t.Helper()
-		var got string
-		if err := owner.DB.QueryRowContext(ctx, "SELECT name FROM "+store+" WHERE id='market-sanaa'").Scan(&got); err != nil || got != want {
-			t.Fatalf("Store readback=%q, want=%q, error=%v", got, want, err)
+		var got int64
+		if err := owner.DB.QueryRowContext(ctx, "SELECT price_yer FROM "+offer+" WHERE id='of-flour'").Scan(&got); err != nil || got != want {
+			t.Fatalf("Offer price readback=%d, want=%d, error=%v", got, want, err)
 		}
 	}
 	paths := []string{"/v1/public/cities?limit=1", "/v1/public/verticals?city_id=sanaa&limit=1", "/v1/public/stores?city_id=sanaa&limit=1", "/v1/public/stores/market-sanaa/offers?limit=1"}
@@ -440,13 +440,13 @@ func testPublicRevisionDomain(t *testing.T) {
 		}
 		readRevision(maxSafeRevision)
 	}
-	const sentinel = "Unchanged isolated revision sentinel"
-	setName(sentinel)
+	const sentinel int64 = 77777
+	setPrice(sentinel)
 	if err := owner.ImportSynthetic(ctx); err == nil {
 		t.Fatal("terminal revision silently advanced")
 	}
 	readRevision(maxSafeRevision)
-	readName(sentinel)
+	readPrice(sentinel)
 	// The disposable fixture alone models an older/corrupt schema to prove
 	// fail-closed reads. No retained schema or data is changed by this test.
 	if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT public_revision_revision_check"); err != nil {
@@ -459,7 +459,7 @@ func testPublicRevisionDomain(t *testing.T) {
 			t.Fatalf("invalid persisted revision %d admitted write", bad)
 		}
 		readRevision(bad)
-		readName(sentinel)
+		readPrice(sentinel)
 	}
 	if _, err := owner.DB.ExecContext(ctx, "DELETE FROM "+table+" WHERE singleton"); err != nil {
 		t.Fatal(err)
@@ -468,7 +468,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	if err := owner.ImportSynthetic(ctx); err == nil {
 		t.Fatal("missing revision row admitted owner mutation")
 	}
-	readName(sentinel)
+	readPrice(sentinel)
 }
 
 func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T) {
