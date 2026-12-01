@@ -79,6 +79,7 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	routes.Handle("GET /v1/stores/registration-options", registration)
 	routes.Handle("GET /v1/store-registration-receipts/{operationID}", registration)
 	routes.Handle("POST /v1/stores", registration)
+	routes.Handle("GET /v1/operators/verticals", storeavailability.NewOperatorCatalogVerticalsHandler(identity, reader))
 	categories := storeavailability.NewOperatorCatalogCategoriesHandler(identity, reader)
 	routes.Handle("GET /v1/operators/verticals/{verticalID}/categories", categories)
 	routes.Handle("PUT /v1/operators/verticals/{verticalID}/categories/{categoryID}", categories)

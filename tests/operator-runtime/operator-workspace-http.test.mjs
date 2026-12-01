@@ -182,6 +182,14 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
 
     if (request.headers.authorization !== `Bearer ${token}` || revoked) return unauthorized();
+    if (route === "/v1/operators/verticals" && request.method === "GET") {
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      if (!dshAvailable) return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
+      const all = [{id:"grocery",active:true},...Array.from({length:19},(_,i)=>({id:"unpublished-"+String(i).padStart(2,"0"),active:true})),{id:"z-inactive",active:false}];
+      const remaining = all.filter(item=>item.id>(requestUrl.searchParams.get("after")??""));
+      const items=remaining.slice(0,20);
+      return send(200,{actorId:"operator-synthetic",items,...(remaining.length>20?{nextCursor:items.at(-1).id}:{})});
+    }
     if (route === "/v1/operators/verticals/grocery/categories" && request.method === "GET") {
       categoryReads.push(requestUrl.search);
       if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
@@ -530,7 +538,18 @@ test("production Operator UI rechecks isolated Identity grants on every document
     verticalPageIncomplete = false;
 
     const taxonomyRoute = "/catalog/categories?vertical=grocery";
-    assert.match(await read("/catalog/categories"), /التصنيفات المركزية/);
+    const registry = await read("/catalog/categories");
+    assert.match(registry, /التصنيفات المركزية/);
+    assert.match(registry, /href="\/catalog\/categories\?vertical=grocery"/);
+    assert.match(registry, /unpublished-00/);
+    assert.match(registry, /verticalAfter=unpublished-18/);
+    const nextRegistry=await read("/catalog/categories?verticalAfter=unpublished-18");
+    assert.match(nextRegistry, /z-inactive/);
+    assert.match(nextRegistry, /غير مفعّل/);
+    assert.doesNotMatch(nextRegistry, /vertical=grocery/);
+    const beforeInvalidRegistry=calls.filter(route=>route==="/v1/operators/verticals").length;
+    assert.match(await read("/catalog/categories?vertical=grocery&verticalAfter=food"), /role="alert"/);
+    assert.equal(calls.filter(route=>route==="/v1/operators/verticals").length,beforeInvalidRegistry);
     const taxonomy = await read(taxonomyRoute);
     assert.match(taxonomy, /تصنيف الاختبار 1/);
     assert.match(taxonomy, /after=category-20/);

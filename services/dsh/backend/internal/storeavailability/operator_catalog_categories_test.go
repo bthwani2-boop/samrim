@@ -75,6 +75,36 @@ func TestOperatorCatalogCategoryAdmission(t *testing.T) {
 	}
 }
 
+func TestOperatorCatalogVerticalAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		method, query, body string
+		auth, grant         bool
+		role                ActorRole
+		status              int
+	}{
+		{"GET", "", "", false, true, OperatorRole, 401},
+		{"GET", "", "", true, false, OperatorRole, 403},
+		{"GET", "", "", true, true, MerchantRole, 403},
+		{"GET", "?after=a&after=b", "", true, true, OperatorRole, 400},
+		{"GET", "?actorId=other", "", true, true, OperatorRole, 400},
+		{"GET", "?after=.", "", true, true, OperatorRole, 400},
+		{"GET", "?", "", true, true, OperatorRole, 400},
+		{"GET", "", "body", true, true, OperatorRole, 400},
+		{"PUT", "", "", true, true, OperatorRole, 405},
+	} {
+		i := &categoryIdentity{role: tc.role, grant: tc.grant}
+		r := httptest.NewRequest(tc.method, "/v1/operators/verticals"+tc.query, strings.NewReader(tc.body))
+		if tc.auth {
+			r.Header.Set("Authorization", "Bearer test")
+		}
+		w := httptest.NewRecorder()
+		NewOperatorCatalogVerticalsHandler(i, nil).ServeHTTP(w, r)
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%+v: %d %s", tc, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	db, ctx, schema, _ := merchantFixture(t, "taxonomy", 45*time.Second)
 	if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".verticals(id,active) VALUES('food',true),('retail',true)"); err != nil {
@@ -86,6 +116,42 @@ func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	}
 	i := &categoryIdentity{role: OperatorRole, grant: true}
 	h := categoryMux(i, grants)
+	for n := 0; n < 19; n++ {
+		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".verticals(id,active) VALUES($1,$2)", fmt.Sprintf("unpublished-%02d", n), n != 18); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verticalHandler := NewOperatorCatalogVerticalsHandler(i, grants)
+	readVerticals := func(query string, status int) catalogVerticalPage {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/operators/verticals"+query, nil)
+		r.Header.Set("Authorization", "Bearer test")
+		w := httptest.NewRecorder()
+		verticalHandler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%d want %d: %s", w.Code, status, w.Body.String())
+		}
+		var p catalogVerticalPage
+		if status == 200 && json.Unmarshal(w.Body.Bytes(), &p) != nil {
+			t.Fatal(w.Body.String())
+		}
+		return p
+	}
+	verticals := readVerticals("", 200)
+	if len(verticals.Items) != 20 || verticals.Items[0].ID != "food" || verticals.NextCursor != "unpublished-17" || verticals.ActorID != "operator-category" {
+		t.Fatal(verticals)
+	}
+	verticals = readVerticals("?after="+verticals.NextCursor, 200)
+	if len(verticals.Items) != 1 || verticals.Items[0].ID != "unpublished-18" || verticals.Items[0].Active || verticals.NextCursor != "" {
+		t.Fatal(verticals)
+	}
+	if len(readVerticals("?after=unpublished-18", 200).Items) != 0 {
+		t.Fatal("expected empty tail")
+	}
+	i.checks = 0
+	i.revokeAfter = 2
+	readVerticals("", 403)
+	i.revokeAfter = 0
 	put := func(path, body string, status int) catalogCategoryReceipt {
 		t.Helper()
 		w := categoryRequest(h, "PUT", path, body, true)

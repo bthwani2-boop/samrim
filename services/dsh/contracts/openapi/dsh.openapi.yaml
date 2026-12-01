@@ -42,6 +42,8 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
+  /v1/operators/verticals:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals'
   /v1/operators/verticals/{verticalID}/categories:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
   /v1/operators/verticals/{verticalID}/categories/{categoryID}:
@@ -340,6 +342,23 @@ components:
         name: { type: string, minLength: 1, maxLength: 160 }
         active: { type: boolean }
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CatalogVerticalPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        items:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, active]
+            properties:
+              id: { $ref: '#/components/schemas/PublicId' }
+              active: { type: boolean }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
     CatalogCategoryPage:
       type: object
       additionalProperties: false

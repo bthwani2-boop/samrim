@@ -346,6 +346,27 @@ paths:
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
 
+  /v1/operators/verticals:
+    get:
+      operationId: listOperatorCatalogVerticals
+      summary: Read canonical commerce verticals for catalog administration
+      description: Current catalog grant required. Bounded 20-row ID-ordered page including inactive verticals and verticals without published stores.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      responses:
+        '200':
+          description: Current actor-bound vertical registry page
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalPage' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
   /v1/operators/verticals/{verticalID}/categories:
     get:
       operationId: listOperatorCatalogCategories

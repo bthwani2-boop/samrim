@@ -49,9 +49,12 @@ export function parsePublicVerticalQuery(params: QueryParams): StoreBrowse | nul
   return admitsRouteQuery(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
 }
 
-export function parseCatalogTaxonomyQuery(params: QueryParams): { vertical: string; after?: string } | null {
-  if (!admitsRouteQuery(params, ["vertical", "after"])) return null;
-  const { vertical, after } = params;
+export function parseCatalogTaxonomyQuery(params: QueryParams): { vertical: string; after?: string; verticalAfter?: string } | null {
+  if (!admitsRouteQuery(params, ["vertical", "after", "verticalAfter"])) return null;
+  const { vertical, after, verticalAfter } = params;
+  if (verticalAfter !== undefined) {
+    return vertical === undefined && after === undefined && isPublicId(verticalAfter) ? { vertical: "", verticalAfter } : null;
+  }
   if (vertical === undefined && after === undefined) return { vertical: "" };
   if (!isPublicId(vertical) || (after !== undefined && !isPublicId(after))) return null;
   return { vertical, ...(after === undefined ? {} : { after }) };

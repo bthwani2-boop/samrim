@@ -1,4 +1,4 @@
-import { type CatalogCategoryPage, listOperatorCatalogCategories, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
+import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
@@ -30,26 +30,39 @@ export default async function Page({ searchParams }: Readonly<{
     const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
     const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
     let page: CatalogCategoryPage | null = null;
+    let directory: CatalogVerticalPage | null = null;
     let error = "";
-    if (taxonomy.vertical) {
-      if (!owner || !bearer) error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
-      else {
-        try {
+    if (!owner || !bearer) error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
+    else {
+      try {
+        if (taxonomy.vertical) {
           page = await listOperatorCatalogCategories(owner, access.actorId, taxonomy.vertical, bearer, taxonomy.after, AbortSignal.timeout(5000));
-        } catch { error = "تعذرت قراءة تصنيفات المجال من DSH. تحقق من المجال أو أعد المحاولة."; }
-      }
+        } else {
+          directory = await listOperatorCatalogVerticals(owner, access.actorId, bearer, taxonomy.verticalAfter, AbortSignal.timeout(5000));
+        }
+      } catch { error = "تعذرت قراءة سجل الكتالوج من DSH. أعد المحاولة."; }
     }
     return <main className={styles.workspace} aria-labelledby="catalog-taxonomy-title">
       <h1 id="catalog-taxonomy-title">التصنيفات المركزية</h1>
       <p>تصنيفات المنتجات ضمن المجال التجاري، مستقلة عن المدينة ونوع المتجر. تظهر التصنيفات النشطة وغير النشطة من DSH.</p>
-      <form action="/catalog/categories" method="get" style={{ display: "flex", alignItems: "end", flexWrap: "wrap", gap: "0.75rem", marginBlock: "1rem" }}>
-        <label style={{ display: "grid", gap: "0.25rem" }}>معرف المجال التجاري
-          <input name="vertical" required pattern={"[a-z0-9\\-]{1,64}"} maxLength={64} defaultValue={taxonomy.vertical} style={{ minHeight: 44 }} />
-        </label>
-        <button type="submit" style={{ minHeight: 44 }}>عرض التصنيفات</button>
-      </form>
+      {taxonomy.vertical && <p>المجال التجاري: <bdi>{taxonomy.vertical}</bdi> — <a href="/catalog/categories">اختيار مجال آخر</a></p>}
       {error && <p role="alert">{error}</p>}
-      {!taxonomy.vertical && <p role="status">حدد المجال التجاري لقراءة التصنيفات وإدارتها.</p>}
+      {directory && <section aria-label="سجل المجالات التجارية">
+        <h2>اختر المجال التجاري</h2>
+        <p>سجل DSH الكامل، بما فيه المجالات غير المفعّلة والتي ليس لديها متاجر منشورة. لا تمنح إدارة التصنيفات أهلية للعرض أو البيع.</p>
+        {directory.items.length === 0 ? <p role="status">لا توجد مجالات في هذه الصفحة.</p> :
+          <ul className={styles.sectionGrid}>
+            {directory.items.map(item => <li key={item.id} className={styles.sectionCard}>
+              <a href={`/catalog/categories?vertical=${item.id}`}><bdi>{item.id}</bdi></a>
+              <span>{item.active ? "مفعّل" : "غير مفعّل"}</span>
+            </li>)}
+          </ul>}
+        <nav aria-label="صفحات المجالات التجارية">
+          {taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
+          {directory.nextCursor && <a href={`/catalog/categories?verticalAfter=${directory.nextCursor}`}>الصفحة التالية</a>}
+        </nav>
+      </section>}
+      {!directory && taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
       {taxonomy.after && <a href={`/catalog/categories?vertical=${taxonomy.vertical}`}>العودة إلى أول صفحة</a>}
       {page && <section aria-label="تصنيفات المجال">
         {page.nextCursor && <a href={`/catalog/categories?vertical=${taxonomy.vertical}&after=${page.nextCursor}`}>الصفحة التالية</a>}

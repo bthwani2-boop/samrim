@@ -193,6 +193,8 @@ test("catalog marketplace search is a separate exact city/vertical/query/cursor 
 
 test("taxonomy selects an owner vertical independently of city and public continuation", () => {
   assert.deepEqual(parseCatalogTaxonomyQuery({}), { vertical: "" });
+  assert.deepEqual(parseCatalogTaxonomyQuery({verticalAfter:"food"}), {vertical:"",verticalAfter:"food"});
+  for (const invalid of [{verticalAfter:"."},{verticalAfter:"food",vertical:"food"},{verticalAfter:"food",after:"leaf"},{verticalAfter:["food","retail"]},{verticalAfter:"food",city:"sanaa"}]) assert.equal(parseCatalogTaxonomyQuery(invalid),null);
   assert.deepEqual(parseCatalogTaxonomyQuery({ vertical: "food", after: "leaf" }), { vertical: "food", after: "leaf" });
   for (const invalid of [{ after: "leaf" }, { vertical: ["food", "other"] }, { vertical: "food", city: "sanaa" }, { vertical: "food", cursor: "leaf" }, { vertical: "food", after: "." }]) {
     assert.equal(parseCatalogTaxonomyQuery(invalid), null);
