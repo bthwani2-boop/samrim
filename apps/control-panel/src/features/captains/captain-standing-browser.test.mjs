@@ -25,9 +25,9 @@ test("canonical list and detail are bound to the server actor", async t => {
     assert.equal(init.headers["X-BThwani-Operator"], operator);
     if (path === "/api/captains/captain-1/standing") return reply(row);
     assert.equal(path, "/api/captains?status=PENDING&limit=20&cursor=next");
-    return reply(page([], "later"));
+    return reply(page([]));
   });
-  assert.deepEqual(await readCaptainPage("PENDING", "next", operator, signal()), page([], "later"));
+  assert.deepEqual(await readCaptainPage("PENDING", "next", operator, signal()), page([]));
   assert.deepEqual(await readCaptainStanding(actor, operator, signal()), row);
   assert.equal(fetch.mock.callCount(), 2);
 });
@@ -51,7 +51,7 @@ test("rejects private representation and projection violations", async t => {
 });
 test("rejects wrong detail, repeated cursor and invalid request selectors", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async path =>
-    path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page([], "next")));
+    path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page(Array.from({ length: 20 }, (_, n) => ({ ...row, actorId: "captain-" + String(n).padStart(2, "0") })), "next")));
   await assert.rejects(readCaptainStanding(actor, operator, signal()));
   await assert.rejects(readCaptainPage("PENDING", "next", operator, signal()));
   await assert.rejects(readCaptainStanding("", operator, signal()));
@@ -131,4 +131,9 @@ test("shared contract independently rejects invalid pagination and command value
     assert.equal(validOperatorCaptainStandingChange(value), false);
   }
   assert.equal(validOperatorCaptainStandingChange(change), true);
+});
+
+test("browser rejects a short continuation even with a different cursor", async t => {
+  t.mock.method(globalThis, "fetch", async () => reply(page([row], "later")));
+  await assert.rejects(readCaptainPage("PENDING", "next", operator, signal()));
 });

@@ -54,7 +54,7 @@ func (r *PostgresRepository) List(ctx context.Context, status Status, after stri
 	if r == nil || r.db == nil || !reviewStatus(status) || limit < 1 || limit > 51 || (after != "" && !reviewActorID(after)) {
 		return nil, ErrInvalidChange
 	}
-	rows, err := r.db.QueryContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE status=$1 AND ($2='' OR actor_id>$2) ORDER BY actor_id LIMIT $3", status, after, limit)
+	rows, err := r.db.QueryContext(ctx, "SELECT actor_id,status,version FROM "+pq.QuoteIdentifier(r.schema)+".captain_standing WHERE status=$1 AND ($2='' OR actor_id COLLATE \"C\">$2) ORDER BY actor_id COLLATE \"C\" LIMIT $3", status, after, limit)
 	if err != nil {
 		return nil, ErrOwnerUnavailable
 	}

@@ -131,3 +131,58 @@ func TestOperatorCaptainReviewUnicodeDetailAndInactiveStates(t *testing.T) {
 		}
 	}
 }
+
+type uncheckedReviewRepository struct {
+	fakeStandingRepository
+	items []Standing
+}
+
+func (r *uncheckedReviewRepository) List(context.Context, Status, string, int) ([]Standing, error) {
+	return r.items, nil
+}
+
+func TestOperatorCaptainReviewRejectsNonAdvancingOwnerPage(t *testing.T) {
+	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	cursor := base64.RawURLEncoding.EncodeToString([]byte("PENDING\napplicant-b"))
+	row := func(actor string) Standing { return Standing{ActorID: actor, Status: Pending, Version: 1} }
+	for _, tc := range []struct {
+		name  string
+		items []Standing
+	}{
+		{"cursor equality", []Standing{row("applicant-b")}},
+		{"before cursor", []Standing{row("applicant-a")}},
+		{"out of order", []Standing{row("applicant-d"), row("applicant-c")}},
+		{"duplicate", []Standing{row("applicant-c"), row("applicant-c")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHTTPHandler(NewService(id, &uncheckedReviewRepository{items: tc.items}))
+			if w := reviewRequest(h, "/v1/operators/captains?limit=1&cursor="+cursor, "operator"); w.Code != 503 {
+				t.Fatalf("invalid owner page admitted: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestOperatorCaptainReviewCanonicalCursorAndUnicodeOrder(t *testing.T) {
+	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	items := []Standing{
+		{ActorID: "a", Status: Pending, Version: 1},
+		{ActorID: "aa", Status: Pending, Version: 1},
+		{ActorID: "\ue000", Status: Pending, Version: 1},
+		{ActorID: "\U0001f600", Status: Pending, Version: 1},
+	}
+	svc := NewService(id, &reviewRepository{items: items})
+	first, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, "")
+	if err != nil || len(first.Items) != 2 || first.Items[1] != items[1] || first.NextCursor == "" {
+		t.Fatalf("first page: %+v %v", first, err)
+	}
+	second, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, first.NextCursor)
+	if err != nil || len(second.Items) != 2 || second.Items[0] != items[2] || second.Items[1] != items[3] || second.NextCursor != "" {
+		t.Fatalf("second page: %+v %v", second, err)
+	}
+	for _, malformed := range []string{first.NextCursor + "\n", first.NextCursor + "\r", first.NextCursor + "="} {
+		if _, err := reviewAfter(Pending, malformed); err != ErrInvalidChange {
+			t.Fatalf("noncanonical cursor admitted: %q %v", malformed, err)
+		}
+	}
+}

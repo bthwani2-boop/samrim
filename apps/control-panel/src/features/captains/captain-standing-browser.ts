@@ -83,8 +83,7 @@ export async function readCaptainPage(
   const query = new URLSearchParams({ status, limit: String(pageLimit) });
   if (cursor !== undefined) query.set("cursor", cursor);
   const document = readDocument(await exchange("/api/captains?" + query, operatorId, signal));
-  if (!isOperatorCaptainStandingPage(document, status, pageLimit) ||
-      (cursor !== undefined && document.nextCursor === cursor)) throw unavailable();
+  if (!isOperatorCaptainStandingPage(document, status, pageLimit, cursor)) throw unavailable();
   signal.throwIfAborted();
   return document;
 }

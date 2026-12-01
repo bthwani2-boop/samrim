@@ -32,7 +32,7 @@ func reviewAfter(status Status, cursor string) (string, error) {
 		return "", ErrInvalidChange
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
-	if err != nil || !utf8.Valid(decoded) {
+	if err != nil || !utf8.Valid(decoded) || base64.RawURLEncoding.EncodeToString(decoded) != cursor {
 		return "", ErrInvalidChange
 	}
 	parts := strings.SplitN(string(decoded), "\n", 2)
@@ -107,12 +107,12 @@ func (s *Service) ListForOperator(ctx context.Context, bearer string, status Sta
 	if len(items) > limit+1 {
 		return StandingPage{}, ErrOwnerUnavailable
 	}
-	seen := map[string]bool{}
+	previous := after
 	for _, item := range items {
-		if !reviewActorID(item.ActorID) || item.Status != status || item.Version < 1 || seen[item.ActorID] {
+		if !reviewActorID(item.ActorID) || item.Status != status || item.Version < 1 || item.ActorID <= previous {
 			return StandingPage{}, ErrOwnerUnavailable
 		}
-		seen[item.ActorID] = true
+		previous = item.ActorID
 	}
 	page := StandingPage{Items: items}
 	if page.Items == nil {

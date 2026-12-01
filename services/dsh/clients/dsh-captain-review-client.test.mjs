@@ -27,9 +27,9 @@ test("Operator Captain queue uses only the current bearer and fixed bounded owne
     assert.equal(options.credentials, "omit"); assert.equal(options.cache, "no-store"); assert.equal(options.redirect, "error");
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(options.signal.aborted, false);
-    return json({ items: [standing], nextCursor: "page-3" });
+    return json({ items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: "page-3" });
   }, async () => assert.deepEqual(await sdk.listOperatorCaptainStandings(base, bearer,
-    { status: "PENDING", limit: 2, cursor: "next-page", signal: controller.signal }), { items: [standing], nextCursor: "page-3" }));
+    { status: "PENDING", limit: 2, cursor: "next-page", signal: controller.signal }), { items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: "page-3" }));
 });
 
 test("Captain queue validates filters, limit and opaque cursor before any owner request", async () => {
@@ -97,4 +97,27 @@ test("oversized Captain readback and cancelled late responses fail closed", asyn
   const controller = new AbortController();
   await withFetch(async () => { controller.abort(); return json({ items: [standing] }); }, () => rejects(
     () => sdk.listOperatorCaptainStandings(base, bearer, { signal: controller.signal }), 0, "OWNER_RESPONSE_STALE"));
+});
+
+test("Captain queue refuses short, repeated and unordered continuations", async () => {
+  const b = { ...standing, actorId: "captain-b" };
+  for (const page of [
+    { items: [], nextCursor: "later" },
+    { items: [standing], nextCursor: "later" },
+    { items: [standing, b], nextCursor: "next-page" },
+    { items: [b, standing] },
+  ]) {
+    await withFetch(async () => json(page), () => rejects(
+      () => sdk.listOperatorCaptainStandings(base, bearer, { limit: 2, cursor: "next-page" }), 502, "OWNER_RESPONSE_INVALID"));
+  }
+});
+
+test("Captain pages use UTF-8 ordering, including prefix and supplementary characters", async () => {
+  const items = ["a", "aa", "z", "ت", "\uE000", "😀"].map(actorId => ({ ...standing, actorId }));
+  await withFetch(async () => json({ items }), async () => assert.deepEqual(
+    await sdk.listOperatorCaptainStandings(base, bearer, { limit: 6 }), { items }));
+  for (const pair of [[items[1], items[0]], [items[5], items[4]], [items[0], items[0]]]) {
+    await withFetch(async () => json({ items: pair }), () => rejects(
+      () => sdk.listOperatorCaptainStandings(base, bearer), 502, "OWNER_RESPONSE_INVALID"));
+  }
 });

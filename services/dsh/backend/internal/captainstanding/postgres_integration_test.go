@@ -208,6 +208,31 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+"captain_standing_audit WHERE actor_id=$1", racer.ActorID).Scan(&raceAudit); err != nil || raceAudit != 1 {
 		t.Fatalf("concurrent audit count=%d err=%v", raceAudit, err)
 	}
+
+	// The owner query and cursor must agree on the same byte order.
+	ordered := []string{"order-A", "order-a", "order-aa", "order-z", "order-ت", "order-\ue000", "order-\U0001f600"}
+	for i := len(ordered) - 1; i >= 0; i-- {
+		if _, err := repo.Apply(ctx, ordered[i]); err != nil {
+			t.Fatalf("keyset fixture: %v", err)
+		}
+	}
+	cursor := ""
+	for offset := 0; offset < len(ordered); {
+		page, err := svc.ListForOperator(ctx, "operator-opaque", Pending, 2, cursor)
+		if err != nil || len(page.Items) == 0 || len(page.Items) > 2 {
+			t.Fatalf("keyset owner page: %+v %v", page, err)
+		}
+		for _, item := range page.Items {
+			if offset >= len(ordered) || item.ActorID != ordered[offset] {
+				t.Fatalf("keyset owner order at %d: %q", offset, item.ActorID)
+			}
+			offset++
+		}
+		if (offset < len(ordered)) != (page.NextCursor != "") {
+			t.Fatalf("incorrect continuation at %d: %+v", offset, page)
+		}
+		cursor = page.NextCursor
+	}
 }
 
 // isolatedCaptainTestDSN validates the actual endpoint selected by lib/pq.
