@@ -482,3 +482,21 @@ test("EAS profile admission rejects credential, distribution and toolchain drift
     }
   }
 });
+
+test("all three mobile surfaces use one authored notification sound set", () => {
+  const names = ["order_classic.wav", "order_soft.wav", "order_urgent.wav"];
+  const owner = new URL("./assets/sounds/", import.meta.url);
+  for (const [key, folder] of [["customer", "customer"], ["merchant", "merchant"], ["app-captain", "captain"]]) {
+    const appRoot = new URL("../../apps/" + folder + "/", import.meta.url);
+    const plugin = defineBthwaniExpoApp(key).plugins.find(p => Array.isArray(p) && p[0] === "expo-notifications");
+    assert.equal(plugin?.[1].defaultChannel, "order-classic-v1");
+    const resolved = plugin?.[1].sounds.map(sound => new URL(sound, appRoot).href);
+    assert.deepEqual(resolved, names.map(name => new URL(name, owner).href), key + " must consume the same authored sound files");
+    for (const name of names) {
+      const bytes = fs.readFileSync(new URL(name, owner));
+      assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+      assert.equal(bytes.toString("ascii", 8, 12), "WAVE");
+      assert.equal(fs.existsSync(new URL("assets/sounds/" + name, appRoot)), false, key + " contains a duplicate sound");
+    }
+  }
+});

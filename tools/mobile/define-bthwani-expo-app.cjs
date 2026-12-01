@@ -159,7 +159,7 @@ function buildPlugins(appKey, { cameraMode, locationMode }) {
   if (["customer", "merchant", "app-captain"].includes(appKey)) {
     plugins.push(["expo-notifications", {
       defaultChannel: "order-classic-v1",
-      sounds: ["./assets/sounds/order_classic.wav", "./assets/sounds/order_soft.wav", "./assets/sounds/order_urgent.wav"],
+      sounds: ["../../tools/mobile/assets/sounds/order_classic.wav", "../../tools/mobile/assets/sounds/order_soft.wav", "../../tools/mobile/assets/sounds/order_urgent.wav"],
     }]);
   }
   // Calendar is add-only on iOS: never request to read the user's schedule.
