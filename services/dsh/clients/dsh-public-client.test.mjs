@@ -64,6 +64,40 @@ async function withFetch(fetcher, run) {
   try { return await run(); } finally { globalThis.fetch = original; }
 }
 
+test("public withdrawal is definitive at headers, even when the JSON body never completes", async t => {
+  const calls = [
+    signal => listPublicCities(base, { signal }),
+    signal => listPublicVerticals(base, "sanaa", { signal }),
+    signal => listPublicStores(base, "sanaa", { signal }),
+    signal => getPublicStore(base, store.id, signal),
+    signal => listPublicOffers(base, store.id, { signal }),
+    signal => getPublicOffer(base, store.id, offer.id, signal),
+    signal => estimatePublicOffer(base, store.id, offer.id, 1, signal),
+  ];
+  for (const [index, call] of calls.entries()) {
+    await t.test(String(index), async () => {
+      const controller = new AbortController();
+      let pulls = 0;
+      let cancellations = 0;
+      const body = new ReadableStream({
+        pull() {
+          pulls++;
+          controller.abort();
+          return new Promise(() => {});
+        },
+        cancel() { cancellations++; },
+      }, { highWaterMark: 0 });
+      await withFetch(async () => new Response(body, {
+        status: 404,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }), () => rejectsAs(() => call(controller.signal), 404, "NOT_FOUND"));
+      assert.equal(pulls, 0);
+      assert.equal(cancellations, 1);
+      assert.equal(body.locked, false);
+    });
+  }
+});
+
 test("an Offer estimate requires an uncached response bound to the requested Store, Offer and quantity", async () => {
   const estimate = { storeId: store.id, offerId: offer.id, variantId: offer.variantId,
     quantity: 2, unitYer: "9223372036854775807", subtotalYer: "18446744073709551614" };
@@ -625,24 +659,30 @@ test("Public DSH refuses rounded wire revisions, counts, price and quantity", as
 test("public HTTP failure admission preserves withdrawal and rejects contradictory recovery signals", async t => {
   const { createServer } = await import("node:http");
   let status = 404;
-  let body = JSON.stringify({ error: "OWNER_UNAVAILABLE" });
+  let body = '{"error":"OWNER_UNAVAILABLE"}';
   let media = "application/json";
+  let unfinished = false;
   const server = createServer((_req, res) => {
     res.writeHead(status, { "Content-Type": media, "Cache-Control": "no-store" });
-    res.end(body);
+    if (unfinished) {
+      res.write(body);
+    } else {
+      res.end(body);
+    }
   });
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const origin = "http://127.0.0.1:" + server.address().port;
   const reads = [
-    () => listPublicCities(origin),
-    () => listPublicVerticals(origin, "sanaa"),
-    () => listPublicStores(origin, "sanaa"),
-    () => getPublicStore(origin, store.id),
-    () => listPublicOffers(origin, store.id),
-    () => estimatePublicOffer(origin, store.id, offer.id, 2),
+    ["STALE_CURSOR", signal => listPublicCities(origin, { signal })],
+    ["STALE_CURSOR", signal => listPublicVerticals(origin, "sanaa", { signal })],
+    ["STALE_CURSOR", signal => listPublicStores(origin, "sanaa", { signal })],
+    [null, signal => getPublicStore(origin, store.id, signal)],
+    ["STALE_CURSOR", signal => listPublicOffers(origin, store.id, { signal })],
+    [null, signal => getPublicOffer(origin, store.id, offer.id, signal)],
+    ["INSUFFICIENT_AVAILABLE_QUANTITY", signal => estimatePublicOffer(origin, store.id, offer.id, 2, signal)],
   ];
-  for (const read of reads) {
+  for (const [conflict, read] of reads) {
     status = 404;
     for (const raw of ['{"error":"NOT_FOUND"}', '{"error":"OWNER_UNAVAILABLE"}', "not-json"]) {
       body = raw;
@@ -656,26 +696,34 @@ test("public HTTP failure admission preserves withdrawal and rejects contradicto
       await rejectsAs(read, 503, "OWNER_READ_FAILED");
     }
     body = '{"error":"OWNER_UNAVAILABLE"}';
-    media = "text/plain";
-    await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    for (const invalid of ["text/plain", "application/json; charset=latin1", "application/json; charset=utf-8; charset=utf-8"]) {
+      media = invalid;
+      await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    }
     media = "application/json";
     status = 400;
     body = '{"error":"INVALID_REQUEST"}';
     await rejectsAs(read, 400, "INVALID_REQUEST");
     body = '{"error":"OWNER_UNAVAILABLE"}';
     await rejectsAs(read, 400, "OWNER_READ_FAILED");
-    status = 500;
+    status = 409;
+    for (const code of ["STALE_CURSOR", "INSUFFICIENT_AVAILABLE_QUANTITY"]) {
+      body = JSON.stringify({ error: code });
+      await rejectsAs(read, 409, code === conflict ? code : "OWNER_READ_FAILED");
+    }
+    // The real socket sends headers and a partial JSON document, but never
+    // finishes it. No body-dependent classification is needed in these cases.
+    unfinished = true;
+    body = '{"error":';
+    for (const [headerStatus, expected] of [[404, "NOT_FOUND"], [500, "OWNER_READ_FAILED"], ...(conflict === null ? [[409, "OWNER_READ_FAILED"]] : [])]) {
+      status = headerStatus;
+      await rejectsAs(() => read(AbortSignal.timeout(1500)), headerStatus, expected);
+    }
+    unfinished = false;
+    status = 503;
     body = '{"error":"OWNER_UNAVAILABLE"}';
-    await rejectsAs(read, 500, "OWNER_READ_FAILED");
+    await rejectsAs(read, 503, "OWNER_UNAVAILABLE");
   }
-  status = 409;
-  body = '{"error":"STALE_CURSOR"}';
-  for (const read of [reads[0], reads[1], reads[2], reads[4]]) await rejectsAs(read, 409, "STALE_CURSOR");
-  await rejectsAs(reads[3], 409, "OWNER_READ_FAILED");
-  await rejectsAs(reads[5], 409, "OWNER_READ_FAILED");
-  body = '{"error":"INSUFFICIENT_AVAILABLE_QUANTITY"}';
-  await rejectsAs(reads[5], 409, "INSUFFICIENT_AVAILABLE_QUANTITY");
-  for (const read of reads.slice(0, 5)) await rejectsAs(read, 409, "OWNER_READ_FAILED");
 });
 
 test("public pages validate against the original dispatched scope even if caller options change", async () => {

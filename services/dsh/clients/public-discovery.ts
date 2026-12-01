@@ -129,18 +129,18 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
 const publicResponseByteLimit = 65536;
 type PublicReadKind = "page" | "detail" | "offer" | "estimate";
 
-function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
-  // Withdrawal is authoritative even when a gateway replaces the error body.
-  if (status === 404) return new DshPublicError(status, "NOT_FOUND");
-  const admitted = typeof code === "string" && (
-    (status === 400 && ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"].includes(code)) ||
-    (status === 403 && code === "ORIGIN_NOT_ALLOWED") ||
-    (status === 405 && code === "METHOD_NOT_ALLOWED") ||
-    (status === 409 && ((kind === "page" && code === "STALE_CURSOR") ||
-      (kind === "estimate" && code === "INSUFFICIENT_AVAILABLE_QUANTITY"))) ||
-    (status === 503 && code === "OWNER_UNAVAILABLE")
-  );
-  return new DshPublicError(status, admitted ? code : "OWNER_READ_FAILED");
+// Only documented status/operation pairs can supply a body-dependent recovery
+// instruction. All other failures are settled from headers without reading.
+function publicRecoveryCodes(status: number, kind: PublicReadKind): readonly string[] {
+  switch (status) {
+    case 400: return ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"];
+    case 403: return ["ORIGIN_NOT_ALLOWED"];
+    case 405: return ["METHOD_NOT_ALLOWED"];
+    case 409: return kind === "page" ? ["STALE_CURSOR"] :
+      kind === "estimate" ? ["INSUFFICIENT_AVAILABLE_QUANTITY"] : [];
+    case 503: return ["OWNER_UNAVAILABLE"];
+    default: return [];
+  }
 }
 
 async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): Promise<unknown> {
@@ -157,25 +157,31 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
   }
   return consumeOwnerResponse(response, async () => {
     assertCurrent(signal);
-    const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    const status = response.status;
+    // A withdrawn resource cannot be restored by an error document. Discard
+    // its body immediately; a stalled body must not mask current withdrawal.
+    if (status === 404) throw new DshPublicError(status, "NOT_FOUND");
     if (!response.ok) {
-      let code: unknown;
-      if (mediaType === "application/json") {
+      const codes = publicRecoveryCodes(status, kind);
+      let code = "OWNER_READ_FAILED";
+      if (codes.length !== 0) {
         try {
           const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
-          if (body && onlyKeys(body, ["error"])) code = body.error;
+          if (body && onlyKeys(body, ["error"]) && typeof body.error === "string" && codes.includes(body.error)) {
+            code = body.error;
+          }
         } catch { /* No recovery instruction from an invalid error receipt. */ }
+        assertCurrent(signal);
       }
-      assertCurrent(signal);
-      throw publicFailure(response.status, kind, code);
+      throw new DshPublicError(status, code);
     }
-    if (response.status !== 200 || mediaType !== "application/json" ||
-      ((kind === "estimate" || kind === "offer") && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
-      throw invalidReceipt();
-    }
+    if (status !== 200) throw invalidReceipt();
+    // The existing bounded decoder alone admits the media type, framing,
+    // Unicode and JSON. Detail prices and estimates also require no-store.
+    const representation = kind === "estimate" || kind === "offer" ? "private-json" : "json";
     let value: unknown;
     try {
-      value = await readBoundedOwnerJSON(response, publicResponseByteLimit, publicResponseByteLimit, signal);
+      value = await readBoundedOwnerJSON(response, publicResponseByteLimit, publicResponseByteLimit, signal, representation);
     } catch {
       assertCurrent(signal);
       throw invalidReceipt();
