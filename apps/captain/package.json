@@ -17,6 +17,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
+    "@bthwani/device-readiness": "workspace:*",
     "@bthwani/dsh": "workspace:*",
     "@bthwani/identity": "workspace:*",
     "@bthwani/tamagui-config": "workspace:*",

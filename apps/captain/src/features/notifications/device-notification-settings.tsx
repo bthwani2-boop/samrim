@@ -1,9 +1,9 @@
+import { createDeviceNotificationController } from "@bthwani/device-readiness";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Notifications from "expo-notifications";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
-import { createDeviceNotificationController } from "../device/device-readiness";
 
 /** Device permission only; no token, notification delivery or inbox authority. */
 export default function CaptainDeviceNotificationSettings() {
@@ -11,7 +11,7 @@ export default function CaptainDeviceNotificationSettings() {
   const supported = Platform.OS === "android" || Platform.OS === "ios";
   const [owner] = useState(() => createDeviceNotificationController({
     platform: Platform.OS,
-    limitedStatuses: [Notifications.IosAuthorizationStatus.PROVISIONAL, Notifications.IosAuthorizationStatus.EPHEMERAL],
+    iosAuthorization: Notifications.IosAuthorizationStatus,
     getPermission: Notifications.getPermissionsAsync,
     openSettings: () => Linking.openSettings(),
   }));

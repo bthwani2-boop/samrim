@@ -9,6 +9,7 @@ import MerchantPrivateCatalog from "../catalog/merchant-private-catalog";
 import EmployeesScreen from "../employees/employees-screen";
 import WalletScreen from "../finance/wallet-screen";
 import InsightsScreen from "../insights/insights-screen";
+import MerchantDeviceNotificationSettings from "../notifications/device-notification-settings";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
@@ -313,10 +314,14 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
           ) : section === "wallet" ? (
             <WalletScreen key={actorId} actorId={actorId} stores={stores} />
           ) : section === "account" ? (
-            <AppearancePreferences />
+            <View style={{ gap: 10 }}>
+              <AppearancePreferences />
+              <MerchantDeviceNotificationSettings />
+            </View>
           ) : section === "more" && !web ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
+              <MerchantDeviceNotificationSettings />
               {merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
                 .map(item => navigationButton(item))}
             </View>

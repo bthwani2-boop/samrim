@@ -1,9 +1,9 @@
+import { createDeviceLocationController } from "@bthwani/device-readiness";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
-import { createDeviceLocationController } from "../device/device-readiness";
 
 /** Device readiness only: no position collection, background tracking or dispatch authority. */
 export default function CaptainDeviceLocationReadiness() {

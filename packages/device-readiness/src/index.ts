@@ -154,7 +154,9 @@ export function createDeviceLocationController(port: LocationPort) {
 type NotificationReady = Readonly<{ kind: "ready"; permission: "granted" | "limited" | "denied" }>;
 type NotificationPort = Readonly<{
   platform: string;
-  limitedStatuses: readonly number[];
+  iosAuthorization: Readonly<{
+    NOT_DETERMINED: number; DENIED: number; AUTHORIZED: number; PROVISIONAL: number; EPHEMERAL: number;
+  }>;
   getPermission: () => Promise<Readonly<{ granted: boolean; ios?: Readonly<{ status: number }> }>>;
   openSettings: () => Promise<unknown>;
 }>;
@@ -167,9 +169,17 @@ export function createDeviceNotificationController(port: NotificationPort) {
     failure: { kind: "settings-failed" },
     async read() {
       const permission = await port.getPermission();
-      const limited = port.platform === "ios" && permission.ios !== undefined &&
-        port.limitedStatuses.includes(permission.ios.status);
-      return { kind: "ready", permission: limited ? "limited" : permission.granted ? "granted" : "denied" };
+      // Expo's iOS-specific authorization status is authoritative, not the root flag.
+      if (port.platform === "ios") {
+        const status = permission.ios?.status;
+        const ios = port.iosAuthorization;
+        if (status === ios.PROVISIONAL || status === ios.EPHEMERAL) return { kind: "ready", permission: "limited" };
+        if (status === ios.AUTHORIZED) return { kind: "ready", permission: "granted" };
+        if (status === ios.NOT_DETERMINED || status === ios.DENIED) return { kind: "ready", permission: "denied" };
+        throw new Error("DEVICE_NOTIFICATION_PERMISSION_INVALID");
+      }
+      if (typeof permission.granted !== "boolean") throw new Error("DEVICE_NOTIFICATION_PERMISSION_INVALID");
+      return { kind: "ready", permission: permission.granted ? "granted" : "denied" };
     },
     command: () => port.openSettings,
   });

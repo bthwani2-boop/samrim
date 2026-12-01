@@ -224,6 +224,9 @@ importers:
 
   apps/captain:
     dependencies:
+      '@bthwani/device-readiness':
+        specifier: workspace:*
+        version: link:../../packages/device-readiness
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
@@ -388,6 +391,9 @@ importers:
 
   apps/customer:
     dependencies:
+      '@bthwani/device-readiness':
+        specifier: workspace:*
+        version: link:../../packages/device-readiness
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
@@ -527,6 +533,9 @@ importers:
 
   apps/merchant:
     dependencies:
+      '@bthwani/device-readiness':
+        specifier: workspace:*
+        version: link:../../packages/device-readiness
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
@@ -671,6 +680,12 @@ importers:
         version: 7.0.2
 
   packages/design-system:
+    devDependencies:
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
+  packages/device-readiness:
     devDependencies:
       typescript:
         specifier: 7.0.2

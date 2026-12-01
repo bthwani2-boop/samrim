@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDeviceLocationController, createDeviceNotificationController } from "./device-readiness.ts";
+import { createDeviceLocationController, createDeviceNotificationController } from "./index.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -231,7 +231,7 @@ function notificationHarness(platform = "android", permission = { granted: false
   };
   const owner = createDeviceNotificationController({
     platform,
-    limitedStatuses: [3, 4],
+    iosAuthorization: { NOT_DETERMINED: 0, DENIED: 1, AUTHORIZED: 2, PROVISIONAL: 3, EPHEMERAL: 4 },
     getPermission: () => { calls.reads++; return port.read(); },
     openSettings: () => { calls.opens++; return port.open(); },
   });
@@ -268,7 +268,7 @@ test("iOS limited authorization never becomes unrestricted; Android ignores iOS 
     ["ios", { granted: true, ios: { status: 3 } }, "limited"],
     ["ios", { granted: false, ios: { status: 4 } }, "limited"],
     ["ios", { granted: true, ios: { status: 2 } }, "granted"],
-    ["ios", { granted: false }, "denied"],
+    ["ios", { granted: false, ios: { status: 1 } }, "denied"],
     ["android", { granted: true, ios: { status: 3 } }, "granted"],
   ]) {
     const { owner } = notificationHarness(platform, permission);
@@ -395,4 +395,20 @@ test("stalled notification read expires and late rejection cannot overwrite a fr
   assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
   assert.equal(calls.opens, 0);
   focus.dispose();
+});
+
+test("iOS notification status, not a conflicting root flag, owns permission classification", async () => {
+  for (const [permission, expected] of [
+    [{ granted: true, ios: { status: 0 } }, { kind: "ready", permission: "denied" }],
+    [{ granted: true, ios: { status: 1 } }, { kind: "ready", permission: "denied" }],
+    [{ granted: false, ios: { status: 2 } }, { kind: "ready", permission: "granted" }],
+    [{ granted: true }, { kind: "unavailable" }],
+    [{ granted: true, ios: { status: 99 } }, { kind: "unavailable" }],
+  ]) {
+    const { owner } = notificationHarness("ios", permission);
+    const focus = owner.focus(true);
+    await settle();
+    assert.deepEqual(owner.getSnapshot(), expected);
+    focus.dispose();
+  }
 });
