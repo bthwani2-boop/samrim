@@ -107,31 +107,52 @@ finish_stage() {
   current=""
 }
 
-# The existing WireMock fixture is the only static provider response owner.
-# Join the already verified disposable PostgreSQL loopback namespace, never
-# a host/bridge network or a retained development provider.
+# The tracked WireMock mappings and the local Dockerfile's upstream pin
+# own the provider fixture. CI runs that native upstream image directly;
+# development image builds and admission remain local obligations.
 start_wlt_provider() {
-  local revision tag image_id namespace name ready=no
+  local fixture=tests/infra/payment-mock
+  local revision base image_ref image_id namespace name dirty ignored tracked entry mapping ready=no
   [[ -n "$current" && -z "$provider" ]] || exit 1
   [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$current")" == none ]] || exit 1
   namespace="$(docker inspect --format '{{.Id}}' "$current")"
   revision="$(git rev-parse --verify HEAD)"
   [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 1
-  [[ -z "$(git status --porcelain --untracked-files=all -- tests/infra/payment-mock)" ]] || exit 1
-  tag="bthwani/payment-mock:$revision"
-  docker build --build-arg "BTHWANI_BUILD_SHA=$revision" --tag "$tag" tests/infra/payment-mock
-  image_id="$(docker image inspect --format '{{.Id}}' "$tag")"
+  dirty="$(git status --porcelain --untracked-files=all -- "$fixture")"
+  ignored="$(git ls-files --others --ignored --exclude-standard -- "$fixture/mappings")"
+  [[ -z "$dirty" && -z "$ignored" && -d "$fixture/mappings" && ! -L "$fixture/mappings" ]] || exit 1
+  base="$(awk '$1 == "FROM" { print $2 }' "$fixture/Dockerfile")"
+  [[ "$base" =~ ^wiremock/wiremock:[0-9]+\.[0-9]+\.[0-9]+-[0-9]+@sha256:[a-f0-9]{64}$ ]] || exit 1
+  image_ref="${base%%:*}@${base#*@}"
+  tracked="$(git ls-files --stage -- "$fixture/mappings")"
+  [[ -n "$tracked" ]] || exit 1
+  while IFS=$'\t' read -r entry mapping; do
+    [[ "$entry" =~ ^100644\ [a-f0-9]{40}\ 0$ ]] || exit 1
+    [[ "$mapping" =~ ^tests/infra/payment-mock/mappings/cash-in-[a-z0-9-]+\.json$ ]] || exit 1
+    [[ -f "$mapping" && ! -L "$mapping" ]] || exit 1
+  done <<< "$tracked"
+
+  docker pull "$image_ref" >/dev/null
+  image_id="$(docker image inspect --format '{{.Id}}' "$image_ref")"
   [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
-  [[ "$(docker image inspect --format '{{index .Config.Labels "com.bthwani.source-sha"}}' "$image_id")" == "$revision" ]] || exit 1
   name="bthwani-ci-wlt-provider-$GITHUB_RUN_ID"
   [[ -z "$(docker ps -aq --filter "name=^/$name$")" ]] || exit 1
   provider="$name"
-  docker run --detach --rm --pull never --name "$provider" --network "container:$namespace" \
-    --cap-drop ALL --security-opt no-new-privileges --label "com.bthwani.ci-run=$GITHUB_RUN_ID" "$image_id" >/dev/null
+  # Copy the admitted synthetic fixtures into the disposable container layer
+  # before startup. No build, host mount, published port or external network.
+  docker create --rm --pull never --name "$provider" --network "container:$namespace" \
+    --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+    --label "com.bthwani.ci-run=$GITHUB_RUN_ID" \
+    --label "com.bthwani.fixture-source-sha=$revision" "$image_id" >/dev/null
   [[ "$(docker inspect --format '{{.Image}}' "$provider")" == "$image_id" ]] || exit 1
   [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$provider")" == "container:$namespace" ]] || exit 1
   [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$provider")" == 0 ]] || exit 1
   [[ "$(docker inspect --format '{{len .Mounts}}' "$provider")" == 0 ]] || exit 1
+  [[ "$(docker inspect --format '{{.Config.User}}' "$provider")" == 1000:1000 ]] || exit 1
+  docker cp "$fixture/mappings/." "$provider:/home/wiremock/mappings"
+  dirty="$(git status --porcelain --untracked-files=all -- "$fixture")"
+  [[ -z "$dirty" && "$(git rev-parse --verify HEAD)" == "$revision" ]] || exit 1
+  docker start "$provider" >/dev/null
   [[ "$(docker exec "$provider" id -u)" == 1000 ]] || exit 1
   for attempt in $(seq 1 40); do
     if docker exec "$provider" curl --disable --noproxy '*' --fail --silent --max-time 2 \
@@ -141,7 +162,7 @@ start_wlt_provider() {
     sleep 1
   done
   [[ "$ready" == yes ]] || { echo "Disposable WireMock provider not ready" >&2; exit 1; }
-  echo "WLT_PROVIDER_READY image=$image_id namespace=$namespace ports=none mounts=none"
+  echo "WLT_PROVIDER_READY image=$image_id fixture_source=$revision namespace=$namespace ports=none mounts=none"
 }
 
 finish_wlt_provider() {

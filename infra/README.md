@@ -430,7 +430,10 @@ The probe uses native curl and Docker exec in a disposable network-none
 container. It checks nine synthetic cases, rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
-fixture checks and local image admission remain separate.
+fixture checks and local image admission remain separate. Hosted owner
+integration reuses the same upstream image pin and tracked mappings
+through the existing disposable PostgreSQL test stage; it does not build
+the local Payment Mock image or admit it for development.
 
 ## Local Docker verification and CI
 

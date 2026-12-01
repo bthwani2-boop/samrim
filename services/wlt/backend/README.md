@@ -143,9 +143,12 @@ is the existing real integration entry; the
 owns its fixture lifecycle and restoration assertions. The fixture applies
 the baseline, tests core integrity without sandbox, and exercises grants,
 Identity/DSH scope, isolated commands, concurrency, replay, conservation
-and durable readback. The WLT stage starts the existing pinned WireMock
-payment fixture in the disposable PostgreSQL network-none namespace, with
-no published ports or persistent mounts. The provider integration test
+and durable readback. The WLT stage uses the original pinned WireMock
+upstream image from the local fixture Dockerfile, copies the admitted
+synthetic mappings into its disposable container layer before startup,
+and joins the PostgreSQL network-none namespace as UID 1000. CI does not
+build the local development provider image. No published ports or host
+mounts are admitted. The provider integration test
 requires that isolated fixture at `WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080`;
 it exercises response deadlines before and after a lost receipt, recovery
 of the same reference, and a single balanced credit under concurrent replay.
