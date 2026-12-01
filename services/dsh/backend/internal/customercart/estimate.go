@@ -119,12 +119,12 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cart.Version != expectedVersion {
-		fail(w, http.StatusConflict, "CART_VERSION_CONFLICT")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	estimate, code := estimateFromSnapshot(cart)
 	if code != "" {
-		fail(w, http.StatusConflict, code)
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if err = tx.Commit(); err != nil {

@@ -194,18 +194,18 @@ func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	}
 	result, status := h.writeAddress(ctx, actor, token, id, change)
 	if status != 200 {
-		code := "OPERATION_RESULT_UNKNOWN"
 		switch status {
-		case 400:
-			code = "INVALID_REQUEST"
-		case 409:
-			code = "ADDRESS_VERSION_CONFLICT"
-		case 404:
-			code = "CITY_UNAVAILABLE"
-		case 401, 403:
-			code = "UNAUTHORIZED"
+		case http.StatusBadRequest:
+			fail(w, status, "INVALID_REQUEST")
+		case http.StatusConflict:
+			h.rejectDecision(w, ctx, token, actor, status, "ADDRESS_VERSION_CONFLICT")
+		case http.StatusNotFound:
+			h.rejectDecision(w, ctx, token, actor, status, "CITY_UNAVAILABLE")
+		case http.StatusUnauthorized, http.StatusForbidden:
+			fail(w, status, "UNAUTHORIZED")
+		default:
+			fail(w, status, "OPERATION_RESULT_UNKNOWN")
 		}
-		fail(w, status, code)
 		return
 	}
 	reply(w, result)

@@ -146,6 +146,18 @@ func (h *Handler) stillCurrent(ctx context.Context, token, actor string) int {
 	}
 	return http.StatusOK
 }
+
+// Owner-derived rejections disclose private resource and command state too.
+// Release them only to the same current Customer, never to a revoked or
+// switched session. A rejected operation has not attempted a commit.
+func (h *Handler) rejectDecision(w http.ResponseWriter, ctx context.Context, token, actor string, status int, code string) {
+	if current := h.stillCurrent(ctx, token, actor); current != http.StatusOK {
+		fail(w, current, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	fail(w, status, code)
+}
+
 func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
 	level := sql.LevelReadCommitted
 	if !write {
@@ -280,17 +292,16 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	digest := sha256.Sum256(material)
 	result, status := h.change(ctx, actor, store, token, change, digest[:])
 	if status != 200 {
-		code := "OPERATION_RESULT_UNKNOWN"
-		if status == 409 {
-			code = "CART_VERSION_OR_OPERATION_CONFLICT"
+		switch status {
+		case http.StatusConflict:
+			h.rejectDecision(w, ctx, token, actor, status, "CART_VERSION_OR_OPERATION_CONFLICT")
+		case http.StatusNotFound:
+			h.rejectDecision(w, ctx, token, actor, status, "STORE_OR_OFFER_NOT_AVAILABLE")
+		case http.StatusUnauthorized, http.StatusForbidden:
+			fail(w, status, "UNAUTHORIZED")
+		default:
+			fail(w, status, "OPERATION_RESULT_UNKNOWN")
 		}
-		if status == 404 {
-			code = "STORE_OR_OFFER_NOT_AVAILABLE"
-		}
-		if status == 401 || status == 403 {
-			code = "UNAUTHORIZED"
-		}
-		fail(w, status, code)
 		return
 	}
 	reply(w, result)

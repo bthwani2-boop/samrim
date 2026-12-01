@@ -153,12 +153,12 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cart.Version != input.ExpectedCartVersion {
-		fail(w, 409, "CART_VERSION_CONFLICT")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	amount, code := estimateFromSnapshot(cart)
 	if code != "" {
-		fail(w, 409, code)
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	// Read the current Store relation in the same repeatable-read transaction
@@ -171,7 +171,7 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
 	if errors.Is(err, sql.ErrNoRows) {
-		fail(w, 409, "SALES_CHANNEL_NOT_ELIGIBLE")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "SALES_CHANNEL_NOT_ELIGIBLE")
 		return
 	}
 	if err != nil {
@@ -198,11 +198,11 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if delivery.Evidence == nil {
-			fail(w, 409, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE")
+			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE")
 			return
 		}
 		if delivery.Evidence.AddressVersion != input.ExpectedAddressVersion {
-			fail(w, 409, "ADDRESS_VERSION_CONFLICT")
+			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_VERSION_CONFLICT")
 			return
 		}
 		result.Delivery = &delivery

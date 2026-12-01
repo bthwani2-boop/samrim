@@ -117,7 +117,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 			err = tx.QueryRowContext(ctx, `SELECT s.id FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
 				WHERE s.id=$1 AND s.published AND c.active AND v.active FOR SHARE OF s,c,v`, store).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
-				fail(w, 404, "STORE_UNAVAILABLE")
+				h.rejectDecision(w, ctx, token, actor, http.StatusNotFound, "STORE_UNAVAILABLE")
 				return
 			}
 			if err == nil {

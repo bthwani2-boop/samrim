@@ -114,6 +114,94 @@ func assertCartStatus(t *testing.T, got, want int, body []byte) {
 		t.Fatalf("Customer Cart HTTP %d expected %d: %s", got, want, body)
 	}
 }
+
+type decisionSession struct {
+	testSession
+	calls   int
+	current identityaccess.VerifiedActor
+	failure error
+}
+
+func (s *decisionSession) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+	s.calls++
+	if s.calls > 1 {
+		return s.current, s.failure
+	}
+	return s.testSession.ResolveCurrentSession(ctx, token)
+}
+
+func verifyPrivateDecisions(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
+	t.Helper()
+	const pickup = `{"expectedCartVersion":2,"salesChannel":"DIRECT","recipientPurpose":"SELF","fulfillmentMode":"CUSTOMER_PICKUP"}`
+	const missingAddress = `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"SELF","fulfillmentMode":"BTHWANI_CAPTAIN","addressId":"addr-000000000000000000000000000000ee","expectedAddressVersion":1}`
+	const staleCart = `{"operationId":"cart-denial-probe-01","expectedVersion":0,"lines":[]}`
+	const crossStore = `{"operationId":"cart-denial-probe-02","expectedVersion":1,"lines":[{"offerId":"offer-b","quantity":1}]}`
+	const addressConflict = `{"cityId":"sanaa","label":"Synthetic","details":"Synthetic detail","latitude":15.3,"longitude":44.2,"expectedVersion":1}`
+	const missingCity = `{"cityId":"unknown-city","label":"Synthetic","details":"Synthetic detail","latitude":15.3,"longitude":44.2,"expectedVersion":0}`
+	original := identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.CustomerRole}
+	type counts struct{ version, commands, lines, addresses, favorites int }
+	readCounts := func() counts {
+		var result counts
+		err := db.QueryRowContext(ctx, "SELECT (SELECT version FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-a'),(SELECT count(*) FROM "+schema+".customer_cart_commands),(SELECT count(*) FROM "+schema+".customer_cart_lines),(SELECT count(*) FROM "+schema+".customer_addresses),(SELECT count(*) FROM "+schema+".customer_favorite_stores)").Scan(&result.version, &result.commands, &result.lines, &result.addresses, &result.favorites)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := readCounts()
+	for _, route := range []struct {
+		name, method, path, body, code string
+		status                         int
+	}{
+		{"estimate stale", "GET", "/v1/carts/store-a/merchandise-estimate?expectedVersion=2", "", "CART_VERSION_CONFLICT", 409},
+		{"checkout stale", "POST", "/v1/carts/store-a/checkout-review", pickup, "CART_VERSION_CONFLICT", 409},
+		{"checkout unavailable address", "POST", "/v1/carts/store-a/checkout-review", missingAddress, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", 409},
+		{"cart stale", "PUT", "/v1/carts/store-a", staleCart, "CART_VERSION_OR_OPERATION_CONFLICT", 409},
+		{"cart unavailable offer", "PUT", "/v1/carts/store-a", crossStore, "STORE_OR_OFFER_NOT_AVAILABLE", 404},
+		{"address stale", "PUT", "/v1/addresses/addr-000000000000000000000000000000ee", addressConflict, "ADDRESS_VERSION_CONFLICT", 409},
+		{"address unavailable city", "PUT", "/v1/addresses/addr-000000000000000000000000000000ee", missingCity, "CITY_UNAVAILABLE", 404},
+		{"favorite unavailable", "PUT", "/v1/customers/me/favorite-stores/store-missing", `{"favorite":true}`, "STORE_UNAVAILABLE", 404},
+	} {
+		for _, auth := range []struct {
+			name    string
+			actor   identityaccess.VerifiedActor
+			failure error
+			status  int
+		}{
+			{"same", original, nil, 0},
+			{"revoked", identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized, 401},
+			{"switched", identityaccess.VerifiedActor{Subject: "customer-b", Role: identityaccess.CustomerRole}, nil, 401},
+			{"wrong role", identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.MerchantRole}, nil, 403},
+			{"unavailable", identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable, 503},
+		} {
+			t.Run(route.name+"/"+auth.name, func(t *testing.T) {
+				identity := &decisionSession{current: auth.actor, failure: auth.failure}
+				handler, err := NewHandler(db, schema, identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body []byte
+				if route.body != "" {
+					body = []byte(route.body)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, addressRequest(route.method, route.path, "customer-a", body))
+				want, code := auth.status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"
+				if want == 0 {
+					want, code = route.status, route.code
+				}
+				var actual map[string]string
+				if w.Code != want || identity.calls != 2 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &actual) != nil || len(actual) != 1 || actual["error"] != code {
+					t.Errorf("decision status=%d calls=%d body=%s want=%d %s", w.Code, identity.calls, w.Body.String(), want, code)
+				}
+				if after := readCounts(); after != before {
+					t.Fatalf("refused decision changed durable state: before=%+v after=%+v", before, after)
+				}
+			})
+		}
+	}
+}
+
 func TestRealCustomerCartPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_CART_CI_TEST") != "true" {
 		t.Skip("NOT_RUN: requires fresh isolated PostgreSQL Customer Cart owner stage")
@@ -235,6 +323,9 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	})
 	t.Run("CheckoutReviewOwnerReadback", func(t *testing.T) {
 		verifyCheckoutReviewOnPostgres(t, ctx, db, schema, handler)
+	})
+	t.Run("PrivateDecisionRequiresCurrentIdentity", func(t *testing.T) {
+		verifyPrivateDecisions(t, ctx, db, schema)
 	})
 	// A new DSH read endpoint derives exact merchandise value from one real
 	// PostgreSQL snapshot. It cannot claim delivery fees, a confirmed Order,
