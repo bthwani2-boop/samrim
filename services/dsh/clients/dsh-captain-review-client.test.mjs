@@ -5,6 +5,8 @@ import * as sdk from "./index.ts";
 const base = "http://127.0.0.1:3202";
 const bearer = "A".repeat(43);
 const standing = { actorId: "captain-a", status: "PENDING", version: 2 };
+const firstCursor = Buffer.from("PENDING\ncaptain-0").toString("base64url");
+const nextCursor = Buffer.from("PENDING\ncaptain-b").toString("base64url");
 const json = (body, status = 200) => Response.json(body, {
   status, headers: { "Cache-Control": "no-store" },
 });
@@ -22,14 +24,14 @@ test("Operator Captain queue uses only the current bearer and fixed bounded owne
     const target = new URL(url);
     assert.equal(target.origin, base);
     assert.equal(target.pathname, "/v1/operators/captains");
-    assert.deepEqual([...target.searchParams], [["status", "PENDING"], ["limit", "2"], ["cursor", "next-page"]]);
+    assert.deepEqual([...target.searchParams], [["status", "PENDING"], ["limit", "2"], ["cursor", firstCursor]]);
     assert.equal(options.method, "GET"); assert.equal(options.headers.Authorization, `Bearer ${bearer}`);
     assert.equal(options.credentials, "omit"); assert.equal(options.cache, "no-store"); assert.equal(options.redirect, "error");
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(options.signal.aborted, false);
-    return json({ items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: "page-3" });
+    return json({ items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: nextCursor });
   }, async () => assert.deepEqual(await sdk.listOperatorCaptainStandings(base, bearer,
-    { status: "PENDING", limit: 2, cursor: "next-page", signal: controller.signal }), { items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: "page-3" }));
+    { status: "PENDING", limit: 2, cursor: firstCursor, signal: controller.signal }), { items: [standing, { ...standing, actorId: "captain-b" }], nextCursor: nextCursor }));
 });
 
 test("Captain queue validates filters, limit and opaque cursor before any owner request", async () => {
@@ -104,11 +106,11 @@ test("Captain queue refuses short, repeated and unordered continuations", async 
   for (const page of [
     { items: [], nextCursor: "later" },
     { items: [standing], nextCursor: "later" },
-    { items: [standing, b], nextCursor: "next-page" },
+    { items: [standing, b], nextCursor: firstCursor },
     { items: [b, standing] },
   ]) {
     await withFetch(async () => json(page), () => rejects(
-      () => sdk.listOperatorCaptainStandings(base, bearer, { limit: 2, cursor: "next-page" }), 502, "OWNER_RESPONSE_INVALID"));
+      () => sdk.listOperatorCaptainStandings(base, bearer, { limit: 2, cursor: firstCursor }), 502, "OWNER_RESPONSE_INVALID"));
   }
 });
 
@@ -120,4 +122,38 @@ test("Captain pages use UTF-8 ordering, including prefix and supplementary chara
     await withFetch(async () => json({ items: pair }), () => rejects(
       () => sdk.listOperatorCaptainStandings(base, bearer), 502, "OWNER_RESPONSE_INVALID"));
   }
+});
+
+test("Captain queue rejects a foreign filter, invalid UTF-8, and noncanonical cursor before transport", async () => {
+  const cursor = (status, actor) => Buffer.from(status + "\n" + actor).toString("base64url");
+  let calls = 0;
+  await withFetch(async () => { calls++; return json({ items: [] }); }, async () => {
+    for (const value of [cursor("APPROVED", "captain-a"), cursor("PENDING", "../private"),
+      cursor("PENDING", ""), cursor("PENDING", "a\nb"), Buffer.from([255, 254]).toString("base64url"),
+      cursor("PENDING", "captain-a") + "=", "next-page"]) {
+      await rejects(() => sdk.listOperatorCaptainStandings(base, bearer, { status: "PENDING", cursor: value }), 400, "INVALID_REQUEST");
+    }
+  });
+  assert.equal(calls, 0);
+});
+
+test("Captain continuation is bound to the exact last row and the input cursor is exclusive", async () => {
+  const cursor = (status, actor) => Buffer.from(status + "\n" + actor).toString("base64url");
+  const a = { ...standing, actorId: "captain-a" };
+  const b = { ...standing, actorId: "captain-b" };
+  const c = { ...standing, actorId: "captain-c" };
+  const after = cursor("PENDING", a.actorId);
+  for (const page of [
+    { items: [a, b] },
+    { items: [b, c], nextCursor: cursor("APPROVED", c.actorId) },
+    { items: [b, c], nextCursor: cursor("PENDING", b.actorId) },
+    { items: [b, c], nextCursor: cursor("PENDING", "captain-z") },
+    { items: [b, c], nextCursor: "not-an-owner-cursor" },
+  ]) {
+    await withFetch(async () => json(page), () => rejects(
+      () => sdk.listOperatorCaptainStandings(base, bearer, { limit: 2, cursor: after }), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  const valid = { items: [b, c], nextCursor: cursor("PENDING", c.actorId) };
+  await withFetch(async () => json(valid), async () => assert.deepEqual(
+    await sdk.listOperatorCaptainStandings(base, bearer, { limit: 2, cursor: after }), valid));
 });

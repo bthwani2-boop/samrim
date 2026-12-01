@@ -1,7 +1,7 @@
 import { privateResponseHeaders as privateHeaders } from "../request-security";
 import "server-only";
 import {type CaptainStandingStatus,
-  captainStandingStatuses, changeOperatorCaptainStanding, DshPublicError, getOperatorCaptainStanding, isCaptainStandingActorId,
+  captainStandingStatuses, changeOperatorCaptainStanding, DshPublicError, getOperatorCaptainStanding, isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings,
 } from "@bthwani/dsh";
 import { cookies } from "next/headers";
@@ -43,7 +43,7 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
   const cursor = params.get("cursor");
   if (!captainStandingStatuses.includes(status as CaptainStandingStatus) ||
     (limit !== null && !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) ||
-    (cursor !== null && !/^[A-Za-z0-9_-]{1,512}$/.test(cursor))) return error("INVALID_REQUEST", 400);
+    (cursor !== null && !isOperatorCaptainCursor(cursor, status as CaptainStandingStatus))) return error("INVALID_REQUEST", 400);
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
   if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
   const state = await readOperatorAccessState(config, bearer);

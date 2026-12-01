@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isOperatorCaptainStanding } from "@bthwani/dsh";
-import { readCaptainPage, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser.ts";
+import { captainProfilePath, readCaptainPage, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
 const operator = "operator-1";
+const cursor = Buffer.from("PENDING\ncaptain-0").toString("base64url");
 const row = { actorId: actor, status: "PENDING", version: 1 };
 const change = { status: "APPROVED", expectedVersion: 1, operationId: "operation-1234", reason: "Review verified" };
 const signal = () => new AbortController().signal;
@@ -24,10 +25,10 @@ test("canonical list and detail are bound to the server actor", async t => {
     assert.equal(init.cache, "no-store");
     assert.equal(init.headers["X-BThwani-Operator"], operator);
     if (path === "/api/captains/captain-1/standing") return reply(row);
-    assert.equal(path, "/api/captains?status=PENDING&limit=20&cursor=next");
+    assert.equal(path, `/api/captains?status=PENDING&limit=20&cursor=${cursor}`);
     return reply(page([]));
   });
-  assert.deepEqual(await readCaptainPage("PENDING", "next", operator, signal()), page([]));
+  assert.deepEqual(await readCaptainPage("PENDING", cursor, operator, signal()), page([]));
   assert.deepEqual(await readCaptainStanding(actor, operator, signal()), row);
   assert.equal(fetch.mock.callCount(), 2);
 });
@@ -51,9 +52,9 @@ test("rejects private representation and projection violations", async t => {
 });
 test("rejects wrong detail, repeated cursor and invalid request selectors", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async path =>
-    path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page(Array.from({ length: 20 }, (_, n) => ({ ...row, actorId: "captain-" + String(n).padStart(2, "0") })), "next")));
+    path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page(Array.from({ length: 20 }, (_, n) => ({ ...row, actorId: "captain-" + String(n).padStart(2, "0") })), cursor)));
   await assert.rejects(readCaptainStanding(actor, operator, signal()));
-  await assert.rejects(readCaptainPage("PENDING", "next", operator, signal()));
+  await assert.rejects(readCaptainPage("PENDING", cursor, operator, signal()));
   await assert.rejects(readCaptainStanding("", operator, signal()));
   await assert.rejects(readCaptainPage("UNKNOWN", undefined, operator, signal()));
   await assert.rejects(readCaptainPage("PENDING", "!", operator, signal()));
@@ -125,7 +126,7 @@ test("shared contract independently rejects invalid pagination and command value
   for (const value of [null, [], "page", { items: null }]) assert.equal(isOperatorCaptainStandingPage(value, "PENDING", 20), false);
   for (const limit of [0, 51, 1.5]) assert.equal(isOperatorCaptainStandingPage(page(), "PENDING", limit), false);
   assert.equal(isOperatorCaptainStandingPage(page(), "UNKNOWN", 20), false);
-  assert.equal(isOperatorCaptainCursor(123), false);
+  assert.equal(isOperatorCaptainCursor(123, "PENDING"), false);
   assert.equal(isOperatorCaptainStandingPage(page(), "PENDING", 20), true);
   for (const value of [null, [], { ...change, expectedVersion: 0 }, { ...change, operationId: 123 }, { ...change, reason: 123 }]) {
     assert.equal(validOperatorCaptainStandingChange(value), false);
@@ -135,5 +136,22 @@ test("shared contract independently rejects invalid pagination and command value
 
 test("browser rejects a short continuation even with a different cursor", async t => {
   t.mock.method(globalThis, "fetch", async () => reply(page([row], "later")));
-  await assert.rejects(readCaptainPage("PENDING", "next", operator, signal()));
+  await assert.rejects(readCaptainPage("PENDING", cursor, operator, signal()));
+});
+
+test("direct profile navigation accepts only the canonical actor route", () => {
+  for (const actorId of ["captain-a", "ت".repeat(64), "a?b#c", "%2F", "😀".repeat(32)]) {
+    assert.equal(captainProfilePath(actorId), "/captains/" + encodeURIComponent(actorId));
+  }
+  for (const actorId of ["", ".", "..", "../captains", "a/b", "a\\b", " a", "a\n", "\ud800", "ت".repeat(65), null]) {
+    assert.equal(captainProfilePath(actorId), undefined);
+  }
+});
+test("browser refuses invalid or foreign cursor without making a request", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => reply(page()));
+  const foreign = Buffer.from("APPROVED\ncaptain-a").toString("base64url");
+  for (const invalid of [foreign, "next", cursor + "="]) {
+    await assert.rejects(readCaptainPage("PENDING", invalid, operator, signal()));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });

@@ -24,8 +24,25 @@ export interface OperatorCaptainStandingChange {
 export function isCaptainStandingActorId(value: unknown): value is string {
   return validOwnerActorId(value) && value !== "." && value !== ".." && !/[/\\]/.test(value);
 }
-export function isOperatorCaptainCursor(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9_-]{1,512}$/.test(value);
+// The cursor is opaque to application callers. Its owner SDK verifies the
+// canonical DSH encoding and scope, matching Go RawURLEncoding.Strict.
+function captainCursorActor(value: unknown, status: CaptainStandingStatus): string | undefined {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(value)) return undefined;
+  try {
+    const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    const canonical = btoa(raw).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+    if (canonical !== value) return undefined;
+    const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(raw, char => char.charCodeAt(0)));
+    const separator = decoded.indexOf("\n");
+    if (separator < 0 || decoded.slice(0, separator) !== status) return undefined;
+    const actor = decoded.slice(separator + 1);
+    return isCaptainStandingActorId(actor) ? actor : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function isOperatorCaptainCursor(value: unknown, status: CaptainStandingStatus): value is string {
+  return captainStandingStatuses.includes(status) && captainCursorActor(value, status) !== undefined;
 }
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -57,14 +74,16 @@ export function isOperatorCaptainStandingPage(
       !Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
       !onlyKeys(page, ["items", "nextCursor"]) || !Array.isArray(page.items) ||
       page.items.length > limit) return false;
-  let previous: string | undefined;
+  let previous = cursor === undefined ? undefined : captainCursorActor(cursor, status);
+  if (cursor !== undefined && previous === undefined) return false;
   for (const item of page.items) {
     if (!isOperatorCaptainStanding(item) || item.status !== status ||
         (previous !== undefined && !actorIdPrecedes(previous, item.actorId))) return false;
     previous = item.actorId;
   }
   return page.nextCursor === undefined ||
-    (page.items.length === limit && isOperatorCaptainCursor(page.nextCursor) && page.nextCursor !== cursor);
+    (page.items.length === limit && previous !== undefined &&
+      captainCursorActor(page.nextCursor, status) === previous && page.nextCursor !== cursor);
 }
 export function validOperatorCaptainStandingChange(value: unknown): value is OperatorCaptainStandingChange {
   const v = record(value);
@@ -83,7 +102,7 @@ export async function listOperatorCaptainStandings(
   const status = options.status ?? "PENDING";
   const limit = options.limit ?? 20;
   if (!captainStandingStatuses.includes(status) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
-    (options.cursor !== undefined && !isOperatorCaptainCursor(options.cursor))) {
+    (options.cursor !== undefined && !isOperatorCaptainCursor(options.cursor, status))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (options.signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");

@@ -2,13 +2,17 @@
 
 
 import { captainStandingStatuses, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
-import { Alert, Button, Card, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captainStatusLabels as labels, readCaptainPage, readCaptainStanding } from "./captain-standing-browser";
+import { captainProfilePath, captainStatusLabels as labels, readCaptainPage, readCaptainStanding } from "./captain-standing-browser";
 
 const statuses = captainStandingStatuses.map(value => ({ value, label: labels[value] }));
 
 export default function CaptainsWorkspace({ operatorId, title = "الكباتن" }: Readonly<{ operatorId: string; title?: string }>) {
+  const router = useRouter();
+  const [lookup, setLookup] = useState("");
+  const [lookupError, setLookupError] = useState(false);
   const [status, setStatus] = useState<Status>("PENDING");
   const [cursors, setCursors] = useState([""]);
   const cursor = cursors.at(-1) ?? "";
@@ -91,6 +95,15 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
     }
   }, [page, operatorId]);
 
+  const openProfile = (actorId: string) => {
+    const path = captainProfilePath(actorId);
+    if (!path) {
+      setLookupError(true);
+      return;
+    }
+    // Use the existing authorized detail route, never a client-side roster search.
+    router.push(path);
+  };
   const navigate = (next: string[]) => {
     if (!page || activePage.current !== page || next.at(-1) === cursor) return;
     invalidate();
@@ -106,6 +119,16 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
           options={[...statuses]} onChange={(value: Status) => { setStatus(value); refresh(); }} />
         <a href="/captains/registrations">تسجيلات الراغبين بالانضمام</a>
       </Space>
+      <form onSubmit={event => { event.preventDefault(); openProfile(lookup); }} style={{ marginBottom: 16 }}>
+        <Space wrap>
+          <Input aria-label="معرّف الكابتن للبحث المباشر" value={lookup}
+            maxLength={128} status={lookupError ? "error" : ""} aria-invalid={lookupError}
+            placeholder="معرّف الكابتن الكامل"
+            onChange={event => { setLookup(event.target.value); setLookupError(false); }} />
+          <Button htmlType="submit" disabled={!lookup}>فتح ملف الكابتن</Button>
+        </Space>
+        {lookupError && <Typography.Paragraph role="alert" type="danger">أدخل معرّف كابتن صالحًا وكاملًا.</Typography.Paragraph>}
+      </form>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
         action={<Button onClick={refresh} disabled={loading}>إعادة المحاولة</Button>} />}
       {(loading || (page !== null && !error)) && <Card title="سجل أهلية الكباتن">
@@ -119,7 +142,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
             { title: "التفاصيل", key: "action", render: (_, record) =>
               <Space>
                 <Button onClick={() => { void showDetail(record.actorId); }}>عرض سريع</Button>
-                <a href={`/captains/${encodeURIComponent(record.actorId)}`}>فتح الملف</a>
+                <a href={captainProfilePath(record.actorId)}>فتح الملف</a>
               </Space> },
           ]} />
         {(cursor || page?.nextCursor) && <Space wrap style={{ marginTop: 16 }}>
