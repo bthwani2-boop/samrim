@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
-import { previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
+import { matchCartMerchandiseLines, previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
 import type { CartDisplayScope } from "../cart/cart-session";
 import { type CartReadState, type MerchandiseEstimateReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
 import { useCartForeground } from "../cart/use-cart-foreground";
@@ -141,12 +141,9 @@ export default function CheckoutScreen() {
   const currentMerchandise = cart && merchandise && merchandise.scope === displayScope.current && merchandise.storeId === storeId &&
     merchandise.actorId === cart.actorId && merchandise.cartVersion === cart.version
     ? merchandise.read : null;
-  const ownerMerchandise = cart && currentMerchandise?.kind === "ready" &&
-    currentMerchandise.estimate.storeId === storeId &&
-    currentMerchandise.estimate.actorId === cart.actorId &&
-    currentMerchandise.estimate.cartVersion === cart.version &&
-    currentMerchandise.estimate.checkoutReady === false
-    ? currentMerchandise.estimate : null;
+  const ownerMerchandise = currentMerchandise?.kind === "ready" ? currentMerchandise.estimate : null;
+  const ownerLines = cart && ownerMerchandise ? matchCartMerchandiseLines(cart, ownerMerchandise) : null;
+  const merchandiseUnavailable = currentMerchandise?.kind === "unavailable" || (ownerMerchandise !== null && !ownerLines);
   const action = {
     minHeight: 44, justifyContent: "center" as const,
     paddingHorizontal: 16, paddingVertical: 10,
@@ -192,27 +189,33 @@ export default function CheckoutScreen() {
             <Text style={{ color: theme.colorSecondary }}>
               رقم نسخة السلة لدى DSH: {cart.version}
             </Text>
-            {cart.lines.map(line => (
-              <View key={line.offerId} style={{
+            {cart.lines.map(line => {
+              const priced = ownerLines?.get(line.offerId);
+              return <View key={line.offerId} style={{
                 backgroundColor: theme.surface, padding: 14, gap: 8,
                 borderRadius: 12, borderWidth: 1, borderColor: theme.borderColor,
               }}>
                 <Text style={{ color: theme.color, fontWeight: "700" }}>{line.name}</Text>
                 <Text style={{ color: theme.colorSecondary }}>
-                  الكمية: {line.quantity} — السعر المعروض للوحدة:
-                  {" "}{formatExactYer(line.previewUnitYer)} ريال يمني
+                  الكمية: {line.quantity} — {priced ? "سعر الوحدة في تقدير DSH:" : "سعر الوحدة في معاينة السلة:"}
+                  {" "}{formatExactYer(priced?.unitYer ?? line.previewUnitYer)} ريال يمني
                 </Text>
                 <Text style={{ color: theme.colorSecondary }}>
-                  إجمالي البند المعروض:
-                  {" "}{formatExactYer(previewLineSubtotalYer(line))} ريال يمني
+                  إجمالي البند:
+                  {" "}{formatExactYer(priced?.lineTotalYer ?? previewLineSubtotalYer(line))} ريال يمني
                 </Text>
-                {!line.previewAvailable ? (
+                {priced && priced.unitYer !== line.previewUnitYer ? (
+                  <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+                    تغيّر سعر الوحدة. كان {formatExactYer(line.previewUnitYer)} ريال يمني في معاينة السلة.
+                  </Text>
+                ) : null}
+                {!priced && !line.previewAvailable ? (
                   <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>
                     هذا العرض غير متاح للطلب حاليًا. راجع السلة.
                   </Text>
                 ) : null}
-              </View>
-            ))}
+              </View>;
+            })}
             <View testID="checkout-wlt-balance-review" style={{
               padding: 16, gap: 8, borderRadius: 12,
               backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor,
@@ -229,7 +232,7 @@ export default function CheckoutScreen() {
                 الرصيد المعروض ليس حجزًا أو تخصيصًا لهذا الطلب؛ الدفع وتأكيد الطلب غير متاحين.
               </Text>
             </View>
-            {preview ? (
+            {preview && !ownerLines ? (
               <View testID="checkout-preview-subtotal" style={{
                 padding: 16, gap: 8, borderRadius: 12,
                 backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor,
@@ -252,16 +255,15 @@ export default function CheckoutScreen() {
               <Text style={{ color: theme.color, fontWeight: "700" }}>
                 تقدير البضائع لدى DSH للنسخة الحالية
               </Text>
-              {ownerMerchandise ? (
+              {ownerMerchandise && ownerLines ? (
                 <Text testID="checkout-owner-merchandise-subtotal" style={{ color: theme.color }}>
                   مجموع البضائع المتحقق من DSH:{" "}
                   {formatExactYer(ownerMerchandise.merchandiseSubtotalYer)} ريال يمني
                 </Text>
               ) : (
-                <Text accessibilityRole={currentMerchandise?.kind === "unavailable" ||
-                  currentMerchandise?.kind === "ready" ? "alert" : undefined}
+                <Text accessibilityRole={merchandiseUnavailable ? "alert" : undefined}
                   style={{ color: theme.colorSecondary }}>
-                  {currentMerchandise?.kind === "unavailable" || currentMerchandise?.kind === "ready"
+                  {merchandiseUnavailable
                     ? "تعذّر التحقق من تقدير البضائع؛ راجع السلة وحاول التحديث."
                     : "جارٍ التحقق من تقدير البضائع لدى DSH."}
                 </Text>
@@ -274,7 +276,7 @@ export default function CheckoutScreen() {
           </View>
         )}
         {storeId && (view?.kind === "unavailable" || currentFunding?.kind === "unavailable" ||
-          currentMerchandise?.kind === "unavailable") ? (
+          merchandiseUnavailable) ? (
           <Pressable accessibilityRole="button" style={{ ...action, alignSelf: "flex-start" }}
             onPress={() => setRetry(value => value + 1)}>
             <Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text>
