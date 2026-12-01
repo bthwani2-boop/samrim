@@ -16,6 +16,7 @@ function harness(t, options = {}) {
   const reads = [], handoffs = [], states = [];
   const action = createStorefrontShareAction({
     storeId: options.storeId ?? "store-a",
+    offerId: options.offerId,
     origin: options.origin ?? origin,
     visible: () => visible,
     async read(id, signal) {
@@ -186,4 +187,21 @@ test("actual SDK HTTP recheck rejects withdrawal, foreign data and redirects", a
   assert.deepEqual(requests, Array.from({ length: 5 }, () => ({
     method: "GET", url: "/v1/public/stores/store-a", auth: undefined, cookie: undefined,
   })));
+});
+
+test("Offer sharing verifies the exact current Store and Offer before handing off", async t => {
+  const read = async () => ({ id: "offer-a", storeId: "store-a" });
+  const valid = harness(t, { offerId: "offer-a", read });
+  await valid.action.start();
+  assert.deepEqual(valid.handoffs, [url + "?offer=offer-a"]);
+  for (const options of [
+    { offerId: "../private", read },
+    { offerId: "offer-a", read: async () => ({ id: "offer-b", storeId: "store-a" }) },
+    { offerId: "offer-a", read: async () => ({ id: "offer-a", storeId: "store-b" }) },
+    { offerId: "offer-a", read: async () => { throw new Error("NOT_FOUND"); } },
+  ]) {
+    const h = harness(t, options);
+    await h.action.start();
+    assert.deepEqual(h.handoffs, []);
+  }
 });

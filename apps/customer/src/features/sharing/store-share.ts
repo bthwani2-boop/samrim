@@ -1,12 +1,13 @@
-import { publicStorefrontUrl } from "@bthwani/dsh";
+import { publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
 
 export type StoreShareState = "idle" | "verifying" | "handoff" | "copied" | "verification-failed" | "handoff-failed";
 
 type ShareBoundary = Readonly<{
   storeId: string;
+  offerId?: string | undefined;
   origin: string;
   visible: () => boolean;
-  read: (id: string, signal: AbortSignal) => Promise<Readonly<{ id: string }>>;
+  read: (id: string, signal: AbortSignal) => Promise<Readonly<{ id: string; storeId?: string }>>;
   handoff: (url: string) => Promise<"copied" | "complete">;
   publish: (state: StoreShareState) => void;
 }>;
@@ -24,7 +25,9 @@ const readBudget = 12_000;
  * until settlement, but never publish its result to a detached screen.
  */
 export function createStorefrontShareAction(boundary: ShareBoundary) {
-  const url = publicStorefrontUrl(boundary.storeId, boundary.origin);
+  const url = boundary.offerId === undefined
+    ? publicStorefrontUrl(boundary.storeId, boundary.origin)
+    : publicStorefrontOfferUrl(boundary.storeId, boundary.offerId, boundary.origin);
   let active: Attempt | undefined;
   let stopped = false;
 
@@ -64,7 +67,11 @@ export function createStorefrontShareAction(boundary: ShareBoundary) {
       const current = await Promise.race([boundary.read(boundary.storeId, signal), cancelled]);
       if (stopped || active !== attempt || !boundary.visible()) return;
       signal.throwIfAborted();
-      if (current.id !== boundary.storeId) throw new Error("Unexpected public Store");
+      if (boundary.offerId === undefined
+        ? current.id !== boundary.storeId
+        : current.id !== boundary.offerId || current.storeId !== boundary.storeId) {
+        throw new Error("Unexpected public destination");
+      }
       releaseRead();
       attempt.phase = "handoff";
       publish("handoff");

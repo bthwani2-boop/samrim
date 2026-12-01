@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader.ts";
+import { readLinkedOffer, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader.ts";
 
 const store = Object.freeze({ id: "store-1", name: "متجر", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "OPERATIONALLY_UNAVAILABLE", orderingAvailable: false });
 const offer = Object.freeze({ id: "offer-1", storeId: store.id, name: "منتج", variantId: "variant-1", priceYer: "1500", available: true });
@@ -70,4 +70,15 @@ test("publication denial from either read does not await an unresolved sibling",
       pending.resolve(denyStore ? page : store);
     }
   }
+});
+
+test("an exact Offer link never treats an invalid route as the full directory", async () => {
+  assert.equal(readLinkedOffer(undefined), undefined);
+  assert.equal(readLinkedOffer("offer-a"), "offer-a");
+  for (const invalid of ["", ["offer-a"], "../private", "UPPER", null]) {
+    assert.equal(readLinkedOffer(invalid), null);
+  }
+  assert.deepEqual(await resolvePublicStoreDetail(Promise.resolve(store), Promise.resolve({items: [offer]})), {
+    store, offers: [offer], nextCursor: undefined, offersRevision: undefined,
+  });
 });

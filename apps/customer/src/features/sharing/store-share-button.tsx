@@ -1,12 +1,13 @@
-import { getPublicStore, publicStorefrontUrl } from "@bthwani/dsh";
+import { getPublicOffer, getPublicStore, publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Share, Text, View } from "react-native";
 import { createStorefrontShareAction, type StoreShareState } from "./store-share";
 
-export default function StoreShareButton({ storeId, ownerOrigin }: Readonly<{
+export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Readonly<{
   storeId: string;
+  offerId?: string;
   ownerOrigin: string;
 }>) {
   const { theme } = useMobileAppearance();
@@ -32,8 +33,10 @@ export default function StoreShareButton({ storeId, ownerOrigin }: Readonly<{
         : interactive && AppState.currentState === "active");
     }
     const current = createStorefrontShareAction({
-      storeId, origin, visible,
-      read: (id, signal) => getPublicStore(ownerOrigin, id, signal),
+      storeId, offerId, origin, visible,
+      read: (id, signal) => offerId === undefined
+        ? getPublicStore(ownerOrigin, id, signal)
+        : getPublicOffer(ownerOrigin, id, offerId, signal),
       async handoff(url) {
         if (Platform.OS === "web") {
           if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("Clipboard unavailable");
@@ -73,20 +76,21 @@ export default function StoreShareButton({ storeId, ownerOrigin }: Readonly<{
         document.removeEventListener("visibilitychange", visibility);
       }
     };
-  }, [storeId, ownerOrigin, origin]);
+  }, [storeId, offerId, ownerOrigin, origin]);
 
   const busy = state === "verifying" || state === "handoff";
-  const validUrl = publicStorefrontUrl(storeId, origin);
-  const notice = state === "copied" ? "تم نسخ رابط المتجر المنشور."
-    : state === "verification-failed" ? "تعذّر التحقق من نشر المتجر لدى DSH. لم تتم مشاركة الرابط."
+  const validUrl = offerId === undefined ? publicStorefrontUrl(storeId, origin) : publicStorefrontOfferUrl(storeId, offerId, origin);
+  const target = offerId === undefined ? "المتجر" : "العرض";
+  const notice = state === "copied" ? ("تم نسخ رابط " + target + " المنشور.")
+    : state === "verification-failed" ? ("تعذّر التحقق من نشر " + target + " لدى DSH. لم تتم مشاركة الرابط.")
       : state === "handoff-failed" ? "تعذّرت مشاركة الرابط. حاول مجددًا." : "";
   return <View style={{ gap: 6 }}>
-    <Pressable testID="customer-share-store" accessibilityRole="button" accessibilityLabel="مشاركة رابط المتجر"
+    <Pressable testID={offerId === undefined ? "customer-share-store" : "customer-share-offer-" + offerId} accessibilityRole="button" accessibilityLabel={"مشاركة رابط " + target}
       accessibilityState={{ disabled: !validUrl || busy, busy }} disabled={!validUrl || busy}
       onPress={() => void action.current?.start()}
       style={{ minHeight: 44, padding: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
       <Text style={{ color: theme.interactiveText }}>{state === "verifying" ? "جارٍ التحقق من النشر…"
-        : state === "handoff" ? "جارٍ فتح المشاركة…" : Platform.OS === "web" ? "نسخ رابط المتجر" : "مشاركة المتجر"}</Text>
+        : state === "handoff" ? "جارٍ فتح المشاركة…" : Platform.OS === "web" ? ("نسخ رابط " + target) : ("مشاركة " + target)}</Text>
     </Pressable>
     {!validUrl ? <Text style={{ color: theme.colorSecondary }}>رابط واجهة العميل غير مضبوط للمشاركة.</Text> : null}
     {notice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>{notice}</Text> : null}

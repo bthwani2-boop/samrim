@@ -10,8 +10,9 @@ import ProductDetail from "./product-detail";
 
 type StoreCart = ReturnType<typeof useStoreCart>;
 
-export default function StoreProducts({ offers, store, session }: Readonly<{
+export default function StoreProducts({ offers, store, session, ownerOrigin }: Readonly<{
   offers: readonly PublicOffer[];
+  ownerOrigin: string;
   store: PublicStore;
   session: StoreCart;
 }>) {
@@ -23,6 +24,7 @@ export default function StoreProducts({ offers, store, session }: Readonly<{
     const presentation = presentCatalogOffer(offer, linesByOffer.get(offer.id));
     return <ProductDetail key={offer.id}
       offer={offer}
+      ownerOrigin={ownerOrigin}
       priceText={presentation.priceText}
       quantity={presentation.quantity}
       disabled={session.busy || session.pending}

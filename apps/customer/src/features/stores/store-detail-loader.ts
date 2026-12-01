@@ -1,11 +1,11 @@
-import type { PublicOffer, PublicPage, PublicStore } from "@bthwani/dsh";
+import { isPublicId, type PublicOffer, type PublicPage, type PublicStore } from "@bthwani/dsh";
 import { publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 
 export interface PublicStoreDetailResult {
   store: PublicStore;
   offers: PublicOffer[];
   nextCursor?: string | undefined;
-  offersRevision?: number;
+  offersRevision?: number | undefined;
   offersError?: string;
 }
 
@@ -21,8 +21,15 @@ export interface PublicStoreDetailState {
   offersError?: string | undefined;
 }
 
+/** Undefined is the directory; null is a malformed explicit link. */
+export function readLinkedOffer(value: unknown): string | null | undefined {
+  return value === undefined ? undefined : isPublicId(value) ? value : null;
+}
+
+type OfferSelection = PublicPage<PublicOffer> | { items: PublicOffer[]; revision?: never; nextCursor?: never };
+
 type OffersOutcome =
-  | { kind: "verified"; page: PublicPage<PublicOffer> }
+  | { kind: "verified"; page: OfferSelection }
   | { kind: "failed"; code: string };
 
 
@@ -47,7 +54,7 @@ export function recoverPublicStoreDetail(
 // immediately: publication denial on either read must not wait for the other.
 export async function resolvePublicStoreDetail(
   storeRequest: Promise<PublicStore>,
-  offersRequest: Promise<PublicPage<PublicOffer>>,
+  offersRequest: Promise<OfferSelection>,
 ): Promise<PublicStoreDetailResult> {
   const offersOutcome = offersRequest.then<OffersOutcome, OffersOutcome>(
     (page) => ({ kind: "verified", page }),
