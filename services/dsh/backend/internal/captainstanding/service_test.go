@@ -77,7 +77,7 @@ func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
 			}
 			id.actor = Actor{ID: actorID, Role: "operator"}
 			interest := &memoryInterestRepo{entries: []Interest{{ID: 1}}}
-			if _, err := NewInterestService(id, interest).MarkContacted(t.Context(), "synthetic", 1); !errors.Is(err, ErrForbidden) || interest.entries[0].Contacted {
+			if _, err := NewInterestService(id, interest).MarkContacted(t.Context(), "synthetic", 1); !errors.Is(err, ErrOwnerUnavailable) || interest.entries[0].Contacted {
 				t.Errorf("invalid contact audit actor admitted: %v", err)
 			}
 		})
@@ -276,5 +276,142 @@ func TestSuspendedAndRevokedApplicantCannotRecoverAnApprovedCaptainStanding(t *t
 				t.Fatalf("application changed previously inactive standing: %+v", repo.standing)
 			}
 		})
+	}
+}
+
+type transitionAuthority struct {
+	initial               Actor
+	next                  Actor
+	nextError             error
+	revokePermission      bool
+	resolves, permissions int
+}
+
+func (a *transitionAuthority) Resolve(context.Context, string) (Actor, error) {
+	a.resolves++
+	if a.resolves == 1 {
+		return a.initial, nil
+	}
+	return a.next, a.nextError
+}
+func (a *transitionAuthority) RequireOperations(context.Context, string, string) error {
+	a.permissions++
+	if a.revokePermission && a.permissions > 1 {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
+	for _, op := range []struct {
+		name, role string
+		mutation   bool
+	}{
+		{"standing", "captain", false},
+		{"eligibility", "customer", false},
+		{"application-read", "customer", false},
+		{"application-submit", "customer", true},
+		{"review-list", "operator", false},
+		{"review-detail", "operator", false},
+		{"review-change", "operator", true},
+		{"contact-list", "operator", false},
+		{"contact-mark", "operator", true},
+	} {
+		for _, mode := range []string{"current", "revoked", "changed-actor", "changed-role", "owner-unavailable", "permission-revoked"} {
+			if mode == "permission-revoked" && op.role != "operator" {
+				continue
+			}
+			t.Run(op.name+"/"+mode, func(t *testing.T) {
+				a := Actor{ID: "current-actor", Role: op.role}
+				id := &transitionAuthority{initial: a, next: a}
+				want := error(nil)
+				switch mode {
+				case "revoked":
+					id.nextError, want = ErrUnauthorized, ErrUnauthorized
+				case "changed-actor":
+					id.next.ID, want = "different-actor", ErrForbidden
+				case "changed-role":
+					id.next.Role, want = "merchant", ErrForbidden
+				case "owner-unavailable":
+					id.nextError, want = ErrOwnerUnavailable, ErrOwnerUnavailable
+				case "permission-revoked":
+					id.revokePermission, want = true, ErrForbidden
+				}
+				if op.mutation && want != nil {
+					want = ErrUnknownResult
+				}
+				row := Standing{ActorID: a.ID, Status: Approved, Version: 1}
+				if op.role == "operator" {
+					row.ActorID = "applicant"
+				}
+				if op.name == "application-submit" {
+					row = Standing{}
+				}
+				repo := &reviewRepository{fakeStandingRepository: fakeStandingRepository{standing: row}, items: []Standing{row}}
+				contact := &memoryInterestRepo{entries: []Interest{{ID: 42}}}
+				svc := NewService(id, repo)
+				interest := NewInterestService(id, contact)
+				var err error
+				var disclosed bool
+				switch op.name {
+				case "standing", "eligibility":
+					var result Standing
+					result, err = svc.ReadSelf(t.Context(), "synthetic-bearer", op.role)
+					disclosed = result != (Standing{})
+				case "application-read":
+					var result Standing
+					result, err = svc.ReadSelfApplication(t.Context(), "synthetic-bearer")
+					disclosed = result != (Standing{})
+				case "application-submit":
+					var result Standing
+					result, err = svc.Apply(t.Context(), "synthetic-bearer")
+					disclosed = result != (Standing{})
+					if repo.standing.ActorID != a.ID || repo.standing.Status != Pending {
+						t.Fatal("application owner result not retained")
+					}
+				case "review-list":
+					var result StandingPage
+					result, err = svc.ListForOperator(t.Context(), "synthetic-bearer", Approved, 20, "")
+					disclosed = len(result.Items) != 0 || result.NextCursor != ""
+				case "review-detail":
+					var result Standing
+					result, err = svc.ReadForOperator(t.Context(), "synthetic-bearer", row.ActorID)
+					disclosed = result != (Standing{})
+				case "review-change":
+					var result Standing
+					result, err = svc.Change(t.Context(), "synthetic-bearer", Change{ActorID: row.ActorID, Status: Suspended, ExpectedVersion: 1, OperationID: "decision-123", Reason: "owner test"})
+					disclosed = result != (Standing{})
+					if repo.changes != 1 || repo.standing.Status != Suspended {
+						t.Fatal("decision owner result not retained")
+					}
+				case "contact-list":
+					var result InterestPage
+					result, err = interest.List(t.Context(), "synthetic-bearer", InterestFilter{Limit: 20})
+					disclosed = len(result.Items) != 0 || result.NextCursor != ""
+				case "contact-mark":
+					var result Interest
+					result, err = interest.MarkContacted(t.Context(), "synthetic-bearer", 42)
+					disclosed = result != (Interest{})
+					if !contact.entries[0].Contacted {
+						t.Fatal("contact owner result not retained")
+					}
+				}
+				if !errors.Is(err, want) || disclosed != (want == nil) {
+					t.Fatalf("error=%v want=%v private projection returned=%t", err, want, disclosed)
+				}
+				if id.resolves != 2 {
+					t.Fatalf("expected initial and final Identity resolution, got %d", id.resolves)
+				}
+			})
+		}
+	}
+}
+
+func TestCaptainPrivateReadDoesNotDiscloseMissingRecordAfterRevocation(t *testing.T) {
+	a := Actor{ID: "current-actor", Role: "customer"}
+	id := &transitionAuthority{initial: a, next: a, nextError: ErrUnauthorized}
+	repo := &fakeStandingRepository{err: ErrNotEligible}
+	if result, err := NewService(id, repo).ReadSelfApplication(t.Context(), "synthetic-bearer"); result != (Standing{}) || !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("missing record disclosure after revocation: %+v %v", result, err)
 	}
 }

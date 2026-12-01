@@ -68,7 +68,7 @@ func TestOperatorCaptainReviewQueueAndCurrentDetail(t *testing.T) {
 	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &got) != nil || len(got) != 3 || got["status"] != "PENDING" {
 		t.Fatalf("private detail shape: %d %s", detail.Code, detail.Body.String())
 	}
-	if id.permissions != 3 || repo.changes != 0 {
+	if id.permissions != 6 || repo.changes != 0 {
 		t.Fatalf("reviews bypassed authorization or wrote data: permissions=%d changes=%d", id.permissions, repo.changes)
 	}
 }
