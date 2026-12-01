@@ -32,7 +32,7 @@ BEGIN
                     END))
         OR (SELECT count(*) FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 37
+            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 38
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -41,6 +41,12 @@ $scope$;
 
 REVOKE ALL ON SCHEMA __SCHEMA__ FROM PUBLIC;
 GRANT USAGE ON SCHEMA __SCHEMA__, public TO bthwani_dsh_runtime;
+
+-- Notification intent is projected only by the committed audit trigger.
+-- The serving role can read and acknowledge but cannot create or erase intent.
+REVOKE ALL ON __SCHEMA__.actor_notifications FROM PUBLIC;
+GRANT SELECT ON __SCHEMA__.actor_notifications TO bthwani_dsh_runtime;
+GRANT UPDATE (read_at) ON __SCHEMA__.actor_notifications TO bthwani_dsh_runtime;
 
 -- Explicit current owner read inventory. No default grants on future objects.
 GRANT SELECT ON

@@ -97,6 +97,8 @@ const failurePolicies = {
   listCurrentCustomerFavoriteStores: customerRead,
   getCurrentCustomerFavoriteStore: customerRead,
   setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"], 503: customerWrite.statuses[503] } },
+  listCurrentActorNotifications: captainRead,
+  markCurrentActorNotificationRead: { field: "error", statuses: { ...captainDetail.statuses, 503: ["OWNER_UNAVAILABLE", "OPERATION_RESULT_UNKNOWN"] } },
   getCurrentCaptainStanding: captainSelfStanding,
   getCurrentCustomerCaptainEligibility: captainSelfStanding,
   getCurrentCustomerCaptainApplication: { ...captainSelfStanding, statuses: { ...captainSelfStanding.statuses, 404: ["NOT_FOUND"] } },

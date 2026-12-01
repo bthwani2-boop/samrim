@@ -41,10 +41,12 @@ func TestCaptainStandingContainerAdmissionRequiresVerifiedIsolation(t *testing.T
 			if err != nil {
 				t.Fatalf("verified isolated transport rejected: %v", err)
 			}
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, captainstanding.CaptainStandingPath, nil))
-			if w.Code != http.StatusUnauthorized {
-				t.Fatalf("unauthenticated Captain route must deny, received %d", w.Code)
+			for _, path := range []string{captainstanding.CaptainStandingPath, "/v1/actors/me/notifications"} {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+				if w.Code != http.StatusUnauthorized {
+					t.Fatalf("unauthenticated owner route %s must deny, received %d", path, w.Code)
+				}
 			}
 		})
 	}

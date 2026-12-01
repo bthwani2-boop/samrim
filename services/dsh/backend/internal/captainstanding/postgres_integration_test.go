@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/url"
 	"os"
@@ -171,6 +172,99 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	restore.OperationID = "captain-restore-002"
 	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("revoked Captain could be reinstated: %v", err)
+	}
+
+	inbox, err := notifications.NewRepository(independent, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := inbox.List(ctx, pending.ActorID, "")
+	if err != nil || page.UnreadCount != 4 || len(page.Items) != 4 || page.NextCursor != "" {
+		t.Fatalf("durable notification intents: %+v %v", page, err)
+	}
+	expected := map[string]string{"captain-standing-2": "CAPTAIN_STANDING_APPROVED", "captain-standing-3": "CAPTAIN_STANDING_SUSPENDED", "captain-standing-4": "CAPTAIN_STANDING_APPROVED", "captain-standing-5": "CAPTAIN_STANDING_REVOKED"}
+	for _, item := range page.Items {
+		if expected[item.ID] != item.Kind || item.Read {
+			t.Fatalf("unexpected event %+v", item)
+		}
+		delete(expected, item.ID)
+	}
+	if len(expected) != 0 {
+		t.Fatal("missing event")
+	}
+	if _, err = inbox.MarkRead(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+		t.Fatalf("foreign ack %v", err)
+	}
+	if _, err = inbox.List(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrInvalid) {
+		t.Fatalf("foreign cursor %v", err)
+	}
+	var ackErrors [2]error
+	var ackWG sync.WaitGroup
+	for i := range ackErrors {
+		ackWG.Add(1)
+		go func(i int) {
+			defer ackWG.Done()
+			receipt, e := inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2")
+			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
+				e = fmt.Errorf("invalid receipt %+v", receipt)
+			}
+			ackErrors[i] = e
+		}(i)
+	}
+	ackWG.Wait()
+	for _, e := range ackErrors {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	page, err = inbox.List(ctx, pending.ActorID, "")
+	if err != nil || page.UnreadCount != 3 || len(page.Items) != 4 {
+		t.Fatalf("ack state %+v %v", page, err)
+	}
+	var first, second time.Time
+	query := "SELECT read_at FROM " + queryBase + "actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'"
+	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {
+		t.Fatalf("receipt rewritten %v", err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+queryBase+"actor_notifications SET read_at=NULL WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", pending.ActorID); err == nil {
+		t.Fatal("ack rewrite accepted")
+	}
+	if _, err = db.ExecContext(ctx, "DELETE FROM "+queryBase+"actor_notifications WHERE recipient_actor_id=$1", pending.ActorID); err == nil {
+		t.Fatal("intent deletion accepted")
+	}
+	paging, err := repo.Apply(ctx, "notification-paging-s02")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 22; i++ {
+		status := Approved
+		if i%2 == 1 {
+			status = Suspended
+		}
+		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p1, err := inbox.List(ctx, paging.ActorID, "")
+	if err != nil || len(p1.Items) != 20 || p1.UnreadCount != 22 || p1.NextCursor != p1.Items[19].ID {
+		t.Fatalf("first page %+v %v", p1, err)
+	}
+	p2, err := inbox.List(ctx, paging.ActorID, p1.NextCursor)
+	if err != nil || len(p2.Items) != 2 || p2.UnreadCount != 22 || p2.NextCursor != "" {
+		t.Fatalf("second page %+v %v", p2, err)
+	}
+	seen := map[string]bool{}
+	for _, item := range append(p1.Items, p2.Items...) {
+		if seen[item.ID] {
+			t.Fatal("duplicated event")
+		}
+		seen[item.ID] = true
 	}
 
 	racer, err := repo.Apply(ctx, "captain-race-s02")

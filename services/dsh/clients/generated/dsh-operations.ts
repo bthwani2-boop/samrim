@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: 46e64527e83a1b55552c7eff8f81d1383b3b111993f728d781f5c3e8699ce7bb
+// Normalized OpenAPI SHA-256: cbb5c85bb7602eb0674a94aee9ace3986b5bd8ef1b419acde15145d0aeaa9e01
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -37,6 +37,7 @@ export const dshOperations = {
   getStoreOperationalAvailability: { method: "GET", path: "/v1/stores/{storeID}/availability" },
   listCityStoreOperationalPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-availability-policy/history" },
   listCompanyEmployees: { method: "GET", path: "/v1/operators/employees" },
+  listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
   listCurrentCustomerCarts: { method: "GET", path: "/v1/carts" },
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
@@ -51,6 +52,7 @@ export const dshOperations = {
   listPublicOffers: { method: "GET", path: "/v1/public/stores/{id}/offers" },
   listPublicStores: { method: "GET", path: "/v1/public/stores" },
   listPublicVerticals: { method: "GET", path: "/v1/public/verticals" },
+  markCurrentActorNotificationRead: { method: "POST", path: "/v1/actors/me/notifications/{eventId}/read" },
   markOperatorCaptainInterestContacted: { method: "PATCH", path: "/v1/operators/captain-interest/{id}/contact" },
   previewCityDeliveryPolicy: { method: "POST", path: "/v1/operators/cities/{cityID}/delivery-policy/preview" },
   readCurrentMerchantCatalogDraftHistory: { method: "GET", path: "/v1/stores/{storeID}/catalog/{offerID}/draft-history" },

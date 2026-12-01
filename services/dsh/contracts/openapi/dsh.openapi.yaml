@@ -70,6 +70,10 @@ paths:
     $ref: './paths/captain-interest.yaml#/paths/~1v1~1operators~1captain-interest~1{id}~1contact'
   /v1/captains/me/standing:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1captains~1me~1standing'
+  /v1/actors/me/notifications:
+    $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications'
+  /v1/actors/me/notifications/{eventId}/read:
+    $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications~1{eventId}~1read'
   /v1/actors/me/captain-eligibility:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1actors~1me~1captain-eligibility'
   /v1/actors/me/captain-application:
