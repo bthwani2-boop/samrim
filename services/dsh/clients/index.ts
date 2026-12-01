@@ -48,8 +48,8 @@ export type {
 } from "./operator-captains.ts";
 export {
   captainStandingStatuses, changeOperatorCaptainStanding, getOperatorCaptainStanding,
-  isCaptainStandingActorId, isOperatorCaptainCursor, isOperatorCaptainStanding, isOperatorCaptainStandingPage,
-  listOperatorCaptainStandings, validOperatorCaptainStandingChange,
+  isCaptainStandingActorId, isOperatorCaptainCursor, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
+  listOperatorCaptainStandings, operatorCaptainStandingChangeFrom,
 } from "./operator-captains.ts";
 export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";

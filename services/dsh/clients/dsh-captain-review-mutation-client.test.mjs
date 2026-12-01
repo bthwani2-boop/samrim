@@ -88,3 +88,33 @@ test("Captain review mutation surfaces owner conflict without mutating or retryi
     409, "CAPTAIN_STANDING_VERSION_CONFLICT"));
   assert.equal(calls, 1);
 });
+
+test("Captain command snapshot rejects accessors before dispatch", async () => {
+  let reads = 0;
+  let calls = 0;
+  const payload = { ...change, get status() { return ++reads === 1 ? "APPROVED" : "REVOKED"; } };
+  await withFetch(async () => { calls++; return ownerJSON(standing); }, async () => {
+    await rejects(() => sdk.changeOperatorCaptainStanding(base, actorId, bearer, payload), 400, "INVALID_REQUEST");
+  });
+  assert.equal(reads, 0);
+  assert.equal(calls, 0);
+});
+
+test("Captain pre-aborted queue and detail selectors do not dispatch", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await withFetch(async () => { calls++; return ownerJSON(standing); }, async () => {
+    await rejects(() => sdk.listOperatorCaptainStandings(base, bearer, { signal: controller.signal }), 0, "OWNER_RESPONSE_STALE");
+    await rejects(() => sdk.getOperatorCaptainStanding(base, actorId, bearer, controller.signal), 0, "OWNER_RESPONSE_STALE");
+  });
+  assert.equal(calls, 0);
+});
+
+test("Captain page admission rejects invalid cursor and row status before returning data", () => {
+  const valid = { items: [standing] };
+  assert.equal(sdk.operatorCaptainStandingPageFrom(valid, "APPROVED", 1, "invalid"), undefined);
+  assert.equal(sdk.operatorCaptainStandingPageFrom({ ...valid, nextCursor: 123 }, "APPROVED", 1), undefined);
+  assert.equal(sdk.operatorCaptainStandingPageFrom({ items: [null] }, "APPROVED", 1), undefined);
+  assert.equal(sdk.operatorCaptainStandingFrom({ ...standing, version: "3" }), undefined);
+});

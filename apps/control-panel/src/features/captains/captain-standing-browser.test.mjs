@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isOperatorCaptainStanding } from "@bthwani/dsh";
+import { operatorCaptainStandingFrom } from "@bthwani/dsh";
 import { captainProfilePath, readCaptainPage, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
@@ -63,9 +63,9 @@ test("rejects wrong detail, repeated cursor and invalid request selectors", asyn
   assert.equal(fetch.mock.callCount(), 2);
 });
 test("canonical projection rejects malformed and foreign fields", () => {
-  assert.equal(isOperatorCaptainStanding(row), true);
+  assert.deepEqual(operatorCaptainStandingFrom(row), row);
   for (const value of [null, [], { ...row, actorId: "" }, { ...row, extra: 1 }, { ...row, version: -1 }]) {
-    assert.equal(isOperatorCaptainStanding(value), false);
+    assert.equal(operatorCaptainStandingFrom(value), undefined);
   }
 });
 test("mutation dispatches the exact immutable command and confirms its receipt", async t => {
@@ -122,16 +122,16 @@ test("pre-abort prevents dispatch; loss of response remains unknown without retr
 });
 
 test("shared contract independently rejects invalid pagination and command values", async () => {
-  const { isOperatorCaptainStandingPage, isOperatorCaptainCursor, validOperatorCaptainStandingChange } = await import("@bthwani/dsh");
-  for (const value of [null, [], "page", { items: null }]) assert.equal(isOperatorCaptainStandingPage(value, "PENDING", 20), false);
-  for (const limit of [0, 51, 1.5]) assert.equal(isOperatorCaptainStandingPage(page(), "PENDING", limit), false);
-  assert.equal(isOperatorCaptainStandingPage(page(), "UNKNOWN", 20), false);
+  const { operatorCaptainStandingPageFrom, isOperatorCaptainCursor, operatorCaptainStandingChangeFrom } = await import("@bthwani/dsh");
+  for (const value of [null, [], "page", { items: null }]) assert.equal(operatorCaptainStandingPageFrom(value, "PENDING", 20), undefined);
+  for (const limit of [0, 51, 1.5]) assert.equal(operatorCaptainStandingPageFrom(page(), "PENDING", limit), undefined);
+  assert.equal(operatorCaptainStandingPageFrom(page(), "UNKNOWN", 20), undefined);
   assert.equal(isOperatorCaptainCursor(123, "PENDING"), false);
-  assert.equal(isOperatorCaptainStandingPage(page(), "PENDING", 20), true);
+  assert.deepEqual(operatorCaptainStandingPageFrom(page(), "PENDING", 20), page());
   for (const value of [null, [], { ...change, expectedVersion: 0 }, { ...change, operationId: 123 }, { ...change, reason: 123 }]) {
-    assert.equal(validOperatorCaptainStandingChange(value), false);
+    assert.equal(operatorCaptainStandingChangeFrom(value), undefined);
   }
-  assert.equal(validOperatorCaptainStandingChange(change), true);
+  assert.deepEqual(operatorCaptainStandingChangeFrom(change), change);
 });
 
 test("browser rejects a short continuation even with a different cursor", async t => {
@@ -154,4 +154,33 @@ test("browser refuses invalid or foreign cursor without making a request", async
     await assert.rejects(readCaptainPage("PENDING", invalid, operator, signal()));
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("browser command snapshot rejects accessors before dispatch", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async () => reply(receipt));
+  const draft = { ...change, get status() { return ++reads === 1 ? "APPROVED" : "REVOKED"; } };
+  assert.deepEqual(await submitCaptainStanding(actor, operator, draft, signal()), { status: "rejected" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("standing snapshots reject foreign properties and return independent data", async () => {
+  const { operatorCaptainStandingPageFrom, operatorCaptainStandingChangeFrom } = await import("@bthwani/dsh");
+  let reads = 0;
+  const accessor = { ...row, get version() { reads++; return 1; } };
+  const foreign = Object.defineProperty({ ...row }, "hidden", { value: true });
+  const list = [row];
+  list[Symbol.iterator] = () => { reads++; throw Error("iterator invoked"); };
+  for (const value of [accessor, foreign, { ...row, [Symbol("extra")]: 1 }]) {
+    assert.equal(operatorCaptainStandingFrom(value), undefined);
+  }
+  assert.equal(operatorCaptainStandingPageFrom({ items: list }, "PENDING", 20), undefined);
+  assert.equal(operatorCaptainStandingPageFrom({ items: [row], nextCursor: undefined }, "PENDING", 20), undefined);
+  assert.equal(operatorCaptainStandingChangeFrom(Object.defineProperty({ ...change }, "hidden", { value: 1 })), undefined);
+  assert.equal(reads, 0);
+  const original = { ...row };
+  const result = operatorCaptainStandingPageFrom({ items: [original] }, "PENDING", 20);
+  original.version = 9;
+  assert.deepEqual(result, { items: [row] });
 });
