@@ -2,7 +2,7 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
+import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
@@ -103,12 +103,8 @@ function validPublicText(value: unknown, maximum: number): value is string {
 export const publicSearchScalarLimit = 80;
 export const publicSearchInputPattern = String.raw`[^\u0000\uD800-\uDFFF]{0,${publicSearchScalarLimit}}`;
 
-// Go strings.TrimSpace follows Unicode White_Space (includes NEL, excludes BOM).
-const ownerWhitespace = String.raw`[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
-const ownerWhitespaceEdges = new RegExp(`^${ownerWhitespace}+|${ownerWhitespace}+$`, "g");
-
 export function normalizePublicSearch(value: unknown): string | null {
-  return validPublicText(value, publicSearchScalarLimit) ? value.replace(ownerWhitespaceEdges, "") : null;
+  return validPublicText(value, publicSearchScalarLimit) ? trimOwnerWhitespace(value) : null;
 }
 
 function isPublicName(value: unknown, maximum: number): value is string {

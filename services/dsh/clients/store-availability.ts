@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isPublicId } from "./public-discovery.ts";
@@ -71,14 +71,11 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
     return null;
   }
 }
-function ownerTrim(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
   const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
   if (!item || typeof item.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(item.operationId) ||
     !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0) ||
-    typeof item.reason !== "string" || ownerTrim(item.reason).length === 0 ||
+    typeof item.reason !== "string" || trimOwnerWhitespace(item.reason).length === 0 ||
     /\p{Cs}/u.test(item.reason) || Array.from(item.reason).length > 300 ||
     (item.pausedUntil !== undefined && item.pausedUntil !== null && !isDateTime(item.pausedUntil))) return null;
   const weekly = weeklySnapshot(item.weekly);
@@ -153,7 +150,7 @@ export function confirmStoreOperationalResult(
   if (!command || !result || typeof result.replay !== "boolean" || !availability || !weekly ||
     availability.version !== command.expectedVersion + 1 ||
     availability.preparationMinutes !== command.preparationMinutes ||
-    availability.reason !== ownerTrim(command.reason) ||
+    availability.reason !== trimOwnerWhitespace(command.reason) ||
     (actorId !== undefined && (!validOwnerActorId(actorId) || availability.actingActorId !== actorId)) ||
     (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||

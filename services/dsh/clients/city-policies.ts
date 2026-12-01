@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime, onlyKeys, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, isDateTime, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -20,12 +20,9 @@ function cityValid(city: unknown): city is string {
 function operationValid(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
 }
-function ownerTrim(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 function reasonValid(value: unknown, controlsForbidden = false): value is string {
   if (typeof value !== "string" || /\p{Cs}/u.test(value) || [...value].length > 300) return false;
-  const normalized = ownerTrim(value);
+  const normalized = trimOwnerWhitespace(value);
   return normalized.length > 0 && (!controlsForbidden || !/\p{Cc}/u.test(normalized));
 }
 function invalid(): never { throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE"); }
@@ -82,7 +79,7 @@ function isStorePolicy(value: unknown, city: string): value is CityStoreOperatio
   return cityValid(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && ownerTrim(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
+    validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
 }
 function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyChange> | null {
   try {
@@ -113,7 +110,7 @@ export function matchesCityStoreOperationalPolicyChange(
   return policy.version === change.expectedVersion + 1 &&
     policy.maxPauseSeconds === change.maxPauseSeconds &&
     policy.maxPreparationMinutes === change.maxPreparationMinutes &&
-    policy.changeReason === ownerTrim(change.reason) &&
+    policy.changeReason === trimOwnerWhitespace(change.reason) &&
     (actorId === undefined || policy.changedByActor === actorId);
 }
 export async function getCityStoreOperationalPolicy(
@@ -333,7 +330,7 @@ export function isCityFulfillmentPolicy(value: unknown, city: string, relation: 
   if (!modes || !canonicalModes(modes).every((mode, index) => mode === modes[index])) return false;
   if (value.version === 0) return fields(value, ["cityId", "relation", "version", "allowedModes"]) && modes.length === 0;
   return fields(value, ["cityId", "relation", "version", "allowedModes", "changedByActor", "reason", "updatedAt"]) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.reason, true) && ownerTrim(value.reason) === value.reason && isDateTime(value.updatedAt);
+    validOwnerActorId(value.changedByActor) && reasonValid(value.reason, true) && trimOwnerWhitespace(value.reason) === value.reason && isDateTime(value.updatedAt);
 }
 function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | null {
   if (!record(value) || !fields(value, ["operationId", "expectedVersion", "allowedModes", "reason"])) return null;
@@ -360,7 +357,7 @@ export async function replaceCityFulfillmentPolicy(baseUrl: string, city: string
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityFulfillmentPolicy", city, relation), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityFulfillmentPolicyResult =>
     envelope(body) && isCityFulfillmentPolicy(body.policy, city, relation) &&
-    body.policy.version === submitted.expectedVersion + 1 && body.policy.reason === ownerTrim(submitted.reason) &&
+    body.policy.version === submitted.expectedVersion + 1 && body.policy.reason === trimOwnerWhitespace(submitted.reason) &&
     body.policy.allowedModes.length === expected.length &&
     expected.every((mode, index) => mode === (body.policy as CityFulfillmentPolicy).allowedModes[index]), signal);
 }

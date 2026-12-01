@@ -1,4 +1,4 @@
-import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -60,19 +60,15 @@ function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// Go strings.TrimSpace and ECMAScript trim differ (notably NEL and BOM).
-function ownerTrim(value: string): string {
-  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
 function boundedText(value: unknown, limit: number): value is string {
   return typeof value === "string" && !/\p{Cs}/u.test(value)
-    && ownerTrim(value).length > 0 && [...value].length <= limit;
+    && trimOwnerWhitespace(value).length > 0 && [...value].length <= limit;
 }
 function validTerms(value: unknown): value is string {
   return boundedText(value, 4000) && !value.includes("\u0000");
 }
 function validReason(value: unknown): value is string {
-  return boundedText(value, 300) && !/\p{Cc}/u.test(ownerTrim(value));
+  return boundedText(value, 300) && !/\p{Cc}/u.test(trimOwnerWhitespace(value));
 }
 
 export { validOwnerActorId as isStoreRegistrationPolicyActor };
@@ -130,8 +126,8 @@ function matchesCommand(policy: OperatorStoreRegistrationPolicy, command: Readon
   return (actorId === undefined || policy.changedByActor === actorId)
     && policy.version === command.expectedVersion + 1 && policy.enabled === command.enabled
     && policy.termsVersion === command.termsVersion
-    && policy.termsText === ownerTrim(command.termsText)
-    && policy.changeReason === ownerTrim(command.reason);
+    && policy.termsText === trimOwnerWhitespace(command.termsText)
+    && policy.changeReason === trimOwnerWhitespace(command.reason);
 }
 
 /** The SDK and browser reconcile against the same normalized owner receipt. */

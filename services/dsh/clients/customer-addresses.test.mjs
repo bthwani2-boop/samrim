@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId,
-  listCustomerAddresses, parseCustomerAddress, parseCustomerAddressPage,
+  listCustomerAddresses, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage,
   parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress,
   validCustomerAddressChange,
 } from "./customer-addresses.ts";
@@ -207,4 +207,13 @@ test("address normalization checks the canonical text length after owner whitesp
     return json(saved);
   });
   assert.deepEqual(await saveCustomerAddress(origin, bearer, actor, id, padded), saved);
+});
+
+test("owner text normalization rejects oversized interior whitespace in linear time", () => {
+  const start = performance.now();
+  assert.equal(normalizeCustomerAddressChange({ ...change, label: "a" + " ".repeat(100_000) + "b" }), undefined);
+  assert.ok(performance.now() - start < 2500, "normalization must not rescan interior whitespace");
+  const padded = { ...change, label: "\u0085".repeat(100_000) + change.label + "\u3000".repeat(100_000) };
+  assert.deepEqual(normalizeCustomerAddressChange(padded), change);
+  assert.equal(normalizeCustomerAddressChange({ ...change, label: " ".repeat(100_000) }), undefined);
 });

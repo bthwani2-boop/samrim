@@ -1,4 +1,4 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -67,7 +67,7 @@ function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): va
 function normalizedText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || /\p{Cs}/u.test(value)) return undefined;
   // The Go owner trims Unicode White_Space before bounding its rune count.
-  const text = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const text = trimOwnerWhitespace(value);
   return text.length > 0 && [...text].length <= max && !/\p{Cc}/u.test(text) ? text : undefined;
 }
 function canonicalText(value: unknown, max: number): value is string {
