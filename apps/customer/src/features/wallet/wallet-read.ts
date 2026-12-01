@@ -1,5 +1,5 @@
 import {
-  isolatedNativeWltOrigin, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions, WltReadError,
+  isolatedNativeWltOrigin, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
 import { Platform } from "react-native";
@@ -15,10 +15,11 @@ async function readNativeFinance<T extends { actorId: string }>(
   if (!origin) return { kind: "unavailable" } as const;
   try {
     return await withVerifiedNativeCustomerRead(signal, bearer => read(origin, bearer), expectedActorId);
-  } catch (error) {
+  } catch {
     signal.throwIfAborted();
-    return { kind: error instanceof WltReadError && (error.status === 401 || error.status === 403)
-      ? "signed-out" : "unavailable" } as const;
+    // The native Identity boundary returns signed-out explicitly. An owner
+    // refusal, network error or unverified result cannot establish session loss.
+    return { kind: "unavailable" } as const;
   }
 }
 

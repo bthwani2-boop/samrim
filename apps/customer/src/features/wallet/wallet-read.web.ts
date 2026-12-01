@@ -10,8 +10,8 @@ function expiry(session: VerifiedIdentitySession | null, actor?: string) {
     ? Date.parse(session.sessionExpiresAt) : 0;
 }
 
-// The browser cannot see the HttpOnly bearer. Admit a private, exact BFF
-// outcome; verify the same Customer before and after successful owner reads.
+// Only Identity can establish session loss. A failed or mismatched financial
+// exchange is unavailable, even if the cookie boundary returned a denial.
 async function verifiedRead<T extends { actorId: string }>(
   admission: Admission, signal: AbortSignal, actor: string | undefined,
   path: string, limit: number, parse: (value: unknown) => T,
@@ -32,32 +32,28 @@ async function verifiedRead<T extends { actorId: string }>(
     const initial = expiry(session, actor);
     if (!session || !(initial > Date.now())) return { kind: "signed-out" };
 
-    const reply = await fetch(path, {
-      method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
-    });
+    let value: T | null = null;
     try {
-      lifetime.throwIfAborted();
-      if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") return { kind: "unavailable" };
-      if (reply.status === 401 || reply.status === 403) {
-        // Only the canonical BFF envelope can establish a denial. A gateway,
-        // malformed response or unrelated error cannot establish sign-out.
-        const error = reply.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
-        const receipt = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 256, timeoutMs: 2000, expectedDocument: JSON.stringify({ error }) });
+      const reply = await fetch(path, {
+        method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
+      });
+      try {
         lifetime.throwIfAborted();
-        return { kind: receipt === null ? "unavailable" : "signed-out" };
-      }
-      if (reply.status !== 200) return { kind: "unavailable" };
-      const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: limit, timeoutMs: 2000 });
-      lifetime.throwIfAborted();
-      const value = parse(body);
-      const after = await admission(lifetime);
-      lifetime.throwIfAborted();
-      const expiresAt = Math.min(initial, expiry(after.session, session.actorId));
-      if (!after.enabled || value.actorId !== session.actorId || !(expiresAt > Date.now())) return { kind: "signed-out" };
-      return { kind: "ready", value, expiresAt };
-    } finally {
-      discardResponse(reply);
+        if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
+          const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: limit, timeoutMs: 2000 });
+          value = parse(body);
+        }
+      } finally { discardResponse(reply); }
+    } catch {
+      value = null;
     }
+    lifetime.throwIfAborted();
+    const after = await admission(lifetime);
+    lifetime.throwIfAborted();
+    if (!after.enabled) return { kind: "unavailable" };
+    const expiresAt = Math.min(initial, expiry(after.session, session.actorId));
+    if (!(expiresAt > Date.now())) return { kind: "signed-out" };
+    return value?.actorId === session.actorId ? { kind: "ready", value, expiresAt } : { kind: "unavailable" };
   }
   try {
     return await Promise.race([read(), stopped]);
