@@ -1,4 +1,4 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, resolveOperatorRecoveryConfig } from "../../../../../src/server/operator-passkey-config";
@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   const config = resolveOperatorRecoveryConfig(process.env);
   if (!config) return unavailableSessionResponse();
   if (!isTrustedOperatorRequest(request, config) ||
-      request.headers.get("content-type")?.toLowerCase() !== "application/json") {
+      !admitsJSONMediaType(request.headers)) {
     return passkeyFailureResponse(400);
   }
   const raw = await boundedRequestBody(request);

@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { isOperatorPermission } from "../../../../../../../src/features/session/operator-permissions";
 import { currentOriginalOperatorPermissionState } from "../../../../../../../src/server/current-operator-access";
 import { isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
-import { boundedOperatorPermissionCommand } from "../../../../../../../src/server/operator-passkey-transport";
+import { admitsOperatorPermissionForm, boundedOperatorPermissionCommand } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders } from "../../../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
@@ -18,8 +18,7 @@ export async function PATCH(request: Request, { params }: {
 
   const { operatorId, permission } = await params;
   if (!isOperatorActorId(operatorId) || !isOperatorPermission(permission) ||
-      request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
-        "application/x-www-form-urlencoded") {
+      !admitsOperatorPermissionForm(request.headers)) {
     return failure(400, "INVALID_REQUEST");
   }
 

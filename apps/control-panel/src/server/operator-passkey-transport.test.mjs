@@ -73,6 +73,7 @@ test("stalled empty-body stream cannot hold the Operator logout endpoint indefin
 test("stalled JSON assertion streams are rejected within a bounded deadline", { timeout: 4000 }, async () => {
   const request = new Request("http://localhost:13000/api/auth/passkey/authentication", {
     method: "POST",
+    headers: { "content-type": "application/json" },
     body: new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('{"ceremonyId":'));
@@ -95,7 +96,7 @@ test("stalled JSON assertion streams are rejected within a bounded deadline", { 
   }
   const valid = '{"ceremonyId":"test"}';
   assert.equal(await boundedRequestBody(new Request("http://localhost:13000/api/auth/passkey/authentication", {
-    method: "POST", body: valid,
+    method: "POST", body: valid, headers: { "content-type": "application/json" },
   })), valid);
 });
 
@@ -134,7 +135,7 @@ test("oversized owner response cancels the remaining stream and releases its rea
 
 test("body admission rejects invalid length, empty data, malformed UTF-8 and broken streams", async () => {
   const url = "http://localhost:13000/api/auth/passkey/authentication";
-  const request = (body, headers = {}) => new Request(url, { method: "POST", body, headers, duplex: "half" });
+  const request = (body, headers = {}) => new Request(url, { method: "POST", body, headers: { "content-type": "application/json", ...headers }, duplex: "half" });
   for (const length of ["bogus", "65537"]) {
     assert.equal(await boundedRequestBody(request("{}", { "content-length": length })), null);
     await assert.rejects(() => boundedResponseJSON(ownerResponse("{}", { headers: { "content-length": length } })));
@@ -195,8 +196,8 @@ test("all rejected body declarations cancel the source without consuming or reta
   const url = "http://localhost:13000/api/auth/passkey/authentication";
   const cases = [
     { headers: { "content-length": "65537" }, call: body => boundedResponseJSON(ownerResponse(body, { headers: { "content-length": "65537" } })).then(() => "accepted", () => "rejected"), expected: "rejected" },
-    { headers: { "content-length": "broken" }, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-length": "broken" } })), expected: null },
-    { headers: {}, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half" }), 65537), expected: null },
+    { headers: { "content-length": "broken" }, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-type": "application/json", "content-length": "broken" } })), expected: null },
+    { headers: {}, call: body => boundedRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-type": "application/json" } }), 65537), expected: null },
     { headers: { "content-length": "1" }, call: body => isEmptyRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "content-length": "1" } })), expected: false },
     { headers: { "transfer-encoding": "chunked" }, call: body => isEmptyRequestBody(new Request(url, { method: "POST", body, duplex: "half", headers: { "transfer-encoding": "chunked" } })), expected: false },
   ];
@@ -348,7 +349,7 @@ test("exact byte limits admit the boundary and reject the next byte", async () =
   assert.equal(await boundedResponseJSON(ownerJSON(value)), value);
   await assert.rejects(boundedResponseJSON(ownerJSON(`${value}x`)));
   const url = "http://localhost:13000/api/auth/session";
-  const request = body => new Request(url, { method: "POST", body });
+  const request = body => new Request(url, { method: "POST", body, headers: { "content-type": "application/json" } });
   assert.equal(await boundedRequestBody(request("abcd"), 4), "abcd");
   assert.equal(await boundedRequestBody(request("abcde"), 4), null);
   const arabic = String.fromCodePoint(0x0639);
@@ -370,7 +371,7 @@ test("bounded Operator frames reject declaration mismatch and ambiguous encoding
     { body: new Uint8Array([239, 187, 191, 123, 125]), headers: {} },
   ];
   for (const { body, headers } of cases) {
-    const request = new Request(url, { method: "POST", body, headers });
+    const request = new Request(url, { method: "POST", body, headers: { "content-type": "application/json", ...headers } });
     assert.equal(await boundedRequestBody(request), null, JSON.stringify(headers));
     await assert.rejects(() => boundedResponseJSON(ownerResponse(body, { headers })), JSON.stringify(headers));
   }
@@ -380,7 +381,7 @@ test("bounded Operator frames reject declaration mismatch and ambiguous encoding
     { "content-encoding": "identity" },
     {},
   ]) {
-    assert.equal(await boundedRequestBody(new Request(url, { method: "POST", body: "{}", headers })), "{}");
+    assert.equal(await boundedRequestBody(new Request(url, { method: "POST", body: "{}", headers: { "content-type": "application/json", ...headers } })), "{}");
     assert.deepEqual(await boundedResponseJSON(ownerResponse("{}", { headers })), {});
   }
 });
@@ -531,4 +532,57 @@ test("operator JSON replies reject ambiguous member names and rounded wire numbe
     await assert.rejects(() => boundedResponseJSON(ownerResponse(raw)), undefined, raw);
   }
   assert.deepEqual(await boundedResponseJSON(ownerResponse(' { "revision": 1, "name": "صنعاء" } ')), { revision: 1, name: "صنعاء" });
+});
+
+test("Operator JSON media admits one canonical UTF-8 representation in both directions", async t => {
+  const url = "http://localhost:13000/api/auth/passkey/authentication";
+  const body = '{"name":"صنعاء"}';
+  for (const media of ["application/json", "Application/JSON; Charset=\"UTF-8\"", "application/json ; charset = utf-8"]) {
+    await t.test("accept " + media, async () => {
+      assert.equal(await boundedRequestBody(new Request(url, {method:"POST", body, headers:{"content-type":media}})), body);
+      assert.deepEqual(await boundedResponseJSON(ownerResponse(body, {headers:{"content-type":media}})), {name:"صنعاء"});
+    });
+  }
+  for (const media of ["application/json; charset=latin1", "application/json; charset=utf-8; charset=utf-8",
+    "application/json; charset*=utf-8''utf-8", "application/json; other=x", "application/json; ",
+    "application/json, application/json", "text/plain", "application/x-www-form-urlencoded"]) {
+    await t.test("reject " + media, async () => {
+      const request = new Request(url, {method:"POST", body, headers:{"content-type":media}});
+      assert.equal(await boundedRequestBody(request), null, "request must reject the representation");
+      assert.equal(request.body.locked, false);
+      await assert.rejects(() => boundedResponseJSON(ownerResponse(body, {headers:{"content-type":media}})));
+    });
+  }
+});
+test("Operator owner JSON rejects ambiguous media before reading and releases the stream", async t => {
+  for (const media of ["application/json; charset=latin1", "application/json; charset=utf-8; charset=utf-8",
+    "application/json; other=x", "application/json; charset*=utf-8''utf-8"]) {
+    await t.test(media, async () => {
+      let pulled=0, cancelled=0;
+      const stream=new ReadableStream({pull(c){pulled++;c.enqueue(new TextEncoder().encode("{}"));c.close();},
+        cancel(){cancelled++;}}, {highWaterMark:0});
+      await assert.rejects(() => boundedResponseJSON(ownerResponse(stream, {headers:{"content-type":media}})));
+      assert.equal(pulled,0);
+      assert.equal(cancelled,1);
+      assert.equal(stream.locked,false);
+    });
+  }
+});
+test("Operator permission commands require their one UTF-8 form media profile", async t => {
+  const url = "http://localhost:13000/api/access/operators/synthetic/permissions/operations";
+  const body = "state=ACTIVE&expectedVersion=0&operationId=permission-fixture&reason=synthetic";
+  for (const media of ["application/x-www-form-urlencoded", "Application/X-WWW-Form-Urlencoded; charset=\"UTF-8\""]) {
+    await t.test("accept " + media, async () => {
+      assert.deepEqual(await boundedOperatorPermissionCommand(new Request(url,{method:"PATCH",body,headers:{"content-type":media}})),
+        {state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"synthetic"});
+    });
+  }
+  for (const media of ["application/json", "text/plain", "application/x-www-form-urlencoded; charset=latin1",
+    "application/x-www-form-urlencoded; charset=utf-8; charset=utf-8", "application/x-www-form-urlencoded; extra=x"]) {
+    await t.test("reject " + media, async () => {
+      const request = new Request(url,{method:"PATCH",body,headers:{"content-type":media}});
+      assert.equal(await boundedOperatorPermissionCommand(request),null);
+      assert.equal(request.body.locked,false);
+    });
+  }
 });

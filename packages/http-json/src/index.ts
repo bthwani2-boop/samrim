@@ -25,12 +25,17 @@ export function discardResponse(response: Pick<Response, "body" | "bodyUsed">): 
   });
 }
 
+/** One UTF-8 JSON representation, with no ambiguous or unsupported parameters. */
+export function admitsJSONMediaType(headers: Headers): boolean {
+  const media = headers.get("Content-Type");
+  return media !== null && /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
+}
+
 function admitFrame(headers: Headers, options: Options): Frame | null {
   const { maxBytes, timeoutMs, direction } = options;
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) return null;
-  const media = headers.get("Content-Type");
-  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) return null;
+  if (!admitsJSONMediaType(headers)) return null;
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
   if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;

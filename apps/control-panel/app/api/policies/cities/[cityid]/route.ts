@@ -1,4 +1,4 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import {
   type CityFulfillmentRelation,
   DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy,
@@ -69,7 +69,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
 
   let input: unknown;
   if (mutation) {
-    if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+    if (!admitsJSONMediaType(request.headers)) {
       return error("INVALID_REQUEST", 400);
     }
     const raw = await boundedRequestBody(request, selection.kind === "fulfillment" ? 4096 : 8192);

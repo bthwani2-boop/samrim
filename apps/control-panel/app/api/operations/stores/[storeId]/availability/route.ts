@@ -1,4 +1,4 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { DshPublicError, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import { currentOperatorAccessState } from "../../../../../../src/server/current-operator-access";
@@ -32,7 +32,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ st
   if (!isTrustedOperatorRequest(request, options, "PATCH")) return failure(403, "FORBIDDEN");
   const { storeId } = await params;
   if (!/^[a-z0-9-]{1,64}$/.test(storeId) ||
-      request.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      !admitsJSONMediaType(request.headers)) {
     return failure(400, "INVALID_REQUEST");
   }
   const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;

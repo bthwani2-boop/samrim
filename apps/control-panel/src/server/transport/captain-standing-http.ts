@@ -1,4 +1,4 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { privateResponseHeaders as privateHeaders } from "../request-security";
 import "server-only";
 import {type CaptainStandingStatus,
@@ -26,7 +26,7 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
   const changing = request.method === "PATCH" && actorId !== undefined;
   if (request.method !== "GET" && !changing) return error("METHOD_NOT_ALLOWED", 405);
   if (changing && (origin !== config.browserOrigin ||
-    request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) {
+    !admitsJSONMediaType(request.headers))) {
     return error("FORBIDDEN", 403);
   }
   // Require the canonical browser origin before validating Captain query parameters.

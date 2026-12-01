@@ -1,4 +1,4 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import {
   changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
   listOperatorStoreRegistrationPolicyHistory,
@@ -32,7 +32,7 @@ function trustedRequest(request: NextRequest, browserOrigin: string, mutation: b
     isTrustedOperatorLoopbackTarget(request, browserOrigin, !mutation);
 }
 async function boundedChange(request: NextRequest): Promise<OperatorStoreRegistrationChange | null> {
-  if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+  if (!admitsJSONMediaType(request.headers)) {
     return null;
   }
   // Up to 4,000 Unicode terms characters plus bounded command metadata.

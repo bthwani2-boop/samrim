@@ -1,10 +1,10 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { identityOperations, type OperatorPermissionChange } from "@bthwani/identity";
 import type { OperatorPasskeyConfig } from "./operator-passkey-config.ts";
 
 const limits = { owner: 5000, assertion: 2000, empty: 1000, json: 65536 } as const;
 type OwnerOperation = Readonly<{ method: string; path: string }>;
-type BodyPolicy = Readonly<{ maxBytes: number; timeoutMs: number; mode: "owner-json" | "request" | "empty" }>;
+type BodyPolicy = Readonly<{ maxBytes: number; timeoutMs: number; mode: "owner-json" | "request-json" | "request-form" | "empty" }>;
 type BodyFrame = Readonly<{ limit: number; declared: number | null }>;
 
 function operationKey(operation: OwnerOperation): string {
@@ -56,6 +56,11 @@ function privateReply(headers: Headers): boolean {
     .some(directive => directive.trim().toLowerCase() === "no-store") ?? false;
 }
 
+export function admitsOperatorPermissionForm(headers: Headers): boolean {
+  const media = headers.get("Content-Type");
+  return media !== null && /^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
+}
+
 // One representation frame for every bounded Operator request and owner
 // response. Do not normalize compressed content or conflicting declarations.
 function bodyFrame(headers: Headers, policy: BodyPolicy): BodyFrame {
@@ -77,9 +82,10 @@ function bodyFrame(headers: Headers, policy: BodyPolicy): BodyFrame {
   if (policy.mode === "empty" && (transfer !== null || (declared !== null && declared !== 0))) {
     throw new Error("Unexpected empty body declaration");
   }
-  if (policy.mode === "owner-json" && (!privateReply(headers) ||
-      headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) {
-    throw new Error("Unexpected owner representation");
+  if ((policy.mode === "owner-json" && !privateReply(headers)) ||
+      ((policy.mode === "owner-json" || policy.mode === "request-json") && !admitsJSONMediaType(headers)) ||
+      (policy.mode === "request-form" && !admitsOperatorPermissionForm(headers))) {
+    throw new Error("Unexpected body representation");
   }
   return { limit: declared ?? policy.maxBytes, declared };
 }
@@ -183,13 +189,17 @@ export async function boundedResponseJSON(response: Response): Promise<unknown> 
   })));
 }
 
-export async function boundedRequestBody(request: Request, maxBytes: number = limits.json): Promise<string | null> {
+async function readRequestText(request: Request, maxBytes: number, mode: "request-json" | "request-form"): Promise<string | null> {
   try {
-    const bytes = await admittedBytes(request, { maxBytes, timeoutMs: limits.assertion, mode: "request" });
+    const bytes = await admittedBytes(request, { maxBytes, timeoutMs: limits.assertion, mode });
     return bytes.byteLength === 0 ? null : decode(bytes);
   } catch {
     return null;
   }
+}
+
+export function boundedRequestBody(request: Request, maxBytes: number = limits.json): Promise<string | null> {
+  return readRequestText(request, maxBytes, "request-json");
 }
 
 export async function isEmptyRequestBody(request: Request): Promise<boolean> {
@@ -205,7 +215,7 @@ export async function isEmptyRequestBody(request: Request): Promise<boolean> {
 // replace invalid UTF-8 or discard empty fields, admit the exact wire
 // representation. Identity remains the authority for command semantics.
 export async function boundedOperatorPermissionCommand(request: Request): Promise<OperatorPermissionChange | null> {
-  const raw = await boundedRequestBody(request, 8192);
+  const raw = await readRequestText(request, 8192, "request-form");
   if (!raw || raw.startsWith("?")) return null;
   const segments = raw.split("&");
   if (segments.length !== 4 || segments.some(segment => segment.indexOf("=") < 1)) return null;
