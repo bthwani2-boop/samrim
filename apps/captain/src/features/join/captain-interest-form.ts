@@ -29,10 +29,17 @@ function needsPlate(vehicle: CaptainVehicleType) {
   return vehicle === "MOTORCYCLE" || vehicle === "ELECTRIC";
 }
 
-// Only ordinary spacing is normalized; never silently discard controls,
-// malformed Unicode or BOM that the owner's validator must reject.
-function trimSpaces(value: string) {
-  return value.replace(/^\p{Zs}+|\p{Zs}+$/gu, "");
+// Normalize only Unicode Space_Separator characters at the two edges.
+// A single-character predicate and two monotonic scans cannot backtrack
+// across interior runs. Preserve controls, BOM and malformed Unicode for
+// the canonical DSH validator, and preserve the original editable draft.
+const ordinarySpace = /\p{Zs}/u;
+function trimSpaces(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && ordinarySpace.test(value.charAt(start))) start++;
+  while (end > start && ordinarySpace.test(value.charAt(end - 1))) end--;
+  return value.slice(start, end);
 }
 function command(draft: Draft): CaptainInterestInput {
   const details = trimSpaces(draft.details);

@@ -185,3 +185,45 @@ test("complete owner scalar domain remains submittable through the form", async 
   assert.equal(form.getSnapshot().kind, "received");
   assert.equal(network.mock.callCount(), 1);
 });
+
+test("oversized interior spacing is rejected without quadratic preprocessing", () => {
+  const form = filled();
+  const input = "A" + " ".repeat(100_000) + "B";
+  const start = performance.now();
+  form.setField("name", input);
+  const elapsed = performance.now() - start;
+  assert.equal(form.getSnapshot().draft.name, input);
+  assert.equal(form.getSnapshot().canSubmit, false);
+  // Generous upper bound: this operation scans only the two edges and the
+  // owner SDK rejects the oversized value before allocating a wire body.
+  assert.ok(elapsed < 2500, `input preprocessing took ${elapsed}ms`);
+});
+
+test("ordinary Unicode edge spaces are normalized but controls and internal spacing are preserved", async t => {
+  const form = filled();
+  const edge = "\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000";
+  const name = "اسم\u2003تجريبي";
+  for (const invalid of ["\t", "\n", "\u0085", "\ufeff", "\ud800"]) {
+    form.setField("name", edge + name + invalid + edge);
+    assert.equal(form.getSnapshot().canSubmit, false);
+  }
+  form.setField("name", edge + name + edge);
+  form.setField("phone", edge + "+٩٦٧۷۷۱۲۳۴۵۶۷" + edge);
+  form.setField("city", edge + "صنعاء" + edge);
+  form.setField("district", edge + "حي تجريبي" + edge);
+  form.setField("experienced", true);
+  form.setField("details", edge.repeat(50) + "خبرة" + edge.repeat(50));
+  assert.equal(form.getSnapshot().canSubmit, true);
+  assert.equal(form.getSnapshot().draft.name, edge + name + edge);
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), {
+      name, phone: "+967771234567", city: "صنعاء", district: "حي تجريبي",
+      vehicleType: "MOTORCYCLE", plateRegistered: false, phoneType: "SMART",
+      experienced: true, experienceDetails: "خبرة",
+    });
+    return receipt({ received: true }, 202);
+  });
+  await form.submit();
+  assert.equal(form.getSnapshot().kind, "received");
+  assert.equal(network.mock.callCount(), 1);
+});
