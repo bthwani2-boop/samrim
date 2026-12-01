@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
 import { POST } from "../../../app/api/customer-auth/checkout-review+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createCartDisplayLifetime } from "../cart/cart-session.ts";
 import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read.ts";
 import { readCheckoutReview } from "./checkout-review-transport.web.ts";
 
@@ -364,5 +366,45 @@ test("checkout review rejects late completion even before a delayed deadline tim
       return outcome;
     });
     assert.deepEqual(result, { kind: "unavailable" });
+  }
+});
+
+test("checkout review presentation uses the existing earliest receipt lifetime for both ready and conflict", () => {
+  const source = readFileSync(new URL("./checkout-review-form.tsx", import.meta.url), "utf8");
+  assert.match(source, /createCartDisplayLifetime\(foreground,/);
+  assert.match(source, /entry\.admitExpiry\(Date\.parse\(session\.sessionExpiresAt\)\)/);
+  assert.match(source, /\(read\.kind === "ready" \|\| read\.kind === "conflict"\) && !entry\.admitExpiry\(read\.expiresAt\)/);
+  assert.doesNotMatch(source, /expiry = setTimeout/);
+});
+
+test("verified review outcomes shorten the shared presentation lifetime and cannot renew a successor", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  for (const outcome of [{ kind: "ready", review }, { kind: "conflict", code: "CART_VERSION_CONFLICT" }]) {
+    const scopes = [], concealed = [];
+    const lifetime = createCartDisplayLifetime(() => true, entry => {
+      scopes.push(entry);
+      return () => concealed.push(entry);
+    });
+    try {
+      lifetime.sync();
+      const entry = scopes[0];
+      const earliest = Date.now() + 1000;
+      assert.equal(entry.admitExpiry(earliest + 3000), true);
+      const receipt = await runCheckoutReview(actorId, storeId, input, new AbortController().signal,
+        async () => ({ ...outcome, expiresAt: earliest }));
+      assert.equal(receipt.kind, outcome.kind);
+      assert.equal(entry.admitExpiry(receipt.expiresAt), true);
+      assert.equal(entry.admitExpiry(earliest + 6000), true);
+      t.mock.timers.tick(999);
+      assert.equal(entry.isCurrent(), true);
+      t.mock.timers.tick(1);
+      assert.equal(entry.isCurrent(), false);
+      assert.deepEqual(concealed, [entry]);
+      assert.equal(scopes.length, 2);
+      assert.equal(entry.admitExpiry(earliest + 10000), false);
+      assert.equal(scopes[1].isCurrent(), true);
+    } finally {
+      lifetime.dispose();
+    }
   }
 });
