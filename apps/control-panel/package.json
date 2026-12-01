@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",
-    "dev": "next dev -H 127.0.0.1 -p 3300",
+    "dev": "next dev -H 127.0.0.1 -p 13000",
     "build": "next build",
     "typecheck": "next typegen && tsc --noEmit -p tsconfig.json"
   },
