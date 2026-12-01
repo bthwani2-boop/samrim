@@ -47,7 +47,9 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
     }).catch(()=>{if(!controller.signal.aborted)setError(true);});
     const timer=setInterval(()=>{
       if(controller.signal.aborted)return;
-      void verifyAddressSession(controller.signal,actorId).catch(()=>{
+      void verifyAddressSession(controller.signal,actorId).then(session=>{
+        if(!controller.signal.aborted)acceptExpiry(Date.parse(session.sessionExpiresAt));
+      }).catch(()=>{
         if(!controller.signal.aborted){clear();setError(true);}
       });
     },15000);
@@ -67,11 +69,12 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
     const controller=new AbortController();request.current=controller;
     setSelection(address);setResult(null);setError(false);setBusy(true);onSelectionChange?.(null);
     try {
-      const value=await readVerifiedDeliveryServiceability(actorId,storeId,address.id,controller.signal);
+      const {value,expiresAt:verifiedUntil}=await readVerifiedDeliveryServiceability(actorId,storeId,address.id,controller.signal);
       if(controller.signal.aborted||request.current!==controller)return;
       if(expiresAt.current===undefined||expiresAt.current<=Date.now()||
         value.actorId!==actorId||value.storeId!==storeId||value.addressId!==address.id||
         (value.evidence&&(value.evidence.addressVersion!==address.version||value.evidence.addressCityId!==address.cityId))){clear();setError(true);return;}
+      if(!acceptExpiry(verifiedUntil))return;
       setResult(value);
       if(value.evidence)onSelectionChange?.({id:address.id,version:address.version});
     }catch{if(!controller.signal.aborted&&request.current===controller){clear();setError(true);}}

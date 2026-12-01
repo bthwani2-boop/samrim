@@ -148,7 +148,7 @@ export function createNativeAddressTransport(binding: NativeBinding) {
     if (!isCustomerAddressId(address) || typeof store !== "string" || !/^[a-z0-9-]{1,64}$/.test(store)) throw addressInvalid();
     const result = await execute(signal, actor, "serviceability", (origin, bearer, current, lifetime) =>
       evaluateDeliveryServiceability(origin, bearer, current, store, address, lifetime));
-    return result.value;
+    return result;
   }
 
   return { verifyAddressSession, readVerifiedAddresses, readVerifiedAddress, writeVerifiedAddress, readVerifiedDeliveryServiceability };

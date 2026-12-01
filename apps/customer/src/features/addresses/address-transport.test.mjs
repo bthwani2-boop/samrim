@@ -188,6 +188,7 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
       const outgoing = request(target.pathname, target.search, init.method, init.body ? JSON.parse(init.body) : undefined, init.headers);
       if (init.method === "PUT") mutable.label = "Changed after dispatch";
       const reply = await (target.pathname === servicePath ? serviceability : init.method === "PUT" ? PUT : GET)(outgoing);
+      if (target.pathname === servicePath) current = { ...current, sessionExpiresAt: new Date(Date.parse(current.sessionExpiresAt) - 30000).toISOString() };
       if (afterChange) current = session("other-customer");
       return reply;
     }
@@ -197,7 +198,10 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
   assert.deepEqual(await writeVerifiedAddress(unicode, id, mutable, signal()), { actorId: unicode, address, replay: false });
   assert.equal(f.row().label, "Home");
   assert.deepEqual((await readVerifiedAddress(signal(), unicode, id)).address, address);
-  assert.equal((await readVerifiedDeliveryServiceability(unicode, store, id, signal())).status, "UNAVAILABLE");
+  const beforeExpiry = Date.parse(current.sessionExpiresAt);
+  const verifiedServiceability = await readVerifiedDeliveryServiceability(unicode, store, id, signal());
+  assert.equal(verifiedServiceability.expiresAt, beforeExpiry - 30000);
+  assert.equal(verifiedServiceability.value.status, "UNAVAILABLE");
   await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, label: "Different" }, signal()), { status: 409, code: "ADDRESS_VERSION_CONFLICT" });
   afterChange = true;
   await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, expectedVersion: 1 }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
@@ -225,7 +229,8 @@ test("native adapter uses original SDK with isolated emulator admission and reje
       if (denyAfter) return { kind: "signed-out" };
       if (expireAfter) return { kind: "unavailable" };
       if ("error" in outcome) throw outcome.error;
-      return { kind: "ready", value: outcome.value, expiresAt: Date.parse(current.sessionExpiresAt) };
+      const verifiedUntil = Date.parse(current.sessionExpiresAt) - (outcome.value.storeId === store ? 30000 : 0);
+      return { kind: "ready", value: outcome.value, expiresAt: verifiedUntil };
     },
   };
   const api = createNativeAddressTransport(binding);
@@ -246,7 +251,10 @@ test("native adapter uses original SDK with isolated emulator admission and reje
   assert.deepEqual((await api.readVerifiedAddresses(signal())).page.items, []);
   assert.deepEqual(await api.writeVerifiedAddress(actor, id, change, signal()), { actorId: actor, address, replay: false });
   assert.deepEqual((await api.readVerifiedAddress(signal(), actor, id)).address, address);
-  assert.equal((await api.readVerifiedDeliveryServiceability(actor, store, id, signal())).status, "UNAVAILABLE");
+  const beforeExpiry = Date.parse(current.sessionExpiresAt);
+  const verifiedServiceability = await api.readVerifiedDeliveryServiceability(actor, store, id, signal());
+  assert.equal(verifiedServiceability.expiresAt, beforeExpiry - 30000);
+  assert.equal(verifiedServiceability.value.status, "UNAVAILABLE");
   await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "ADDRESS_VERSION_CONFLICT" });
   expireAfter = true;
   await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });

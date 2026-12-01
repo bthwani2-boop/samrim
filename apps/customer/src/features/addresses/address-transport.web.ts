@@ -78,5 +78,5 @@ export async function readVerifiedDeliveryServiceability(actor: string, store: s
   if (!isCustomerAddressId(address) || typeof store !== "string" || !/^[a-z0-9-]{1,64}$/.test(store)) throw addressInvalid();
   const result = await execute(signal, actor, "serviceability", "/api/customer-auth/serviceability", new URLSearchParams({ storeId: store, addressId: address }),
     (value, current) => parseDeliveryServiceability(value, current, store, address));
-  return result.value;
+  return result;
 }
