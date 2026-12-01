@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createDeviceLocationController, createDeviceNotificationController } from "./index.ts";
+import { createDeviceLocationController, createDeviceNotificationController, describeDeviceNotification, deviceNotificationCopy } from "./index.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function deferred() {
@@ -411,4 +411,24 @@ test("iOS notification status, not a conflicting root flag, owns permission clas
     assert.deepEqual(owner.getSnapshot(), expected);
     focus.dispose();
   }
+});
+
+test("shared notification presentation distinguishes all permission and operation states", () => {
+  const cases = [
+    [{ kind: "checking" }, "جارٍ التحقق من إذن الإشعارات…", "secondary", "polite", null, false],
+    [{ kind: "opening" }, "جارٍ فتح الإعدادات…", "secondary", "polite", null, false],
+    [{ kind: "settings-failed" }, "تعذّر فتح إعدادات التطبيق. حاول مجددًا.", "warning", "alert", "settings-error", true],
+    [{ kind: "unavailable" }, "تعذّر التحقق من الإذن. أعد المحاولة.", "warning", "alert", "read-error", true],
+    [{ kind: "ready", permission: "granted" }, "إذن الإشعارات ممنوح", "success", "none", "permission", true],
+    [{ kind: "ready", permission: "limited" }, "إذن الإشعارات محدود", "warning", "none", "permission", true],
+    [{ kind: "ready", permission: "denied" }, "إذن الإشعارات غير ممنوح", "warning", "none", "permission", true],
+  ];
+  for (const [reading, message, tone, feedback, status, canAct] of cases) {
+    assert.deepEqual(describeDeviceNotification(reading, true), { message, tone, feedback, status, canAct });
+    assert.deepEqual(describeDeviceNotification(reading, false), {
+      message: "يمكنك إدارة إذن الإشعارات من تطبيق الهاتف.",
+      tone: "secondary", feedback: "none", status: null, canAct: false,
+    });
+  }
+  assert.equal(deviceNotificationCopy.scope, "هذه حالة إذن الجهاز فقط، وليست تأكيدًا على تفعيل إشعارات الطلبات أو وصولها.");
 });
