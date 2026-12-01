@@ -353,6 +353,24 @@ test("session scope is parsed from exactly the three owner fields and never impl
   }
 });
 
+test("actor admission does not depend on a platform TextEncoder", async () => {
+  const { isIdentityActorId, parseVerifiedIdentitySession } = await import("./index.ts");
+  const original = globalThis.TextEncoder;
+  try {
+    globalThis.TextEncoder = undefined;
+    for (const actorId of ["a", "a".repeat(128), "\u0639".repeat(64), "\u{1F600}".repeat(32), "\ufeff", "e\u0301", "\u00e9", "a%b"]) {
+      assert.equal(isIdentityActorId(actorId), true);
+      assert.equal(parseVerifiedIdentitySession({ ...principal(), actorId }).actorId, actorId);
+    }
+    for (const actorId of [null, "", "a".repeat(129), "\u0639".repeat(65), "\u{1F600}".repeat(33), "\ud800", "\udc00", "a\u0085b", "a\u0000b", "\u00a0a", "a\u3000"]) {
+      assert.equal(isIdentityActorId(actorId), false);
+      assert.throws(() => parseVerifiedIdentitySession({ ...principal(), actorId }), { code: "OWNER_RESPONSE_INVALID" });
+    }
+  } finally {
+    globalThis.TextEncoder = original;
+  }
+});
+
 test("verified Identity actor IDs follow Go's UTF-8 byte and Unicode control limits", async () => {
   for (const actorId of ["ع".repeat(64), "\uFEFFactor"]) {
     const allowed = { ...principal(), actorId };

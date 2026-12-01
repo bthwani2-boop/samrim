@@ -122,10 +122,18 @@ export function validSessionExpiry(value: unknown): value is string {
 }
 
 export function isIdentityActorId(value: unknown): value is string {
-  // The owner uses Go strings.TrimSpace, unicode.IsControl and valid UTF-8.
-  return typeof value === "string" && value.length > 0 &&
-    !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
-    !/[\p{Cc}\p{Cs}]/u.test(value) && new TextEncoder().encode(value).length <= 128;
+  // Match the owner's UTF-8 byte domain without depending on native/web
+  // availability of TextEncoder or replacing malformed UTF-16 input.
+  if (typeof value !== "string" || !value || value.length > 128 ||
+      /^\p{White_Space}|\p{White_Space}$/u.test(value) ||
+      /[\p{Cc}\p{Cs}]/u.test(value)) return false;
+  let bytes = 0;
+  for (const scalar of value) {
+    const code = scalar.charCodeAt(0);
+    bytes += scalar.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (bytes > 128) return false;
+  }
+  return true;
 }
 
 export function sessionFrom(value: unknown): VerifiedIdentitySession {
