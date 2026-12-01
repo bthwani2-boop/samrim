@@ -4,6 +4,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { bindCustomerForeground } from "../../src/features/access/customer-foreground";
 import CustomerDeviceNotificationSettings from "../../src/features/notifications/device-notification-settings";
 import { acknowledgeNotification, readNotifications } from "../../src/features/notifications/inbox-transport";
 import { createNotificationInbox, emptyNotificationInbox } from "../../src/features/notifications/inbox-view";
@@ -19,46 +20,22 @@ export default function NotificationsInbox() {
   const [state, setState] = useState(emptyNotificationInbox);
   const lifecycle = useRef<ReturnType<typeof createNotificationInbox> | null>(null);
 
-  useFocusEffect(useCallback(() => {
-    let interactive = AppState.currentState === "active";
+  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, active => {
     const owner = createNotificationInbox({
-      active: () => Platform.OS === "web"
-        ? typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()
-        : interactive && AppState.currentState === "active",
+      active,
       read: readNotifications,
       acknowledge: acknowledgeNotification,
     }, setState);
     lifecycle.current = owner;
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", owner.sync);
-      window.addEventListener("blur", owner.hide);
-      document.addEventListener("visibilitychange", owner.sync);
-      owner.sync();
-      return () => {
+    return {
+      sync: owner.sync,
+      hide: owner.hide,
+      stop() {
         lifecycle.current = null;
-        window.removeEventListener("focus", owner.sync);
-        window.removeEventListener("blur", owner.hide);
-        document.removeEventListener("visibilitychange", owner.sync);
         owner.stop();
-      };
-    }
-    const subscriptions = [
-      AppState.addEventListener("change", status => {
-        interactive = status === "active";
-        if (interactive) owner.sync(); else owner.hide();
-      }),
-      ...(Platform.OS === "android" ? [
-        AppState.addEventListener("blur", () => { interactive = false; owner.hide(); }),
-        AppState.addEventListener("focus", () => { interactive = AppState.currentState === "active"; owner.sync(); }),
-      ] : []),
-    ];
-    owner.sync();
-    return () => {
-      lifecycle.current = null;
-      for (const subscription of subscriptions) subscription.remove();
-      owner.stop();
+      },
     };
-  }, []));
+  }), []));
 
   const view = lifecycle.current?.isCurrent(state.view) ? state.view : null;
   const button = { minHeight: 48, padding: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10, justifyContent: "center" as const };

@@ -1,8 +1,9 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import WalletContent from "./wallet-content";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle";
 import { readNativeWallet, readNativeWalletTransactions } from "./wallet-read";
@@ -12,24 +13,22 @@ export default function WalletScreen() {
   const { theme } = useMobileAppearance();
   const [view, setView] = useState(emptyWalletView);
   const lifecycle = useRef<ReturnType<typeof createWalletLifecycle> | null>(null);
-  useFocusEffect(useCallback(() => {
+  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, active => {
     const owner = createWalletLifecycle({
-      active: () => AppState.currentState === "active",
+      active,
       readBalance: readNativeWallet,
       readHistory: readNativeWalletTransactions,
     }, setView);
     lifecycle.current = owner;
-    const subscription = AppState.addEventListener("change", status => {
-      if (status === "active") owner.refresh();
-      else owner.hide();
-    });
-    owner.refresh();
-    return () => {
-      lifecycle.current = null;
-      subscription.remove();
-      owner.stop();
+    return {
+      sync: () => owner.refresh(),
+      hide: owner.hide,
+      stop() {
+        lifecycle.current = null;
+        owner.stop();
+      },
     };
-  }, []));
+  }), []));
 
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <WalletContent view={view} native refresh={() => lifecycle.current?.refresh()} loadMore={() => lifecycle.current?.loadMore()} />

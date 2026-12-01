@@ -3,6 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport";
 
 import { createFavoriteStoresView, emptyFavoriteStoresView } from "./favorite-stores-view";
@@ -22,13 +23,9 @@ export default function FavoriteStores({ storeId }: Readonly<{ storeId?: string 
   const [state, setState] = useState(emptyFavoriteStoresView);
   const lifecycle = useRef<ReturnType<typeof createFavoriteStoresView> | null>(null);
 
-  useFocusEffect(useCallback(() => {
-    let interactive = AppState.currentState === "active";
+  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, active => {
     const owner = createFavoriteStoresView({
-      storeId,
-      active: () => Platform.OS === "web"
-        ? typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()
-        : interactive && AppState.currentState === "active",
+      storeId, active,
       readDetail: readFavoriteStore,
       readPage: readFavoriteStores,
       readPublic: publicDetails,
@@ -36,37 +33,15 @@ export default function FavoriteStores({ storeId }: Readonly<{ storeId?: string 
       write: writeFavoriteStore,
     }, setState);
     lifecycle.current = owner;
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", owner.sync);
-      window.addEventListener("blur", owner.hide);
-      document.addEventListener("visibilitychange", owner.sync);
-      owner.sync();
-      return () => {
+    return {
+      sync: owner.sync,
+      hide: owner.hide,
+      stop() {
         lifecycle.current = null;
-        window.removeEventListener("focus", owner.sync);
-        window.removeEventListener("blur", owner.hide);
-        document.removeEventListener("visibilitychange", owner.sync);
         owner.stop();
-      };
-    }
-    const subscriptions = [
-      AppState.addEventListener("change", status => {
-        interactive = status === "active";
-        if (interactive) owner.sync();
-        else owner.hide();
-      }),
-      ...(Platform.OS === "android" ? [
-        AppState.addEventListener("blur", () => { interactive = false; owner.hide(); }),
-        AppState.addEventListener("focus", () => { interactive = AppState.currentState === "active"; owner.sync(); }),
-      ] : []),
-    ];
-    owner.sync();
-    return () => {
-      lifecycle.current = null;
-      for (const subscription of subscriptions) subscription.remove();
-      owner.stop();
+      },
     };
-  }, [storeId]));
+  }), [storeId]));
 
   const { view, busy, message } = state;
   const visible = view !== null && lifecycle.current?.isCurrent(view) &&
