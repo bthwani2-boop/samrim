@@ -69,32 +69,32 @@ function admitsWireNumber(lexeme: string): boolean {
 }
 
 function parseDocument(text: string): unknown {
-  // Native JSON owns grammar. Inspect original tokens once for information
-  // native binary64 conversion and last-member-wins semantics would erase.
+  // Native JSON owns grammar. Check every original string and number token
+  // before returning the parsed document, including names, values and arrays.
   const value: unknown = JSON.parse(text);
   const objects: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const { 0: lexeme, index } of text.matchAll(tokens)) {
     switch (lexeme) {
-      case "{": objects.push(new Set<string>()); break;
-      case "[": objects.push(null); break;
+      case "{": objects.push(new Set<string>()); continue;
+      case "[": objects.push(null); continue;
       case "}":
-      case "]": objects.pop(); break;
-      default: {
-        if (!lexeme.startsWith('"')) {
-          if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
-          break;
-        }
-        let next = token.index + lexeme.length;
-        while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-        if (text.charAt(next) !== ":") break;
-        const names = objects.at(-1);
-        const name = JSON.parse(lexeme) as string;
-        if (!names || names.has(name)) throw new Error("Ambiguous JSON member");
-        names.add(name);
-      }
+      case "]": objects.pop(); continue;
     }
+    if (!lexeme.startsWith('"')) {
+      if (!admitsWireNumber(lexeme)) throw new Error("Invalid JSON wire number");
+      continue;
+    }
+    const decoded = JSON.parse(lexeme) as string;
+    // UTF-8 decoding alone cannot reject lone surrogates introduced by JSON
+    // escapes. In Unicode mode a valid surrogate pair is one code point.
+    if (/[\uD800-\uDFFF]/u.test(decoded)) throw new Error("Invalid JSON Unicode string");
+    let next = index + lexeme.length;
+    while (/[ \t\r\n]/.test(text.charAt(next))) next++;
+    if (text.charAt(next) !== ":") continue;
+    const names = objects.at(-1);
+    if (!names || names.has(decoded)) throw new Error("Ambiguous JSON member");
+    names.add(decoded);
   }
   return value;
 }

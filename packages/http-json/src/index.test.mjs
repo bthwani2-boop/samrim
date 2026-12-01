@@ -329,3 +329,36 @@ test("numeric wire admission rejects unsafe and rounded integral values before a
     }
   }
 });
+
+test("both HTTP directions reject lone escaped surrogates in every JSON string position", async () => {
+  const invalid = [
+      "{\"name\":\"\\ud800\"}",
+      "{\"name\":\"\\udfff\"}",
+      "{\"\\ud800\":\"name\"}",
+      "{\"\\udfff\":\"name\"}",
+      "{\"nested\":[{\"label\":\"x\\ud83dy\"}]}",
+      "[\"\\ude00\\ud83d\"]",
+      "{\"name\":\"\\ud83d\\u0041\"}",
+      "{\"name\":\"\\ud83d\\ud83d\\ude00\"}",
+      "\"\\ud800\""
+  ];
+  const valid = [
+      "{\"name\":\"\\ud83d\\ude00\",\"text\":\"صنعاء\"}",
+      "{\"\\ud83d\\ude00\":\"value\"}",
+      "[\"\\ud800\\udc00\",\"\\udbff\\udfff\"]",
+      "{\"name\":\"\\\\ud800\",\"number\":1.0}",
+      "\"\\ud83d\\ude00\""
+  ];
+  for (const direction of ["request", "response"]) {
+    for (const payload of [...invalid, ...valid]) {
+      const message = direction === "request"
+        ? new Request("http://127.0.0.1/api", { method: "POST", headers, body: payload })
+        : new Response(payload, { headers });
+      const result = await readBoundedJSON(message, {
+        direction, signal: AbortSignal.timeout(1000), maxBytes: 8192, timeoutMs: 1000,
+      });
+      assert.deepEqual(result, invalid.includes(payload) ? null : JSON.parse(payload), payload);
+      assert.equal(message.body.locked, false);
+    }
+  }
+});
