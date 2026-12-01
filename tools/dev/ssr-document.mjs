@@ -136,10 +136,17 @@ export function isExecutableScriptEntry(element) {
   return element.childNodes.some(node => node.value.trim().length > 0);
 }
 
-// RFC 9110 media parameters are case-insensitive by name. These isolated
-// application artifacts are UTF-8; a different or repeated charset cannot
-// establish the same browser representation as Response.text().
-function mediaTypeEssence(value) {
+// The isolated applications serve UTF-8. Admit one strict RFC 9110
+// media representation, retaining the charset evidence needed for HTML.
+function isUtf8(label) {
+  try {
+    return new TextDecoder(label).encoding === "utf-8";
+  } catch {
+    return false;
+  }
+}
+
+function mediaType(value) {
   const token = /[!#$%&'*+.^_\x60|~0-9A-Za-z-]+/y;
   const whitespace = /[\t ]*/y;
   const quoted = /"(?:[\t\x20\x21\x23-\x5b\x5d-\x7e\x80-\xff]|\\[\t\x20-\x7e\x80-\xff])*"/y;
@@ -157,7 +164,7 @@ function mediaTypeEssence(value) {
   if (!type || value[cursor++] !== "/") return null;
   const subtype = read(token);
   if (!subtype) return null;
-  const parameters = new Set();
+  const parameters = new Map();
 
   while (cursor < value.length) {
     read(whitespace);
@@ -167,27 +174,46 @@ function mediaTypeEssence(value) {
     if (cursor === value.length || value[cursor] === ";") continue;
     const name = read(token)?.toLowerCase();
     if (!name || parameters.has(name) || value[cursor++] !== "=") return null;
-    parameters.add(name);
     const raw = read(quoted) ?? read(token);
     if (!raw) return null;
-    if (name === "charset") {
-      const label = raw.startsWith('"') ? raw.slice(1, -1).replace(/\\([\s\S])/g, "$1") : raw;
-      try {
-        if (new TextDecoder(label).encoding !== "utf-8") return null;
-      } catch {
-        return null;
-      }
-    }
+    parameters.set(name, raw.startsWith('"') ? raw.slice(1, -1).replace(/\\([\s\S])/g, "$1") : raw);
   }
-  return (type + "/" + subtype).toLowerCase();
+  const charset = parameters.get("charset");
+  if (charset !== undefined && !isUtf8(charset)) return null;
+  return { essence: (type + "/" + subtype).toLowerCase(), explicitUtf8: charset !== undefined };
+}
+
+function admittedMedia(response) {
+  const header = response.headers.get("content-type");
+  if (header === null) return { essence: "", explicitUtf8: false };
+  const media = mediaType(header);
+  assert.ok(media, "Invalid or combined Content-Type (MIME or UTF-8 charset)");
+  return media;
 }
 
 export function mimeEssence(response) {
-  const header = response.headers.get("content-type");
-  if (header === null) return "";
-  const essence = mediaTypeEssence(header);
-  assert.ok(essence, "Invalid or combined Content-Type (MIME or UTF-8 charset)");
-  return essence;
+  return admittedMedia(response).essence;
+}
+
+// HTML transport metadata takes precedence over in-document declarations,
+// except a BOM. Expo's native server omits the transport charset: its actual
+// root documents declare a canonical early UTF-8 meta in the head. Require
+// that structural evidence within HTML's first 1024 bytes, not guessed
+// encoding or a permissive browser-default emulation.
+function assertHtmlEncoding(bytes, explicitUtf8) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf || explicitUtf8) return;
+  const prefix = bytes.subarray(0, 1024).toString("utf8");
+  const doc = child(parseDocument(prefix), "html");
+  const head = doc && child(doc, "head");
+  const declarations = doc ? [...elements(doc)].filter(node => htmlElement(node, "meta") &&
+    (attr(node, "charset") !== undefined || attr(node, "http-equiv")?.toLowerCase() === "content-type")) : [];
+  const [meta] = declarations;
+  const tag = meta?.sourceCodeLocation?.startTag;
+  assert.ok(declarations.length === 1 && meta.parentNode === head &&
+    head?.sourceCodeLocation?.startTag && tag &&
+    attr(meta, "http-equiv") === undefined && isUtf8(attr(meta, "charset")) &&
+    /^[\t\n\f\r ]*$/.test(prefix.slice(head.sourceCodeLocation.startTag.endOffset, tag.startOffset)),
+  "SSR HTML requires an explicit UTF-8 transport charset, BOM, or canonical early head declaration");
 }
 // Presentation-only smoke hosts must never inherit owner credentials, activation,
 // proxy, Node preload, or other application configuration from the invoking shell.
@@ -279,14 +305,15 @@ export async function requestSsr(reference, {
     const status = message.statusCode;
     const body = method === "HEAD" || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks, size);
     const response = new Response(body, { status, headers: normalized });
-    const essence = mimeEssence(response);
-    // The text-consuming assertions must not silently replace malformed bytes.
-    if (body && (essence === "text/html" || essence === "application/json")) {
+    const media = admittedMedia(response);
+    // Reject invalid bytes before any consumer can silently replace them.
+    if (body && (media.essence === "text/html" || media.essence === "application/json")) {
       try {
         new TextDecoder("utf-8", { fatal: true }).decode(body);
       } catch {
         throw new Error("Invalid SSR UTF-8 response bytes");
       }
+      if (media.essence === "text/html") assertHtmlEncoding(body, media.explicitUtf8);
     }
     return response;
   } finally {
