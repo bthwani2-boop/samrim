@@ -2,7 +2,7 @@ type Idle = Readonly<{ kind: "checking" }> | Readonly<{ kind: "opening" }>;
 type Failed = Readonly<{ kind: "unavailable" }> | Readonly<{ kind: "settings-failed" }>;
 type Ready = Readonly<{ kind: "ready" }>;
 type Reading<R extends Ready> = Idle | Failed | R;
-type Scope = { active: boolean; revision: number };
+type Scope = { active: boolean; revision: number; cancelRead: (() => void) | null };
 
 type ReadinessPort<R extends Ready> = Readonly<{
   supported: boolean;
@@ -12,7 +12,9 @@ type ReadinessPort<R extends Ready> = Readonly<{
   command: (reading: Reading<R>) => (() => Promise<unknown>) | null;
 }>;
 
-/** Single focus and native-command lifecycle; facts remain specific to each permission. */
+const readDeadlineMs = 20_000;
+
+/** Own each read until completion, expiry or focus loss; native commands remain exclusive. */
 function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   const initial = Object.freeze({ kind: "checking" } as const);
   let reading: Reading<R> = initial;
@@ -28,20 +30,29 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   }
 
   async function read(scope: Scope) {
-    if (current !== scope || !scope.active || pending) return;
-    const revision = ++scope.revision;
-    publish(initial);
-    const stillCurrent = () => current === scope && scope.active && scope.revision === revision;
-    try {
-      const facts = await port.read();
-      if (stillCurrent()) publish(facts);
-    } catch {
-      if (stillCurrent()) publish({ kind: "unavailable" });
-    }
+    if (current !== scope || !scope.active || pending || scope.cancelRead) return;
+    await new Promise<void>(resolve => {
+      // Native reads are not cancellable. Retire the application attempt, not the native operation.
+      const finish = (next: Reading<R> | null) => {
+        if (scope.cancelRead !== cancel) return;
+        scope.cancelRead = null;
+        clearTimeout(timer);
+        if (next !== null) publish(next);
+        resolve();
+      };
+      const cancel = () => finish(null);
+      const timer = setTimeout(() => finish({ kind: "unavailable" }), readDeadlineMs);
+      scope.cancelRead = cancel;
+      publish(initial);
+      if (scope.cancelRead === cancel) {
+        void port.read().then(finish, () => finish({ kind: "unavailable" }));
+      }
+    });
   }
 
   function focus(active: boolean) {
-    const scope: Scope = { active: port.supported && active, revision: 0 };
+    current?.cancelRead?.();
+    const scope: Scope = { active: port.supported && active, revision: 0, cancelRead: null };
     current = scope;
     publish(pending ? port.busy : initial);
     if (scope.active) void read(scope);
@@ -49,6 +60,7 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
       setActive(next: boolean) {
         const enabled = port.supported && next;
         if (current !== scope || scope.active === enabled) return;
+        scope.cancelRead?.();
         scope.active = enabled;
         scope.revision++;
         publish(pending ? port.busy : initial);
@@ -59,6 +71,7 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
         current = null;
         scope.active = false;
         scope.revision++;
+        scope.cancelRead?.();
         publish(initial);
       },
     };

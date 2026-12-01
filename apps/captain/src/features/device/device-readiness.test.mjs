@@ -358,3 +358,41 @@ test("obsolete notification settings failure does not contaminate a replacement 
   assert.deepEqual(calls, { reads: 2, opens: 1 });
   replacement.dispose();
 });
+
+
+test("stalled location read expires and retry ignores its late result", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { owner, port, calls } = harness();
+  const stalled = deferred();
+  port.getPermission = () => stalled.promise;
+  const focus = owner.focus(true);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  port.getPermission = async () => ({ granted: true, canAskAgain: true });
+  await owner.refresh(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().granted, true);
+  stalled.resolve({ granted: false, canAskAgain: false });
+  await settle();
+  assert.equal(owner.getSnapshot().granted, true);
+  assert.equal(calls.request, 0);
+  focus.dispose();
+});
+
+test("stalled notification read expires and late rejection cannot overwrite a fresh read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { owner, port, calls } = notificationHarness();
+  const stalled = deferred();
+  port.read = () => stalled.promise;
+  const focus = owner.focus(true);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  port.read = async () => ({ granted: true });
+  await owner.refresh(owner.getSnapshot());
+  stalled.reject(Error("late"));
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
+  assert.equal(calls.opens, 0);
+  focus.dispose();
+});
