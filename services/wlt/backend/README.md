@@ -143,7 +143,14 @@ is the existing real integration entry; the
 owns its fixture lifecycle and restoration assertions. The fixture applies
 the baseline, tests core integrity without sandbox, and exercises grants,
 Identity/DSH scope, isolated commands, concurrency, replay, conservation
-and durable readback. Restoration compares all required owner relations,
+and durable readback. The WLT stage starts the existing pinned WireMock
+payment fixture in the disposable PostgreSQL network-none namespace, with
+no published ports or persistent mounts. The provider integration test
+requires that isolated fixture at `WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080`;
+it exercises response deadlines before and after a lost receipt, recovery
+of the same reference, and a single balanced credit under concurrent replay.
+This proves synthetic provider integration, not a live payment rail.
+Restoration compares all required owner relations,
 checks source preservation and re-proves financial and permission
 invariants. Native schema-specific archive restoration does not itself
 establish cluster-role or retained-production recovery.

@@ -106,6 +106,50 @@ finish_stage() {
   docker rm -f "$current" >/dev/null
   current=""
 }
+
+# The existing WireMock fixture is the only static provider response owner.
+# Join the already verified disposable PostgreSQL loopback namespace, never
+# a host/bridge network or a retained development provider.
+start_wlt_provider() {
+  local revision tag image_id namespace name ready=no
+  [[ -n "$current" && -z "$provider" ]] || exit 1
+  [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$current")" == none ]] || exit 1
+  namespace="$(docker inspect --format '{{.Id}}' "$current")"
+  revision="$(git rev-parse --verify HEAD)"
+  [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 1
+  [[ -z "$(git status --porcelain --untracked-files=all -- tests/infra/payment-mock)" ]] || exit 1
+  tag="bthwani/payment-mock:$revision"
+  docker build --build-arg "BTHWANI_BUILD_SHA=$revision" --tag "$tag" tests/infra/payment-mock
+  image_id="$(docker image inspect --format '{{.Id}}' "$tag")"
+  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+  [[ "$(docker image inspect --format '{{index .Config.Labels "com.bthwani.source-sha"}}' "$image_id")" == "$revision" ]] || exit 1
+  name="bthwani-ci-wlt-provider-$GITHUB_RUN_ID"
+  [[ -z "$(docker ps -aq --filter "name=^/$name$")" ]] || exit 1
+  provider="$name"
+  docker run --detach --rm --pull never --name "$provider" --network "container:$namespace" \
+    --cap-drop ALL --security-opt no-new-privileges --label "com.bthwani.ci-run=$GITHUB_RUN_ID" "$image_id" >/dev/null
+  [[ "$(docker inspect --format '{{.Image}}' "$provider")" == "$image_id" ]] || exit 1
+  [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$provider")" == "container:$namespace" ]] || exit 1
+  [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$provider")" == 0 ]] || exit 1
+  [[ "$(docker inspect --format '{{len .Mounts}}' "$provider")" == 0 ]] || exit 1
+  [[ "$(docker exec "$provider" id -u)" == 1000 ]] || exit 1
+  for attempt in $(seq 1 40); do
+    if docker exec "$provider" curl --disable --noproxy '*' --fail --silent --max-time 2 \
+      http://127.0.0.1:8080/sandbox/v1/funding/cash-in-accepted-01 >/dev/null 2>&1; then
+      ready=yes; break
+    fi
+    sleep 1
+  done
+  [[ "$ready" == yes ]] || { echo "Disposable WireMock provider not ready" >&2; exit 1; }
+  echo "WLT_PROVIDER_READY image=$image_id namespace=$namespace ports=none mounts=none"
+}
+
+finish_wlt_provider() {
+  [[ -n "$provider" ]] || exit 1
+  [[ "$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$provider")" == "$GITHUB_RUN_ID" ]] || exit 1
+  docker rm -f "$provider" >/dev/null
+  provider=""
+}
 # Admit the complete native Go verbose test lifecycle, not isolated PASS lines.
 # Top-level selection is exact; each started subtest must also finish successfully.
 accept_owner_output() {
@@ -458,7 +502,14 @@ if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$ ]]; th
 fi
 scratch="$(mktemp -d)"
 current=""
+provider=""
 cleanup() {
+  if [[ -n "$provider" ]]; then
+    label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$provider" 2>/dev/null || true)"
+    if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
+      docker rm -f "$provider" >/dev/null 2>&1 || true
+    fi
+  fi
   if [[ -n "$current" ]]; then
     label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$current" 2>/dev/null || true)"
     if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
@@ -616,9 +667,12 @@ docker exec "$current" mkdir -p /agent02/services/wlt/database
 docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"
 docker cp services/wlt/database/sandbox "$current:/agent02/services/wlt/database/sandbox"
 docker cp "$scratch/wlt-wallet.test" "$current:/agent02/bin/wlt-wallet.test"
+start_wlt_provider
 run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \
   '^TestWalletOwnerPostgresAndIdentity$' 'TestWalletOwnerPostgresAndIdentity' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true -e WLT_OWNER_CI_TEST=true
+  -e BTHWANI_ISOLATED_TEST_MODE=true -e WLT_OWNER_CI_TEST=true \
+  -e WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080
+finish_wlt_provider
 verify_wlt_restoration
 finish_stage
 
