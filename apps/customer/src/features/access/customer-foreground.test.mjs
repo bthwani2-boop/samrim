@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindCustomerForeground } from "./customer-foreground.ts";
 
@@ -82,5 +83,19 @@ test("Web uses both visibility and focus; blur and disposal invalidate the owner
   } finally {
     delete globalThis.window;
     delete globalThis.document;
+  }
+});
+
+test("private checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
+  const paths = [
+    "../addresses/addresses-screen.tsx",
+    "../checkout/delivery-address-review.tsx",
+    "../checkout/checkout-review-form.tsx",
+    "../multi-store-checkout/multi-store-checkout-screen.tsx",
+  ];
+  for (const path of paths) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /useFocusEffect\(useCallback\(\(\)\s*=>\s*\{?\s*(?:return\s+)?bindCustomerForeground\(/, path);
+    assert.doesNotMatch(source, /AppState\.addEventListener|document\.addEventListener|window\.addEventListener|AppState\.currentState|document\.hasFocus/, path);
   }
 });

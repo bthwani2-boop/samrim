@@ -26,6 +26,12 @@ test("all DSH int64 price and merchandise fields use their canonical exact monet
   for (const [name, field] of [["MerchantCatalogOffer", "priceYer"], ["CustomerCartLine", "previewUnitYer"]])
     assert.deepEqual(schemas[name].properties[field], reference("NonnegativeInt64Yer"));
   const history = catalog.paths["/v1/stores/{storeID}/catalog/{offerID}/draft-history"].get.responses["200"].content["application/json"].schema.properties.entries.items.properties;
+  assert.equal(schemas.MerchantCatalogOffer.properties.draftVersion.maximum, Number.MAX_SAFE_INTEGER);
+  assert.equal(schemas.MerchantCatalogOffer.properties.stockUnits.maximum, 2147483647);
+  assert.equal(schemas.MerchantCatalogDraftEditChange.properties.expectedVersion.maximum, Number.MAX_SAFE_INTEGER - 1);
+  assert.equal(schemas.MerchantCatalogImportResult.properties.outcomes.items.properties.resultVersion.maximum, Number.MAX_SAFE_INTEGER);
+  for (const field of ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"])
+    assert.equal(schemas.MerchantInventorySummary.properties[field].maximum, Number.MAX_SAFE_INTEGER);
   assert.deepEqual(history.previousPriceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/NonnegativeInt64Yer" });
   assert.deepEqual(history.priceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer" });
   assert.deepEqual(schemas.NonnegativeInt64Yer.anyOf, [{ const: "0" }, reference("PositiveInt64Yer")]);

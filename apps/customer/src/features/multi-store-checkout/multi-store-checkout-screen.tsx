@@ -1,9 +1,10 @@
 import { type CustomerCartDirectory, DshPublicError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 
 type Context = { after: string | undefined; actor: string | undefined };
@@ -49,12 +50,6 @@ function newReadLease(): ReadLease {
   };
 }
 
-function foreground(): boolean {
-  return Platform.OS === "web"
-    ? typeof document !== "undefined" && document.visibilityState === "visible" && document.hasFocus()
-    : AppState.currentState === "active";
-}
-
 /** Read-only DSH cart directory. A page is visible only under its current verified owner lease. */
 export default function MultiStoreCheckoutScreen() {
   const { theme } = useMobileAppearance();
@@ -62,6 +57,7 @@ export default function MultiStoreCheckoutScreen() {
   const current = useRef<State>({ kind: "hidden" });
   const active = useRef<ReadLease | null>(null);
   const focused = useRef(false);
+  const foreground = useRef<() => boolean>(() => false);
 
   const publish = useCallback((next: State) => {
     current.current = next;
@@ -78,7 +74,7 @@ export default function MultiStoreCheckoutScreen() {
   }, [publish, stop]);
 
   const load = useCallback((after?: string, actor?: string) => {
-    if (!focused.current || !foreground()) {
+    if (!focused.current || !foreground.current()) {
       conceal();
       return;
     }
@@ -94,7 +90,7 @@ export default function MultiStoreCheckoutScreen() {
     }
     function canPublish() {
       if (!ownsLease()) return false;
-      if (!focused.current || !foreground()) {
+      if (!focused.current || !foreground.current()) {
         conceal();
         return false;
       }
@@ -176,43 +172,26 @@ export default function MultiStoreCheckoutScreen() {
   }, [conceal, publish, stop]);
 
   const resume = useCallback(() => {
-    if (focused.current && foreground() && !active.current) load();
+    if (focused.current && foreground.current() && !active.current) load();
   }, [load]);
 
-  useFocusEffect(useCallback(() => {
+  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, isForeground => {
     focused.current = true;
-    resume();
-    return () => {
-      focused.current = false;
-      conceal();
+    foreground.current = isForeground;
+    return {
+      sync: resume,
+      hide: conceal,
+      stop: () => {
+        focused.current = false;
+        foreground.current = () => false;
+        conceal();
+      },
     };
-  }, [conceal, resume]));
-
-  useEffect(() => {
-    if (Platform.OS === "web") {
-      const visibility = () => {
-        if (foreground()) resume();
-        else conceal();
-      };
-      window.addEventListener("blur", conceal);
-      window.addEventListener("focus", resume);
-      document.addEventListener("visibilitychange", visibility);
-      return () => {
-        window.removeEventListener("blur", conceal);
-        window.removeEventListener("focus", resume);
-        document.removeEventListener("visibilitychange", visibility);
-      };
-    }
-    const listener = AppState.addEventListener("change", value => {
-      if (value === "active") resume();
-      else conceal();
-    });
-    return () => listener.remove();
-  }, [conceal, resume]);
+  }), [conceal, resume]));
 
   function currentReady() {
     const lease = active.current;
-    return state.kind === "ready" && current.current === state && focused.current && foreground() &&
+    return state.kind === "ready" && current.current === state && focused.current && foreground.current() &&
       lease !== null && !lease.controller.signal.aborted && lease.expiresAt > Date.now();
   }
   function next() {

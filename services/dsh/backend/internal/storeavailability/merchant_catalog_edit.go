@@ -33,7 +33,7 @@ func validateMerchantCatalogEdit(input MerchantCatalogDraftEditChange) (Merchant
 	canonical, price, err := validateMerchantCatalogDraft(MerchantCatalogDraftChange{
 		OperationID: input.OperationID, Name: input.Name, PriceYER: input.PriceYER, StockUnits: input.StockUnits,
 	})
-	if err != nil || input.ExpectedVersion < 1 || input.ExpectedVersion >= 9007199254740991 {
+	if err != nil || !validCatalogExpectedVersion(input.ExpectedVersion) {
 		return input, 0, ErrRegistrationInvalid
 	}
 	input.Name = canonical.Name
@@ -97,6 +97,9 @@ func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql
 			priorExpected != change.ExpectedVersion {
 			return MerchantCatalogDraftEditResult{}, ErrOperationConflict
 		}
+		if priorResult != priorExpected+1 || !validCatalogDraftNumbers(priorResult, priorStock) || priorPrice < 1 || strings.TrimSpace(name) == "" {
+			return MerchantCatalogDraftEditResult{}, ErrStoreOwnerUnavailable
+		}
 		snapshot, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID)
 		if readErr != nil {
 			return MerchantCatalogDraftEditResult{}, readErr
@@ -134,6 +137,9 @@ func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql
 		return MerchantCatalogDraftEditResult{}, ErrForbidden
 	}
 	if err != nil {
+		return MerchantCatalogDraftEditResult{}, ErrStoreOwnerUnavailable
+	}
+	if !validCatalogDraftNumbers(offer.DraftVersion, offer.StockUnits) {
 		return MerchantCatalogDraftEditResult{}, ErrStoreOwnerUnavailable
 	}
 	if !draftExists || offer.ProductActive || offer.VariantSellable || offer.RequiredAttributesValid ||

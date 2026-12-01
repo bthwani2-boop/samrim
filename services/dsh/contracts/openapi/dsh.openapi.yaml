@@ -288,8 +288,8 @@ components:
         name: { type: string, minLength: 1, maxLength: 160 }
         variantId: { type: string, minLength: 1, maxLength: 128 }
         priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        stockUnits: { type: integer, minimum: 0 }
-        draftVersion: { type: integer, minimum: 1 }
+        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
+        draftVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         productActive: { type: boolean }
         variantSellable: { type: boolean }
         requiredAttributesValid: { type: boolean }

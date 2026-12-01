@@ -8,10 +8,11 @@ import {
   validCustomerCheckoutReviewInput,
 } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useFocusEffect } from "expo-router";
+import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
+import { bindCustomerForeground } from "../access/customer-foreground";
 import { verifyAddressSession } from "../addresses/address-transport";
 import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
 import { readCheckoutReview } from "./checkout-review-transport";
@@ -96,15 +97,12 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
 
   // Session admission is foreground-only and expires independently of the UI.
   // No result or event from a hidden/obsolete session may reveal the draft.
-  useEffect(() => {
+  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, foreground => {
     let controller = new AbortController();
     let expiry: ReturnType<typeof setTimeout> | undefined;
     let checking: AbortSignal | null = null;
-    const foreground = () => Platform.OS === "web"
-      ? document.visibilityState === "visible" && document.hasFocus()
-      : AppState.currentState === "active";
-    let visible = foreground();
-    function stop() {
+    let visible = false;
+    function hide() {
       visible = false;
       controller.abort();
       clearTimeout(expiry);
@@ -112,11 +110,11 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     }
     async function verify() {
       const signal = controller.signal;
-      if (!visible || signal.aborted || checking === signal) return;
+      if (!visible || !foreground() || signal.aborted || checking === signal) return;
       checking = signal;
       try {
         const session = await verifyAddressSession(signal, actorId);
-        if (signal.aborted || !visible) return;
+        if (signal.aborted || !visible || !foreground()) return;
         clearTimeout(expiry);
         const remaining = Date.parse(session.sessionExpiresAt) - Date.now();
         if (!Number.isFinite(remaining) || remaining <= 0) {
@@ -138,9 +136,9 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         if (checking === signal) checking = null;
       }
     }
-    function resume() {
+    function sync() {
       if (!foreground()) {
-        stop();
+        hide();
         return;
       }
       controller.abort();
@@ -148,33 +146,9 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
       visible = true;
       void verify();
     }
-    function dispose() {
-      visible = false;
-      admission.current = false;
-      controller.abort();
-      clearTimeout(expiry);
-      clearInterval(timer);
-      const prior = active.current;
-      active.current = null;
-      prior?.abort();
-    }
     const timer = setInterval(() => void verify(), 15000);
-    void verify();
-    if (Platform.OS === "web") {
-      const visibility = () => { if (document.visibilityState === "hidden") stop(); else resume(); };
-      window.addEventListener("blur", stop);
-      window.addEventListener("focus", resume);
-      document.addEventListener("visibilitychange", visibility);
-      return () => {
-        dispose();
-        window.removeEventListener("blur", stop);
-        window.removeEventListener("focus", resume);
-        document.removeEventListener("visibilitychange", visibility);
-      };
-    }
-    const subscription = AppState.addEventListener("change", next => { if (next === "active") resume(); else stop(); });
-    return () => { dispose(); subscription.remove(); };
-  }, [actorId, conceal, discard]);
+    return { sync, hide, stop: () => { hide(); clearInterval(timer); } };
+  }), [actorId, conceal, discard]));
 
   const selectAddress = useCallback((next: AddressSelection | null) => {
     if (!admission.current) return;

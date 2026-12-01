@@ -29,8 +29,6 @@ type MerchantCatalogDraftHistoryPage struct {
 	NextBeforeVersion string                             `json:"nextBeforeVersion,omitempty"`
 }
 
-const maxCatalogVersion int64 = 9007199254740991
-
 func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, actorID, storeID, offerID string, limit int, before int64) (MerchantCatalogDraftHistoryPage, error) {
 	if !registrationPublicID.MatchString(storeID) || !registrationPublicID.MatchString(offerID) ||
 		limit < 1 || limit > 50 || before < 0 || before > maxCatalogVersion {

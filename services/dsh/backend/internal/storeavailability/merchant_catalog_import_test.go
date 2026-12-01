@@ -303,14 +303,20 @@ func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
 
 func TestCatalogImportWholeRunProjection(t *testing.T) {
 	outcomes := make([]MerchantCatalogImportOutcome, 27)
-	for i := range outcomes {
-		outcomes[i] = MerchantCatalogImportOutcome{Row: i + 2, Status: "HELD"}
+	rows := make([]MerchantCatalogImportRow, 28)
+	for i := range rows {
+		rows[i].Row = i + 2
 	}
-	outcomes[0].Status = "ACCEPTED"
-	outcomes[26].Status = "FAILED"
+	for i := range outcomes {
+		outcomes[i] = MerchantCatalogImportOutcome{Row: i + 2, Status: "HELD", Reason: "UNSELECTED"}
+	}
+	rows[0].OfferID = "of-a"
+	rows[0].ExpectedVersion = 1
+	outcomes[0] = MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 2}
+	outcomes[26] = MerchantCatalogImportOutcome{Row: 28, Status: "FAILED", Reason: "OPERATION_CONFLICT"}
 	for _, offset := range []int{0, 25, 27, 5000} {
 		result := MerchantCatalogImportResult{Total: 28, Outcomes: outcomes}
-		if err := result.projectPage(offset); err != nil {
+		if err := result.projectPage(offset, rows); err != nil {
 			t.Fatal(err)
 		}
 		if result.Processed != 27 || result.Accepted != 1 || result.Held != 25 || result.Failed != 1 ||
@@ -318,12 +324,28 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 			t.Fatalf("incorrect projection: %+v", result)
 		}
 	}
+	terminal := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{
+		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion,
+	}}}
+	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: maxCatalogVersion - 1}}
+	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != maxCatalogVersion {
+		t.Fatalf("maximum safe import result version rejected: %+v, %v", terminal, err)
+	}
 	for _, bad := range []MerchantCatalogImportResult{
 		{Total: 26, Outcomes: outcomes},
 		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "UNKNOWN"}}},
 		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 3, Status: "HELD"}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 3}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion + 1}}},
 	} {
-		if err := bad.projectPage(0); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		badRows := make([]MerchantCatalogImportRow, bad.Total)
+		for i := range badRows {
+			badRows[i].Row = i + 2
+		}
+		if bad.Total == 1 && len(bad.Outcomes) == 1 && bad.Outcomes[0].Status == "ACCEPTED" {
+			badRows[0] = MerchantCatalogImportRow{Row: 2, OfferID: "of-a", ExpectedVersion: 1}
+		}
+		if err := bad.projectPage(0, badRows); !errors.Is(err, ErrStoreOwnerUnavailable) {
 			t.Fatalf("invalid durable receipt admitted: %+v, %v", bad, err)
 		}
 	}
