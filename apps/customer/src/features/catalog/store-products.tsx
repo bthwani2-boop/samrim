@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { summarizeCartPreview } from "../cart/cart-preview";
 import type { useStoreCart } from "../cart/use-store-cart";
+import { presentCatalogOffer } from "./price-format";
 import ProductDetail from "./product-detail";
 
 type StoreCart = ReturnType<typeof useStoreCart>;
@@ -19,13 +20,13 @@ export default function StoreProducts({ offers, store, session }: Readonly<{
     store.orderabilityStatus !== "PAUSED" && store.orderabilityStatus !== "CLOSED_BY_SCHEDULE";
   const linesByOffer = new Map(session.cart?.lines.map(line => [line.offerId, line]));
   return <>{offers.map(offer => {
-    const line = linesByOffer.get(offer.id);
-    const matches = !line || line.variantId === offer.variantId;
+    const presentation = presentCatalogOffer(offer, linesByOffer.get(offer.id));
     return <ProductDetail key={offer.id}
-      offer={matches && line?.previewAvailable ? { ...offer, priceYer: line.previewUnitYer } : offer}
-      quantity={matches ? line?.quantity ?? 0 : 0}
+      offer={offer}
+      priceText={presentation.priceText}
+      quantity={presentation.quantity}
       disabled={session.busy || session.pending}
-      {...(canAdjust && offer.available && matches ? { onAdjust: (direction: -1 | 1) => session.adjust(offer, direction) } : {})} />;
+      {...(canAdjust && offer.available && presentation.canAdjustOffer ? { onAdjust: (direction: -1 | 1) => session.adjust(offer, direction) } : {})} />;
   })}</>;
 }
 
