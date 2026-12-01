@@ -41,6 +41,7 @@ $scope$;
 
 REVOKE ALL ON SCHEMA __SCHEMA__ FROM PUBLIC;
 GRANT USAGE ON SCHEMA __SCHEMA__, public TO bthwani_dsh_runtime;
+GRANT EXECUTE ON FUNCTION __SCHEMA__.valid_actor_id(text) TO bthwani_dsh_runtime;
 
 -- Notification intent is projected only by the committed audit trigger.
 -- The serving role can read and acknowledge but cannot create or erase intent.

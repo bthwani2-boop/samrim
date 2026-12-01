@@ -1,11 +1,7 @@
 -- Isolated fresh DSH baseline: recipient notification intent and read state.
 -- Captain review audit is the committed source, never a provider receipt.
 CREATE TABLE __SCHEMA__.actor_notifications (
-    recipient_actor_id text NOT NULL CHECK (
-        octet_length(convert_to(recipient_actor_id,'UTF8')) BETWEEN 1 AND 128
-        AND recipient_actor_id COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
-        AND recipient_actor_id COLLATE "C" = btrim(recipient_actor_id,U&'\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') COLLATE "C"
-    ),
+    recipient_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(recipient_actor_id)),
     event_id text NOT NULL CHECK (event_id ~ '^captain-standing-[1-9][0-9]{0,18}$'),
     kind text NOT NULL CHECK (kind IN ('CAPTAIN_STANDING_APPROVED','CAPTAIN_STANDING_SUSPENDED','CAPTAIN_STANDING_REVOKED')),
     occurred_at timestamptz NOT NULL CHECK (occurred_at >= TIMESTAMPTZ '0001-01-01 00:00:00+00' AND occurred_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),

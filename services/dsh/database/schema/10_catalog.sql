@@ -34,7 +34,7 @@ CREATE UNIQUE INDEX customer_cart_offer_store_reference
 
 
 CREATE TABLE __SCHEMA__.catalog_draft_commands (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -53,7 +53,7 @@ BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_draft_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
 
 CREATE TABLE __SCHEMA__.catalog_draft_edit_commands (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -85,7 +85,7 @@ FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
 -- Confirmed, immutable CSV manifest and per-row receipts. A run can be
 -- resumed in bounded transactions; edits are recorded by the existing writer.
 CREATE TABLE __SCHEMA__.catalog_import_runs (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     run_id text NOT NULL CHECK (run_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),

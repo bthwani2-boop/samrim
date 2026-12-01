@@ -6,7 +6,7 @@ CREATE TABLE __SCHEMA__.store_operational_availability (
     paused_until timestamptz,
     preparation_minutes integer CHECK (preparation_minutes BETWEEN 0 AND 1440),
     version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
-    changed_by_actor text NOT NULL CHECK (char_length(trim(changed_by_actor)) > 0),
+    changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -31,7 +31,7 @@ CREATE TABLE __SCHEMA__.store_operational_audit (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     store_id text NOT NULL REFERENCES __SCHEMA__.store_operational_availability(store_id) ON DELETE RESTRICT,
     operation_id text NOT NULL,
-    acting_actor_id text NOT NULL,
+    acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     authority_source text NOT NULL CHECK (authority_source IN ('MERCHANT_STORE_GRANT', 'OPERATOR_OPERATIONS')),
     reason text NOT NULL CHECK (char_length(trim(reason)) BETWEEN 1 AND 300),
     before_snapshot jsonb NOT NULL,
@@ -57,7 +57,7 @@ CREATE TABLE __SCHEMA__.store_operational_limits (
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
     max_preparation_minutes integer NOT NULL CHECK (max_preparation_minutes BETWEEN 0 AND 1440),
     version bigint NOT NULL CHECK (version >= 1),
-    changed_by_actor text NOT NULL CHECK (char_length(trim(changed_by_actor)) > 0),
+    changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -69,7 +69,7 @@ CREATE TABLE __SCHEMA__.store_operational_limits_audit (
     version bigint NOT NULL CHECK (version >= 1),
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
     max_preparation_minutes integer NOT NULL CHECK (max_preparation_minutes BETWEEN 0 AND 1440),
-    acting_actor_id text NOT NULL,
+    acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     reason text NOT NULL,
     changed_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (city_id, version)
@@ -122,7 +122,7 @@ CREATE TABLE __SCHEMA__.store_operational_policy_commands (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
-    acting_actor_id text NOT NULL CHECK (char_length(trim(acting_actor_id)) BETWEEN 1 AND 128),
+    acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     resulting_version bigint NOT NULL CHECK (resulting_version >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (city_id, operation_id),
@@ -149,7 +149,7 @@ CREATE TABLE __SCHEMA__.city_fulfillment_policy_versions (
             CASE WHEN 'CUSTOMER_PICKUP'=ANY(allowed_modes) THEN 'CUSTOMER_PICKUP' END
         ]::text[],NULL) AND array_position(allowed_modes,NULL) IS NULL
     ),
-    acting_actor_id text NOT NULL CHECK (char_length(acting_actor_id) BETWEEN 1 AND 128 AND acting_actor_id=trim(acting_actor_id)),
+    acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 300 AND reason=trim(reason)),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (city_id,relation,version),

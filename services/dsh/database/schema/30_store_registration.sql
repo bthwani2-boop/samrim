@@ -21,7 +21,7 @@ CREATE TABLE __SCHEMA__.store_registration_policies (
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     enabled boolean NOT NULL DEFAULT false,
     terms_version text NOT NULL REFERENCES __SCHEMA__.store_registration_terms(version) ON DELETE RESTRICT,
-    changed_by_actor text NOT NULL CHECK (char_length(trim(changed_by_actor)) BETWEEN 1 AND 128),
+    changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     updated_at timestamptz NOT NULL DEFAULT now(),
     change_reason text NOT NULL DEFAULT '' CHECK (char_length(trim(change_reason)) <= 300),
     CONSTRAINT registration_policy_closable CHECK (NOT enabled OR version < 9007199254740991),
@@ -29,7 +29,7 @@ CREATE TABLE __SCHEMA__.store_registration_policies (
 );
 
 CREATE TABLE __SCHEMA__.store_registration_commands (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL UNIQUE REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -51,7 +51,7 @@ BEFORE UPDATE OR DELETE ON __SCHEMA__.store_registration_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_store_registration_command_rewrite();
 
 CREATE TABLE __SCHEMA__.store_registration_policy_commands (
-  actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+  actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
   operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
   request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
   city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
