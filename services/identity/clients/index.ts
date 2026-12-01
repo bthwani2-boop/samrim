@@ -1,11 +1,11 @@
 /** Public contract-derived Identity client API; implementations remain owner-local. */
 export { identityOperations } from "./generated/identity-operations.ts";
-export { changeOriginalOperatorPermission, isOperatorActorId, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";
+export { canChangeOperatorPermissionRevision, changeOriginalOperatorPermission, isOperatorActorId, normalizeOperatorPermissionReason, readEffectiveOperatorPermission, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";
 export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";
 export { issueCustomerPhoneChallenge, normalizeYemeniMobile, parseCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 export { admitCurrentCustomerAsCaptain, admitCurrentCustomerAsMerchant, resumeCurrentCustomerCaptainSession, resumeCurrentCustomerMerchantSession } from "./role-admission.ts";
 export { readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-export { IdentityClientError, sessionFrom as parseVerifiedIdentitySession } from "./transport.ts";
+export { IdentityClientError, isIdentityActorId, isIdentityCredential, issuedSessionFrom as parseIssuedIdentitySession, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, sessionFrom as parseVerifiedIdentitySession } from "./transport.ts";
 export type {
   IdentityOperatorPermission,
   IdentityRole,

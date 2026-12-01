@@ -1,316 +1,267 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import * as dsh from "@bthwani/dsh";
-import { loadMappedRenderFixture } from "../../../../../tools/dev/mapped-render-fixture.mjs";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { identityOperations } from "@bthwani/identity";
+import { POST } from "../../../app/api/customer-auth/checkout-review+api.ts";
+import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read.ts";
+import { readCheckoutReview } from "./checkout-review-transport.web.ts";
 
-const root = path.resolve(import.meta.dirname, "../../../../..");
-const source = path.join(import.meta.dirname, "checkout-review-transport.ts");
-const temp = mkdtempSync(path.join(tmpdir(), "bthwani-checkout-transport-"));
-let compiled;
-try {
-  const r = spawnSync(process.execPath, [path.join(root, "node_modules/@typescript/native/bin/tsc"), source,
-    "--ignoreConfig", "--noResolve", "--noCheck", "--target", "es2022", "--module", "commonjs",
-    "--inlineSourceMap", "--inlineSources", "--outDir", temp],
-  { cwd: root, encoding: "utf8", timeout: 20000, windowsHide: true });
-  assert.equal(r.status, 0, r.stderr || r.stdout);
-  compiled = readFileSync(path.join(temp, "checkout-review-transport.js"), "utf8");
-} finally { rmSync(temp, { recursive: true, force: true }); }
-
-const actor = "synthetic-customer-a";
-const store = "store-a";
-const origin = "http://127.0.0.1:3202";
-const bearer = Buffer.alloc(32, 14).toString("base64url");
+const actorId = "customer-a";
+const storeId = "store-a";
+const token = Buffer.alloc(32, 14).toString("base64url");
+const browser = "http://localhost:18101";
+const route = "/api/customer-auth/checkout-review";
 const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
 const review = {
-  actorId: actor, storeId: store, cartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP",
-  merchandise: { actorId: actor, storeId: store, cartVersion: 4, lines: [
-    { offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }],
-    merchandiseSubtotalYer: "1100", checkoutReady: false },
+  actorId, storeId, cartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP",
+  merchandise: { actorId, storeId, cartVersion: 4, lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }], merchandiseSubtotalYer: "1100", checkoutReady: false },
   storeSchedule: { status: "OPEN_BY_SCHEDULE", version: 3 }, checkoutReady: false,
   blockers: ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"],
 };
-const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
-const signal = () => new AbortController().signal;
-const retainedModules = [];
+const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
+const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const signal = () => AbortSignal.timeout(5000);
 
-function harness(t, platform = "web", configured = true) {
-  const requests = [], replies = [], verifications = [], nativeCalls = [];
-  let nativeOutcome = "ready", verificationErrorAt = -1;
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    requests.push({ url: String(url), ...init });
-    assert.ok(replies.length, "unexpected request");
-    const next = replies.shift();
-    if (next instanceof Error) throw next;
-    return next;
+function request(body = input, extra = {}, query = "?storeId=store-a") {
+  return new Request(browser + route + query, { method: "POST", headers: {
+    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
+    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId,
+    "Content-Type": "application/json", ...extra,
+  }, body: JSON.stringify(body) });
+}
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function owners(t) {
+  let current = session(), value = review, revoked = false, revokeAfter = false, status = 200;
+  const calls = [];
+  const send = (res, code, data) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(data)); };
+  const identity = await listen(t, (req, res) => {
+    assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, current);
   });
-  const key = "EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN";
-  const previous = process.env[key];
-  if (configured) process.env[key] = origin;
-  else delete process.env[key];
-  t.after(() => {
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
+  const owner = await listen(t, async (req, res) => {
+    assert.equal(req.method, "POST");
+    assert.equal(req.url, "/v1/carts/store-a/checkout-review");
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    let body = ""; for await (const chunk of req) body += chunk;
+    calls.push(JSON.parse(body));
+    if (revokeAfter) revoked = true;
+    send(res, status, value);
   });
-  const module = loadMappedRenderFixture(compiled, source, {
-    "@bthwani/dsh": dsh,
-    "react-native": { Platform: { OS: platform } },
-    "../access/bounded-customer-json": { discardCustomerResponse, readBoundedCustomerJSON },
-    "../addresses/address-transport": {
-      async verifyAddressSession(s, a) {
-        verifications.push({ signal: s, actor: a });
-        s.throwIfAborted();
-        if (verifications.length === verificationErrorAt) throw new dsh.DshPublicError(401, "UNAUTHORIZED");
-        return { actorId: actor, role: "customer", sessionExpiresAt: "2030-01-01T00:00:00Z" };
-      },
-    },
-    "../access/customer-session-transport": {
-      async withVerifiedNativeCustomerRead(s, read, a) {
-        nativeCalls.push({ signal: s, actor: a });
-        if (nativeOutcome !== "ready") return { kind: nativeOutcome };
-        return { kind: "ready", value: await read(bearer), expiresAt: Date.now() + 60000 };
-      },
-    },
-  });
-  retainedModules.push(module);
-  return { requests, replies, verifications, nativeCalls,
-    denyAt(n) { verificationErrorAt = n; },
-    native(kind) { nativeOutcome = kind; },
-    read(s = signal()) { return module.exports.readCheckoutReview(actor, store, input, s); },
-  };
+  const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identity, BTHWANI_ISOLATED_DSH_ORIGIN: owner };
+  const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [key, val] of Object.entries(previous)) { if (val === undefined) delete process.env[key]; else process.env[key] = val; } });
+  return { calls, setCurrent: v => { current = v; }, setValue: v => { value = v; }, setStatus: v => { status = v; }, revoke: () => { revokeAfter = true; } };
 }
 
-test("Web checkout accepts only the exact owner review with current actor before and after", async t => {
-  const h = harness(t);
-  const s = signal();
-  h.replies.push(json(review));
-  assert.deepEqual(await h.read(s), { kind: "ready", review });
-  assert.deepEqual(h.verifications, [{ signal: s, actor }, { signal: s, actor }]);
-  assert.equal(h.requests.length, 1);
-  const req = h.requests[0];
-  assert.equal(req.url, "/api/customer-auth/checkout-review?storeId=store-a");
-  assert.equal(req.method, "POST");
-  assert.equal(req.credentials, "same-origin");
-  assert.equal(req.redirect, "error");
-  assert.equal(req.cache, "no-store");
-  assert.equal(req.signal, s);
-  assert.equal(req.headers["X-Customer-Context"], actor);
-  assert.deepEqual(JSON.parse(req.body), input);
+test("route forwards only an admitted non-payable review and rereads Identity", async t => {
+  const state = await owners(t);
+  const response = await POST(request());
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await response.json(), review);
+  assert.deepEqual(state.calls, [input]);
+  state.revoke();
+  assert.equal((await POST(request())).status, 401);
 });
-
-test("Web checkout rejects wrong response MIME or declared/actual oversized JSON", async t => {
-  const h = harness(t);
-  const body = JSON.stringify(review);
-  h.replies.push(
-    new Response(body, { headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } }),
-    new Response(body, { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "32769" } }),
-    new Response(body + " ".repeat(32768), { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } }),
-  );
-  const results = [];
-  for (let i = 0; i < 3; i++) results.push(await h.read());
-  assert.deepEqual(results, Array.from({ length: 3 }, () => ({ kind: "unavailable" })));
-  h.replies.push(json(review));
-  assert.deepEqual(await h.read(), { kind: "ready", review });
+test("route rejects foreign origins, caller bearer, malformed selectors and input before DSH", async t => {
+  const state = await owners(t);
+  assert.equal((await POST(request(input, { Origin: "http://other.test" }))).status, 403);
+  assert.equal((await POST(request(input, { Authorization: "Bearer forged" }))).status, 403);
+  assert.equal((await POST(request(input, {}, "?storeId=store-a&storeId=store-b"))).status, 400);
+  assert.equal((await POST(request({ ...input, total: 1 }))).status, 400);
+  assert.equal((await POST(request(input, { "X-Customer-Context": "other" }))).status, 403);
+  assert.equal((await POST(request(input, { Cookie: "" }))).status, 401);
+  assert.deepEqual(state.calls, []);
 });
-
-test("Web checkout cancels rejected response bodies without exposing them", async t => {
-  const h = harness(t);
-  const cancelled = [];
-  for (const [status, cache] of [[401, "no-store"], [403, "no-store"], [503, "no-store"], [200, "public"]]) {
-    h.replies.push(new Response(new ReadableStream({ cancel() { cancelled.push(status); } }),
-      { status, headers: { "Cache-Control": cache } }));
-  }
-  assert.deepEqual(await h.read(), { kind: "signed-out" });
-  assert.deepEqual(await h.read(), { kind: "signed-out" });
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  assert.deepEqual(cancelled, [401, 403, 503, 200]);
+test("route rejects forged owner receipt and unavailable configuration", async t => {
+  const state = await owners(t);
+  state.setValue({ ...review, checkoutReady: true });
+  assert.equal((await POST(request())).status, 503);
+  delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+  assert.equal((await POST(request())).status, 503);
+  assert.equal(state.calls.length, 1);
 });
-
-test("Web checkout aborts a stalled body even when fetch ignores cancellation and permits a successor", async t => {
-  const h = harness(t);
-  const controller = new AbortController();
-  let streamController, cancelled = false;
-  const body = new ReadableStream({
-    start(c) { streamController = c; c.enqueue(new TextEncoder().encode("{")); },
-    cancel() { cancelled = true; },
+test("browser sends exact same-origin input and rejects changed identity", async t => {
+  const state = await owners(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const realFetch = globalThis.fetch;
+  let count = 0, swap = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false, session: { ...session(), actorId: swap && count > 0 ? "other" : actorId } });
+    if (typeof url === "string" && url.startsWith(route)) {
+      assert.equal(options.credentials, "same-origin"); assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, undefined);
+      count++;
+      return POST(request(JSON.parse(options.body), options.headers));
+    }
+    return realFetch(url, options);
   });
-  h.replies.push(new Response(body, { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } }));
-  const pending = h.read(controller.signal);
-  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "ready", review });
+  count = 0; swap = true;
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
+  assert.equal(state.calls.length, 2);
+});
+test("native origin is restricted to distinct exact emulator origins; read abort never admits a late receipt", async () => {
+  assert.equal(checkoutOwnerOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), "http://10.0.2.2:3202");
+  assert.equal(checkoutOwnerOrigin("android", true, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), null);
+  assert.equal(checkoutOwnerOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3201"), null);
+  const controller = new AbortController();
+  const pending = runCheckoutReview(actorId, storeId, input, controller.signal, async () => new Promise(() => {}));
   controller.abort();
-  let timer;
-  try {
-    assert.deepEqual(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STILL_PENDING"), 250); })]),
-      { kind: "unavailable" });
-    assert.equal(cancelled, true);
-  } finally {
-    clearTimeout(timer);
-    if (!cancelled) streamController.close();
-    await pending;
-  }
-  h.replies.push(json(review));
-  assert.deepEqual(await h.read(), { kind: "ready", review });
+  assert.deepEqual(await pending, { kind: "unavailable" });
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, controller.signal, async () => assert.fail("dispatch after abort")), { kind: "unavailable" });
 });
 
-test("Web checkout releases a stalled body at the shared read deadline without caller abort", async t => {
-  const h = harness(t);
-  let streamController, cancelled = false;
-  const body = new ReadableStream({
-    start(c) { streamController = c; c.enqueue(new TextEncoder().encode("{")); },
-    cancel() { cancelled = true; },
+test("route preserves exact admitted conflicts without disclosing stale identity", async t => {
+  const state = await owners(t);
+  state.setStatus(409); state.setValue({ error: "CART_VERSION_CONFLICT" });
+  const conflict = await POST(request());
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: "CART_VERSION_CONFLICT" });
+  state.setValue({ error: "NOT_AN_ADMITTED_CONFLICT" });
+  assert.equal((await POST(request())).status, 503);
+  state.setValue({ error: "CART_VERSION_CONFLICT" }); state.revoke();
+  assert.equal((await POST(request())).status, 401);
+});
+test("route refuses encoded or malformed bodies and invalid context", async t => {
+  const state = await owners(t);
+  for (const extra of [{ "Content-Encoding": "gzip" }, { "X-Customer-Context": "%" }, { "X-Customer-Context": "" }, { Cookie: "bthwani_customer_auth=invalid" }, { "Content-Type": "text/plain" }]) {
+    assert.equal((await POST(request(input, extra))).status, 400);
+  }
+  assert.equal((await POST(request(input, {}, "?storeId=../x"))).status, 400);
+  assert.deepEqual(state.calls, []);
+});
+test("browser does not admit unavailable, denied, malformed or stale owner data", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  let state, reply, after, count;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      count++;
+      return json(count === 1 || after === undefined ? state : after);
+    }
+    return reply;
   });
-  h.replies.push(new Response(body, { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } }));
-  const pending = h.read();
-  let timer;
-  try {
-    assert.deepEqual(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STILL_PENDING"), 3000); })]),
-      { kind: "unavailable" });
-    assert.equal(cancelled, true);
-  } finally {
-    clearTimeout(timer);
-    if (!cancelled) streamController.close();
-    await pending;
+  const enabled = { enabled: true, renewalRequired: false, session: session() };
+  const disabled = { enabled: false, renewalRequired: false, session: null };
+  const signedOut = { enabled: true, renewalRequired: false, session: null };
+  for (const [before, owner, next, expected] of [
+    [disabled, undefined, undefined, "unavailable"],
+    [signedOut, undefined, undefined, "signed-out"],
+    [{ ...enabled, session: { ...session(), actorId: "other" } }, undefined, undefined, "signed-out"],
+    [{ ...enabled, session: { ...session(), sessionExpiresAt: new Date(0).toISOString() } }, undefined, undefined, "unavailable"],
+    [enabled, Response.json(review), undefined, "unavailable"],
+    [enabled, json({}, 401), undefined, "unavailable"],
+    [enabled, json({}, 403), undefined, "unavailable"],
+    [enabled, json({}, 409), undefined, "unavailable"],
+    [enabled, json({ ...review, checkoutReady: true }), undefined, "unavailable"],
+    [enabled, json(review), disabled, "unavailable"],
+    [enabled, json(review), signedOut, "signed-out"],
+    [enabled, json(review), { ...enabled, session: { ...session(), sessionExpiresAt: new Date(0).toISOString() } }, "unavailable"],
+  ]) {
+    state = before; reply = owner; after = next; count = 0;
+    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: expected });
   }
 });
-
-test("Web checkout refuses stale actor, malformed result, payable state and pre-aborted requests", async t => {
-  const h = harness(t);
-  h.replies.push(json({ ...review, actorId: "other-customer" }), json({ ...review, checkoutReady: true }), json(review));
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  h.denyAt(h.verifications.length + 2);
-  assert.deepEqual(await h.read(), { kind: "signed-out" });
-  const aborted = new AbortController();
-  aborted.abort();
-  assert.deepEqual(await h.read(aborted.signal), { kind: "unavailable" });
-  assert.equal(h.requests.length, 3);
-});
-
-test("Android checkout uses the real DSH client in the verified Native boundary and denies lost scope", async t => {
-  const h = harness(t, "android");
-  const s = signal();
-  h.replies.push(json(review));
-  assert.deepEqual(await h.read(s), { kind: "ready", review });
-  assert.deepEqual(h.nativeCalls, [{ signal: s, actor }]);
-  assert.equal(h.requests[0].url, `${origin}/v1/carts/store-a/checkout-review`);
-  assert.equal(h.requests[0].headers.Authorization, `Bearer ${bearer}`);
-  assert.equal(h.requests[0].credentials, "omit");
-  assert.deepEqual(JSON.parse(h.requests[0].body), input);
-  h.native("signed-out");
-  assert.deepEqual(await h.read(), { kind: "signed-out" });
-  h.native("unavailable");
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  assert.equal(h.requests.length, 1);
-});
-
-test("Android checkout fails closed without its owner origin", async t => {
-  const h = harness(t, "android", false);
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  assert.equal(h.nativeCalls.length, 0);
-  assert.equal(h.requests.length, 0);
-});
-
-test("pre-aborted checkout dispatches neither admission nor DSH", async t => {
-  const h = harness(t);
-  const controller = new AbortController();
-  controller.abort();
-  assert.deepEqual(await h.read(controller.signal), { kind: "unavailable" });
-  assert.equal(h.verifications.length, 0);
-  assert.equal(h.requests.length, 0);
-  assert.equal(h.nativeCalls.length, 0);
-});
-
-test("cancelled checkout settles while headers are stalled and disposes the late reply", async t => {
-  const h = harness(t);
-  const controller = new AbortController();
-  let release, cancelled = 0, timer;
-  const held = new Promise(resolve => { release = resolve; });
-  t.mock.method(globalThis, "fetch", () => held);
-  const pending = h.read(controller.signal);
-  await new Promise(resolve => setImmediate(resolve));
-  controller.abort();
-  try {
-    assert.deepEqual(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 250); })]),
-      { kind: "unavailable" });
-  } finally {
-    clearTimeout(timer);
-    release(new Response(new ReadableStream({ cancel() { cancelled++; } }), {
-      headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
-    }));
-    await pending;
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  assert.equal(cancelled, 1);
-  assert.equal(h.verifications.length, 1);
-  t.mock.method(globalThis, "fetch", async () => json(review));
-  assert.deepEqual(await h.read(), { kind: "ready", review });
-});
-
-test("checkout binds a single immutable request to dispatch and response admission", async t => {
-  const h = harness(t);
-  const original = input.expectedCartVersion;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    assert.equal(JSON.parse(init.body).expectedCartVersion, original);
-    input.expectedCartVersion = original + 1;
-    return json(review);
+test("shared read preserves the admitted scalar input and rejects invalid destinations", async t => {
+  for (const args of [
+    ["ios", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202"],
+    ["android", false, undefined, "http://10.0.2.2:3202"],
+    ["android", false, "http://10.0.2.2:3201", undefined],
+    ["android", false, "https://10.0.2.2:3201", "http://10.0.2.2:3202"],
+    ["android", false, "http://10.0.2.2:3201", "http://127.0.0.1:3202"],
+    ["android", false, "http://10.0.2.2:3201", "http://10.0.2.2:99999"],
+  ]) assert.equal(checkoutOwnerOrigin(...args), null);
+  const mutable = { ...input };
+  const pending = runCheckoutReview(actorId, storeId, mutable, signal(), async submitted => {
+    await Promise.resolve(); assert.deepEqual(submitted, input); assert.equal(Object.isFrozen(submitted), true);
+    return { kind: "ready", review };
   });
-  try {
-    assert.deepEqual(await h.read(), { kind: "ready", review });
-  } finally {
-    input.expectedCartVersion = original;
+  mutable.expectedCartVersion = 5;
+  assert.deepEqual(await pending, { kind: "ready", review });
+  for (const [actor, store, command] of [["", storeId, input], [actorId, "../store", input], [actorId, storeId, { ...input, total: 3 }]]) {
+    assert.deepEqual(await runCheckoutReview(actor, store, command, signal(), async () => assert.fail("invalid dispatch")), { kind: "unavailable" });
+  }
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = runCheckoutReview(actorId, storeId, input, new AbortController().signal, async () => new Promise(() => {}));
+  t.mock.timers.tick(12000);
+  assert.deepEqual(await slow, { kind: "unavailable" });
+});
+
+test("route refuses cross-owner configuration and verifies denial after the actual SDK exchange", async t => {
+  const state = await owners(t);
+  const origin = process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+  for (const value of ["https://127.0.0.1:3202", "http://127.0.0.1:99999", "http://127.0.0.1:18101", process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN]) {
+    process.env.BTHWANI_ISOLATED_DSH_ORIGIN = value;
+    assert.equal((await POST(request())).status, 503);
+  }
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = origin;
+  assert.equal((await POST(request(input, { "X-Customer-Context": "%63ustomer-a" }))).status, 400);
+  state.setCurrent({ ...session(), role: "merchant" });
+  assert.equal((await POST(request())).status, 403);
+  state.setCurrent(session());
+  assert.deepEqual(state.calls, []);
+  for (const [status, expected, error] of [[400,400,"INVALID_REQUEST"], [401,401,"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], [403,403,"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], [500,503,"OWNER_UNAVAILABLE"], [400,503,"OWNER_UNAVAILABLE"]]) {
+    state.setStatus(status); state.setValue({ error });
+    assert.equal((await POST(request())).status, expected);
+  }
+});
+test("shared read maps typed session refusal without accepting arbitrary errors", async () => {
+  const { DshPublicError } = await import("@bthwani/dsh");
+  const { IdentityClientError } = await import("@bthwani/identity");
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => {
+    throw new IdentityClientError(401, "UNAUTHORIZED");
+  }), { kind: "signed-out" });
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => {
+    throw new DshPublicError(403, "FORBIDDEN");
+  }), { kind: "unavailable" });
+  assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw new Error("unavailable"); }), { kind: "unavailable" });
+  for (const [actor, store] of [[null, storeId], [actorId, null]]) {
+    assert.deepEqual(await runCheckoutReview(actor, store, input, signal(), async () => assert.fail("invalid dispatch")), { kind: "unavailable" });
   }
 });
 
-test("invalid review input and unsupported surfaces dispatch nothing", async t => {
-  const h = harness(t, "ios");
-  assert.deepEqual(await h.read(), { kind: "unavailable" });
-  const version = input.expectedCartVersion;
-  try {
-    input.expectedCartVersion = 0;
-    assert.deepEqual(await h.read(), { kind: "unavailable" });
-  } finally { input.expectedCartVersion = version; }
-  assert.equal(h.verifications.length, 0);
-  assert.equal(h.nativeCalls.length, 0);
-  assert.equal(h.requests.length, 0);
-});
-
-test("rejected checkout envelopes remain unavailable even if cleanup fails", async t => {
-  const h = harness(t);
-  h.replies.push(
-    { status: 503, get body() { throw new Error("body inaccessible"); } },
-    new Response(null, { status: 503 }),
-    { status: 503, body: { locked: true }, bodyUsed: false },
-    { status: 503, body: { locked: false }, bodyUsed: true },
-    new Response(new ReadableStream({ cancel() { return Promise.reject(new Error("cleanup failed")); } }), { status: 503 }),
-    new Error("network error"),
-  );
-  for (let i = 0; i < 6; i++) assert.deepEqual(await h.read(), { kind: "unavailable" });
-  h.replies.push(json(review));
-  assert.deepEqual(await h.read(), { kind: "ready", review });
-});
-
-test("Android cancellation does not admit an obsolete owner response", async t => {
-  const h = harness(t, "android");
-  const controller = new AbortController();
-  let release, timer;
-  const held = new Promise(resolve => { release = resolve; });
-  t.mock.method(globalThis, "fetch", () => held);
-  const pending = h.read(controller.signal);
-  await new Promise(resolve => setImmediate(resolve));
-  controller.abort();
-  try {
-    assert.deepEqual(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 250); })]),
-      { kind: "unavailable" });
-  } finally {
-    clearTimeout(timer);
-    release(json(review));
-    await pending;
+test("verified customer survives a commerce refusal; only Identity establishes sign-out", async t => {
+  const state = await owners(t);
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const realFetch = globalThis.fetch;
+  let reads = 0, lost = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url === "/api/customer-auth") {
+      reads++;
+      return json({ enabled: true, renewalRequired: false, session: lost && reads > 1 ? null : session() });
+    }
+    if (typeof url === "string" && url.startsWith(route)) return POST(request(JSON.parse(options.body), options.headers));
+    return realFetch(url, options);
+  });
+  for (const status of [401, 403]) {
+    state.setStatus(status); state.setValue({ error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE" }); reads = 0;
+    assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "unavailable" });
+    assert.equal(reads, 2);
   }
-  t.mock.method(globalThis, "fetch", async () => json(review));
-  assert.deepEqual(await h.read(), { kind: "ready", review });
+  reads = 0; lost = true;
+  state.revoke();
+  assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
+  assert.equal(reads, 2);
+});
+test("unclassified commerce and Identity errors cannot discard the review draft", async () => {
+  const { DshPublicError } = await import("@bthwani/dsh");
+  const { IdentityClientError } = await import("@bthwani/identity");
+  for (const error of [new DshPublicError(403, "FORBIDDEN"), new DshPublicError(401, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"), new IdentityClientError(403, "OWNER_RESPONSE_INVALID")]) {
+    assert.deepEqual(await runCheckoutReview(actorId, storeId, input, signal(), async () => { throw error; }), { kind: "unavailable" });
+  }
 });

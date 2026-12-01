@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   matchesPendingPolicy,
-  parseRegistrationPolicy, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
+  parseRegistrationPolicy, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
 } from "../src/features/policies/store-registration-command.ts";
 
 const endpoint = "/api/policies/cities/sanaa/store-registration/MARKETPLACE";
@@ -306,4 +306,153 @@ test("the shared policy deadline bounds even a fetch that ignores abort",async t
   t.mock.timers.tick(10000);
   await refused;
   assert.equal(signal.aborted,true);
+});
+
+test("policy overview reports independent DSH relation reads and no implicit admission", async t => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    seen.push(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.headers["X-BThwani-Operator"], "operator-1");
+    if (url.endsWith("/DIRECT")) {
+      return reply({ cityId: "sanaa", relation: "DIRECT", version: 0, enabled: false });
+    }
+    return reply({
+      cityId: "sanaa", relation: "MARKETPLACE", version: 1, enabled: true,
+      termsVersion: "terms-market-1", termsText: "Approved registration only",
+      changedByActor: "operator-1", changeReason: "Reviewed synthetic policy",
+      updatedAt: "2026-11-23T00:00:00Z",
+    });
+  });
+  const overview = await readRegistrationOverview("sanaa", "operator-1");
+  assert.deepEqual(seen.sort(), [
+    "/api/policies/cities/sanaa/store-registration/DIRECT",
+    "/api/policies/cities/sanaa/store-registration/MARKETPLACE",
+  ]);
+  assert.equal(overview.DIRECT.status, "current");
+  assert.equal(overview.DIRECT.policy.version, 0);
+  assert.equal(overview.DIRECT.policy.enabled, false);
+  assert.equal(overview.MARKETPLACE.status, "current");
+  assert.equal(overview.MARKETPLACE.policy.enabled, true);
+});
+
+test("policy overview never labels an owner-read failure as closed registration", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async url => url.endsWith("/DIRECT")
+    ? reply({ cityId: "sanaa", relation: "DIRECT", version: 0, enabled: false })
+    : reply({ code: "IDENTITY_OWNER_UNAVAILABLE" }, 503));
+  const overview = await readRegistrationOverview("sanaa", "operator-1");
+  assert.deepEqual(overview.MARKETPLACE, { status: "unavailable" });
+  assert.equal(overview.DIRECT.status, "current");
+  assert.equal(fetch.mock.callCount(), 2);
+  await assert.rejects(readRegistrationOverview("../other", "operator-1"), /Invalid DSH city/);
+  assert.equal(fetch.mock.callCount(), 2, "invalid city must never reach the BFF");
+});
+
+test("Operator policy audit pages bind the request to current city and relation", async t => {
+  const entries = [
+    { version: 2, enabled: false, termsVersion: "merchant-terms-v1",
+      changedByActor: "operator-1", changeReason: "Closed new onboarding",
+      updatedAt: "2026-11-23T09:00:00Z" },
+    { version: 1, enabled: true, termsVersion: "merchant-terms-v1",
+      changedByActor: "operator-1", changeReason: "Opened new onboarding",
+      updatedAt: "2026-11-23T07:00:00Z" },
+  ];
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, "/api/policies/cities/sanaa/store-registration/MARKETPLACE?history=1&limit=10");
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.headers["X-BThwani-Operator"], "operator-1");
+    return reply({ entries });
+  });
+  assert.deepEqual(await readRegistrationHistory(
+    "/api/policies/cities/sanaa/store-registration/MARKETPLACE",
+    "sanaa", "MARKETPLACE", "operator-1",
+  ), { entries });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("Operator policy audit reader refuses bad cursors, mismatched pages and denied access", async t => {
+  const endpoint = "/api/policies/cities/sanaa/store-registration/DIRECT";
+  const fetch = t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url, `${endpoint}?history=1&limit=10&beforeVersion=2`);
+    return reply({ entries: [{
+      version: 2, enabled: true, termsVersion: "merchant-terms-v1",
+      changedByActor: "operator-1", changeReason: "Invalid non-descending cursor",
+      updatedAt: "2026-11-23T00:00:00Z",
+    }] });
+  });
+  await assert.rejects(readRegistrationHistory(endpoint, "sanaa", "DIRECT", "operator-1", "../2"),
+    /Invalid DSH history scope/);
+  assert.equal(fetch.mock.callCount(), 0);
+  await assert.rejects(readRegistrationHistory(endpoint, "sanaa", "DIRECT", "operator-1", "2"),
+    /cursor mismatch/);
+  assert.equal(fetch.mock.callCount(), 1);
+  fetch.mock.restore();
+  t.mock.method(globalThis, "fetch", async () => reply({ code: "FORBIDDEN" }, 403));
+  await assert.rejects(readRegistrationHistory(endpoint, "sanaa", "DIRECT", "operator-1"),
+    /Identity rejected/);
+});
+
+test("browser and storage reject accessor and hidden commands before execution", async t => {
+  const {savePendingRegistrationPolicy, readPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  let evaluated=0;
+  const getter={...change};
+  Object.defineProperty(getter,"reason",{enumerable:true,get(){evaluated++;return change.reason;}});
+  const hidden={...change};
+  Object.defineProperty(hidden,"extra",{value:1});
+  const calls=t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid command dispatched"));
+  const data=new Map();
+  const storage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};
+  for(const input of [Object.create(change),getter,hidden,{...change,[Symbol("extra")]:true}]){
+    assert.deepEqual(await reconcileRegistrationPolicy(endpoint,city,relation,actor,input),{status:"rejected"});
+    assert.throws(()=>savePendingRegistrationPolicy(storage,actor,{cityId:city,relation,change:input}));
+  }
+  assert.throws(()=>savePendingRegistrationPolicy(storage,actor,Object.create({cityId:city,relation,change})));
+  assert.equal(evaluated,0);
+  assert.equal(calls.mock.callCount(),0);
+  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+});
+test("recovery persists and clears only the captured command despite synchronous storage callbacks",async()=>{
+  const {savePendingRegistrationPolicy,readPendingRegistrationPolicy,clearPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  const data=new Map();
+  const input={...change};
+  const pending={cityId:city,relation,change:input};
+  const storage={
+    getItem:key=>{input.reason="Altered during storage read";return data.get(key)??null;},
+    setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key),
+  };
+  savePendingRegistrationPolicy(storage,actor,pending);
+  const stored=readPendingRegistrationPolicy(storage,actor);
+  assert.deepEqual(stored,{cityId:city,relation,change});
+  assert.equal(Object.isFrozen(stored),true);
+  assert.equal(Object.isFrozen(stored.change),true);
+  assert.throws(()=>clearPendingRegistrationPolicy(storage,actor,pending),/mismatch/);
+  assert.deepEqual(readPendingRegistrationPolicy(storage,actor),stored);
+  input.reason=change.reason;
+  clearPendingRegistrationPolicy(storage,actor,pending);
+  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+});
+
+test("policy owner admits only unambiguous private response documents", async t => {
+  const { requestPolicyOwner } = await import("../src/features/policies/policy-owner-web.ts");
+  const cases = [
+    ['{"code":"VERSION_CONFLICT"}', 409, {}, true],
+    ['{"code":"UNRELATED","code":"VERSION_CONFLICT"}', 409, {}, false],
+    [String.raw`{"c\u006fde":"UNRELATED","code":"VERSION_CONFLICT"}`, 409, {}, false],
+    ['{"code":"VERSION_CONFLICT"}', 409, { "Content-Length": "1" }, false],
+    ['{"version":1,"version":2}', 200, {}, false],
+    ['{"version":9007199254740990.9}', 200, {}, false],
+    ['{"version":2}', 200, {}, true],
+  ];
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const [body, status, extra, valid] of cases) {
+    response = new Response(body, { status, headers: {
+      "Cache-Control": "private, no-store, max-age=0", "Content-Type": "application/json", ...extra,
+    } });
+    if (valid) assert.equal((await requestPolicyOwner(endpoint, actor)).status, status);
+    else await assert.rejects(requestPolicyOwner(endpoint, actor), /response invalid/, body);
+    assert.equal(response.body.locked, false);
+  }
 });

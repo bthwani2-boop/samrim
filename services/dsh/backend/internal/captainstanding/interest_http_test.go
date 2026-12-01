@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -125,5 +126,97 @@ func TestCaptainInterestReviewRequiresCurrentOperationsPermission(t *testing.T) 
 	changed := interestCall(allowed, http.MethodPatch, OperatorCaptainInterestPath+"/42/contact", `{"contacted":true}`, "operator-test-token")
 	if changed.Code != http.StatusOK || !repo.entries[0].Contacted {
 		t.Fatalf("contact flag not persisted: %d", changed.Code)
+	}
+}
+
+func TestPublicCaptainInterestRateLimitIsBoundedPerRemoteAddress(t *testing.T) {
+	repo := &memoryInterestRepo{}
+	h := NewInterestHTTPHandler(NewInterestService(nil, repo))
+	call := func(remote string) int {
+		r := httptest.NewRequest(http.MethodPost, CaptainInterestPath, strings.NewReader(validInterestJSON))
+		r.RemoteAddr = remote
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	for i := 0; i < 120; i++ {
+		if status := call("192.0.2.1:1234"); status != http.StatusAccepted {
+			t.Fatalf("request %d: %d", i, status)
+		}
+	}
+	if status := call("192.0.2.1:5678"); status != http.StatusTooManyRequests {
+		t.Fatalf("rate limit across ports: %d", status)
+	}
+	if len(repo.inserts) != 120 {
+		t.Fatalf("blocked request reached repository: %d", len(repo.inserts))
+	}
+	if status := call("192.0.2.2:1234"); status != http.StatusAccepted {
+		t.Fatalf("independent address rejected: %d", status)
+	}
+	if len(repo.inserts) != 121 {
+		t.Fatalf("independent request not forwarded: %d", len(repo.inserts))
+	}
+}
+
+func TestCaptainInterestFilterAdmitsCompleteContractDomain(t *testing.T) {
+	city := strings.Repeat("\U0001f600", 80)
+	values := url.Values{"city": {city}, "vehicle": {"MOTORCYCLE"}, "contacted": {"false"}, "limit": {"50"}}
+	handler := NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, &memoryInterestRepo{entries: []Interest{}}))
+	for _, before := range []string{"", "9007199254740991"} {
+		if before != "" {
+			values.Set("before", before)
+		}
+		filter, err := interestFilter(values.Encode())
+		if err != nil || filter.City != city || filter.Limit != 50 || filter.VehicleType != "MOTORCYCLE" || filter.Contacted == nil || *filter.Contacted {
+			t.Errorf("valid complete filter rejected: %v", err)
+		}
+		if got := interestCall(handler, http.MethodGet, OperatorCaptainInterestPath+"?"+values.Encode(), "", "operator-test-token"); got.Code != 200 {
+			t.Errorf("valid complete HTTP filter rejected: %d", got.Code)
+		}
+	}
+	for _, raw := range []string{"city=", "vehicle=", "city=x", "city=%FF", "city=" + url.QueryEscape(city+"x"), "city=ab&city=cd", "before=01", "unknown=x", strings.Repeat("x", 2049)} {
+		if _, err := interestFilter(raw); err == nil {
+			t.Errorf("invalid filter accepted: %.40s", raw)
+		}
+	}
+}
+
+func TestPublicCaptainInterestAdmitsCompleteContractDomain(t *testing.T) {
+	yes := true
+	input := InterestSubmission{
+		Name: strings.Repeat("\U0001f600", 100), Phone: "+967771234567",
+		City: strings.Repeat("\U0001f600", 80), District: strings.Repeat("\U0001f600", 100),
+		VehicleType: "MOTORCYCLE", PlateRegistered: &yes, PhoneType: "SMART",
+		Experienced: true, ExperienceDetails: strings.Repeat("\U0001f600", 200),
+	}
+	raw, err := json.Marshal(input)
+	if err != nil || len(raw) <= 2048 {
+		t.Fatalf("invalid fixture: %d %v", len(raw), err)
+	}
+	escaped := strings.ReplaceAll(string(raw), "\U0001f600", "\\ud83d\\ude00")
+	if len(escaped) <= 5760 {
+		t.Fatal("escaped fixture does not exercise the complete domain")
+	}
+	repo := &memoryInterestRepo{}
+	h := NewInterestHTTPHandler(NewInterestService(nil, repo))
+	for _, body := range []string{string(raw), escaped, escaped + strings.Repeat(" ", 8192-len(escaped))} {
+		got := interestCall(h, http.MethodPost, CaptainInterestPath, body, "")
+		if got.Code != http.StatusAccepted {
+			t.Errorf("valid representation of %d bytes: got %d", len(body), got.Code)
+		}
+	}
+	oversized := escaped + strings.Repeat(" ", 8193-len(escaped))
+	if got := interestCall(h, http.MethodPost, CaptainInterestPath, oversized, ""); got.Code != http.StatusBadRequest {
+		t.Errorf("oversized representation: got %d", got.Code)
+	}
+	if len(repo.inserts) != 3 {
+		t.Fatalf("expected three admitted representations, got %d", len(repo.inserts))
+	}
+	for _, got := range repo.inserts {
+		if got.Name != input.Name || got.City != input.City || got.District != input.District ||
+			got.ExperienceDetails != input.ExperienceDetails || got.Phone != "771234567" {
+			t.Fatal("owner fields changed during decoding")
+		}
 	}
 }

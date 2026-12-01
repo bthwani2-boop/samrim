@@ -61,8 +61,6 @@ func TestEstimateFailsClosedOnUnavailableAndOverflow(t *testing.T) {
 	}
 }
 func TestEstimateRequiresExactlyOneCanonicalVersion(t *testing.T) {
-	router := httptest.NewRecorder()
-	_ = router
 	cases := []struct {
 		raw   string
 		valid bool

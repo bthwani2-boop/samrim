@@ -1,87 +1,85 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import { loadMappedRenderFixture } from "../../../../../tools/dev/mapped-render-fixture.mjs";
-import * as serviceability from "../location/serviceability.ts";
-import { publicStorefrontPath } from "./store-share.ts";
+import { getPublicStore } from "@bthwani/dsh";
+import { publicStorefrontPath, verifyStorefrontShare } from "./store-share.ts";
 
-const root = path.resolve(import.meta.dirname, "../../../../..");
-const app = path.join(root, "apps/customer/app");
-const temp = mkdtempSync(path.join(tmpdir(), "bthwani-store-link-"));
-let storeRoute, storefrontRoute;
-try {
-  const result = spawnSync(process.execPath, [
-    path.join(root, "node_modules/@typescript/native/bin/tsc"),
-    path.join(app, "store/[id].tsx"), path.join(app, "storefront/[storeId].tsx"),
-    "--ignoreConfig", "--noResolve", "--noCheck", "--target", "es2022",
-    "--module", "commonjs", "--jsx", "react-jsx", "--inlineSourceMap", "--inlineSources", "--rootDir", app, "--outDir", temp,
-  ], { cwd: root, encoding: "utf8", timeout: 20000, windowsHide: true });
-  assert.equal(result.status, 0, result.stderr || result.stdout || String(result.error));
-  storeRoute = { source: path.join(app, "store/[id].tsx"), code: readFileSync(path.join(temp, "store/[id].js"), "utf8") };
-  storefrontRoute = { source: path.join(app, "storefront/[storeId].tsx"), code: readFileSync(path.join(temp, "storefront/[storeId].js"), "utf8") };
-} finally { rmSync(temp, { recursive: true, force: true }); }
+const origin = "https://customer.example";
+const freshSignal = () => new AbortController().signal;
 
-const invalidIds = ["", ".", "..", "../admin", "a/b", "a\\b", "bad\nstore",
-  "store name", " store-a", "store-a ", "Store-A", "store_a", "%2fadmin",
-  "\ud800", "a".repeat(65)];
-
-test("public Store share links use the current DSH PublicId contract", () => {
+test("navigation admits only canonical public Store identifiers", () => {
   for (const id of ["shop-42", "-", "a".repeat(64)]) {
     assert.equal(publicStorefrontPath(id), `/storefront/${id}`);
   }
-  for (const id of invalidIds) assert.equal(publicStorefrontPath(id), "/stores", JSON.stringify(id));
+  for (const id of ["", ".", "..", "../admin", "a/b", "a\\b", "bad\nstore",
+    "store name", " store-a", "store-a ", "Store-A", "store_a", "%2fadmin", "\ud800",
+    "a".repeat(65), null, ["store-a"]]) {
+    assert.equal(publicStorefrontPath(id), "/stores");
+  }
 });
 
-function render(route, params, os) {
-  const jsx = (type, props) => ({ type, props });
-  const modules = {
-    "react/jsx-runtime": { jsx, jsxs: jsx },
-    "expo-router": { Redirect: "Redirect", useLocalSearchParams: () => params },
-    "react-native": { Platform: { OS: os } },
-    "../../src/features/stores/storefront-screen": { __esModule: true, default: "StorefrontScreen" },
-    "../../src/features/stores/store-detail-screen": { __esModule: true, default: "PublicStoreDetail" },
-    "../../src/features/location/serviceability": serviceability,
+test("invalid destination never dispatches a public Store read", async () => {
+  const read = async () => assert.fail("invalid destination dispatched");
+  for (const target of ["", "http://customer.example", "https://customer.example/path",
+    "https://customer.example/?a=b", "https://customer.example/#x", "https://user@customer.example",
+    "https://customer.example/../", "http://10.0.2.2:18101", " https://customer.example",
+    "javascript:alert(1)", null]) {
+    assert.equal(await verifyStorefrontShare("store-a", target, read, freshSignal()), null);
+  }
+  assert.equal(await verifyStorefrontShare("../private", origin, read, freshSignal()), null);
+});
+
+test("a fresh read must verify the same Store; owner rejection propagates", async () => {
+  const signal = freshSignal();
+  let reads = 0;
+  const read = async (id, actualSignal) => {
+    reads++;
+    assert.equal(id, "store-a");
+    assert.equal(actualSignal, signal);
+    return { id };
   };
-  const mod = loadMappedRenderFixture(route.code, route.source, modules);
-  return mod.exports.default();
-}
-
-test("malformed and ambiguous deep links recover on Web and Android without entering Store screens", () => {
-  for (const os of ["web", "android"]) {
-    for (const [route, key] of [[storeRoute, "id"], [storefrontRoute, "storeId"]]) {
-      for (const id of [...invalidIds, undefined, ["store-a", "store-b"]]) {
-        const result = render(route, { [key]: id, city: " ADEN ", q: " shop ", actorId: "ignored" }, os);
-        assert.equal(result.type, "Redirect", JSON.stringify({ os, key, id }));
-        assert.deepEqual(result.props.href, { pathname: "/stores", params: { city: "aden", q: "shop" } });
-      }
-      assert.equal(render(route, { [key]: "..", city: "../private" }, os).props.href, "/stores");
-    }
-  }
+  assert.equal(await verifyStorefrontShare("store-a", origin, read, signal), `${origin}/storefront/store-a`);
+  assert.equal(await verifyStorefrontShare("store-a", origin, read, signal), `${origin}/storefront/store-a`);
+  assert.equal(reads, 2);
+  await assert.rejects(verifyStorefrontShare("store-a", origin, async () => ({ id: "store-b" }), signal), /Unexpected public Store/);
+  const withdrawn = new Error("NOT_FOUND");
+  await assert.rejects(verifyStorefrontShare("store-a", origin, async () => { throw withdrawn; }, signal), error => error === withdrawn);
 });
 
-test("valid Store links preserve admitted Web and Android navigation", () => {
-  for (const os of ["web", "android"]) {
-    const result = render(storeRoute, { id: "store-a" }, os);
-    assert.equal(result.type, "PublicStoreDetail");
-  }
-  const web = render(storefrontRoute, { storeId: "store-a" }, "web");
-  assert.equal(web.type, "StorefrontScreen");
-  assert.equal(web.props.storeId, "store-a");
-  const native = render(storefrontRoute, { storeId: "store-a", city: "sanaa", q: "shop", vertical: "grocery" }, "android");
-  assert.equal(native.type, "Redirect");
-  assert.deepEqual(native.props.href, { pathname: "/store/store-a", params: { city: "sanaa", vertical: "grocery", q: "shop" } });
-  assert.equal(render(storefrontRoute, { storeId: "store-a" }, "android").props.href, "/store/store-a");
+test("pre-abort and late owner resolution cannot publish a share destination", async () => {
+  const controller = new AbortController();
+  let resolveRead;
+  const pending = verifyStorefrontShare("store-a", origin, () => new Promise(resolve => { resolveRead = resolve; }), controller.signal);
+  controller.abort();
+  resolveRead({ id: "store-a" });
+  await assert.rejects(pending, { name: "AbortError" });
+  await assert.rejects(verifyStorefrontShare("store-a", origin, async () => assert.fail("aborted request dispatched"), controller.signal),
+    { name: "AbortError" });
 });
 
-test("directory context rejects malformed filters without losing the canonical city", () => {
-  for (const q of ["a".repeat(81), "bad\u0000query", "\ud800"]) {
-    assert.deepEqual(serviceability.readStoreBrowseScope({ city: "sanaa", q, vertical: ["grocery", "restaurant"] }, ""), { city: "sanaa", q: "" });
+test("actual SDK HTTP recheck binds exact Store and rejects withdrawal, foreign data and redirects", async t => {
+  const store = { id: "store-a", name: "متجر", cityId: "sanaa", verticalId: "grocery",
+    orderabilityStatus: "CLOSED_BY_SCHEDULE", orderingAvailable: false };
+  let mode = "ok";
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, cookie: req.headers.cookie });
+    if (mode === "redirect") { res.writeHead(302, { Location: "/private" }); res.end(); return; }
+    res.writeHead(mode === "withdrawn" ? 404 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(mode === "withdrawn" ? { error: "NOT_FOUND" } :
+      mode === "wrong" ? { ...store, id: "store-b" } :
+      mode === "private" ? { ...store, secretField: "not-public" } : store));
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const owner = `http://127.0.0.1:${server.address().port}`;
+  const read = (id, signal) => getPublicStore(owner, id, signal);
+  assert.equal(await verifyStorefrontShare("store-a", origin, read, freshSignal()), `${origin}/storefront/store-a`);
+  for (const next of ["withdrawn", "wrong", "private", "redirect"]) {
+    mode = next;
+    await assert.rejects(verifyStorefrontShare("store-a", origin, read, freshSignal()));
   }
-  assert.deepEqual(serviceability.readStoreBrowseScope({ city: ["sanaa", "aden"], q: ["shop"] }, "aden"), { city: "aden", q: "" });
-  assert.deepEqual(serviceability.readStoreBrowseScope({ city: "sanaa", q: "a".repeat(80) }, ""), { city: "sanaa", q: "a".repeat(80) });
-  assert.equal(serviceability.serviceCityLabel("sanaa"), "صنعاء");
-  assert.equal(serviceability.serviceCityLabel("unknown-city"), "unknown-city");
+  assert.deepEqual(requests, Array.from({ length: 5 }, () => ({
+    method: "GET", url: "/v1/public/stores/store-a", auth: undefined, cookie: undefined,
+  })));
 });

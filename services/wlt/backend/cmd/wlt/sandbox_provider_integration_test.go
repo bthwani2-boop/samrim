@@ -54,7 +54,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	env := map[string]string{
 		"BTHWANI_ISOLATED_TEST_MODE":  "true",
 		"WLT_SANDBOX_DATABASE_URL":    sandboxDSN,
-		"WLT_TEST_IDENTITY_ORIGIN":    identityOrigin,
+		"WLT_IDENTITY_ORIGIN":         identityOrigin,
 		"WLT_SANDBOX_PROVIDER_ORIGIN": provider.URL,
 	}
 	run := func(token, reference, amount string, output io.Writer) error {
@@ -94,7 +94,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	defer changedIdentity.Close()
 	err := runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{"cash-in-actor-change", "17"},
 		strings.NewReader(customerToken+"\n"), io.Discard, func(key string) string {
-			if key == "WLT_TEST_IDENTITY_ORIGIN" {
+			if key == "WLT_IDENTITY_ORIGIN" {
 				return changedIdentity.URL
 			}
 			return env[key]

@@ -2,7 +2,7 @@
 -- payable quote, accepted agreement, COD admission, or posted journal.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT reservation baseline requires isolated owner';
     END IF;
 END;
@@ -10,7 +10,7 @@ $isolation$;
 
 CREATE TABLE wlt.order_payment_allocations (
     checkout_id text PRIMARY KEY CHECK (checkout_id ~ '^[A-Za-z0-9._-]{8,128}$'),
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND btrim(actor_id)=actor_id AND actor_id !~ '[[:cntrl:]]'),
+    actor_id text NOT NULL CONSTRAINT order_payment_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
     store_id text NOT NULL CHECK (store_id ~ '^[a-z0-9-]{1,64}$'),
     quote_digest text NOT NULL CHECK (quote_digest ~ '^[0-9a-f]{64}$'),
     method text NOT NULL CHECK (method IN ('COD','WALLET','MIXED')),
@@ -45,7 +45,7 @@ SELECT b.actor_id,b.balance_yer,
        ),0) AS available_yer
 FROM wlt.customer_wallet_balances b;
 REVOKE ALL ON wlt.customer_wallet_availability FROM PUBLIC;
-GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_runtime;
 
 CREATE FUNCTION wlt.available_order_wallet_yer(p_actor text) RETURNS numeric
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $available$
@@ -58,12 +58,12 @@ CREATE FUNCTION wlt.allocate_order_payment(p_checkout text,p_actor text,p_store 
 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $reserve$
 DECLARE prior wlt.order_payment_allocations%ROWTYPE;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;
     IF p_checkout IS NULL OR p_checkout !~ '^[A-Za-z0-9._-]{8,128}$'
-       OR p_actor IS NULL OR char_length(p_actor) NOT BETWEEN 1 AND 128 OR p_actor<>btrim(p_actor) OR p_actor ~ '[[:cntrl:]]'
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
        OR p_store IS NULL OR p_store !~ '^[a-z0-9-]{1,64}$'
        OR p_digest IS NULL OR p_digest !~ '^[0-9a-f]{64}$'
        OR p_method IS NULL OR p_method NOT IN ('COD','WALLET','MIXED')
@@ -95,11 +95,11 @@ CREATE FUNCTION wlt.release_order_payment(p_checkout text,p_actor text,p_operati
 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $release$
 DECLARE prior wlt.order_payment_releases%ROWTYPE;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE='42501';
     END IF;
-    IF p_checkout IS NULL OR p_actor IS NULL OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
+    IF p_checkout IS NULL OR wlt.valid_actor_id(p_actor) IS NOT TRUE OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
         OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid release' USING ERRCODE='23514';
     END IF;
@@ -152,4 +152,4 @@ SELECT a.actor_id,a.checkout_id,a.store_id,a.method,a.total_yer,a.wallet_yer,a.c
 FROM wlt.order_payment_allocations a
 LEFT JOIN wlt.order_payment_releases r USING(checkout_id);
 REVOKE ALL ON wlt.customer_order_payment_readback FROM PUBLIC;
-GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime;

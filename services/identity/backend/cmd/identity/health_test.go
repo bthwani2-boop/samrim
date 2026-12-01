@@ -7,53 +7,110 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
-
-type stubPinger struct {
-	err   error
-	calls int
-}
-
-func (p *stubPinger) PingContext(context.Context) error {
-	p.calls++
-	return p.err
-}
 
 func TestIsolatedHealthReadiness(t *testing.T) {
 	for _, tc := range []struct {
-		name, method, path, body string
-		pingErr                  error
-		status, calls            int
-		response                 string
+		name, method, target, body string
+		chunked, absent            bool
+		pingErr                    error
+		status, calls              int
+		response, allow            string
 	}{
-		{"ready", http.MethodGet, "/health", "", nil, http.StatusOK, 1, `{"status":"ok"}`},
-		{"db unavailable", http.MethodGet, "/health", "", errors.New("secret connection failure"), http.StatusServiceUnavailable, 1, `{"status":"unavailable"}`},
-		{"deny POST", http.MethodPost, "/health", "", nil, http.StatusMethodNotAllowed, 0, ""},
-		{"deny query", http.MethodGet, "/health?debug=true", "", nil, http.StatusBadRequest, 0, ""},
-		{"deny body", http.MethodGet, "/health", "payload", nil, http.StatusBadRequest, 0, ""},
-		{"deny chunked body", http.MethodGet, "/health", "chunked-payload", nil, http.StatusBadRequest, 0, ""},
+		{name: "ready", method: http.MethodGet, target: "/health", status: http.StatusOK, calls: 1, response: `{"status":"ok"}`},
+		{name: "database failure", method: http.MethodGet, target: "/health", pingErr: errors.New("private database connection details"), status: http.StatusServiceUnavailable, calls: 1, response: `{"status":"unavailable"}`},
+		{name: "missing database", method: http.MethodGet, target: "/health", absent: true, status: http.StatusServiceUnavailable, response: `{"status":"unavailable"}`},
+		{name: "POST", method: http.MethodPost, target: "/health", status: http.StatusMethodNotAllowed, allow: "GET"},
+		{name: "HEAD", method: http.MethodHead, target: "/health", status: http.StatusMethodNotAllowed, allow: "GET"},
+		{name: "query", method: http.MethodGet, target: "/health?debug=true", status: http.StatusBadRequest},
+		{name: "empty query", method: http.MethodGet, target: "/health?", status: http.StatusBadRequest},
+		{name: "body", method: http.MethodGet, target: "/health", body: "payload", status: http.StatusBadRequest},
+		{name: "chunked body", method: http.MethodGet, target: "/health", body: "payload", chunked: true, status: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ping := &stubPinger{err: tc.pingErr}
+			calls := 0
+			var db readinessProbe
+			if !tc.absent {
+				db = readinessProbe(func(context.Context) error {
+					calls++
+					return tc.pingErr
+				})
+			}
+			request := httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			if tc.chunked {
+				request.ContentLength = -1
+				request.TransferEncoding = []string{"chunked"}
+			}
 			recorder := httptest.NewRecorder()
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			if tc.name == "deny chunked body" {
-				req.ContentLength = -1
-				req.TransferEncoding = []string{"chunked"}
+			isolatedHealthHandler(db).ServeHTTP(recorder, request)
+			if recorder.Code != tc.status || recorder.Body.String() != tc.response || calls != tc.calls {
+				t.Fatalf("status=%d body=%q pings=%d; want %d %q %d", recorder.Code, recorder.Body.String(), calls, tc.status, tc.response, tc.calls)
 			}
-			isolatedHealthHandler(ping).ServeHTTP(recorder, req)
-			if recorder.Code != tc.status {
-				t.Fatalf("status=%d want=%d", recorder.Code, tc.status)
-			}
-			if ping.calls != tc.calls {
-				t.Fatalf("DB checks=%d want=%d", ping.calls, tc.calls)
-			}
-			if recorder.Body.String() != tc.response {
-				t.Fatal("health response differs from its public body contract")
-			}
-			if recorder.Header().Get("Cache-Control") != "no-store" {
-				t.Fatal("health response must not be cached")
+			for name, want := range map[string]string{
+				"Cache-Control": "no-store", "Content-Type": "application/json",
+				"X-Content-Type-Options": "nosniff", "Allow": tc.allow,
+			} {
+				if got := recorder.Header().Get(name); got != want {
+					t.Errorf("%s=%q; want %q", name, got, want)
+				}
 			}
 		})
+	}
+}
+
+func TestIsolatedHealthBoundsDatabaseContext(t *testing.T) {
+	var observed context.Context
+	db := readinessProbe(func(ctx context.Context) error {
+		observed = ctx
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 2*time.Second {
+			t.Fatal("database readiness requires a bounded deadline")
+		}
+		return nil
+	})
+	response := httptest.NewRecorder()
+	isolatedHealthHandler(db).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/health", nil))
+	if response.Code != http.StatusOK || observed == nil || !errors.Is(observed.Err(), context.Canceled) {
+		t.Fatal("successful probe did not release its bounded context")
+	}
+
+	parent, cancel := context.WithCancel(t.Context())
+	cancel()
+	calls := 0
+	response = httptest.NewRecorder()
+	isolatedHealthHandler(readinessProbe(func(ctx context.Context) error {
+		calls++
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatal("request cancellation did not reach the database probe")
+		}
+		return ctx.Err()
+	})).ServeHTTP(response, httptest.NewRequestWithContext(parent, http.MethodGet, "/health", nil))
+	if calls != 0 || response.Code != http.StatusServiceUnavailable || response.Body.String() != `{"status":"unavailable"}` {
+		t.Fatal("cancelled request reported readiness")
+	}
+}
+
+func TestCancelledHealthCannotReportReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	response := httptest.NewRecorder()
+	isolatedHealthHandler(readinessProbe(func(context.Context) error { return nil })).ServeHTTP(
+		response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/health", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("cancelled readiness reported %d", response.Code)
+	}
+}
+
+func TestCancelledHealthDuringProbeCannotReportReady(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	response := httptest.NewRecorder()
+	isolatedHealthHandler(func(context.Context) error {
+		cancel()
+		return nil
+	}).ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/health", nil))
+	if response.Code != http.StatusServiceUnavailable || response.Body.String() != "{\"status\":\"unavailable\"}" {
+		t.Fatal("cancelled probe reported readiness")
 	}
 }

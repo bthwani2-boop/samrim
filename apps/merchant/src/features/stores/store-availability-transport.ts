@@ -1,7 +1,7 @@
 import {
-  confirmStoreOperationalResult, DshPublicError, getStoreOperationalAvailability,
-  parseStoreOperationalAvailability, type StoreOperationalAvailability, type StoreOperationalChange,
-  updateStoreOperationalAvailability, validStoreOperationalChange,
+  confirmStoreOperationalResult, DshPublicError, getStoreOperationalAvailability, isPublicId,
+  parseStoreOperationalAvailability, prepareStoreOperationalChange, type StoreOperationalAvailability, type StoreOperationalChange,
+  updateStoreOperationalAvailability, validOwnerActorId,
 } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
@@ -9,15 +9,15 @@ import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
 
 const availabilityByteLimit = 32 * 1024;
 
-/** Read-only DSH projection, bound to the active Merchant context on Web. */
-export async function readMerchantAvailability(storeId: string, signal: AbortSignal, actorId?: string): Promise<StoreOperationalAvailability> {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
+/** Read-only DSH projection, bound to the active Merchant context on every platform. */
+export async function readMerchantAvailability(storeId: string, signal: AbortSignal, actorId: string): Promise<StoreOperationalAvailability> {
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
+  if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   if (signal.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   if (Platform.OS !== "web") {
     return withNativeMerchantSession(signal, (bearer, origin) =>
       getStoreOperationalAvailability(origin, storeId, bearer, signal), actorId);
   }
-  if (!actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   const { document } = await requestMerchantOwnerDocument({
     query: new URLSearchParams({ availability: storeId }), actorId, method: "GET", signal,
     byteLimit: availabilityByteLimit,
@@ -31,18 +31,20 @@ export async function readMerchantAvailability(storeId: string, signal: AbortSig
 export async function saveMerchantAvailability(
   storeId: string, actorId: string, change: StoreOperationalChange, signal: AbortSignal,
 ): Promise<void> {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId) || !actorId || !validStoreOperationalChange(change)) {
+  if (!isPublicId(storeId)) {
     throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
   }
+  if (!validOwnerActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  const command = prepareStoreOperationalChange(change);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
     await withNativeMerchantSession(signal, (bearer, origin) =>
-      updateStoreOperationalAvailability(origin, storeId, bearer, change, signal), actorId, true);
+      updateStoreOperationalAvailability(origin, storeId, bearer, command, signal, actorId), actorId, true);
     return;
   }
   const { document } = await requestMerchantOwnerDocument({
     query: new URLSearchParams({ availability: storeId }), actorId, method: "PATCH", signal,
-    change, byteLimit: availabilityByteLimit,
+    change: command, byteLimit: availabilityByteLimit,
   });
-  confirmStoreOperationalResult(document, storeId, change);
+  confirmStoreOperationalResult(document, storeId, command, actorId);
 }

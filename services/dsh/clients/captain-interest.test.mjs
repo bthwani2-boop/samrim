@@ -1,24 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {listOperatorCaptainInterest,
+import {
+  captainInterestFilterQuery,
+  listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
-  submitCaptainInterest, validCaptainInterest,
+  submitCaptainInterest,
+  validCaptainInterest,
 } from "./captain-interest.ts";
 
 const origin = "http://127.0.0.1:33113";
 const bearer = Buffer.alloc(32, 5).toString("base64url");
 const candidate = {
-  name: "محمد أحمد", phone: "771234567", city: "صنعاء", district: "التحرير",
+  name: "Test Captain", phone: "771234567", city: "Sanaa", district: "Test District",
   vehicleType: "MOTORCYCLE", plateRegistered: true, phoneType: "SMART", experienced: false,
 };
 const record = { ...candidate, id: 13, contacted: false, createdAt: "2026-11-23T00:00:00Z" };
 const reply = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
-test("guest Captain form only submits bounded contact information and never a role or session", async t => {
+test("public intake sends only contact details without a session", async t => {
   const network = t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(String(url), origin + "/v1/captain-interest");
     assert.equal(init.method, "POST");
     assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
     assert.equal(init.cache, "no-store");
     assert.ok(!Object.hasOwn(init.headers, "Authorization"));
     assert.deepEqual(JSON.parse(init.body), candidate);
@@ -27,25 +31,50 @@ test("guest Captain form only submits bounded contact information and never a ro
   assert.equal(await submitCaptainInterest(origin, candidate), undefined);
   assert.equal(network.mock.callCount(), 1);
 });
-test("guest input rejects unknown keys, malformed phone and excessive text before the network", async t => {
+
+test("invalid public contact data never reaches the owner", async t => {
   const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid data sent"));
   for (const invalid of [
     { ...candidate, phone: "123" },
     { ...candidate, status: "APPROVED" },
+    { ...candidate, role: "captain" },
     { ...candidate, name: "x" },
+    { ...candidate, name: "a".repeat(101) },
     { ...candidate, vehicleType: "BICYCLE", plateRegistered: true },
+    { ...candidate, experienced: false, experienceDetails: "Not allowed" },
   ]) {
     assert.equal(validCaptainInterest(invalid), false);
     await assert.rejects(submitCaptainInterest(origin, invalid), { code: "INVALID_REQUEST" });
   }
   assert.equal(network.mock.callCount(), 0);
 });
-test("only operations bearer may ask DSH for private candidate rows or flag contact", async t => {
+
+test("public receipt never admits an account or an ambiguous result", async t => {
+  for (const [response, code] of [
+    [reply({ received: true, actorId: "unexpected" }, 202), "OPERATION_RESULT_UNKNOWN"],
+    [reply({ received: false }, 202), "OPERATION_RESULT_UNKNOWN"],
+    [reply({ received: true }, 200), "OPERATION_RESULT_UNKNOWN"],
+    [reply({ error: "RATE_LIMITED" }, 429), "RATE_LIMITED"],
+    [reply({}, 429), "OPERATION_RESULT_UNKNOWN"],
+    [reply({ error: "INVALID_REQUEST" }, 400), "INVALID_REQUEST"],
+    [reply({}, 400), "OPERATION_RESULT_UNKNOWN"],
+  ]) {
+    const network = t.mock.method(globalThis, "fetch", async () => response);
+    await assert.rejects(submitCaptainInterest(origin, candidate), { code });
+    assert.equal(network.mock.callCount(), 1);
+    network.mock.restore();
+  }
+});
+
+test("private list and contact use exact owner paths and the supplied bearer", async t => {
   const calls = t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer " + bearer);
     assert.equal(init.credentials, "omit");
+    assert.equal(init.cache, "no-store");
     if (init.method === "GET") {
-      assert.equal(String(url), origin + "/v1/operators/captain-interest?limit=20");
+      const target = new URL(url);
+      assert.equal(target.origin + target.pathname, origin + "/v1/operators/captain-interest");
+      assert.deepEqual(Object.fromEntries(target.searchParams), { limit: "20", before: "14", city: "Sanaa", vehicle: "MOTORCYCLE", contacted: "false" });
       return reply({ items: [record] });
     }
     assert.equal(init.method, "PATCH");
@@ -53,11 +82,192 @@ test("only operations bearer may ask DSH for private candidate rows or flag cont
     assert.deepEqual(JSON.parse(init.body), { contacted: true });
     return reply({ ...record, contacted: true });
   });
-  assert.deepEqual(await listOperatorCaptainInterest(origin, bearer), { items: [record] });
-  assert.equal((await markOperatorCaptainInterestContacted(origin, bearer, 13)).contacted, true);
+  assert.deepEqual(await listOperatorCaptainInterest(origin, bearer, { before: 14, city: "Sanaa", vehicle: "MOTORCYCLE", contacted: false }), { items: [record] });
+  assert.deepEqual(await markOperatorCaptainInterestContacted(origin, bearer, 13), { ...record, contacted: true });
   assert.equal(calls.mock.callCount(), 2);
 });
-test("operator owner response cannot inject a false Captain role, contact or extra private data", async t => {
-  t.mock.method(globalThis, "fetch", async () => reply({ items: [{ ...record, role: "captain" }] }));
-  await assert.rejects(listOperatorCaptainInterest(origin, bearer), { code: "OWNER_RESPONSE_INVALID" });
+
+test("private request rejects malformed bounds and missing credentials without network", async t => {
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid data sent"));
+  for (const options of [{ limit: 0 }, { limit: 51 }, { before: 0 }, { city: "x" }, { vehicle: "OTHER" }]) {
+    await assert.rejects(listOperatorCaptainInterest(origin, bearer, options), { code: "INVALID_REQUEST" });
+  }
+  await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, 0), { code: "INVALID_REQUEST" });
+  await assert.rejects(listOperatorCaptainInterest(origin, ""), { code: "UNAUTHENTICATED" });
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("private read rejects unexpected fields, duplicate records and invalid cursor", async t => {
+  for (const body of [
+    { items: [{ ...record, role: "captain" }] },
+    { items: [record, record] },
+    { items: [record], nextCursor: "0" },
+    { items: [{ ...record, id: -1 }] },
+    { items: [{ ...record, contacted: "false" }] },
+  ]) {
+    const network = t.mock.method(globalThis, "fetch", async () => reply(body));
+    await assert.rejects(listOperatorCaptainInterest(origin, bearer), { code: "OWNER_RESPONSE_INVALID" });
+    network.mock.restore();
+  }
+});
+
+test("contact acknowledgement must describe the requested candidate and completed contact", async t => {
+  for (const body of [record, { ...record, id: 14, contacted: true }, { ...record, contacted: true, role: "captain" }]) {
+    const network = t.mock.method(globalThis, "fetch", async () => reply(body));
+    await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, 13), { code: "OPERATION_RESULT_UNKNOWN" });
+    network.mock.restore();
+  }
+});
+
+test("owner authorization failure stays a failure, not an empty list or contact success", async t => {
+  const network = t.mock.method(globalThis, "fetch", async () => reply({ error: "FORBIDDEN" }, 403));
+  await assert.rejects(listOperatorCaptainInterest(origin, bearer), { status: 403, code: "FORBIDDEN" });
+  await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, 13), { status: 403, code: "FORBIDDEN" });
+  assert.equal(network.mock.callCount(), 2);
+});
+
+
+test("interest input rejects malformed Unicode and out-of-domain fields", async t => {
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid input sent"));
+  for (const invalid of [
+    { ...candidate, name: "Test\ud800 Captain" },
+    { ...candidate, phone: candidate.phone + "\n" },
+    { ...candidate, name: "😀".repeat(100), city: "😀".repeat(80), district: "😀".repeat(100), experienced: true, experienceDetails: "😀".repeat(201) },
+  ]) {
+    assert.equal(validCaptainInterest(invalid), false);
+    await assert.rejects(submitCaptainInterest(origin, invalid), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("interest list rejects invalid filter syntax before transport", async t => {
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid filter sent"));
+  for (const options of [{ contacted: "false" }, { city: "😀".repeat(81) }, { city: "A\ud800" }]) {
+    await assert.rejects(listOperatorCaptainInterest(origin, bearer, options), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("interest list admits only descending scoped rows and the exact page boundary", async t => {
+  for (const [options, body] of [
+    [{ before: 13 }, { items: [record] }],
+    [{ city: "Aden" }, { items: [record] }],
+    [{ vehicle: "BICYCLE" }, { items: [record] }],
+    [{ contacted: true }, { items: [record] }],
+    [{}, { items: [record, { ...record, id: 14 }] }],
+    [{}, { items: [{ ...record, phone: "+967771234567" }] }],
+    [{ limit: 1 }, { items: [record], nextCursor: "12" }],
+    [{ limit: 2 }, { items: [record], nextCursor: "13" }],
+    [{}, { items: [], nextCursor: "9007199254740992" }],
+  ]) {
+    const network = t.mock.method(globalThis, "fetch", async () => reply(body));
+    await assert.rejects(listOperatorCaptainInterest(origin, bearer, options), { code: "OWNER_RESPONSE_INVALID" });
+    network.mock.restore();
+  }
+});
+
+test("valid maximum owner page including Go HTML escapes fits its contract-derived bound", async t => {
+  const items = Array.from({ length: 50 }, (_, i) => ({
+    ...record, id: 100 - i, phone: String(770000000 + i), name: "<".repeat(100),
+    city: "<".repeat(80), district: "<".repeat(100), experienced: true, experienceDetails: "<".repeat(200),
+  }));
+  const body = { items, nextCursor: "51" };
+  const json = JSON.stringify(body).replaceAll("<", "\\u003c");
+  assert.ok(json.length > 32 * 1024);
+  t.mock.method(globalThis, "fetch", async () => new Response(json, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }));
+  assert.deepEqual(await listOperatorCaptainInterest(origin, bearer, { limit: 50 }), body);
+});
+
+
+test("interest validates contract shape and canonical optional fields", async t => {
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const submitted = JSON.parse(init.body);
+    assert.equal(submitted.vehicleType, "BICYCLE");
+    assert.equal(submitted.experienceDetails, "");
+    assert.ok(!Object.hasOwn(submitted, "plateRegistered"));
+    return reply({ received: true }, 202);
+  });
+  const bike = { ...candidate, vehicleType: "BICYCLE", experienceDetails: "" };
+  delete bike.plateRegistered;
+  const valid = Object.assign(Object.create(null), bike);
+  assert.equal(validCaptainInterest(valid), true);
+  await submitCaptainInterest(origin, valid);
+  for (const invalid of [null, [], "candidate", Object.create(candidate), { ...candidate, phone: 771234567 }]) {
+    assert.equal(validCaptainInterest(invalid), false);
+    await assert.rejects(submitCaptainInterest(origin, invalid), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(network.mock.callCount(), 1);
+});
+
+test("interest interruption and malformed receipts never authorize repeat submission", async t => {
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const network = t.mock.method(globalThis, "fetch", async () => { throw Error("connection lost"); });
+  await assert.rejects(submitCaptainInterest(origin, candidate, cancelled.signal), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(network.mock.callCount(), 0);
+  await assert.rejects(submitCaptainInterest(origin, candidate), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(network.mock.callCount(), 1);
+  network.mock.restore();
+  for (const response of [
+    reply(null, 202),
+    reply([], 202),
+    reply({ error: "INVALID_REQUEST" }, 429),
+    reply({ error: "RATE_LIMITED", extra: true }, 429),
+    new Response("not json", { status: 400, headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } }),
+  ]) {
+    const transport = t.mock.method(globalThis, "fetch", async () => response);
+    await assert.rejects(submitCaptainInterest(origin, candidate), { code: "OPERATION_RESULT_UNKNOWN" });
+    transport.mock.restore();
+  }
+});
+
+test("interest read requires an actual page object and array", async t => {
+  for (const body of [null, [], { items: null }, { items: {}, nextCursor: "13" }, { items: [], extra: true }]) {
+    const network = t.mock.method(globalThis, "fetch", async () => reply(body));
+    await assert.rejects(listOperatorCaptainInterest(origin, bearer), { code: "OWNER_RESPONSE_INVALID" });
+    network.mock.restore();
+  }
+});
+
+test("shared interest filter query preserves scalar and encoded byte admission", () => {
+  assert.equal(captainInterestFilterQuery().toString(), "limit=20");
+  assert.equal(captainInterestFilterQuery({ city: "😀" }), null);
+  assert.equal(captainInterestFilterQuery({ city: "😀".repeat(41) }).toString().length, 506);
+  assert.ok(captainInterestFilterQuery({ city: "😀".repeat(42) }));
+  assert.ok(captainInterestFilterQuery({ city: "😀".repeat(41), before: 13 }));
+  const city = "😀".repeat(80);
+  const full = captainInterestFilterQuery({ city, before: Number.MAX_SAFE_INTEGER, limit: 50, vehicle: "MOTORCYCLE", contacted: false });
+  assert.deepEqual(Object.fromEntries(full), { limit: "50", before: String(Number.MAX_SAFE_INTEGER), city, vehicle: "MOTORCYCLE", contacted: "false" });
+  assert.equal(captainInterestFilterQuery({ city: city + "x" }), null);
+  assert.equal(captainInterestFilterQuery({ city: "\ufeffSanaa" }), null);
+  assert.equal(captainInterestFilterQuery({ city: "A\ud800" }), null);
+  assert.deepEqual(Object.fromEntries(captainInterestFilterQuery({ city: "Sanaa", contacted: false, before: 13 })),
+    { limit: "20", before: "13", city: "Sanaa", contacted: "false" });
+});
+
+test("public intake admits the simultaneous maximum scalar domain", async t => {
+  const input = {
+    ...candidate, name: "😀".repeat(100), city: "😀".repeat(80),
+    district: "😀".repeat(100), experienced: true, experienceDetails: "😀".repeat(200),
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) > 2048);
+  assert.equal(validCaptainInterest(input), true);
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), input);
+    return reply({ received: true }, 202);
+  });
+  await submitCaptainInterest(origin, input);
+  assert.equal(network.mock.callCount(), 1);
+});
+
+test("public intake serializes the same field snapshot it validates", async t => {
+  let reads = 0;
+  const input = { ...candidate, get name() { return ++reads === 1 ? candidate.name : "x".repeat(9000); } };
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), candidate);
+    return reply({ received: true }, 202);
+  });
+  await submitCaptainInterest(origin, input);
+  assert.equal(reads, 1);
+  assert.equal(network.mock.callCount(), 1);
 });

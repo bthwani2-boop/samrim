@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,11 +11,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -32,38 +30,8 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	if os.Getenv("BTHWANI_OPERATOR_PASSKEY_INTEGRATION") != "true" {
 		t.Skip("NOT_RUN: explicit synthetic PostgreSQL WebAuthn integration opt-in")
 	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_OPERATOR_PASSKEY_CONTAINER") != "bthwani-session02-webauthn-pg" {
-		t.Fatal("refuse non-isolated Identity WebAuthn database")
-	}
-	dsn := os.Getenv("BTHWANI_OPERATOR_PASSKEY_DATABASE_URL")
-	u, err := url.Parse(dsn)
-	if err != nil || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_webauthn_s02" || u.User == nil ||
-		u.User.Username() != "bthwani_fido_s02" || u.Query().Get("sslmode") != "disable" {
-		t.Fatal("refuse any database except dedicated disposable WebAuthn fixture")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
-	defer cancel()
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := freshIdentityFixture(t, identityWebAuthnFixture)
 	db.SetMaxOpenConns(10)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil || databaseName != "refoundation_webauthn_s02" {
-		t.Fatal("unexpected DB name")
-	}
-	nonce, err := operatorPasskeyRandom32()
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("identity_test_webauthn_s02_%x", nonce[:4])
-	initializeFreshIdentityFixture(t, ctx, db, schema)
 	owner, err := NewPostgresReader(db, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +87,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actor_roles")+
-		"(actor_id,role,status) VALUES($1,'operator','ACTIVE')", actor); err != nil {
+		"(actor_id,role,status,version) VALUES($1,'operator','ACTIVE',$2)", actor, int64(math.MaxInt64)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_passkey_users")+
@@ -291,6 +259,10 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer readback.Close()
+	var epoch int64
+	if err = readback.QueryRowContext(ctx, "SELECT version FROM "+q("actor_roles")+" WHERE actor_id=$1 AND role='operator'", actor).Scan(&epoch); err != nil || epoch != 1 {
+		t.Fatalf("clone did not retire exhausted security epoch: %d %v", epoch, err)
+	}
 	var status string
 	var count int64
 	var clone bool
@@ -316,4 +288,173 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		t.Fatalf("real SQL audit missing failed=%d pass=%d clone=%d err=%v", failedAudits, successfulAudits, clonedAudits, err)
 	}
 	t.Logf("PASS real ES256 signature + UV/RPID/origin/challenge verified by upstream, one-use replay blocked, persisted counter=%d, clone revoke and audit=%d/%d/%d", count, failedAudits, successfulAudits, clonedAudits)
+
+	// Recovery is distinct from authentication and must also retire an
+	// exhausted role epoch. All identities, proof rows and keys here are
+	// synthetic; the real WebAuthn library verifies the new attestation.
+	credentialID, err = operatorPasskeyRandom32()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.ID = credentialID
+	credJSON, err = json.Marshal(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_passkey_credentials")+"(rp_id,credential_id,actor_id,credential_json) VALUES($1,$2,$3,$4)", rpID, credentialID, actor, string(credJSON)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_permissions")+"(actor_id,role,permission,state,version) VALUES($1,'operator','finance','ACTIVE',1)", actor); err != nil {
+		t.Fatal(err)
+	}
+	oldLogin := begin()
+	oldSession := finish(oldLogin, sign(oldLogin, "", 0x05, 1, userHandle, false), 200)
+	oldDigest, err := bearerDigest("Bearer " + oldSession.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFamily, err := owner.StartPersistent(ctx, oldDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRefresh, err := bearerDigest("Bearer " + oldFamily.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+q("actor_roles")+" SET version=$2 WHERE actor_id=$1 AND role='operator'", actor, int64(math.MaxInt64)); err != nil {
+		t.Fatal(err)
+	}
+	maxLogin := begin()
+	maxSession := finish(maxLogin, sign(maxLogin, "", 0x05, 2, userHandle, false), 200)
+	maxDigest, err := bearerDigest("Bearer " + maxSession.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxFamily, err := owner.StartPersistent(ctx, maxDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRefresh, err := bearerDigest("Bearer " + maxFamily.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.LookupPermission(ctx, maxDigest, "finance"); err != nil {
+		t.Fatal(err)
+	}
+	proof, proofDigest, err := randomPersistentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	competing, competingDigest, err := randomPersistentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_passkey_recovery_proofs")+"(proof_digest,actor_id,expires_at) VALUES($1,$3,clock_timestamp()+interval '9 minutes'),($2,$3,clock_timestamp()+interval '9 minutes')", proofDigest[:], competingDigest[:], actor); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := service.BeginRecovery(ctx, proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	competingRecovery, err := service.BeginRecovery(ctx, competing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newID, err := operatorPasskeyRandom32()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right = make([]byte, 32), make([]byte, 32)
+	newKey.PublicKey.X.FillBytes(left)
+	newKey.PublicKey.Y.FillBytes(right)
+	newCOSE, err := cbor.Marshal(map[int]any{1: 2, 3: -7, -1: 1, -2: left, -3: right})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attested := make([]byte, 37+16+2+len(newID)+len(newCOSE))
+	rpHash := sha256.Sum256([]byte(rpID))
+	copy(attested[:32], rpHash[:])
+	attested[32] = 0x45
+	binary.BigEndian.PutUint16(attested[53:55], uint16(len(newID)))
+	copy(attested[55:55+len(newID)], newID)
+	copy(attested[55+len(newID):], newCOSE)
+	attestation, err := cbor.Marshal(map[string]any{"fmt": "none", "attStmt": map[string]any{}, "authData": attested})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildRecovery := func(options OperatorRecoveryOptions, requestOrigin string) []byte {
+		t.Helper()
+		clientData, e := json.Marshal(map[string]any{"type": "webauthn.create", "challenge": options.Options.Response.Challenge, "origin": requestOrigin, "crossOrigin": false})
+		if e != nil {
+			t.Fatal(e)
+		}
+		encode := base64.RawURLEncoding.EncodeToString
+		payload, e := json.Marshal(map[string]any{"id": encode(newID), "rawId": encode(newID), "type": "public-key", "response": map[string]string{"clientDataJSON": encode(clientData), "attestationObject": encode(attestation)}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return payload
+	}
+	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, "https://evil.example")); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("foreign recovery origin admitted: %v", err)
+	}
+	if _, err = owner.LookupPermission(ctx, maxDigest, "finance"); err != nil {
+		t.Fatalf("failed recovery revoked active authority: %v", err)
+	}
+	var sessionsBefore int
+	if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("auth_sessions")+" WHERE actor_id=$1", actor).Scan(&sessionsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, origin)); err != nil {
+		t.Fatalf("actual WebAuthn recovery failed at max epoch: %v", err)
+	}
+	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, origin)); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("recovery proof replay: %v", err)
+	}
+	if err = service.FinishRecovery(ctx, competing, competingRecovery.CeremonyID, buildRecovery(competingRecovery, origin)); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("competing recovery proof admitted: %v", err)
+	}
+	if err = readback.QueryRowContext(ctx, "SELECT version FROM "+q("actor_roles")+" WHERE actor_id=$1 AND role='operator'", actor).Scan(&epoch); err != nil || epoch != 1 {
+		t.Fatalf("recovery did not rotate exhausted epoch: %d %v", epoch, err)
+	}
+	if err = readback.QueryRowContext(ctx, "SELECT count(*),count(*) FILTER (WHERE revoked_at IS NOT NULL) FROM "+q("auth_sessions")+" WHERE actor_id=$1", actor).Scan(&issuedSessions, &revokedSessions); err != nil || issuedSessions != sessionsBefore || revokedSessions != sessionsBefore {
+		t.Fatalf("recovery issued or failed to revoke credentials: sessions=%d revoked=%d before=%d err=%v", issuedSessions, revokedSessions, sessionsBefore, err)
+	}
+	for _, d := range [][32]byte{oldDigest, maxDigest} {
+		if _, err = owner.Lookup(ctx, d); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old access survived recovery: %v", err)
+		}
+	}
+	for _, d := range [][32]byte{oldRefresh, maxRefresh} {
+		if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old refresh survived recovery: %v", err)
+		}
+	}
+	oldCredentialLogin := begin()
+	finish(oldCredentialLogin, sign(oldCredentialLogin, "", 0x05, 3, userHandle, false), 401)
+	credentialID, privateKey = newID, newKey
+	recoveredLogin := begin()
+	recoveredSession := finish(recoveredLogin, sign(recoveredLogin, "", 0x05, 1, userHandle, false), 200)
+	recoveredPrincipal, err := NewVerifier(owner).VerifyPermission(ctx, "Bearer "+recoveredSession.AccessToken, "finance")
+	if err != nil || recoveredPrincipal.ActorID != actor {
+		t.Fatalf("recovered key failed same-actor separate authentication and permission continuity: %v", err)
+	}
+	var activeCredentials, consumedProofs, revokedProofs, liveFamilies, recoveryAudits int
+	if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_passkey_credentials")+" WHERE actor_id=$1 AND revoked_at IS NULL", actor).Scan(&activeCredentials); err != nil || activeCredentials != 1 {
+		t.Fatalf("active recovered credentials=%d err=%v", activeCredentials, err)
+	}
+	if err = readback.QueryRowContext(ctx, "SELECT count(*) FILTER (WHERE consumed_at IS NOT NULL),count(*) FILTER (WHERE revoked_at IS NOT NULL) FROM "+q("operator_passkey_recovery_proofs")+" WHERE actor_id=$1", actor).Scan(&consumedProofs, &revokedProofs); err != nil || consumedProofs != 1 || revokedProofs != 1 {
+		t.Fatalf("recovery proof readback consumed=%d revoked=%d err=%v", consumedProofs, revokedProofs, err)
+	}
+	if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("auth_session_families")+" WHERE actor_id=$1 AND revoked_at IS NULL", actor).Scan(&liveFamilies); err != nil || liveFamilies != 0 {
+		t.Fatalf("old families alive=%d err=%v", liveFamilies, err)
+	}
+	if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_passkey_audit")+" WHERE actor_id=$1 AND event_kind='RECOVERED'", actor).Scan(&recoveryAudits); err != nil || recoveryAudits != 1 {
+		t.Fatalf("recovery audit=%d err=%v", recoveryAudits, err)
+	}
+	t.Log("ROLE_EPOCH_RECOVERY: actual WebAuthn attestation, exhausted epoch retired, stale and current access/families denied, competing proof and old key rejected, separate same-actor login and grant continuity")
 }

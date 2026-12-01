@@ -1,18 +1,15 @@
 package session
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -27,50 +24,7 @@ import (
 // selected by the operator. No protected users, balances, or existing schemas
 // are modified or dropped.
 func TestPostgresIdentitySessionReadback(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("NOT_RUN: explicitly isolated synthetic PostgreSQL not configured")
-	}
-	connectionURL := os.Getenv("IDENTITY_TEST_DATABASE_URL")
-	if connectionURL == "" {
-		user, pass, database := os.Getenv("REF_POSTGRES_USER"), os.Getenv("REF_POSTGRES_PASSWORD"), os.Getenv("REF_POSTGRES_DB")
-		if user == "" || pass == "" || !strings.Contains(strings.ToLower(database), "refoundation") {
-			t.Fatal("isolated synthetic PostgreSQL credentials are absent")
-		}
-		connection := &url.URL{Scheme: "postgres", Host: "postgres:5432", Path: "/" + database, User: url.UserPassword(user, pass)}
-		connection.RawQuery = "sslmode=disable"
-		connectionURL = connection.String()
-	}
-	db, err := sql.Open("postgres", connectionURL)
-	if err != nil {
-		t.Fatal("isolated Identity database driver unavailable")
-	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal("isolated Identity database unreachable")
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil {
-		t.Fatal("cannot establish isolated database identity")
-	}
-	// The verified refoundation DB is not a protected production identity DB.
-	if !strings.Contains(strings.ToLower(databaseName), "refoundation") {
-		t.Fatal("denied: target is not an explicitly isolated refoundation database")
-	}
-	randomName := make([]byte, 8)
-	if _, err = rand.Read(randomName); err != nil {
-		t.Fatal(err)
-	}
-	schema := "identity_test_agent03_" + hex.EncodeToString(randomName)
-	if !schemaRule.MatchString(schema) {
-		t.Fatal("invalid synthetic schema name")
-	}
-	var preexisting int
-	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&preexisting); err != nil || preexisting != 0 {
-		t.Fatal("synthetic namespace collides with preexisting schema")
-	}
-	initializeFreshIdentityFixture(t, ctx, db, schema)
+	db, ctx, schema, connectionURL := freshIdentityFixture(t, identityReadbackFixture)
 	// Keep test scope explicit. Only SQL identifiers derived from local random
 	// bytes are interpolated; all actor IDs, digests and values use binds.
 	exec := func(query string, args ...any) {
@@ -81,6 +35,70 @@ func TestPostgresIdentitySessionReadback(t *testing.T) {
 	}
 	qualify := func(table string) string { return schema + "." + table }
 	actors := qualify("actors")
+	t.Run("canonical actor representation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, id string
+			admitted bool
+		}{
+			{"ASCII128", strings.Repeat("a", 128), true},
+			{"ASCII129", strings.Repeat("a", 129), false},
+			{"Arabic64", strings.Repeat("\u0639", 64), true},
+			{"Arabic65", strings.Repeat("\u0639", 65), false},
+			{"astral32", strings.Repeat("\U0001f600", 32), true},
+			{"astral33", strings.Repeat("\U0001f600", 33), false},
+			{"BOM", "\ufeffactor", true},
+			{"interior space", "a b", true},
+			{"empty", "", false},
+			{"leading NBSP", "\u00a0actor", false},
+			{"trailing EM space", "actor\u2003", false},
+			{"C1 control", "a\u0085b", false},
+			{"C0 control", "a\u001fb", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				var stored string
+				err = tx.QueryRowContext(ctx, "INSERT INTO "+actors+"(id,status) VALUES($1,'ACTIVE') RETURNING id", tc.id).Scan(&stored)
+				if !tc.admitted {
+					var sqlState interface{ SQLState() string }
+					if !errors.As(err, &sqlState) || sqlState.SQLState() != "23514" {
+						t.Fatalf("invalid actor admitted or wrong rejection: %v", err)
+					}
+					return
+				}
+				if err != nil || stored != tc.id {
+					t.Fatalf("actor identity changed: %v", err)
+				}
+				if !validPrincipal(Principal{ActorID: stored, Role: "customer", ExpiresAt: time.Now().Add(time.Hour)}) {
+					t.Fatal("SQL admitted identity that owner verifier rejects")
+				}
+			})
+		}
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+actors).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("actor boundary fixture did not roll back: %d %v", count, err)
+		}
+	})
+	t.Run("actor domain readiness", func(t *testing.T) {
+		if err := VerifyIsolatedBaseline(ctx, db, schema); err != nil {
+			t.Fatalf("fresh owner rejected: %v", err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+actors+" DROP CONSTRAINT actors_id_domain"); err != nil {
+			t.Fatal(err)
+		}
+		var admitted bool
+		if err = tx.QueryRowContext(ctx, identityReadinessSQL, schema).Scan(&admitted); err != nil || admitted {
+			t.Fatalf("missing actor domain admitted: %v %v", admitted, err)
+		}
+	})
 	roles := qualify("actor_roles")
 	sessions := qualify("auth_sessions")
 	exec("INSERT INTO "+actors+"(id,status) VALUES($1,'ACTIVE'),($2,'ACTIVE')", "identity-testa", "identity-testb")

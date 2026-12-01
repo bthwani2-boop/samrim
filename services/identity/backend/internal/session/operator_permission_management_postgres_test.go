@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -10,9 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -26,38 +25,8 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	if os.Getenv("BTHWANI_OPERATOR_ADMIN_TEST") != "true" {
 		t.Skip("NOT_RUN: explicit disposable Operator owner DB test")
 	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_OPERATOR_TEST_CONTAINER") != "bthwani-session02-operator-pg" {
-		t.Fatal("refuse non-disposable Operator test namespace")
-	}
-	dsn := os.Getenv("BTHWANI_OPERATOR_TEST_DATABASE_URL")
-	u, err := url.Parse(dsn)
-	if err != nil || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_operator_agent02" || u.User == nil ||
-		u.User.Username() != "bt_op_s02" || u.Query().Get("sslmode") != "disable" {
-		t.Fatal("refuse any Operator DB other than dedicated synthetic PostgreSQL")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 70*time.Second)
-	defer cancel()
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := freshIdentityFixture(t, identityOperatorAdminFixture)
 	db.SetMaxOpenConns(14)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var dbName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&dbName); err != nil || dbName != "refoundation_operator_agent02" {
-		t.Fatal("isolated database name mismatch")
-	}
-	nonce := make([]byte, 5)
-	if _, err = rand.Read(nonce); err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("identity_test_operator_admin_%x", nonce)
-	initializeFreshIdentityFixture(t, ctx, db, schema)
 	reader, err := NewPostgresReader(db, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -347,4 +316,230 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		t.Fatalf("audit not exactly grant+revoke: count=%d err=%v", auditCount, err)
 	}
 	t.Logf("PASS two synthetic Operator principals; original-only admin; one concurrent writer; revocation; independent owner PostgreSQL readback version=%d audit=%d", version, auditCount)
+	// Use a separate synthetic target and the real owner HTTP path to prove
+	// the final representable transition, exact replay, refusal and persistence.
+	if _, err = db.ExecContext(ctx, "UPDATE "+actors+" SET status='ACTIVE' WHERE id=$1", original); err != nil {
+		t.Fatal(err)
+	}
+	const terminal = int64(9007199254740991)
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','finance','ACTIVE',$2)", independentTarget, terminal-1); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/finance"
+	last := OperatorPermissionCommand{
+		TargetActorID: independentTarget, Permission: "finance", State: "REVOKED", ExpectedVersion: terminal - 1,
+		OperationID: "operator-s02-terminal", Reason: "Synthetic terminal revision transition",
+	}
+	final := call(rootBearer, last, 200)
+	if final.Version != terminal || final.State != "REVOKED" || final.TargetActorID != independentTarget || call(rootBearer, last, 200) != final {
+		t.Fatalf("terminal receipt or replay differs: %+v", final)
+	}
+	if got := review(rootBearer, independentTarget, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"finance", "REVOKED", terminal}) {
+		t.Fatalf("terminal owner readback differs: %+v", got)
+	}
+	for _, invalid := range []int64{terminal, terminal + 1, 9223372036854775807} {
+		next := last
+		next.State = "ACTIVE"
+		next.ExpectedVersion = invalid
+		next.OperationID = "operator-s02-terminal-denial"
+		call(rootBearer, next, 400)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+permissions+" SET version=$1 WHERE actor_id=$2 AND permission='finance'", terminal+1, independentTarget); err == nil {
+		t.Fatal("fresh SQL permission domain accepted an unsafe revision")
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+commands+"(operation_id,admin_actor_id,target_actor_id,permission,state,expected_version,reason,result_version,previous_state) VALUES('operator-s02-unsafe-sql',$1,$2,'finance','ACTIVE',$3,'Synthetic unsafe revision',$4,'REVOKED')", original, independentTarget, terminal, terminal+1); err == nil {
+		t.Fatal("fresh SQL audit domain accepted an unsafe transition")
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='finance'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal {
+		t.Fatalf("terminal rejection altered owner state: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", independentTarget).Scan(&roleVersion); err != nil || roleVersion != 2 {
+		t.Fatalf("terminal replay or rejection changed role revision: %d %v", roleVersion, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1", independentTarget).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("terminal transition did not retain exactly one audit: %d %v", auditCount, err)
+	}
+
+	// A revoked scope at the penultimate revision must never become an
+	// irreversible active grant, through HTTP or direct SQL admission.
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','hr','REVOKED',$2)", independentTarget, terminal-1); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/hr"
+	terminalGrantDenied := OperatorPermissionCommand{TargetActorID: independentTarget, Permission: "hr", State: "ACTIVE", ExpectedVersion: terminal - 1,
+		OperationID: "operator-s02-terminal-grant", Reason: "Synthetic denied terminal grant"}
+	call(rootBearer, terminalGrantDenied, 400)
+	if _, err = db.ExecContext(ctx, "UPDATE "+permissions+" SET state='ACTIVE',version=$1 WHERE actor_id=$2 AND permission='hr'", terminal, independentTarget); err == nil {
+		t.Fatal("SQL accepted an unrevocable active grant")
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+commands+"(operation_id,admin_actor_id,target_actor_id,permission,state,expected_version,reason,result_version,previous_state) VALUES('operator-s02-terminal-sql',$1,$2,'hr','ACTIVE',$3,'Synthetic terminal grant',$4,'REVOKED')", original, independentTarget, terminal-1, terminal); err == nil {
+		t.Fatal("SQL accepted an unrevocable active receipt")
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='hr'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal-1 {
+		t.Fatalf("denied grant changed owner state: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1 AND permission='hr'", independentTarget).Scan(&auditCount); err != nil || auditCount != 0 {
+		t.Fatalf("denied grant wrote audit: %d %v", auditCount, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", independentTarget).Scan(&roleVersion); err != nil || roleVersion != 2 {
+		t.Fatalf("denied grant changed role revision: %d %v", roleVersion, err)
+	}
+
+	// Last admissible grant, immediate revocation, exact replay and SQL readback.
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+		"(actor_id,role,permission,state,version) VALUES($1,'operator','marketing','REVOKED',$2)", independentTarget, terminal-2); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + independentTarget + "/permissions/marketing"
+	grant := OperatorPermissionCommand{TargetActorID: independentTarget, Permission: "marketing", State: "ACTIVE", ExpectedVersion: terminal - 2,
+		OperationID: "operator-s02-last-grant", Reason: "Synthetic last reversible grant"}
+	receipt := call(rootBearer, grant, 200)
+	if receipt.Version != terminal-1 || receipt.State != "ACTIVE" || call(rootBearer, grant, 200) != receipt {
+		t.Fatalf("last grant or replay mismatch: %+v", receipt)
+	}
+	currentBearer := makeBearer(independentTarget, 3)
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+currentBearer, "marketing"); err != nil {
+		t.Fatalf("last reversible grant not usable: %v", err)
+	}
+	revoke := grant
+	revoke.State = "REVOKED"
+	revoke.ExpectedVersion = terminal - 1
+	revoke.OperationID = "operator-s02-last-revoke"
+	receipt = call(rootBearer, revoke, 200)
+	if receipt.Version != terminal || receipt.State != "REVOKED" || call(rootBearer, revoke, 200) != receipt {
+		t.Fatalf("last revoke or replay mismatch: %+v", receipt)
+	}
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+currentBearer); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("last revoke did not invalidate affected session: %v", err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT state,version FROM "+permissions+" WHERE actor_id=$1 AND permission='marketing'", independentTarget).Scan(&state, &version); err != nil || state != "REVOKED" || version != terminal {
+		t.Fatalf("last revoke owner readback: %s %d %v", state, version, err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1 AND permission='marketing'", independentTarget).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("last grant/revoke audit: %d %v", auditCount, err)
+	}
+	t.Log("TERMINAL_GRANT_DENIED last grant remains revocable; SQL, receipt replay and affected-session invalidation verified")
+
+	// The security epoch is separate from the public permission revision.
+	// A previously valid epoch-1 access/family must never become valid again
+	// when an exhausted internal bigint epoch is recycled.
+	const epochTarget = "operator-epoch-boundary-s02"
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+actors+"(id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp())", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+roles+"(actor_id,role,status) VALUES($1,'operator','ACTIVE'),($1,'customer','ACTIVE')", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	staleBearer := makeBearer(epochTarget, 1)
+	staleDigest, err := bearerDigest("Bearer " + staleBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleGrant, err := reader.StartPersistent(ctx, staleDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleRefresh, err := bearerDigest("Bearer " + staleGrant.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+roles+" SET version=$2 WHERE actor_id=$1 AND role='operator'", epochTarget, int64(math.MaxInt64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+permissions+"(actor_id,role,permission,state,version) VALUES($1,'operator','operations','ACTIVE',1)", epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	maxBearer := makeBearer(epochTarget, math.MaxInt64)
+	maxDigest, err := bearerDigest("Bearer " + maxBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxGrant, err := reader.StartPersistent(ctx, maxDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxRefresh, err := bearerDigest("Bearer " + maxGrant.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureBearer := makeBearer(epochTarget, 1)
+	futureDigest, err := bearerDigest("Bearer " + futureBearer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+sessions+" SET issued_at=clock_timestamp()+interval '1 minute',expires_at=clock_timestamp()+interval '20 minutes' WHERE token_digest=$1", futureDigest[:]); err != nil {
+		t.Fatal(err)
+	}
+	customerRaw, customerDigest, err := randomPersistentToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+sessions+"(token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at) VALUES($1,$2,'customer',1,1,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '20 minutes')", customerDigest[:], epochTarget); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+maxBearer, "operations"); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/operators/" + epochTarget + "/permissions/operations"
+	epochRevoke := OperatorPermissionCommand{TargetActorID: epochTarget, Permission: "operations", State: "REVOKED", ExpectedVersion: 1, OperationID: "operator-s02-epoch-revoke", Reason: "Synthetic internal epoch boundary revoke"}
+	type concurrentRotation struct {
+		value PersistentRotation
+		err   error
+	}
+	race := make(chan concurrentRotation, 1)
+	go func() { value, e := reader.RotatePersistent(ctx, maxRefresh); race <- concurrentRotation{value, e} }()
+	epochReceipt := call(rootBearer, epochRevoke, 200)
+	outcome := <-race
+	if outcome.err != nil && !errors.Is(outcome.err, ErrUnauthorized) {
+		t.Fatalf("concurrent refresh unexpected error: %v", outcome.err)
+	}
+	if outcome.err == nil {
+		if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+outcome.value.AccessToken); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("racing access survived invalidation: %v", err)
+		}
+		d, e := bearerDigest("Bearer " + outcome.value.RefreshToken)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, err = reader.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("racing refresh survived invalidation: %v", err)
+		}
+	}
+	if epochReceipt.Version != 2 || epochReceipt.State != "REVOKED" || call(rootBearer, epochRevoke, 200) != epochReceipt {
+		t.Fatalf("epoch revoke receipt: %+v", epochReceipt)
+	}
+	for _, token := range []string{staleBearer, maxBearer, futureBearer} {
+		if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+token); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old access survived role epoch reset: %v", err)
+		}
+	}
+	for _, digest := range [][32]byte{staleRefresh, maxRefresh} {
+		if _, err = reader.RotatePersistent(ctx, digest); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("old refresh survived role epoch reset: %v", err)
+		}
+	}
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+customerRaw); err != nil {
+		t.Fatalf("unrelated role revoked: %v", err)
+	}
+	if err = verifyDB.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", epochTarget).Scan(&roleVersion); err != nil || roleVersion != 1 {
+		t.Fatalf("recycled epoch=%d err=%v", roleVersion, err)
+	}
+	var unrevokedFamilies int
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL", epochTarget).Scan(&unrevokedFamilies); err != nil || unrevokedFamilies != 0 {
+		t.Fatalf("live old families=%d err=%v", unrevokedFamilies, err)
+	}
+	var unrevokedOld int
+	if err = verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND role_version=1 AND revoked_at IS NULL", epochTarget).Scan(&unrevokedOld); err != nil || unrevokedOld != 0 {
+		t.Fatalf("reusable epoch old access=%d err=%v", unrevokedOld, err)
+	}
+	freshBearer := makeBearer(epochTarget, 1)
+	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+freshBearer); err != nil {
+		t.Fatalf("new epoch session denied: %v", err)
+	}
+	if _, err = NewVerifier(reader).VerifyPermission(ctx, "Bearer "+freshBearer, "operations"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("revoked grant resurrected: %v", err)
+	}
+	t.Log("ROLE_EPOCH_REUSE: durable revoke, stale/future/current access and refresh denied, racing refresh invalidated, unrelated role preserved")
 }

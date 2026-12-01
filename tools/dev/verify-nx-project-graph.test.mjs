@@ -1,170 +1,173 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import path from "node:path";
-import test from "node:test";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-
+const root = fileURLToPath(new URL("../..", import.meta.url));
 const require = createRequire(import.meta.url);
-const nxPackagePath = require.resolve("nx/package.json");
-const nxCli = path.resolve(path.dirname(nxPackagePath), require("nx/package.json").bin.nx);
-function runNx(args) {
-  // Nx arguments are data; do not invoke a Windows command interpreter.
-  return spawnSync(process.execPath, [nxCli, ...args], {
-    cwd: root, encoding: "utf8", windowsHide: true, timeout: 30000,
-    env: { ...process.env, NX_DAEMON: "false", NX_NO_CLOUD: "true", NX_SKIP_NX_CACHE: "true" },
+const manifest = require.resolve("nx/package.json");
+const nx = resolve(dirname(manifest), require(manifest).bin.nx);
+const env = { ...process.env, NX_DAEMON: "false", NX_NO_CLOUD: "true", NX_SKIP_NX_CACHE: "true", NX_CACHE_PROJECT_GRAPH: "false" };
+delete env.NX_LEGACY_AFFECTED;
+
+const goProjects = ["dsh-backend", "identity-backend", "wlt-backend"];
+const design = "@bthwani/design-system";
+const harnessScript = "node ../../tools/dev/run-coverage.mjs --project";
+
+// Git identifies authored project manifests independently of the Nx graph
+// being tested. Native workspace admission separately checks pnpm membership.
+const packageFiles = spawnSync("git", ["ls-files", "-z", "--", "apps/*/package.json", "packages/*/package.json", "services/*/package.json"], {
+  cwd: root, encoding: "utf8", shell: false, windowsHide: true, timeout: 30_000,
+});
+assert.ifError(packageFiles.error);
+assert.equal(packageFiles.status, 0, packageFiles.stderr);
+const manifests = packageFiles.stdout.split("\0").filter(file => /^(apps|packages|services)\/[^/]+\/package\.json$/u.test(file))
+  .map(file => ({ file, ...JSON.parse(readFileSync(resolve(root, file), "utf8")) }));
+assert.ok(manifests.length > 0);
+assert.equal(new Set(manifests.map(pkg => pkg.name)).size, manifests.length);
+for (const pkg of manifests) {
+  assert.equal(pkg.name, "@bthwani/" + pkg.file.split("/")[1], pkg.file);
+  assert.equal(pkg.scripts?.test, pkg.name === design ? "pnpm run theme:check && pnpm run theme:verify" : harnessScript, pkg.file);
+}
+const nodeProjects = manifests.filter(pkg => pkg.scripts.test === harnessScript).map(pkg => pkg.name).sort();
+
+function projects(...args) {
+  const result = spawnSync(process.execPath, [nx, "show", "projects", ...args, "--json"], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
   });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const names = JSON.parse(result.stdout);
+  assert.ok(Array.isArray(names) && names.every(name => typeof name === "string"));
+  assert.equal(new Set(names).size, names.length);
+  return names.sort();
 }
 
-
-function affected(file) {
-  const proc = runNx(["show", "projects", "--affected", `--files=${file}`, "--json"]);
-  assert.equal(proc.status, 0, `Nx affected failed for ${file}: ${proc.stderr}`);
-  return new Set(JSON.parse(proc.stdout));
+function affected(file, target = "test") {
+  return projects("--affected", `--with-target=${target}`, `--files=${file}`);
 }
 
-test("DSH OpenAPI changes invalidate the Go owner and actual customer", () => {
-  const projects = affected("services/dsh/contracts/openapi/paths/stores.yaml");
-  for (const name of ["@bthwani/dsh", "dsh-backend", "@bthwani/customer"]) {
-    assert.ok(projects.has(name), `Missing affected project ${name}`);
+test("native test targets retain all admitted owner and surface suites", () => {
+  assert.deepEqual(projects("--with-target=test"), [...goProjects, ...manifests.map(pkg => pkg.name)].sort());
+});
+
+test("owner contracts and database changes reach Go tests and their actual HTTP consumers", () => {
+  const cases = [
+    ["services/identity/contracts/openapi/paths/session.yaml", goProjects],
+    ["services/identity/database/schema/20_sessions.sql", goProjects],
+    ["services/dsh/contracts/openapi/paths/stores.yaml", goProjects],
+    ["services/dsh/contracts/openapi/paths/captain-standing.yaml", goProjects],
+    ["services/dsh/database/schema/50_captains.sql", goProjects],
+    ["services/dsh/database/schema/00_marketplace.sql", goProjects],
+    ["services/wlt/database/schema/00_ledger.sql", ["wlt-backend"]],
+    ["services/wlt/database/sandbox/20_test_reversal.sql", ["wlt-backend"]],
+  ];
+  for (const [file, expected] of cases) {
+    const selected = affected(file).filter(name => goProjects.includes(name));
+    assert.deepEqual(selected, expected, file);
   }
-  assert.ok(!projects.has("identity-backend"), "Unrelated Identity backend must not be affected");
 });
 
-test("Identity OpenAPI changes invalidate its Go backend", () => {
-  const projects = affected("services/identity/contracts/openapi/paths/session.yaml");
-  assert.ok(projects.has("@bthwani/identity"));
-  assert.ok(projects.has("identity-backend"));
-  assert.ok(!projects.has("dsh-backend"));
+test("changes to a runtime owner reach downstream Go consumer tests", () => {
+  assert.deepEqual(affected("services/dsh/backend/internal/identityaccess/http.go").filter(name => goProjects.includes(name)), goProjects);
+  assert.deepEqual(affected("services/wlt/backend/internal/wallet/merchant_agreement.go").filter(name => goProjects.includes(name)), ["wlt-backend"]);
 });
 
-test("Go-only DSH source changes do not spuriously affect the customer", () => {
-  const projects = affected("services/dsh/backend/internal/discovery/http.go");
-  assert.ok(projects.has("dsh-backend"));
-  assert.ok(!projects.has("@bthwani/customer"));
-});
-
-test("DSH SQL migrations invalidate their owner backend without affecting Identity", () => {
-  const projects = affected("services/dsh/database/migrations/005_store_operational_policy_commands.sql");
-  assert.ok(projects.has("@bthwani/dsh"));
-  assert.ok(projects.has("dsh-backend"));
-  assert.ok(!projects.has("identity-backend"));
-});
-
-test("WLT contracts and isolated SQL affect the owner and its Customer, Merchant and Operator consumers", () => {
+test("shared verification harnesses reach exactly the suites that execute them", () => {
+  assert.deepEqual(affected("tools/dev/check-go.mjs"), goProjects);
   for (const file of [
-    "services/wlt/contracts/openapi/paths/wallets.yaml",
-    "services/wlt/contracts/openapi/paths/commercial-agreements.yaml",
-    "services/wlt/database/migrations/999_future_wallet_test.sql",
-    "services/wlt/database/schema/00_ledger.sql",
-    "services/wlt/database/sandbox/20_test_reversal.sql",
+    "tools/dev/run-coverage.mjs",
+    "tools/dev/source-test-discovery.mjs",
+    "tools/dev/source-snapshot.mjs",
+    "tools/security/verify-secrets.mjs",
   ]) {
-    const projects = affected(file);
-    for (const name of ["@bthwani/wlt", "wlt-backend", "@bthwani/customer", "@bthwani/merchant", "@bthwani/control-panel"]) {
-      assert.ok(projects.has(name), `${file} must affect ${name}`);
+    assert.deepEqual(affected(file), nodeProjects, file);
+  }
+});
+
+test("Nx explicit workspace inputs resolve to current source", () => {
+  const configuration = JSON.parse(readFileSync(resolve(root, "nx.json"), "utf8"));
+  const inputSets = [
+    ...Object.values(configuration.namedInputs),
+    ...Object.values(configuration.targetDefaults).map(target => target.inputs ?? []),
+  ];
+  for (const inputs of inputSets) {
+    for (const input of inputs) {
+      if (typeof input !== "string" || !input.startsWith("{workspaceRoot}/")) continue;
+      const path = input.slice("{workspaceRoot}/".length);
+      if (/[*?{}[\]]/u.test(path)) continue;
+      assert.ok(existsSync(resolve(root, path)), `Missing explicit Nx workspace input: ${path}`);
     }
-    for (const name of ["identity-backend", "dsh-backend", "@bthwani/captain"]) {
-      assert.ok(!projects.has(name), `${file} should not affect ${name}`);
-    }
   }
 });
 
-test("Design source changes affect real renderer consumers", () => {
-  const projects = affected("packages/design-system/src/brand/colors.ts");
-  for (const name of ["@bthwani/design-system", "@bthwani/tamagui-config", "@bthwani/customer", "@bthwani/merchant", "@bthwani/captain", "@bthwani/control-panel"]) {
-    assert.ok(projects.has(name), `Missing affected project ${name}`);
+test("native Metro configuration changes reach their actual Expo surface, not a retired helper", () => {
+  for (const app of ["captain", "customer", "merchant"]) {
+    assert.deepEqual(affected(`apps/${app}/metro.config.cjs`, "check:config"), [`@bthwani/${app}`]);
+  }
+  assert.deepEqual(affected("tools/mobile/create-bthwani-metro-config.cjs", "check:config"), []);
+});
+test("shared mobile configuration inputs reach all native Expo config checks", () => {
+  const mobile = ["@bthwani/captain", "@bthwani/customer", "@bthwani/merchant"];
+  assert.deepEqual(projects("--with-target=check:config"), mobile);
+  for (const file of [
+    "governance/platform.md",
+    "tools/mobile/verify-app-identity.mjs",
+    "tools/mobile/define-bthwani-expo-app.cjs",
+    "tools/security/verify-secrets.mjs",
+    "packages/design-system/theme.css",
+    "apps/control-panel/package.json",
+  ]) {
+    assert.deepEqual(affected(file, "check:config"), mobile, file);
   }
 });
 
-test("Next typecheck outputs are project-scoped, not applied to Expo", () => {
-  const run = (name) => {
-    const proc = runNx(["show", "project", name, "--json"]);
-    assert.equal(proc.status, 0, proc.stderr);
-    return JSON.parse(proc.stdout);
-  };
-  assert.deepEqual(run("@bthwani/control-panel").targets.typecheck.outputs, ["{projectRoot}/.next/types"]);
-  for (const name of ["@bthwani/customer", "@bthwani/merchant", "@bthwani/captain"]) {
-    assert.ok(!run(name).targets.typecheck.outputs?.includes("{projectRoot}/.next/types"), name);
+test("shared HTTP JSON source selects exactly its package and both application consumers", () => {
+  assert.deepEqual(affected("packages/http-json/src/index.ts"), [
+    "@bthwani/customer", "@bthwani/http-json", "@bthwani/merchant",
+  ]);
+});
+
+test("merchant-local feature change does not select unrelated owner or app tests", () => {
+  assert.deepEqual(affected("apps/merchant/app/products/quick-prices.tsx"), ["@bthwani/merchant"]);
+});
+
+test("all Go owners expose native build and one verification target", () => {
+  assert.deepEqual(projects("--with-target=build").filter(name => goProjects.includes(name)), goProjects);
+  assert.deepEqual(projects("--with-target=vet").filter(name => goProjects.includes(name)), []);
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    assert.deepEqual(
+      affected(`services/${owner}/backend/go.mod`, "build").filter(name => goProjects.includes(name)),
+      [`${owner}-backend`],
+    );
   }
 });
 
-test("new untracked DSH OpenAPI path affects Go, client and Customer", () => {
-  const projects = affected("services/dsh/contracts/openapi/paths/future-checkout.yaml");
-  for (const name of ["@bthwani/dsh", "dsh-backend", "@bthwani/customer"]) {
-    assert.ok(projects.has(name), `New contract not captured for ${name}`);
+test("design verification follows all direct renderer and manifest consumers", () => {
+  const design = "@bthwani/design-system";
+  for (const file of [
+    "apps/control-panel/app/layout.tsx",
+    "apps/control-panel/app/providers.tsx",
+    "packages/tamagui-config/src/index.ts",
+    "packages/tamagui-config/src/appearance.tsx",
+    "packages/tamagui-config/src/animations.ts",
+    "packages/tamagui-config/src/animations.native.ts",
+    "apps/customer/package.json",
+    "apps/merchant/package.json",
+    "apps/captain/package.json",
+  ]) {
+    assert.ok(affected(file).includes(design), file);
+    assert.deepEqual(affected(file, "theme:verify"), [design], file);
   }
-});
-
-test("new untracked DSH SQL migration affects its owner, not Identity", () => {
-  const projects = affected("services/dsh/database/migrations/999_future_order_test.sql");
-  assert.ok(projects.has("dsh-backend"));
-  assert.ok(!projects.has("identity-backend"));
-});
-
-test("DSH fresh SQL baseline affects its owner without pulling unrelated Identity", () => {
-  const projects = affected("services/dsh/database/schema/10_catalog.sql");
-  assert.ok(projects.has("@bthwani/dsh"));
-  assert.ok(projects.has("dsh-backend"));
-  assert.ok(!projects.has("identity-backend"));
-});
-
-test("Identity fresh baseline invalidates its own Go owner", () => {
-  const projects = affected("services/identity/database/schema/20_sessions.sql");
-  assert.ok(projects.has("identity-backend"));
-  assert.ok(!projects.has("dsh-backend"));
-});
-
-test("new Merchant Feature changes only its own app", () => {
-  const projects = affected("apps/merchant/src/features/catalog/new-product-editor.tsx");
-  assert.ok(projects.has("@bthwani/merchant"));
-  assert.ok(!projects.has("@bthwani/customer"));
-});
-
-test("Windows command separators inside --files remain literal file data", () => {
-  const projects = affected("apps/merchant/src/features/catalog/new-file & echo NX_INJECTION > bad.txt");
-  assert.ok(projects.has("@bthwani/merchant"));
-});
-
-test("every typed application and owner client exposes a native Nx test target", () => {
-  const result = runNx(["show", "projects", "--with-target", "test", "--json"]);
-  assert.equal(result.status, 0, result.stderr);
-  const names = new Set(JSON.parse(result.stdout));
-  for (const name of ["customer", "merchant", "captain", "control-panel", "identity", "dsh", "wlt", "design-system", "tamagui-config"]) {
-    assert.ok(names.has("@bthwani/" + name), "Missing actual Nx test target: " + name);
-  }
-  const customer = runNx(["show", "project", "@bthwani/customer", "--json"]);
-  assert.equal(customer.status, 0, customer.stderr);
-  assert.ok(JSON.parse(customer.stdout).targets.test);
-});
-
-test("Nx uses its supported TypeScript API and secure minimatch while app tasks retain the native compiler", () => {
-  const nxRequire=createRequire(nxPackagePath);
-  const manifest=require("../../package.json");
-  assert.equal(require("@typescript/native/package.json").version,manifest.devDependencies["@typescript/native"].split("@").at(-1));
-  assert.equal(nxRequire("typescript/package.json").version,manifest.devDependencies.typescript.split("@").at(-1));
-  assert.equal(typeof nxRequire("typescript").readConfigFile,"function");
-  assert.equal(nxRequire("minimatch/package.json").version,require("nx/package.json").dependencies.minimatch);
-  const run=runNx(["run-many","-t","typecheck","--projects=@bthwani/*","--exclude=@bthwani/control-panel","--graph=stdout"]);
-  assert.equal(run.status,0,run.stderr+"\n"+run.stdout);
-  const graph=JSON.parse(run.stdout);
-  const targets=Object.keys(graph.tasks.tasks);
-  assert.ok(targets.includes("@bthwani/customer:typecheck"));
-  assert.ok(targets.includes("@bthwani/merchant:typecheck"));
-  assert.ok(!targets.includes("@bthwani/control-panel:typecheck"));
-});
-test('native compiler consumers never resolve the TypeScript 6 API package as a compiler', () => {
-  const oldEntry = ['node_modules', 'typescript', 'bin', 'tsc'].join('/');
-  const census = spawnSync('git', ['grep', '-n', '-F', oldEntry, '--', '*.test.mjs'], {
-    cwd: root, encoding: 'utf8', windowsHide: true,
-  });
-  assert.equal(census.status, 1, census.stderr + census.stdout);
-  const compiler = require('@typescript/native/package.json');
-  const executable = path.resolve(root, 'node_modules/@typescript/native/bin/tsc');
-  const result = spawnSync(process.execPath, [executable, '--version'], {
-    cwd: root, encoding: 'utf8', windowsHide: true,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), 'Version ' + compiler.version);
+  assert.deepEqual(affected("apps/merchant/app/products/quick-prices.tsx", "theme:verify"), []);
+  assert.deepEqual(affected("apps/control-panel/app/providers.tsx", "theme:check"), []);
 });

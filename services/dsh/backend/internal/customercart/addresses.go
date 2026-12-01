@@ -1,14 +1,10 @@
 package customercart
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"io"
 	"math"
-	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -16,6 +12,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 // Address is a private DSH record, not an Identity account or a serviceability decision.
@@ -68,59 +66,15 @@ func validAddressChange(v *AddressChange) bool {
 		v.ExpectedVersion != nil && *v.ExpectedVersion >= 0 && *v.ExpectedVersion < maxJSONSafeInteger
 }
 
-// Decode a single bounded object with exact unique field names. No caller actor, arbitrary city override or derived serviceability.
+// All address fields are required by the owner. The shared command boundary
+// rejects ambiguous names and malformed Unicode before domain validation.
 func decodeAddressChange(w http.ResponseWriter, r *http.Request) (AddressChange, bool) {
 	var v AddressChange
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
-		return v, false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil || !utf8.Valid(body) {
-		return v, false
-	}
-	d := json.NewDecoder(bytes.NewReader(body))
-	token, err := d.Token()
-	if err != nil || token != json.Delim('{') {
-		return v, false
-	}
-	seen := map[string]bool{}
-	for d.More() {
-		t, e := d.Token()
-		key, ok := t.(string)
-		if e != nil || !ok || seen[key] {
-			return v, false
-		}
-		seen[key] = true
-		var field any
-		switch key {
-		case "cityId":
-			field = &v.CityID
-		case "label":
-			field = &v.Label
-		case "details":
-			field = &v.Details
-		case "latitude":
-			field = &v.Latitude
-		case "longitude":
-			field = &v.Longitude
-		case "expectedVersion":
-			field = &v.ExpectedVersion
-		default:
-			return v, false
-		}
-		if d.Decode(field) != nil {
-			return v, false
-		}
-	}
-	end, e := d.Token()
-	if e != nil || end != json.Delim('}') || d.Decode(new(any)) != io.EOF || len(seen) != 6 || !validAddressChange(&v) {
-		return v, false
+	if !decodeCustomerCommand(w, r, 4096, &v) || !validAddressChange(&v) {
+		return AddressChange{}, false
 	}
 	return v, true
 }
-
-const addressFields = "id,city_id,label,details,latitude,longitude,version"
 
 func scanAddress(row interface{ Scan(...any) error }) (Address, error) {
 	var a Address
@@ -144,13 +98,13 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, "customer_addresses")
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, "SELECT "+addressFields+" FROM customer_addresses WHERE actor_id=$1 AND id COLLATE \"C\" > $2 ORDER BY id COLLATE \"C\" LIMIT $3", actor, after, addressPageLimit+1)
+	rows, err := tx.QueryContext(ctx, "SELECT id,city_id,label,details,latitude,longitude,version FROM "+pq.QuoteIdentifier(h.schema)+".customer_addresses WHERE actor_id=$1 AND id COLLATE \"C\" > $2 ORDER BY id COLLATE \"C\" LIMIT $3", actor, after, addressPageLimit+1)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -195,13 +149,13 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, "customer_addresses")
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	address, err := scanAddress(tx.QueryRowContext(ctx, "SELECT "+addressFields+" FROM customer_addresses WHERE actor_id=$1 AND id=$2", actor, id))
+	address, err := scanAddress(tx.QueryRowContext(ctx, "SELECT id,city_id,label,details,latitude,longitude,version FROM "+pq.QuoteIdentifier(h.schema)+".customer_addresses WHERE actor_id=$1 AND id=$2", actor, id))
 	missing := errors.Is(err, sql.ErrNoRows)
 	if (err != nil && !missing) || tx.Commit() != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
@@ -258,7 +212,7 @@ func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writeAddress(ctx context.Context, actor, token, id string, c AddressChange) (AddressResult, int) {
-	tx, err := h.begin(ctx, true, "customer_addresses", "service_cities")
+	tx, err := h.begin(ctx, true)
 	if err != nil {
 		return AddressResult{}, 503
 	}
@@ -267,7 +221,7 @@ func (h *Handler) writeAddress(ctx context.Context, actor, token, id string, c A
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84933,hashtext($1))", actor+":"+id); err != nil {
 		return AddressResult{}, 503
 	}
-	old, err := scanAddress(tx.QueryRowContext(ctx, "SELECT "+addressFields+" FROM customer_addresses WHERE actor_id=$1 AND id=$2 FOR UPDATE", actor, id))
+	old, err := scanAddress(tx.QueryRowContext(ctx, "SELECT id,city_id,label,details,latitude,longitude,version FROM "+pq.QuoteIdentifier(h.schema)+".customer_addresses WHERE actor_id=$1 AND id=$2 FOR UPDATE", actor, id))
 	exists := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return AddressResult{}, 503
@@ -280,16 +234,16 @@ func (h *Handler) writeAddress(ctx context.Context, actor, token, id string, c A
 			return AddressResult{}, 409
 		}
 		var active bool
-		if err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR SHARE", c.CityID).Scan(&active); errors.Is(err, sql.ErrNoRows) || err == nil && !active {
+		if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(h.schema)+".service_cities WHERE id=$1 FOR SHARE", c.CityID).Scan(&active); errors.Is(err, sql.ErrNoRows) || err == nil && !active {
 			return AddressResult{}, 404
 		}
 		if err != nil {
 			return AddressResult{}, 503
 		}
 		if exists {
-			_, err = tx.ExecContext(ctx, "UPDATE customer_addresses SET city_id=$3,label=$4,details=$5,latitude=$6,longitude=$7,version=$8,updated_at=transaction_timestamp() WHERE actor_id=$1 AND id=$2 AND version=$9", actor, id, c.CityID, c.Label, c.Details, *c.Latitude, *c.Longitude, proposed.Version, *c.ExpectedVersion)
+			_, err = tx.ExecContext(ctx, "UPDATE "+pq.QuoteIdentifier(h.schema)+".customer_addresses SET city_id=$3,label=$4,details=$5,latitude=$6,longitude=$7,version=$8,updated_at=transaction_timestamp() WHERE actor_id=$1 AND id=$2 AND version=$9", actor, id, c.CityID, c.Label, c.Details, *c.Latitude, *c.Longitude, proposed.Version, *c.ExpectedVersion)
 		} else {
-			_, err = tx.ExecContext(ctx, "INSERT INTO customer_addresses(actor_id,id,city_id,label,details,latitude,longitude,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", actor, id, c.CityID, c.Label, c.Details, *c.Latitude, *c.Longitude, proposed.Version)
+			_, err = tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(h.schema)+".customer_addresses(actor_id,id,city_id,label,details,latitude,longitude,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", actor, id, c.CityID, c.Label, c.Details, *c.Latitude, *c.Longitude, proposed.Version)
 		}
 		if err != nil {
 			return AddressResult{}, 503

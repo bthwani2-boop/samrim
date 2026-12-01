@@ -2,26 +2,27 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/lib/pq"
 )
 
-// MerchantStore is the DSH owner's current business standing for a Store.
-// It does not imply publication, payout rights, or an Operator permission.
+// MerchantStore is a read projection of DSH ownership, not a permission
+// to publish, pay out, or act as an Operator.
 type MerchantStore struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Relation  string `json:"relation"`
 	Published bool   `json:"published"`
 }
+
 type MerchantStoreStanding struct {
 	ActorID string          `json:"actorId"`
 	Stores  []MerchantStore `json:"stores"`
 }
 
-// Only DSH's canonical store-owner database may answer this query. A
-// missing lister fails closed rather than synthesizing a Store from Identity.
 type MerchantStoreLister interface {
 	ListOwnedMerchantStores(context.Context, string) ([]MerchantStore, error)
 }
@@ -42,7 +43,7 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return MerchantStoreStanding{}, ErrIdentityUnavailable
 	}
-	if err != nil || actor.Subject == "" || strings.TrimSpace(actor.Subject) != actor.Subject {
+	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return MerchantStoreStanding{}, ErrUnauthorized
 	}
 	if actor.Role != MerchantRole {
@@ -52,7 +53,7 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 		return MerchantStoreStanding{}, ErrStoreOwnerUnavailable
 	}
 	stores, err := reader.ListOwnedMerchantStores(ctx, actor.Subject)
-	if err != nil {
+	if err != nil || len(stores) > 100 {
 		return MerchantStoreStanding{}, ErrStoreOwnerUnavailable
 	}
 	if stores == nil {
@@ -61,42 +62,30 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 	return MerchantStoreStanding{ActorID: actor.Subject, Stores: stores}, nil
 }
 
-// ListOwnedMerchantStores reads *only* the rows owned by the verified actor.
-// It uses the established DSH schema-bound read transaction and a hard upper
-// bound; oversized results fail closed, never silently hide authority.
+// The repository uses the same representation contract before querying
+// the canonical ownership predicate, and never returns a partial page.
 func (g *PostgresStoreGrants) ListOwnedMerchantStores(ctx context.Context, actorID string) ([]MerchantStore, error) {
-	if g == nil || g.db == nil || actorID == "" || strings.TrimSpace(actorID) != actorID {
+	if g == nil || g.db == nil || !identityaccess.ValidActorID(actorID) {
 		return nil, ErrForbidden
 	}
-	tx, err := beginScopedStoreTx(ctx, g.db, g.schema, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	rows, err := g.db.QueryContext(ctx, `SELECT id,name,relation,published FROM `+pq.QuoteIdentifier(g.schema)+`.stores
+ WHERE owner_actor_id=$1 ORDER BY id LIMIT 101`, actorID)
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,relation,published FROM stores
-        WHERE owner_actor_id=$1 ORDER BY id LIMIT 101`, actorID)
-	if err != nil {
-		return nil, err
-	}
+	defer rows.Close()
 	stores := make([]MerchantStore, 0)
 	for rows.Next() {
-		if len(stores) >= 100 {
-			rows.Close()
+		if len(stores) == 100 {
 			return nil, ErrStoreOwnerUnavailable
 		}
 		var store MerchantStore
-		if err = rows.Scan(&store.ID, &store.Name, &store.Relation, &store.Published); err != nil {
-			rows.Close()
+		if err := rows.Scan(&store.ID, &store.Name, &store.Relation, &store.Published); err != nil {
 			return nil, err
 		}
 		stores = append(stores, store)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return stores, nil

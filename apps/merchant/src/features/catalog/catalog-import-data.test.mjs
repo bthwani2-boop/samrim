@@ -38,7 +38,7 @@ test("bounded file reader preserves UTF-8, rejects inconsistent size and never r
   assert.deepEqual(read.bytes,new TextEncoder().encode(csv));
   const bom=new Uint8Array([239,187,191,...read.bytes]);
   const withBom=await readCatalogCsv(new Blob([bom]),signal);
-  assert.equal(withBom.source,csv);
+  assert.equal(withBom.source, `\uFEFF${csv}`);
   assert.deepEqual(withBom.bytes,bom);
   await assert.rejects(readCatalogCsv(new Blob([new Uint8Array([0xff])]), signal), /CSV_FORMAT/);
   await assert.rejects(readCatalogCsv({ size: csvPreviewByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
@@ -185,5 +185,53 @@ test("CSV cleanup rejection preserves the original error and releases the stream
   await assert.rejects(readCatalogCsv({ size: 1, stream() { assert.fail("aborted read"); } }, controller.signal), /abort/i);
   for (const size of [0, -1, 1.5, NaN]) {
     await assert.rejects(readCatalogCsv({ size, stream() { assert.fail("invalid size read"); } }, signal), /CSV_LIMIT/);
+  }
+});
+
+test("manifest preserves bounded invalid-row diagnostics without granting edit targets", async () => {
+  const { buildImportManifest } = await import("./catalog-import-data.ts");
+  const draft = { id: "of-a", draftVersion: 7 };
+  const longName = "ق".repeat(161);
+  const rows = [
+    { row: 2, name: "قهوة", priceYer: "0", stockUnits: "-1", reason: "invalid", editableDraft: draft },
+    { row: 3, name: longName, priceYer: "1".repeat(20), stockUnits: "1".repeat(11), reason: "invalid" },
+    { row: 4, name: "a\u0001b", priceYer: "2\u007f", stockUnits: "3\n", reason: "invalid" },
+    { row: 5, name: "😀".repeat(160), priceYer: "1".repeat(19), stockUnits: "1".repeat(10), reason: "invalid" },
+    { row: 6, name: "شاي", priceYer: "100", stockUnits: "2", reason: "existing-store-name", editableDraft: draft },
+    { row: 7, name: "ماء", priceYer: "100", stockUnits: "2", reason: "existing-store-name", editableDraft: draft },
+    { row: 8, name: "سكر", priceYer: "100", stockUnits: "2", reason: "owner-review" },
+  ];
+  const digest = "a".repeat(64);
+  const manifest = buildImportManifest(rows, digest, new Set([2, 3, 4, 5, 6, 8]));
+  assert.deepEqual(manifest, {
+    sourceSha256: digest,
+    rows: [
+      { row: 2, name: "قهوة", priceYer: "0", stockUnits: "-1", sourceIssue: "INVALID_ROW" },
+      { row: 3, name: "", priceYer: "", stockUnits: "", sourceIssue: "INVALID_ROW" },
+      { row: 4, name: "", priceYer: "", stockUnits: "", sourceIssue: "INVALID_ROW" },
+      { row: 5, name: "😀".repeat(160), priceYer: "1".repeat(19), stockUnits: "1".repeat(10), sourceIssue: "INVALID_ROW" },
+      { row: 6, name: "شاي", priceYer: "100", stockUnits: "2", offerId: "of-a", expectedVersion: 7 },
+      { row: 7, name: "ماء", priceYer: "100", stockUnits: "2" },
+      { row: 8, name: "سكر", priceYer: "100", stockUnits: "2" },
+    ],
+  });
+  assert.equal(rows[0].editableDraft, draft);
+});
+
+test("file decoding and direct CSV admission agree on one optional UTF-8 BOM", async () => {
+  const signal = new AbortController().signal;
+  const csv = `${header}قهوة,1200,5`;
+  for (const count of [0, 1, 2, 3]) {
+    const text = "\uFEFF".repeat(count) + csv;
+    const bytes = new TextEncoder().encode(text);
+    const file = await readCatalogCsv(new Blob([bytes]), signal);
+    assert.deepEqual(file.bytes, bytes);
+    assert.equal(file.source, text);
+    if (count <= 1) {
+      assert.deepEqual(previewCatalogCsv(file.source), previewCatalogCsv(text));
+    } else {
+      assert.throws(() => previewCatalogCsv(text), /CSV_HEADER/);
+      assert.throws(() => previewCatalogCsv(file.source), /CSV_HEADER/);
+    }
   }
 });

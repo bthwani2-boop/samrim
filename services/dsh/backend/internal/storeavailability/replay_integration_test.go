@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Called only from the existing guarded disposable PostgreSQL test. Requests
@@ -41,7 +44,7 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 		"operationId": "historical-pause-001", "expectedVersion": 1,
 		"weekly":             []WeeklyWindow{{Weekday: time.Monday, Opens: 600, Closes: 1200}},
 		"preparationMinutes": 10, "reason": "Exact original request",
-		"pausedUntil": time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339Nano),
+		"pausedUntil": time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond).Format(time.RFC3339Nano),
 	}
 	patch := func(body map[string]any) (int, Snapshot, bool) {
 		encoded, err := json.Marshal(body)
@@ -63,6 +66,15 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 			}
 		}
 		return w.Code, result.Availability, result.Replay
+	}
+	// Reject a new nonrepresentable timestamp without consuming the operation ID.
+	invalid := make(map[string]any)
+	for key, value := range input {
+		invalid[key] = value
+	}
+	invalid["pausedUntil"] = time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond).Add(time.Nanosecond).Format(time.RFC3339Nano)
+	if code, _, _ := patch(invalid); code != http.StatusBadRequest {
+		t.Fatalf("lossy new pause admitted: %d", code)
 	}
 	code, original, replay := patch(input)
 	if code != 200 || replay || original.Version != 2 {
@@ -125,11 +137,28 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 		orphan[k] = v
 	}
 	orphan["operationId"] = "orphan-command-001"
+	// Match the actual direct repository request hash. A wrong hash alone
+	// would not distinguish audit validation from mere command deduplication.
+	orphanChange := AuthorizedChange{
+		Change: Change{
+			StoreID: id, OperationID: "orphan-command-001", ExpectedVersion: 1,
+			Timezone: "Europe/London", Weekly: input["weekly"].([]WeeklyWindow),
+			PausedUntil: original.PausedUntil, PreparationMinutes: 10, Reason: original.Reason,
+		},
+		ActorID: "synthetic-replay-owner", AuthoritySource: "MERCHANT_STORE_GRANT", PolicyVersion: 2,
+	}
+	orphanHash, err := commandHash(orphanChange)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s.store_operational_commands
 		(store_id,operation_id,request_hash,resulting_version,result_snapshot)
-		SELECT store_id,$2,request_hash,resulting_version,result_snapshot FROM %s.store_operational_commands
-		WHERE store_id=$1 AND operation_id=$3`, schema, schema), id, orphan["operationId"], input["operationId"]); err != nil {
+		SELECT store_id,$2,$3,resulting_version,result_snapshot FROM %s.store_operational_commands
+		WHERE store_id=$1 AND operation_id=$4`, schema, schema), id, orphanChange.OperationID, orphanHash, input["operationId"]); err != nil {
 		t.Fatal(err)
+	}
+	if got, replay, err := repo.Apply(ctx, orphanChange); !errors.Is(err, ErrUnknownResult) || replay || got.Version != 0 {
+		t.Fatalf("direct writer trusted command without audit: %+v replay=%v err=%v", got, replay, err)
 	}
 	if code, _, _ := patch(orphan); code != http.StatusServiceUnavailable {
 		t.Fatalf("orphan command did not fail closed: status=%d", code)
@@ -172,7 +201,7 @@ func assertReplayFallbackRechecksOwnership(t *testing.T, ctx context.Context, db
 	t.Helper()
 	// Hold availability so Apply has acquired Store authority but cannot yet
 	// discover its stale expectedVersion. Queue a transfer behind its Store lock.
-	blocker, err := beginScopedStoreTx(ctx, db, schema, nil)
+	blocker, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +211,7 @@ func assertReplayFallbackRechecksOwnership(t *testing.T, ctx context.Context, db
 		t.Fatal(err)
 	}
 	var version int64
-	if err = blocker.QueryRowContext(ctx, `SELECT version FROM store_operational_availability WHERE store_id=$1 FOR UPDATE`, storeID).Scan(&version); err != nil {
+	if err = blocker.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(schema)+`.store_operational_availability WHERE store_id=$1 FOR UPDATE`, storeID).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
 	change := AuthorizedChange{Change: Change{StoreID: storeID, OperationID: "fallback-race-001", ExpectedVersion: version - 1,

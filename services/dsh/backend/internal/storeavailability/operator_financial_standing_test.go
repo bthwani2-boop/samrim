@@ -2,7 +2,6 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,115 +9,90 @@ import (
 	"testing"
 )
 
-type financeStandingIdentity struct {
-	fakeIdentity
-	grant string
-	calls int
+type financialStandingAdmissionIdentity struct {
+	t                         *testing.T
+	role                      ActorRole
+	sessionErr, permissionErr error
+	sessions, permissions     int
 }
 
-func (i *financeStandingIdentity) RequireOperatorPermission(_ context.Context, _ string, _ string, permission string) error {
-	i.calls++
-	if permission != "finance" || i.grant != "finance" {
-		return ErrForbidden
+func (i *financialStandingAdmissionIdentity) ResolveCurrentSession(_ context.Context, token string) (VerifiedActor, error) {
+	i.sessions++
+	if token != "synthetic" {
+		i.t.Fatalf("unexpected credential passed to Identity")
 	}
-	return nil
+	if i.sessionErr != nil {
+		return VerifiedActor{}, i.sessionErr
+	}
+	return VerifiedActor{Subject: "operator-a", Role: i.role}, nil
 }
-func financialStandingMux(identity IdentitySessions, grants *PostgresStoreGrants) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("/v1/operators/stores/{storeID}/financial-standing", NewOperatorFinancialStandingHandler(identity, grants))
-	return mux
+
+func (i *financialStandingAdmissionIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
+	i.permissions++
+	if token != "synthetic" || actor != "operator-a" || permission != "finance" {
+		i.t.Fatalf("incorrect Finance authorization boundary: actor=%q permission=%q", actor, permission)
+	}
+	return i.permissionErr
 }
 
 func TestOperatorFinancialStandingAdmission(t *testing.T) {
 	const path = "/v1/operators/stores/store-a/financial-standing"
 	for _, tc := range []struct {
-		name, method, path, body, grant string
-		role                            ActorRole
-		authenticated                   bool
-		status, calls                   int
+		name, method, target, body, auth string
+		role                             ActorRole
+		sessionErr, permissionErr        error
+		chunked, duplicateAuth           bool
+		status, sessions, permissions    int
+		code                             string
 	}{
-		{"anonymous", "GET", path, "", "finance", OperatorRole, false, 401, 0},
-		{"merchant", "GET", path, "", "finance", MerchantRole, true, 403, 0},
-		{"operations", "GET", path, "", "operations", OperatorRole, true, 403, 1},
-		{"unknown grant", "GET", path, "", "", OperatorRole, true, 403, 1},
-		{"query injection", "GET", path + "?actorId=other", "", "finance", OperatorRole, true, 400, 0},
-		{"empty query", "GET", path + "?", "", "finance", OperatorRole, true, 400, 0},
-		{"body", "GET", path, "{}", "finance", OperatorRole, true, 400, 0},
-		{"invalid Store", "GET", strings.Replace(path, "store-a", "STORE", 1), "", "finance", OperatorRole, true, 400, 0},
-		{"HEAD", "HEAD", path, "", "finance", OperatorRole, true, 405, 0},
-		{"write", "POST", path, "", "finance", OperatorRole, true, 405, 0},
-		{"unavailable", "GET", path, "", "finance", OperatorRole, true, 503, 1},
+		{name: "anonymous", method: "GET", target: path, status: 401, code: "UNAUTHENTICATED"},
+		{name: "duplicate authorization", method: "GET", target: path, auth: "Bearer synthetic", duplicateAuth: true, status: 401, code: "UNAUTHENTICATED"},
+		{name: "malformed authorization", method: "GET", target: path, auth: "Bearer synthetic other", status: 401, code: "UNAUTHENTICATED"},
+		{name: "revoked session", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrUnauthorized, status: 401, sessions: 1, code: "UNAUTHENTICATED"},
+		{name: "identity unavailable", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrIdentityUnavailable, status: 503, sessions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
+		{name: "merchant", method: "GET", target: path, auth: "Bearer synthetic", role: MerchantRole, status: 403, sessions: 1, code: "STORE_OPERATION_FORBIDDEN"},
+		{name: "other permission", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrForbidden, status: 403, sessions: 1, permissions: 1, code: "STORE_OPERATION_FORBIDDEN"},
+		{name: "permission owner unavailable", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrIdentityUnavailable, status: 503, sessions: 1, permissions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
+		{name: "query injection", method: "GET", target: path + "?actorId=other", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "empty query", method: "GET", target: path + "?", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "body", method: "GET", target: path, body: "{}", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "chunked body", method: "GET", target: path, auth: "Bearer synthetic", chunked: true, status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "invalid Store", method: "GET", target: strings.Replace(path, "store-a", "STORE", 1), auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer synthetic", status: 405},
+		{name: "write", method: "POST", target: path, auth: "Bearer synthetic", status: 405},
+		{name: "authorized but missing database", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, status: 503, sessions: 1, permissions: 1, code: "STORE_OWNER_UNAVAILABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			identity := &financeStandingIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: tc.role}}, grant: tc.grant}
-			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			if tc.authenticated {
-				req.Header.Set("Authorization", "Bearer synthetic")
+			identity := &financialStandingAdmissionIdentity{t: t, role: tc.role, sessionErr: tc.sessionErr, permissionErr: tc.permissionErr}
+			mux := http.NewServeMux()
+			mux.Handle("/v1/operators/stores/{storeID}/financial-standing", NewOperatorFinancialStandingHandler(identity, nil))
+			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
 			}
+			if tc.duplicateAuth {
+				req.Header.Add("Authorization", tc.auth)
+			}
+			if tc.chunked {
+				req.TransferEncoding = []string{"chunked"}
+				req.ContentLength = -1
+			}
+			req.Header.Set("X-Actor-ID", "untrusted-actor")
 			w := httptest.NewRecorder()
-			financialStandingMux(identity, nil).ServeHTTP(w, req)
-			if w.Code != tc.status || identity.calls != tc.calls || w.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("got %d calls=%d body=%s", w.Code, identity.calls, w.Body.String())
+			mux.ServeHTTP(w, req)
+			if w.Code != tc.status || identity.sessions != tc.sessions || identity.permissions != tc.permissions || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("status=%d sessions=%d permissions=%d response=%s", w.Code, identity.sessions, identity.permissions, w.Body.String())
+			}
+			if tc.status == 405 {
+				if w.Header().Get("Allow") != "GET" || w.Body.Len() != 0 {
+					t.Fatal("method rejection is not read-only")
+				}
+				return
+			}
+			var errorBody map[string]string
+			if err := json.Unmarshal(w.Body.Bytes(), &errorBody); err != nil || len(errorBody) != 1 || errorBody["code"] != tc.code {
+				t.Fatalf("unexpected rejection representation: %s (%v)", w.Body.String(), err)
 			}
 		})
 	}
-}
-
-// Invoked by the existing real Identity + DSH PostgreSQL fixture, not a mock
-// or shared environment. Finance permission changes are test-local only.
-func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenMerchant, store string) {
-	t.Helper()
-	server := httptest.NewServer(financialStandingMux(identity, grants))
-	defer server.Close()
-	read := func(token, id string, want int) FinancialStanding {
-		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1/operators/stores/"+id+"/financial-standing", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("financial standing got %d want %d", resp.StatusCode, want)
-		}
-		var result FinancialStanding
-		if want == 200 {
-			if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return result
-	}
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := db.ExecContext(ctx, query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read("", store, 401)
-	read(tokenMerchant, store, 403)
-	read(tokenOperator, store, 403)
-	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'finance')", operator)
-	assert := func(owner string) {
-		t.Helper()
-		got := read(tokenOperator, store, 200)
-		if got != (FinancialStanding{ActorID: operator, StoreID: store, Relation: "MARKETPLACE", OwnerActorID: owner}) {
-			t.Fatalf("incorrect owner standing %+v", got)
-		}
-	}
-	assert(merchantA)
-	read(tokenOperator, "absent-finance-store", 404)
-	exec("UPDATE "+dshSchema+".stores SET published=true,owner_actor_id=$1 WHERE id=$2", merchantB, store)
-	assert(merchantB)
-	exec("UPDATE "+dshSchema+".stores SET published=false,owner_actor_id=$1 WHERE id=$2", merchantA, store)
-	exec("UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", operator)
-	read(tokenOperator, store, 403)
-	read(tokenOperator, "absent-finance-store", 403)
-	t.Log("DSH_FINANCIAL_STANDING_PASS real_identity=true real_postgres=true unpublished=true published=true owner_transfer=true permission_revocation=true")
 }

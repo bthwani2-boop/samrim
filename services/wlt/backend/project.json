@@ -2,17 +2,45 @@
   "name": "wlt-backend",
   "root": "services/wlt/backend",
   "projectType": "application",
-  "implicitDependencies": ["@bthwani/wlt", "@bthwani/identity"],
+  "implicitDependencies": [
+    "@bthwani/wlt"
+  ],
   "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "inputs": [
+        "default",
+        "goToolchain"
+      ],
+      "options": {
+        "command": "go build -mod=readonly ./...",
+        "cwd": "services/wlt/backend",
+        "env": {
+          "GOTOOLCHAIN": "local",
+          "GOWORK": "off"
+        }
+      }
+    },
     "test": {
       "executor": "nx:run-commands",
       "cache": false,
-      "inputs": ["default", "goToolchain"],
+      "inputs": [
+        "default",
+        "^default",
+        "goToolchain",
+        "goTestHarness",
+        "identityRuntimeOwner",
+        "dshRuntimeOwner"
+      ],
       "options": {
         "command": "node tools/dev/check-go.mjs --quick --module=wlt",
         "cwd": "."
       }
     }
   },
-  "tags": ["scope:wlt", "type:go-backend"]
+  "tags": [
+    "scope:wlt",
+    "type:go-backend"
+  ]
 }

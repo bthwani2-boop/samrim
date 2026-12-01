@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	json "encoding/json/v2"
@@ -21,6 +22,7 @@ const (
 	sessionPath           = "/v1/sessions/current"
 	financePermissionPath = "/v1/operators/me/permissions/finance"
 	identityReplyLimit    = 4096
+	maxOwnerReplyLimit    = 262144
 )
 
 type principal struct {
@@ -34,13 +36,38 @@ type identityReader struct {
 	client   *http.Client
 }
 
-// Keep authenticated owner requests off ambient proxies and redirects.
-var isolatedOwnerTransport = &http.Transport{
-	Proxy:           nil,
-	DialContext:     (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-	MaxIdleConns:    16,
-	IdleConnTimeout: 90 * time.Second,
+// The caller selects its actual owner contract, not a guessed contract from
+// an HTTP status or a shared error vocabulary. Public health and provider
+// evidence admit only successful documents.
+type ownerDocumentContract uint8
+
+const (
+	identitySessionDocument ownerDocumentContract = iota + 1
+	identityFinanceDocument
+	dshStandingDocument
+	identityHealthDocument
+	sandboxProviderDocument
+)
+
+// Isolated direct owners emit uncompressed JSON. Never silently decompress,
+// follow redirects, or use an ambient proxy for authority-bearing evidence.
+func ownerHTTPClient(dialTimeout, totalTimeout time.Duration, keepAlive bool) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                  nil,
+			DialContext:            (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+			DisableCompression:     true,
+			DisableKeepAlives:      !keepAlive,
+			MaxIdleConns:           16,
+			IdleConnTimeout:        90 * time.Second,
+			MaxResponseHeaderBytes: 16384,
+		},
+		Timeout:       totalTimeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
+
+var isolatedOwnerClient = ownerHTTPClient(2*time.Second, 2*time.Second, true)
 
 func validLoopbackOwnerOrigin(origin string) bool {
 	u, err := url.Parse(origin)
@@ -53,28 +80,31 @@ func validLoopbackOwnerOrigin(origin string) bool {
 	return err == nil && port > 0
 }
 
-func newIdentityReader(origin string, containerMode ...bool) (identityReader, error) {
-	allowedContainer := len(containerMode) == 1 && containerMode[0] && origin == "http://identity:3302"
-	if !allowedContainer && !validLoopbackOwnerOrigin(origin) {
+// Select precisely one isolated runtime boundary.
+func newIdentityReader(origin string, containerMode bool) (identityReader, error) {
+	if containerMode {
+		if origin != "http://identity:3302" {
+			return identityReader{}, errors.New("WLT requires the isolated container Identity origin")
+		}
+	} else if !validLoopbackOwnerOrigin(origin) {
 		return identityReader{}, errors.New("WLT requires the isolated Identity loopback origin")
 	}
-	return identityReader{
-		endpoint: origin + sessionPath,
-		client: &http.Client{
-			Transport:     isolatedOwnerTransport,
-			Timeout:       2 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
-		},
-	}, nil
+	return identityReader{endpoint: origin + sessionPath, client: isolatedOwnerClient}, nil
 }
 
 func validBearer(header string) bool {
 	token, ok := strings.CutPrefix(header, "Bearer ")
-	if !ok || len(token) != 43 || strings.ContainsAny(token, "\r\n") {
+	if !ok || len(token) != 43 || strings.ContainsRune(token, 13) || strings.ContainsRune(token, 10) {
 		return false
 	}
 	digest, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	return err == nil && len(digest) == 32
+}
+
+// Identity owns the opaque actor identifier; never normalize it in WLT.
+func validActorID(id string) bool {
+	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
+		strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
 }
 
 func (identity identityReader) read(ctx context.Context, auth string) (principal, int) {
@@ -83,13 +113,11 @@ func (identity identityReader) read(ctx context.Context, auth string) (principal
 
 func (identity identityReader) readRole(ctx context.Context, auth, role string) (principal, int) {
 	var actor principal
-	status := identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit)
+	status := identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit, identitySessionDocument)
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if actor.ActorID == "" || utf8.RuneCountInString(actor.ActorID) > 128 ||
-		strings.TrimSpace(actor.ActorID) != actor.ActorID || strings.ContainsFunc(actor.ActorID, unicode.IsControl) ||
-		!actor.Expires.After(time.Now()) || actor.Role == "" {
+	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) || actor.Role == "" {
 		return principal{}, http.StatusServiceUnavailable
 	}
 	if actor.Role != role {
@@ -98,9 +126,10 @@ func (identity identityReader) readRole(ctx context.Context, auth, role string) 
 	return actor, http.StatusOK
 }
 
-// Finance requires the current explicit grant for the same verified actor.
+// The explicit Finance grant is bracketed by current Identity sessions.
+// A delayed grant cannot revive a revoked, expired or replaced session.
 func (identity identityReader) finance(ctx context.Context, auth string) (principal, int) {
-	actor, status := identity.readRole(ctx, auth, "operator")
+	before, status := identity.readRole(ctx, auth, "operator")
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -109,70 +138,184 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 		Permission *string `json:"permission"`
 	}
 	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + financePermissionPath
-	status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit)
-	if status != http.StatusOK {
+	if status = identity.readBoundedOwner(ctx, auth, endpoint, &grant, identityReplyLimit, identityFinanceDocument); status != http.StatusOK {
 		return principal{}, status
 	}
 	if grant.ActorID == nil || grant.Permission == nil {
 		return principal{}, http.StatusServiceUnavailable
 	}
-	if *grant.ActorID != actor.ActorID || *grant.Permission != "finance" {
+	if *grant.ActorID != before.ActorID || *grant.Permission != "finance" {
 		return principal{}, http.StatusForbidden
 	}
-	return actor, http.StatusOK
+	after, status := identity.readRole(ctx, auth, "operator")
+	if status != http.StatusOK {
+		return principal{}, status
+	}
+	if ctx.Err() != nil {
+		return principal{}, http.StatusServiceUnavailable
+	}
+	now := time.Now()
+	if before.ActorID != after.ActorID || !before.Expires.After(now) || !after.Expires.After(now) {
+		return principal{}, http.StatusUnauthorized
+	}
+	return after, http.StatusOK
 }
 
-func (identity identityReader) readBoundedOwner(ctx context.Context, auth, endpoint string, destination any, limit int64) int {
+func (identity identityReader) readBoundedOwner(ctx context.Context, auth, endpoint string, destination any, limit int64, contract ownerDocumentContract) int {
 	if !validBearer(auth) {
 		return http.StatusUnauthorized
 	}
-	if identity.client == nil {
+	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, destination, limit, contract)
+	if err != nil {
 		return http.StatusServiceUnavailable
+	}
+	return status
+}
+
+// Development readiness grants no session, serving or financial authority.
+func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
+	if origin != "http://identity:3302" && !validLoopbackOwnerOrigin(origin) {
+		return errors.New("invalid isolated Identity health origin")
+	}
+	var health struct {
+		Status string `json:"status"`
+	}
+	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, identityHealthDocument)
+	if err != nil || status != http.StatusOK || health.Status != "ok" {
+		return errors.New("Identity development dependency unavailable")
+	}
+	return nil
+}
+
+// A status is returned without an error only after the complete response
+// representation establishes the selected owner's success or denial.
+// Unconfirmed responses are not evidence of a revoked credential or grant.
+func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, contract ownerDocumentContract) (int, error) {
+	if client == nil || ctx.Err() != nil || contract < identitySessionDocument || contract > sandboxProviderDocument {
+		return 0, errors.New("owner request unavailable")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return http.StatusServiceUnavailable
+		return 0, err
 	}
-	request.Header.Set("Authorization", auth)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-store")
-	response, err := identity.client.Do(request)
+	if auth != "" {
+		request.Header.Set("Authorization", auth)
+	}
+	response, err := client.Do(request)
 	if err != nil {
-		return http.StatusServiceUnavailable
+		return 0, err
 	}
 	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return response.StatusCode
-	case http.StatusOK:
-	default:
-		return http.StatusServiceUnavailable
+	if contract != sandboxProviderDocument {
+		cache := response.Header.Values("Cache-Control")
+		if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
+			return 0, errors.New("invalid owner cache policy")
+		}
 	}
-	cache := response.Header.Values("Cache-Control")
-	if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
-		return http.StatusServiceUnavailable
+	if response.StatusCode == http.StatusOK {
+		err = decodeBoundedOwnerReply(response, destination, limit)
+	} else {
+		err = decodeOwnerDenial(response, contract, limit)
 	}
-	if err := decodeBoundedOwnerReply(response, destination, limit); err != nil {
-		return http.StatusServiceUnavailable
+	if err != nil {
+		return 0, err
 	}
-	return http.StatusOK
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return response.StatusCode, nil
 }
 
-// Every owner and synthetic provider JSON document is bounded before decoding.
-// Go JSON v2 rejects duplicate member names, invalid Unicode and noncanonical
-// field names; reject unknown members instead of silently dropping them.
+// Identity and DSH publish different exact error envelopes. The session
+// endpoint does not publish 403; only the permission endpoint does.
+// A denial never populates the caller's success destination.
+func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, limit int64) error {
+	field, code := "", ""
+	switch contract {
+	case identitySessionDocument, identityFinanceDocument:
+		field = "error"
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			challenge := response.Header.Values("WWW-Authenticate")
+			if len(challenge) != 1 || challenge[0] != "Bearer realm=\"identity\"" {
+				return errors.New("invalid Identity bearer challenge")
+			}
+			code = "UNAUTHORIZED"
+		case http.StatusForbidden:
+			if contract == identityFinanceDocument {
+				code = "FORBIDDEN"
+			}
+		}
+	case dshStandingDocument:
+		field = "code"
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			code = "UNAUTHENTICATED"
+		case http.StatusForbidden:
+			code = "STORE_OPERATION_FORBIDDEN"
+		}
+	}
+	if code == "" {
+		return errors.New("unconfirmed owner response status")
+	}
+	var denial map[string]string
+	if err := decodeBoundedOwnerReply(response, &denial, limit); err != nil {
+		return err
+	}
+	if len(denial) != 1 || denial[field] != code {
+		return errors.New("invalid owner denial document")
+	}
+	return nil
+}
+
+// net/http owns HTTP framing. Admit one complete bounded JSON object and
+// its initial metadata, never a late redefinition of response controls.
 func decodeBoundedOwnerReply(response *http.Response, destination any, limit int64) error {
+	if response == nil || response.Body == nil || limit <= 0 || limit > maxOwnerReplyLimit {
+		return errors.New("invalid owner response bound")
+	}
+	length := response.ContentLength
+	encodings := response.Header.Values("Content-Encoding")
 	contentTypes := response.Header.Values("Content-Type")
-	if len(contentTypes) != 1 || response.ContentLength > limit {
+	if response.Uncompressed || len(encodings) > 1 ||
+		(len(encodings) == 1 && !strings.EqualFold(encodings[0], "identity")) ||
+		length < -1 || length == 0 || length > limit ||
+		(len(response.TransferEncoding) != 0 &&
+			(len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || length != -1)) {
+		return errors.New("invalid owner response representation")
+	}
+	if len(contentTypes) != 1 {
 		return errors.New("invalid owner response metadata")
 	}
-	media, _, err := mime.ParseMediaType(contentTypes[0])
+	media, params, err := mime.ParseMediaType(contentTypes[0])
 	if err != nil || media != "application/json" {
 		return errors.New("invalid owner response media type")
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(body)) > limit {
+	for key, value := range params {
+		if key != "charset" || !strings.EqualFold(value, "utf-8") {
+			return errors.New("invalid owner response media parameter")
+		}
+	}
+	ceiling := limit
+	if length >= 0 {
+		ceiling = length
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, ceiling+1))
+	if err != nil || int64(len(body)) > ceiling || (length >= 0 && int64(len(body)) != length) {
 		return errors.New("invalid owner response size")
 	}
+	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
+		if _, present := response.Trailer[http.CanonicalHeaderKey(field)]; present {
+			return errors.New("invalid owner response trailer")
+		}
+	}
+	trimmed := bytes.Trim(body, " \t\r\n")
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("owner response must be a JSON object")
+	}
+	// JSON v2 rejects duplicate names, invalid Unicode and unknown members.
 	return json.Unmarshal(body, destination, json.RejectUnknownMembers(true))
 }

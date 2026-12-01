@@ -1,326 +1,301 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import * as dsh from "@bthwani/dsh";
-import { loadMappedRenderFixture } from "../../../../../tools/dev/mapped-render-fixture.mjs";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { identityOperations } from "@bthwani/identity";
+import { GET, PUT } from "../../../app/api/customer-auth/favorite-stores+api.ts";
+import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createNativeFavoriteStores } from "./favorite-stores-session.ts";
+import { readFavoriteStore, readFavoriteStores, writeFavoriteStore } from "./favorite-stores-transport.web.ts";
 
-const root=fileURLToPath(new URL("../../../../../",import.meta.url));
-const entry=fileURLToPath(new URL("./favorite-stores-transport.ts",import.meta.url));
-const temp=mkdtempSync(path.join(tmpdir(),"favorite-transport-"));
-let compiled;
-const loadedModules = [];
-process.once("exit", () => loadedModules.length);
-try {
-  const result=spawnSync(process.execPath,[path.join(root,"node_modules/@typescript/native/bin/tsc"),entry,
-    "--ignoreConfig","--noResolve","--noCheck","--target","es2022","--module","commonjs",
-    "--inlineSourceMap","--inlineSources","--outDir",temp],
-    {cwd:root,encoding:"utf8",timeout:20000,windowsHide:true});
-  assert.equal(result.status,0,result.stderr||result.stdout);
-  compiled=readFileSync(path.join(temp,"favorite-stores-transport.js"),"utf8");
-} finally {rmSync(temp,{recursive:true,force:true});}
-const actor="customer-a", storeId="store-a";
-const session=(actorId=actor)=>({enabled:true,session:{actorId,role:"customer",sessionExpiresAt:"2030-01-01T00:00:00Z"}});
-function harness(platform, read, native, origin = "http://127.0.0.1:3202"){
-  const modules={"@bthwani/dsh":dsh,"react-native":{Platform:{OS:platform}},
-    "../access/customer-session-transport":{readCustomerAdmission:read,withVerifiedNativeCustomerRead:native},
-    "../access/bounded-customer-json": { discardCustomerResponse, readBoundedCustomerJSON }};
-  const previous = process.env.EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN;
-  try {
-    if (origin === null) delete process.env.EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN;
-    else process.env.EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN = origin;
-    const mod = loadMappedRenderFixture(compiled, entry, modules);
-    loadedModules.push(mod);
-    return mod.exports;
-  } finally {
-    if (previous === undefined) delete process.env.EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN;
-    else process.env.EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN = previous;
-  }
+const browser = "http://localhost:18101";
+const path = "/api/customer-auth/favorite-stores";
+const actorId = "synthetic-customer";
+const token = Buffer.alloc(32, 7).toString("base64url");
+const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() });
+const signal = () => AbortSignal.timeout(5000);
+const ownerPath = "/v1/customers/me/favorite-stores";
+function request(query = "", method = "GET", overrides = {}) {
+  return new Request(browser + path + query, { method, headers: {
+    Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
+    Cookie: `${customerCookieName}=${token}`, "X-Customer-Context": actorId,
+    ...(method === "PUT" ? { Origin: browser } : {}), ...overrides,
+  } });
 }
-const validState={actorId:actor,storeId,favorite:true};
-const reply=value=>Response.json(value,{headers:{"Cache-Control":"no-store"}});
-const unknown=error=>error instanceof dsh.DshPublicError&&error.code==="OPERATION_RESULT_UNKNOWN";
-
-test("Web loses post-write session proof: unknown, never automatically writes again; next read reconciles",async t=>{
-  let reads=0,writes=0;
-  const api=harness("web",async()=>session(++reads===2?"customer-b":actor));
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{
-    if(init.method==="PUT")writes++;
-    return reply(validState);
-  });
-  await assert.rejects(api.writeFavoriteStore(new AbortController().signal,actor,storeId,true),unknown);
-  assert.equal(writes,1);
-  assert.deepEqual((await api.readFavoriteStore(new AbortController().signal,storeId,actor)).value,validState);
-  assert.equal(writes,1);
-});
-
-test("Android loses post-write session proof: unknown, never automatically writes again",async t=>{
-  let writes=0;
-  const api=harness("android",async()=>session(),async(_signal,invoke)=>{
-    await invoke(Buffer.alloc(32,14).toString("base64url"));
-    return {kind:"signed-out"};
-  });
-  t.mock.method(globalThis,"fetch",async()=>{writes++;return reply(validState);});
-  await assert.rejects(api.writeFavoriteStore(new AbortController().signal,actor,storeId,true),unknown);
-  assert.equal(writes,1);
-});
-
-test("owner network outage before a read is unavailable; failed mutation remains unknown",async t=>{
-  const api=harness("web",async()=>session());
-  let calls=0;
-  t.mock.method(globalThis,"fetch",async()=>{calls++;throw new Error("offline");});
-  await assert.rejects(api.readFavoriteStore(new AbortController().signal,storeId,actor),e=>e.code==="OWNER_UNAVAILABLE");
-  await assert.rejects(api.writeFavoriteStore(new AbortController().signal,actor,storeId,true),unknown);
-  assert.equal(calls,2);
-});
-
-test("pre-dispatch account mismatch does not invoke the owner",async t=>{
-  const api=harness("web",async()=>session("customer-b"));
-  let calls=0;
-  t.mock.method(globalThis,"fetch",async()=>{calls++;return reply(validState);});
-  await assert.rejects(api.writeFavoriteStore(new AbortController().signal,actor,storeId,true),e=>e.status===401);
-  assert.equal(calls,0);
-});
-
-test("Web rejects incorrect response media type before exposing a favorite", async t=>{
-  const api=harness("web",async()=>session());
-  t.mock.method(globalThis,"fetch",async()=>new Response(JSON.stringify(validState),
-    {headers:{"Cache-Control":"no-store","Content-Type":"text/html"}}));
-  await assert.rejects(api.readFavoriteStore(new AbortController().signal,storeId,actor),
-    e=>e instanceof dsh.DshPublicError&&e.code==="OWNER_RESPONSE_INVALID");
-});
-
-test("Web refuses oversized owner replies even when the JSON shape is valid", async t=>{
-  const api=harness("web",async()=>session());
-  const body=JSON.stringify(validState)+" ".repeat(33000);
-  t.mock.method(globalThis,"fetch",async()=>new Response(body,
-    {headers:{"Cache-Control":"no-store","Content-Type":"application/json"}}));
-  await assert.rejects(api.readFavoriteStore(new AbortController().signal,storeId,actor),
-    e=>e instanceof dsh.DshPublicError&&e.code==="OWNER_RESPONSE_INVALID");
-  await assert.rejects(api.writeFavoriteStore(new AbortController().signal,actor,storeId,true),unknown);
-});
-
-test("invalid or expired admission evidence cannot dispatch a favorite request", async t => {
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => { calls++; return reply(validState); });
-  for (const sessionExpiresAt of ["invalid", "", "2000-01-01T00:00:00Z"]) {
-    const api = harness("web", async () => ({ ...session(), session: { ...session().session, sessionExpiresAt } }));
-    await assert.rejects(api.readFavoriteStore(new AbortController().signal, storeId, actor), e => e.status === 401);
-    await assert.rejects(api.writeFavoriteStore(new AbortController().signal, actor, storeId, true), e => e.status === 401);
-  }
-  assert.equal(calls, 0);
-});
-
-test("Web list and mutation use the current actor and bound session deadline", async t => {
-  const signal = new AbortController().signal;
+function json(res, status, body) {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(body));
+}
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+async function owners(t, activeActor = actorId) {
+  let identity = { ...session(), actorId: activeActor };
+  let revoked = false;
+  let revokeOnMutation = false;
+  let mismatch = false;
+  let outage = false;
+  const values = new Set();
   const calls = [];
-  const deadline = "2029-01-01T00:00:00Z";
-  let reads = 0;
-  const api = harness("web", async () => ({
-    ...session(), session: { ...session().session, sessionExpiresAt: ++reads % 2 ? session().session.sessionExpiresAt : deadline },
-  }));
-  const page = { actorId: actor, storeIds: ["store-b"] };
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    calls.push([url, init]);
-    return reply(init.method === "PUT" ? validState : page);
+  const identityOrigin = await listen(t, (req, res) => {
+    assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    assert.equal(req.headers.authorization, `Bearer ${token}`);
+    if (revoked) return json(res, 401, { error: "UNAUTHORIZED" });
+    return json(res, 200, identity);
   });
-  assert.deepEqual(await api.readFavoriteStores(signal, actor, storeId), { value: page, expiresAt: Date.parse(deadline) });
-  assert.deepEqual(await api.writeFavoriteStore(signal, actor, storeId, true), { value: validState, expiresAt: Date.parse(deadline) });
-  assert.deepEqual(calls.map(([url, init]) => [url, init.method]), [
-    ["/api/customer-auth/favorite-stores?after=store-a", "GET"],
-    ["/api/customer-auth/favorite-stores?storeId=store-a&favorite=true", "PUT"],
-  ]);
-  for (const [, init] of calls) {
-    assert.equal(init.headers["X-Customer-Context"], actor);
-    assert.equal(init.cache, "no-store");
-    assert.equal(init.credentials, "same-origin");
-    assert.equal(init.redirect, "error");
-    assert.ok(init.signal instanceof AbortSignal);
-    assert.equal(init.signal.aborted, false);
-  }
-});
-
-test("invalid selectors, disabled admission and cancellation fail before owner dispatch", async t => {
-  let admissions = 0;
-  let calls = 0;
-  const api = harness("web", async () => { admissions++; return session(); });
-  t.mock.method(globalThis, "fetch", async () => { calls++; return reply(validState); });
-  const signal = new AbortController().signal;
-  await assert.rejects(api.readFavoriteStores(signal, actor, "../other"), e => e.status === 400);
-  await assert.rejects(api.readFavoriteStore(signal, "../other", actor), e => e.status === 400);
-  await assert.rejects(api.writeFavoriteStore(signal, actor, "../other", true), e => e.status === 400);
-  assert.equal(admissions, 0);
-  const disabled = harness("web", async () => ({ enabled: false, session: null }));
-  await assert.rejects(disabled.readFavoriteStores(signal), e => e.status === 401);
-  const controller = new AbortController();
-  controller.abort();
-  await assert.rejects(api.readFavoriteStore(controller.signal, storeId, actor), e => e.name === "AbortError");
-  assert.equal(calls, 0);
-});
-
-test("Web rejects cacheable responses and preserves definitive rejection versus unknown write outcome", async t => {
-  const api = harness("web", async () => session());
-  const signal = new AbortController().signal;
-  let status = 200;
-  t.mock.method(globalThis, "fetch", async () => Response.json(validState, { status }));
-  await assert.rejects(api.readFavoriteStore(signal, storeId, actor), e => e.code === "OWNER_RESPONSE_INVALID");
-  await assert.rejects(api.writeFavoriteStore(signal, actor, storeId, true), unknown);
-  status = 404;
-  await assert.rejects(api.writeFavoriteStore(signal, actor, storeId, true), e => e.status === 404);
-  status = 503;
-  await assert.rejects(api.writeFavoriteStore(signal, actor, storeId, true), unknown);
-});
-
-test("Android requires native origin and verified readback; successful results retain the earlier deadline", async t => {
-  const signal = new AbortController().signal;
-  let calls = 0;
-  const page = { actorId: actor, storeIds: [storeId] };
-  const expiresAt = Date.parse("2029-01-01T00:00:00Z");
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    calls++;
-    return reply(init.method === "PUT" || calls === 2 ? validState : page);
+  const dshOrigin = await listen(t, async (req, res) => {
+    calls.push([req.method, req.url]);
+    assert.equal(req.headers.authorization, `Bearer ${token}`);
+    if (outage) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
+    const url = new URL(req.url, "http://localhost");
+    const current = mismatch ? "foreign-customer" : activeActor;
+    if (url.pathname === ownerPath) {
+      const after = url.searchParams.get("after") ?? "";
+      const ids = [...values].sort().filter(id => id > after);
+      return json(res, 200, { actorId: current, storeIds: ids.slice(0, 20),
+        ...(ids.length > 20 ? { nextCursor: ids[19] } : {}) });
+    }
+    assert.equal(url.pathname, `${ownerPath}/store-a`);
+    if (req.method === "PUT") {
+      let data = "";
+      for await (const chunk of req) data += chunk;
+      const body = JSON.parse(data);
+      assert.equal(typeof body.favorite, "boolean");
+      assert.deepEqual(Object.keys(body), ["favorite"]);
+      if (body.favorite) values.add("store-a"); else values.delete("store-a");
+      if (revokeOnMutation) revoked = true;
+    }
+    return json(res, 200, { actorId: current, storeId: "store-a", favorite: values.has("store-a") });
   });
-  const native = async (_signal, invoke, expectedActor) => {
-    assert.equal(expectedActor, actor);
-    return { kind: "ready", value: await invoke(Buffer.alloc(32, 14).toString("base64url")), expiresAt };
+  const config = {
+    BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identityOrigin, BTHWANI_ISOLATED_DSH_ORIGIN: dshOrigin,
   };
-  const missing = harness("android", async () => session(), native, null);
-  await assert.rejects(missing.readFavoriteStores(signal, actor), e => e.code === "OWNER_UNAVAILABLE");
-  assert.equal(calls, 0);
-  const api = harness("android", async () => session(), native);
-  assert.deepEqual(await api.readFavoriteStores(signal, actor), { value: page, expiresAt });
-  assert.deepEqual(await api.readFavoriteStore(signal, storeId, actor), { value: validState, expiresAt });
-  assert.deepEqual(await api.writeFavoriteStore(signal, actor, storeId, true), { value: validState, expiresAt });
-  assert.equal(calls, 3);
-  const unavailable = harness("android", async () => session(), async () => ({ kind: "unavailable" }));
-  await assert.rejects(unavailable.readFavoriteStores(signal, actor), e => e.status === 503);
-});
+  const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [k,v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  return { calls, values, identityOrigin, dshOrigin, revoke: () => { revoked = true; },
+    revokeOnMutation: () => { revokeOnMutation = true; },
+    wrongRole: () => { identity = { ...session(), role: "merchant" }; },
+    mismatch: () => { mismatch = true; }, outage: v => { outage = v; } };
+}
 
-
-test("Web rejects noncanonical successful statuses and disposes every rejected response stream", async t => {
-  const api = harness("web", async () => session());
-  for (const [status, cache, expected] of [[201, "no-store", "OWNER_RESPONSE_INVALID"], [401, "no-store", "FAVORITE_REQUEST_REJECTED"], [200, "public", "OWNER_RESPONSE_INVALID"]]) {
-    let cancellations = 0;
-    const body = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(validState))); }, cancel() { cancellations++; } });
-    t.mock.method(globalThis, "fetch", async () => new Response(body, { status, headers: { "Cache-Control": cache, "Content-Type": "application/json" } }));
-    await assert.rejects(api.readFavoriteStore(new AbortController().signal, storeId, actor), e => e.code === expected);
-    assert.equal(cancellations, 1, "unread rejected body must be disposed");
+test("favorite route uses actual SDK HTTP requests for list, detail, convergent PUT and removal", async t => {
+  const f = await owners(t);
+  assert.deepEqual(await (await GET(request())).json(), { actorId, storeIds: [] });
+  for (let i = 0; i < 2; i++) {
+    const reply = await PUT(request("?storeId=store-a&favorite=true", "PUT"));
+    assert.equal(reply.status, 200);
+    assert.equal(reply.headers.get("Cache-Control"), "no-store");
+    assert.equal(reply.headers.get("Set-Cookie"), null);
+    assert.deepEqual(await reply.json(), { actorId, storeId: "store-a", favorite: true });
   }
+  assert.deepEqual(await (await GET(request("?storeId=store-a"))).json(), { actorId, storeId: "store-a", favorite: true });
+  for (let i = 0; i < 21; i++) f.values.add(`store-b${String(i).padStart(2, "0")}`);
+  const page = await (await GET(request())).json();
+  assert.equal(page.storeIds.length, 20);
+  assert.equal(page.nextCursor, page.storeIds[19]);
+  assert.deepEqual((await (await GET(request(`?after=${page.nextCursor}`))).json()).storeIds, ["store-b19", "store-b20"]);
+  assert.equal((await PUT(request("?storeId=store-a&favorite=false", "PUT"))).status, 200);
+  assert.equal(f.values.has("store-a"), false);
+  assert.equal(f.calls.length, 7);
 });
 
-test("Web abort after headers releases the unread reply without publishing state", async t => {
-  const api = harness("web", async () => session());
-  const controller = new AbortController();
-  let cancellations = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    const response = new Response(new ReadableStream({ cancel() { cancellations++; } }), { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } });
-    controller.abort();
-    return response;
-  });
-  await assert.rejects(api.readFavoriteStore(controller.signal, storeId, actor), e => e.name === "AbortError");
-  assert.equal(cancellations, 1);
-});
-
-test("cancelled Web reads settle even when the fetch ignores abort; late bodies are disposed", async t => {
-  const api = harness("web", async () => session());
-  const controller = new AbortController();
-  let deliver, cancellations = 0;
-  const dispatched = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", () => {
-    dispatched.resolve();
-    return new Promise(resolve => { deliver = resolve; });
-  });
-  const pending = api.readFavoriteStore(controller.signal, storeId, actor).catch(error => error.name);
-  await dispatched.promise;
-  controller.abort();
-  let timer;
-  try {
-    assert.equal(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 150); })]), "AbortError");
-  } finally {
-    clearTimeout(timer);
-    deliver(new Response(new ReadableStream({ cancel() { cancellations++; } }), {
-      headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
-    }));
-    await pending;
+test("favorite route denies malformed selectors, spoofed context and foreign requests before DSH", async t => {
+  const f = await owners(t);
+  for (const query of ["?actorId=foreign", "?storeId=a&storeId=b", "?after=a&storeId=b", "?favorite=true", "?after=UPPER"]) {
+    assert.equal((await GET(request(query))).status, 400);
   }
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(cancellations, 1);
-});
-
-test("cancelled writes settle unknown after dispatch without automatic retry", async t => {
-  const api = harness("web", async () => session());
-  const controller = new AbortController();
-  let deliver, calls = 0;
-  const dispatched = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", () => {
-    calls++;
-    dispatched.resolve();
-    return new Promise(resolve => { deliver = resolve; });
-  });
-  const pending = api.writeFavoriteStore(controller.signal, actor, storeId, true).catch(error => error.code);
-  await dispatched.promise;
-  controller.abort();
-  let timer;
-  try {
-    assert.equal(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 150); })]), "OPERATION_RESULT_UNKNOWN");
-  } finally {
-    clearTimeout(timer);
-    deliver(reply(validState));
-    await pending;
+  for (const headers of [{ Origin: "http://foreign.invalid" }, { "Sec-Fetch-Site": "cross-site" }, { "X-Actor-Id": "other" }, { Host: "foreign.invalid" }]) {
+    assert.equal((await PUT(request("?storeId=store-a&favorite=true", "PUT", headers))).status, 403);
   }
-  assert.equal(calls, 1);
+  assert.equal((await GET(request("", "GET", { "X-Customer-Context": "foreign" }))).status, 403);
+  assert.equal((await GET(request("", "GET", { Cookie: "" }))).status, 401);
+  assert.equal((await PUT(request("?storeId=store-a&favorite=1", "PUT"))).status, 400);
+  f.wrongRole();
+  assert.equal((await GET(request())).status, 403);
+  assert.equal(f.calls.length, 0);
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.identityOrigin;
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(f.calls.length, 0);
 });
 
-test("cancelled initial session read cannot later dispatch an owner request", async t => {
-  const controller = new AbortController();
-  const started = Promise.withResolvers();
-  let deliver, calls = 0;
-  const api = harness("web", () => {
-    started.resolve();
-    return new Promise(resolve => { deliver = resolve; });
+test("favorite read refuses foreign receipts and handles owner outage without invented state", async t => {
+  const f = await owners(t);
+  f.outage(true);
+  assert.equal((await GET(request())).status, 503);
+  f.outage(false);
+  assert.equal((await GET(request())).status, 200);
+  f.mismatch();
+  assert.equal((await GET(request())).status, 503);
+  f.revoke();
+  assert.equal((await GET(request())).status, 401);
+  assert.equal(f.calls.length, 3);
+});
+
+test("revocation after a dispatched favorite mutation yields unknown result, not success or retry", async t => {
+  const f = await owners(t);
+  f.revokeOnMutation();
+  const reply = await PUT(request("?storeId=store-a&favorite=true", "PUT"));
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), { error: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.values.has("store-a"), true);
+  assert.equal((await GET(request())).status, 401);
+  assert.equal(f.calls.length, 1);
+});
+
+test("browser adapter binds actor, uses same-origin cookie requests and discards changed sessions", async t => {
+  const f = await owners(t);
+  let current = session();
+  let changeAfter = false;
+  const lock = { request: async (_name, _options, run) => run() };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: lock } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: current, renewalRequired: false },
+      { headers: { "Cache-Control": "no-store" } });
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.cache, "no-store");
+      assert.deepEqual(init.headers, { "X-Customer-Context": actorId });
+      const reply = await (init.method === "PUT" ? PUT : GET)(request(url.slice(path.length), init.method, init.headers));
+      if (changeAfter) current = { ...session(), actorId: "new-customer" };
+      return reply;
+    }
+    return fetch(url, init);
   });
-  t.mock.method(globalThis, "fetch", async () => { calls++; return reply(validState); });
-  const pending = api.readFavoriteStore(controller.signal, storeId, actor).catch(error => error.name);
-  await started.promise;
-  controller.abort();
-  let timer;
-  try {
-    assert.equal(await Promise.race([pending, new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 150); })]), "AbortError");
-  } finally {
-    clearTimeout(timer);
-    deliver(session());
-    await pending;
+  assert.deepEqual((await readFavoriteStores(signal())).value, { actorId, storeIds: [] });
+  assert.equal((await writeFavoriteStore(signal(), actorId, "store-a", true)).value.favorite, true);
+  assert.equal((await readFavoriteStore(signal(), "store-a", actorId)).value.favorite, true);
+  changeAfter = true;
+  await assert.rejects(writeFavoriteStore(signal(), actorId, "store-a", false), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.values.has("store-a"), false);
+  await assert.rejects(readFavoriteStore(signal(), "store-a", actorId), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 4);
+});
+
+
+test("native adapter uses the canonical SDK, denies physical devices and requires readback after uncertainty", async t => {
+  const f = await owners(t);
+  const originalFetch = globalThis.fetch;
+  const target = new URL(f.dshOrigin);
+  const identity = new URL(f.identityOrigin);
+  let current = session();
+  let denyAfter = false;
+  let shorterExpiry;
+  const config = {
+    platform: "android", isDevice: false,
+    identityOrigin: `http://10.0.2.2:${identity.port}`,
+    dshOrigin: `http://10.0.2.2:${target.port}`,
+  };
+  const dependencies = {
+    configuration: () => config,
+    readAdmission: async () => ({ enabled: true, session: current }),
+    async withRead(lifetime, run, expected) {
+      if (current.actorId !== expected) return { kind: "signed-out" };
+      const value = await run(token);
+      lifetime.throwIfAborted();
+      if (denyAfter) return { kind: "signed-out" };
+      return { kind: "ready", value, expiresAt: shorterExpiry ?? Date.parse(current.sessionExpiresAt) };
+    },
+  };
+  const api = createNativeFavoriteStores(dependencies);
+  const physical = createNativeFavoriteStores({ ...dependencies, configuration: () => ({ ...config, isDevice: true }) });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, config.dshOrigin);
+    return originalFetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
+  });
+  await assert.rejects(physical.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual((await api.readFavoriteStores(signal())).value, { actorId, storeIds: [] });
+  assert.equal((await api.writeFavoriteStore(signal(), actorId, "store-a", true)).value.favorite, true);
+  shorterExpiry = Date.now() + 1000;
+  const read = await api.readFavoriteStore(signal(), "store-a", actorId);
+  assert.equal(read.value.favorite, true);
+  assert.equal(read.expiresAt, shorterExpiry);
+  shorterExpiry = undefined;
+  denyAfter = true;
+  await assert.rejects(api.writeFavoriteStore(signal(), actorId, "store-a", false), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.values.has("store-a"), false);
+  denyAfter = false;
+  assert.equal((await api.readFavoriteStore(signal(), "store-a", actorId)).value.favorite, false);
+  current = { ...session(), actorId: "different" };
+  await assert.rejects(api.writeFavoriteStore(signal(), actorId, "store-a", true), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 5);
+  config.dshOrigin = config.identityOrigin;
+  await assert.rejects(api.readFavoriteStores(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(f.calls.length, 5);
+});
+
+test("native session verification has an interruptible lifetime even when its collaborator stalls", async () => {
+  let resolve;
+  const pending = new Promise(r => { resolve = r; });
+  const api = createNativeFavoriteStores({
+    configuration: () => ({ platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" }),
+    readAdmission: () => pending,
+    withRead: async () => assert.fail("no owner dispatch"),
+  });
+  const abort = new AbortController();
+  const verification = api.verifyFavoriteSession(abort.signal, actorId);
+  abort.abort();
+  await assert.rejects(verification, { code: "OWNER_UNAVAILABLE" });
+  resolve({ enabled: true, session: session() });
+  await new Promise(done => setImmediate(done));
+});
+
+test("native adapter does not extend a shorter initial verified session lease", async t => {
+  const f = await owners(t);
+  const current = session();
+  const initial = Date.parse(current.sessionExpiresAt);
+  const api = createNativeFavoriteStores({
+    configuration: () => ({ platform: "android", isDevice: false,
+      identityOrigin: `http://10.0.2.2:${new URL(f.identityOrigin).port}`,
+      dshOrigin: `http://10.0.2.2:${new URL(f.dshOrigin).port}` }),
+    readAdmission: async () => ({ enabled: true, session: current }),
+    withRead: async (_lifetime, read) => ({ kind: "ready", value: await read(token), expiresAt: initial + 10000 }),
+  });
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    const parsed = new URL(url);
+    return fetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
+  });
+  const result = await api.readFavoriteStores(signal(), actorId);
+  assert.equal(result.expiresAt, initial);
+  assert.deepEqual(result.value, { actorId, storeIds: [] });
+  assert.equal(f.calls.length, 1);
+});
+
+
+test("favorite Web context round-trips Unicode and rejects noncanonical context before owner mutation", async t => {
+  const unicode = "عميل😀%";
+  const f = await owners(t, unicode);
+  const current = { ...session(), actorId: unicode };
+  const encoded = encodeURIComponent(unicode);
+  for (const invalid of ["%", "%FF", "%73ynthetic-customer", encoded.toLowerCase(), encoded + ",foreign"]) {
+    const result = await PUT(request("?storeId=store-a&favorite=true", "PUT", { "X-Customer-Context": invalid }));
+    assert.equal(result.status, 400);
   }
-  assert.equal(calls, 0);
-});
-
-test("one absolute deadline covers both owner proof and HTTP lifetime", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const api = harness("web", async () => session());
-  const started = Promise.withResolvers();
-  let ownerSignal;
-  t.mock.method(globalThis, "fetch", (_url, init) => {
-    ownerSignal = init.signal;
-    started.resolve();
-    return new Promise(() => {});
+  assert.equal(f.calls.length, 0);
+  assert.equal((await PUT(request("?storeId=store-a&favorite=true", "PUT", { "X-Customer-Context": "foreign" }))).status, 403);
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator); else delete globalThis.navigator; });
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
+      return (init.method === "PUT" ? PUT : GET)(request(url.slice(path.length), init.method, init.headers));
+    }
+    return originalFetch(url, init);
   });
-  const caller = new AbortController();
-  const pending = assert.rejects(api.writeFavoriteStore(caller.signal, actor, storeId, true), unknown);
-  await started.promise;
-  t.mock.timers.tick(20_000);
-  await pending;
-  assert.equal(ownerSignal.aborted, true);
-  assert.equal(caller.signal.aborted, false);
-});
-
-test("standalone session verification also releases on timeout", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const api = harness("web", () => new Promise(() => {}));
-  const pending = assert.rejects(api.verifyFavoriteSession(new AbortController().signal, actor), e => e.code === "OWNER_UNAVAILABLE");
-  t.mock.timers.tick(20_000);
-  await pending;
+  assert.deepEqual((await readFavoriteStores(signal())).value, { actorId: unicode, storeIds: [] });
+  assert.equal((await writeFavoriteStore(signal(), unicode, "store-a", true)).value.favorite, true);
+  assert.equal(f.calls.length, 2);
 });

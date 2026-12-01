@@ -10,36 +10,54 @@ paths:
         '201':
           description: One new Merchant role and role-scoped Identity session, with no Store rights
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission'}
         '400':
           description: Query parameters, request body or streaming payload rejected
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Missing, invalid, revoked, expired, wrong-role or stale Customer bearer
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
           description: Current Customer lacks a recorded Identity verification event
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '409':
           description: Merchant role already provisioned, including disabled or suspended; never reactivated
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Identity canonical owner unavailable or verification migration not admitted
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        "405":
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
   /v1/actors/me/merchant-session:
     post:
       operationId: resumeVerifiedCurrentCustomerMerchantSession
@@ -51,28 +69,44 @@ paths:
         '200':
           description: New Merchant bearer for the same already-active role; all prior Merchant credentials revoked
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission'}
         '400':
           description: Request body or query rejected
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
           description: Customer bearer invalid, revoked, wrong-role or stale
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '403':
           description: Customer verification missing/future or Merchant role missing/suspended/disabled
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Canonical Identity owner unavailable; no credential returned
           content:
             application/json:
-              schema: { $ref: '../identity.openapi.yaml#/components/schemas/Error' }
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        "405":
+          description: Unsupported HTTP method; no owner action.
+          headers:
+            Allow: {required: true, schema: {type: string, const: POST}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}

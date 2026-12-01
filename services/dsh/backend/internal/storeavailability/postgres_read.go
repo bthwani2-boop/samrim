@@ -6,13 +6,17 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
+	"github.com/lib/pq"
 )
 
 func (r *PostgresRepository) Read(ctx context.Context, storeID string) (Snapshot, error) {
 	if strings.TrimSpace(storeID) == "" {
 		return Snapshot{}, ErrStoreMissing
 	}
-	tx, err := beginScopedStoreTx(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -39,24 +43,24 @@ func (r *PostgresRepository) ReadAuthorized(ctx context.Context, storeID, actorI
 	if strings.TrimSpace(storeID) == "" {
 		return Snapshot{}, ErrStoreMissing
 	}
-	if strings.TrimSpace(actorID) == "" ||
+	if !identityaccess.ValidActorID(actorID) ||
 		(authoritySource != "MERCHANT_STORE_GRANT" && authoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, ErrForbidden
 	}
-	tx, err := beginScopedStoreTx(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Snapshot{}, err
 	}
 	defer tx.Rollback()
 	var currentOwner string
-	err = tx.QueryRowContext(ctx, `SELECT owner_actor_id FROM stores WHERE id=$1 FOR SHARE`, storeID).Scan(&currentOwner)
+	err = tx.QueryRowContext(ctx, `SELECT owner_actor_id FROM `+pq.QuoteIdentifier(r.schema)+`.stores WHERE id=$1 FOR SHARE`, storeID).Scan(&currentOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, ErrStoreMissing
 	}
 	if err != nil {
 		return Snapshot{}, normalizePgError(err)
 	}
-	if authoritySource == "MERCHANT_STORE_GRANT" && currentOwner != actorID {
+	if !identityaccess.ValidActorID(currentOwner) || (authoritySource == "MERCHANT_STORE_GRANT" && currentOwner != actorID) {
 		return Snapshot{}, ErrForbidden
 	}
 	snapshot, err := r.readSnapshot(ctx, tx, storeID, snapshotSharedLock)
@@ -70,7 +74,7 @@ func (r *PostgresRepository) ReadAuthorized(ctx context.Context, storeID, actorI
 }
 
 func (r *PostgresRepository) ensureStore(ctx context.Context, tx *sql.Tx, storeID string) error {
-	query := "SELECT id FROM stores WHERE id=$1"
+	query := "SELECT id FROM " + pq.QuoteIdentifier(r.schema) + ".stores WHERE id=$1"
 	var id string
 	if err := tx.QueryRowContext(ctx, query, storeID).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -91,7 +95,7 @@ const (
 
 func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id string, rowLock snapshotRowLock) (Snapshot, error) {
 	q := `SELECT store_timezone,paused_until,preparation_minutes,version,changed_by_actor,change_reason
-		FROM store_operational_availability WHERE store_id=$1`
+		FROM ` + pq.QuoteIdentifier(r.schema) + `.store_operational_availability WHERE store_id=$1`
 	switch rowLock {
 	case snapshotUnlocked:
 	case snapshotSharedLock:
@@ -112,7 +116,7 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 		// A real Store with no explicit schedule remains closed; there is
 		// deliberately no invented 24-hour open default. Preserve the distinction
 		// between an unconfigured schedule (null) and an explicit closure ([]).
-		snapshot.Timezone, err = readStoreTimezone(ctx, tx, id)
+		snapshot.Timezone, err = readStoreTimezone(ctx, tx.QueryRowContext, r.schema, id)
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -123,6 +127,9 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 	if err != nil {
 		return Snapshot{}, err
 	}
+	if !identityaccess.ValidActorID(snapshot.ActingActorID) {
+		return Snapshot{}, ErrUnknownResult
+	}
 	if until.Valid {
 		value := until.Time.UTC()
 		snapshot.PausedUntil = &value
@@ -131,7 +138,7 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 		snapshot.PreparationMinutes = int(prep.Int64)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT weekday,opens_minute,closes_minute
-		FROM store_operational_weekly_hours WHERE store_id=$1 ORDER BY weekday,opens_minute`, id)
+		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_weekly_hours WHERE store_id=$1 ORDER BY weekday,opens_minute`, id)
 	if err != nil {
 		return Snapshot{}, err
 	}

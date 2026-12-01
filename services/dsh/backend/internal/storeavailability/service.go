@@ -66,6 +66,8 @@ type Snapshot struct {
 	Reason             string         `json:"reason"`
 }
 type Change struct {
+	// Wire precision that Go's time parser cannot retain; excluded from the historical JSON hash.
+	pausePrecisionLost bool
 	StoreID            string
 	OperationID        string
 	ExpectedVersion    int64
@@ -75,6 +77,12 @@ type Change struct {
 	PreparationMinutes int
 	Reason             string
 }
+
+// New pauses must survive the PostgreSQL timestamptz representation exactly.
+func (c Change) pauseFitsStorage() bool {
+	return !c.pausePrecisionLost && (c.PausedUntil == nil || c.PausedUntil.Nanosecond()%1000 == 0)
+}
+
 type AuthorizedChange struct {
 	Change
 	ActorID         string
@@ -114,7 +122,7 @@ func (s *Service) authorize(ctx context.Context, token, storeID string) (Verifie
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return VerifiedActor{}, "", ErrIdentityUnavailable
 	}
-	if err != nil || strings.TrimSpace(actor.Subject) == "" {
+	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return VerifiedActor{}, "", ErrUnauthorized
 	}
 	switch actor.Role {
@@ -165,6 +173,9 @@ func (s *Service) Change(ctx context.Context, token string, change Change) (Snap
 		Change: change, ActorID: actor.Subject, AuthoritySource: authority,
 	}); replayErr != nil || found {
 		return previous, found, replayErr
+	}
+	if !change.pauseFitsStorage() {
+		return Snapshot{}, false, ErrInvalidChange
 	}
 	approvedTimezone, lookupErr := s.grants.StoreTimezone(ctx, change.StoreID)
 	if lookupErr != nil {

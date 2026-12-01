@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {test} from "node:test";
 import {merchantCatalogImport,parseMerchantCatalogImportResult,validMerchantCatalogImportChange} from "./catalog-import.ts";
 
@@ -6,6 +7,29 @@ const actor="merchant-a",store="store-a",run="run-0001",sourceSha256="a".repeat(
 const change={sourceSha256,rows:[{row:2,name:"Milk",priceYer:"9223372036854775807",stockUnits:"0",offerId:"of-draft",expectedVersion:4},{row:3,name:"Other",priceYer:"",stockUnits:"0"}]};
 const initial={actorId:actor,storeId:store,runId:run,sourceSha256,total:2,processed:0,offset:0,outcomes:[]};
 const complete={...initial,processed:2,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-draft",resultVersion:5},{row:3,status:"HELD",reason:"INVALID_VALUES"}]};
+test("cold SDK import and catalog UTF-8 admission need no global TextEncoder", () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    globalThis.TextEncoder = undefined;
+    const sdk = await import(${JSON.stringify(new URL("./index.ts", import.meta.url).href)});
+    const manifest = ${JSON.stringify(change)};
+    const row = manifest.rows[0];
+    for (const [name, valid] of [
+      ['a'.repeat(4096), true], ['a'.repeat(4097), false],
+      [String.fromCodePoint(0x639).repeat(2048), true],
+      [String.fromCodePoint(0x639).repeat(2049), false],
+      [String.fromCodePoint(0x1f600).repeat(1024), true],
+      [String.fromCodePoint(0x1f600).repeat(1025), false],
+      [String.fromCharCode(0xd800), false],
+      [String.fromCharCode(0), false],
+    ]) {
+      assert.equal(sdk.validMerchantCatalogImportChange({...manifest, rows:[{...row,name}]}), valid);
+    }
+  `;
+  const result = spawnSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+});
+
 test("manifest and result validation reject ambiguous or foreign owner facts",()=>{
   assert.ok(validMerchantCatalogImportChange(change));
   assert.ok(validMerchantCatalogImportChange({...change,rows:[change.rows[0],{...change.rows[1],sourceIssue:"INVALID_ROW"}]}));
@@ -31,4 +55,154 @@ test("client binds generated operation and exact manifest, keeps same run on rea
     await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","GET",AbortSignal.abort()),{code:"OWNER_RESPONSE_STALE"});
     assert.equal(calls.length,3);
   }finally{globalThis.fetch=original;}
+});
+
+
+test("import admission rejects sparse manifests and non-string receipt reasons",()=>{
+  assert.equal(validMerchantCatalogImportChange({...change,rows:new Array(2)}),false);
+  assert.throws(()=>parseMerchantCatalogImportResult({...complete,outcomes:new Array(2)},actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parseMerchantCatalogImportResult({...complete,outcomes:[complete.outcomes[0],{...complete.outcomes[1],reason:["INVALID_VALUES"]}]},actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+});
+test("import acknowledgement binds the manifest actually sent, not mutable caller state",async t=>{
+  const input=structuredClone(change);
+  const original=input.sourceSha256;
+  t.mock.method(globalThis,"fetch",async(_url,init)=>{
+    assert.equal(JSON.parse(init.body).sourceSha256,original);
+    input.sourceSha256="b".repeat(64);
+    input.rows.push({row:4,name:"Later",priceYer:"1",stockUnits:"0"});
+    return Response.json(initial,{headers:{"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",new AbortController().signal,input),initial);
+});
+test("an invalid runtime method cannot dispatch an advance",async t=>{
+  t.mock.method(globalThis,"fetch",()=>assert.fail("must not dispatch"));
+  await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","DELETE",new AbortController().signal),{code:"INVALID_REQUEST"});
+});
+
+
+test("a replayed start receipt must identify the exact selected draft and next version",async t=>{
+  let reply=complete;
+  t.mock.method(globalThis,"fetch",async()=>Response.json(reply,{headers:{"Cache-Control":"no-store"}}));
+  const invoke=()=>merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",new AbortController().signal,change);
+  assert.deepEqual(await invoke(),complete);
+  for(const wrong of [
+    {...complete,outcomes:[{...complete.outcomes[0],offerId:"of-foreign"},complete.outcomes[1]]},
+    {...complete,outcomes:[{...complete.outcomes[0],resultVersion:6},complete.outcomes[1]]},
+    {...complete,outcomes:[complete.outcomes[0],{row:3,status:"ACCEPTED",reason:"UPDATED",offerId:"of-new",resultVersion:2}]},
+    {...complete,offset:1,outcomes:[complete.outcomes[1]]},
+  ]) {
+    reply=wrong;
+    await assert.rejects(invoke(),{code:"OPERATION_RESULT_UNKNOWN"});
+  }
+});
+
+test("import outcome pages bind the requested offset to the current durable receipt", async t => {
+  const outcomes = Array.from({ length: 26 }, (_, index) => ({
+    row: index + 2, status: "HELD", reason: "UNSELECTED",
+  }));
+  const result = { ...initial, total: 26, processed: 26 };
+  const offsets = [];
+  let forged = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.method, "GET");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.body, undefined);
+    const query = new URL(url).searchParams.get("offset");
+    offsets.push(query);
+    const offset = Math.min(Number(query ?? 0), result.processed);
+    const start = forged ? 0 : offset;
+    return Response.json({ ...result, offset: start, outcomes: outcomes.slice(start, start + 25) }, {
+      headers: { "Cache-Control": "no-store" },
+    });
+  });
+  const read = offset => merchantCatalogImport(
+    "http://127.0.0.1:3202", actor, store, run, "synthetic", "GET",
+    new AbortController().signal, undefined, offset,
+  );
+  assert.deepEqual(await read(0), { ...result, offset: 0, outcomes: outcomes.slice(0, 25) });
+  assert.deepEqual(await read(25), { ...result, offset: 25, outcomes: outcomes.slice(25) });
+  assert.deepEqual(await read(5000), { ...result, offset: 26, outcomes: [] });
+  forged = true;
+  await assert.rejects(read(25), { code: "OWNER_RESPONSE_INVALID" });
+  for (const offset of [-1, 0.5, 5001, "25"]) {
+    await assert.rejects(read(offset), { code: "INVALID_REQUEST" });
+  }
+  await assert.rejects(merchantCatalogImport(
+    "http://127.0.0.1:3202", actor, store, run, "synthetic", "PATCH",
+    new AbortController().signal, undefined, 1,
+  ), { code: "INVALID_REQUEST" });
+  assert.deepEqual(offsets, [null, "25", "5000", "25"]);
+});
+
+test("import receipt pages reject invalid progress and noncontiguous row identities", () => {
+  const held = { row: 2, status: "HELD", reason: "UNSELECTED" };
+  const failed = { row: 3, status: "FAILED", reason: "OPERATION_CONFLICT" };
+  const result = { ...complete, outcomes: [held, failed] };
+  assert.deepEqual(parseMerchantCatalogImportResult(result, actor, store, run), result);
+  for (const invalid of [
+    { ...result, processed: 3 },
+    { ...result, total: 5001 },
+    { ...result, offset: 3 },
+    { ...result, outcomes: [held, { ...failed, row: 4 }] },
+    { ...result, outcomes: [held, { ...failed, reason: "UPDATED" }] },
+    { ...result, outcomes: [held, { ...failed, offerId: "foreign" }] },
+  ]) {
+    assert.throws(() => parseMerchantCatalogImportResult(invalid, actor, store, run), {
+      code: "OWNER_RESPONSE_INVALID",
+    });
+  }
+});
+
+
+test("import actor context is a canonical owner string before dispatch and receipt admission", async t => {
+  const invalidActors = [123, true, null, ["merchant-a"], {}, "", "a ", " a", "a\u0000b", "a\u0085b", "\uD800", "\u0639".repeat(65), "\u{1F600}".repeat(33), "a".repeat(129)];
+  const validActors = ["merchant-a", "\u0639".repeat(64), "\u{1F600}".repeat(32), "\uFEFFactor", "a\uFFFDb", "a b", "a".repeat(128)];
+  for (const id of validActors) assert.equal(parseMerchantCatalogImportResult({ ...complete, actorId: id }, id, store, run).actorId, id);
+  for (const id of invalidActors) assert.throws(() => parseMerchantCatalogImportResult({ ...complete, actorId: id }, id, store, run), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
+  for (const id of invalidActors) for (const method of ["GET", "PUT", "PATCH"]) {
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", id, store, run, "synthetic", method, new AbortController().signal, method === "PUT" ? change : undefined), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("import receipt and dispatch share exact Store and run context admission", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
+  for (const [badStore, badRun] of [[123, run], [["store-a"], run], ["../store", run], [store, null], [store, [run]], [store, "short"]]) {
+    assert.throws(() => parseMerchantCatalogImportResult({ ...complete, storeId: badStore, runId: badRun }, actor, badStore, badRun), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, badStore, badRun, "synthetic", "GET", new AbortController().signal), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("manifest admission enforces dense rows, exact shape and wire byte budget", async t => {
+  const sparse = new Array(2);
+  sparse[0] = change.rows[0];
+  sparse.extra = true;
+  const oversized = Array.from({ length: 2050 }, (_, index) => ({
+    row: index + 2, name: "a".repeat(4096), priceYer: "1", stockUnits: "0",
+  }));
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid manifest must not dispatch"));
+  for (const invalid of [null, { ...change, extra: true }, { ...change, rows: sparse },
+    { ...change, rows: [null] }, { ...change, rows: [{ ...change.rows[1], row: 2, extra: true }] },
+    { ...change, rows: oversized }]) {
+    assert.equal(validMerchantCatalogImportChange(invalid), false);
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, invalid), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("receipt admission rejects malformed structures and mismatched start commitments", async t => {
+  for (const invalid of [null, { ...complete, extra: true }, { ...complete, outcomes: [null, complete.outcomes[1]] }]) {
+    assert.throws(() => parseMerchantCatalogImportResult(invalid, actor, store, run), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  let reply = initial;
+  t.mock.method(globalThis, "fetch", async () => Response.json(reply, { headers: { "Cache-Control": "no-store" } }));
+  for (const wrong of [{ ...initial, sourceSha256: "b".repeat(64) }, { ...initial, total: 3 }]) {
+    reply = wrong;
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, change), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
 });

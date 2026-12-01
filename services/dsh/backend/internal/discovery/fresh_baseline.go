@@ -5,9 +5,13 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
@@ -15,12 +19,12 @@ import (
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
-	"00_marketplace.sql":        "416038add63912eb287fb01d20514ebb1f6c0269ec8f6a7368d080985530343e",
-	"10_catalog.sql":            "7755db5222aaf4c510d526c4eaea589bbc5dbd70bff2db47a768aedbabf931a6",
-	"20_store_operations.sql":   "495590b5646c825bd0f2739937c98803e26e22f3c342c0787d47096c3b22c227",
-	"30_store_registration.sql": "19f35f438f2ccc3e1b2abb00db6a8c30652130be9cc3956c8e1b47dc052e71d5",
-	"40_customer_cart.sql":      "2ca899bf205e32b92a4bc9b69c7917dce6b71a45c4c1aad8bd8f6f691f2bcaa7",
-	"45_customer_addresses.sql": "8412124b163e0fc611a75b395f8c2da861e2f5c38e4ef2aae8d4569003ec2836",
+	"00_marketplace.sql":        "abcf5c8ce416150840630dff291e8751e44803a12f0a1fa5649c1c1ff5fb53af",
+	"10_catalog.sql":            "fbeb7786a500451e238f7e77184847715c54017f1b70e1686432e900ff40956e",
+	"20_store_operations.sql":   "99b3d910f6fc7490af2458d82aefc08010a02c160f3d9cae05f2cb27c54b4095",
+	"30_store_registration.sql": "3ec4451d5cda5341669fda4c3141ba81adb8fa02ca588625798260d35b978b8a",
+	"40_customer_cart.sql":      "9ec9cba20fdd5b78a0c53eb3f1f7180e2b4ce2dceda635ffc72ab2473e7ea32c",
+	"45_customer_addresses.sql": "0fb677ac66f107915c756ab64ce0b8e6b8c4e43cbaa9cc6821a87e8018949803",
 	"50_captains.sql":           "d0ac2ed5b35c4fb1cd1013429b46e6e37b6b3050cfc38454f51288af276bb169",
 	"60_employees.sql":          "99a6c71c41edd1fc7cd8135f940fabe5ad1ad10c6b8cb6c84d0bd29617de6a0f",
 }
@@ -45,42 +49,74 @@ func (o *Owner) BootstrapFresh(ctx context.Context, baselineDirectory string) er
 		ownerDir != "/app/database/schema" {
 		return errors.New("fresh DSH baseline must come from owner database/schema")
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("read DSH baseline directory: %w", err)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil || (resolved != dir && (runtime.GOOS != "windows" || !strings.EqualFold(resolved, dir))) {
+		return errors.New("fresh DSH baseline directory must not be redirected")
 	}
-	if len(entries) != len(reviewedFreshBaseline) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("unsafe DSH baseline directory")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("open DSH baseline directory: %w", err)
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("fresh DSH baseline directory changed")
+	}
+	handle, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open DSH baseline entries: %w", err)
+	}
+	entries, readErr := handle.ReadDir(-1)
+	closeErr := handle.Close()
+	if readErr != nil || closeErr != nil || len(entries) != len(reviewedFreshBaseline) {
 		return errors.New("incomplete or unexpected DSH owner-domain baseline")
 	}
-	var files []freshBaselineSource
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	files := make([]freshBaselineSource, 0, len(entries))
+	const maxSQL = 512 * 1024
 	for _, entry := range entries {
-		digest, reviewed := reviewedFreshBaseline[entry.Name()]
-		if entry.IsDir() || !reviewed ||
-			entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
-			return fmt.Errorf("unapproved DSH baseline entry: %q", entry.Name())
+		name := entry.Name()
+		digest, reviewed := reviewedFreshBaseline[name]
+		if !reviewed || !entry.Type().IsRegular() {
+			return fmt.Errorf("unapproved DSH baseline entry: %q", name)
 		}
-		name := filepath.Join(dir, entry.Name())
-		info, err := os.Lstat(name)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 512*1024 {
-			return fmt.Errorf("unsafe DSH baseline file: %q", entry.Name())
+		before, err := root.Lstat(name)
+		if err != nil || !before.Mode().IsRegular() || before.Size() < 1 || before.Size() > maxSQL {
+			return fmt.Errorf("unsafe DSH baseline file: %q", name)
 		}
-		data, err := os.ReadFile(name)
+		file, err := root.Open(name)
 		if err != nil {
-			return fmt.Errorf("read DSH baseline file %s: %w", entry.Name(), err)
+			return fmt.Errorf("read DSH baseline file %s: %w", name, err)
+		}
+		current, statErr := file.Stat()
+		if statErr != nil || !current.Mode().IsRegular() || !os.SameFile(before, current) {
+			file.Close()
+			return fmt.Errorf("unsafe DSH baseline file: %q", name)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, maxSQL+1))
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil || len(data) > maxSQL || int64(len(data)) != current.Size() ||
+			!utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
+			return fmt.Errorf("unsafe DSH baseline file: %q", name)
 		}
 		if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
-			return fmt.Errorf("unreviewed DSH baseline bytes: %q", entry.Name())
+			return fmt.Errorf("unreviewed DSH baseline bytes: %q", name)
 		}
-		if !strings.Contains(string(data), "__SCHEMA__") {
-			return fmt.Errorf("missing scoped DSH baseline marker: %q", entry.Name())
+		source := string(data)
+		if !strings.Contains(source, "__SCHEMA__") {
+			return fmt.Errorf("missing scoped DSH baseline marker: %q", name)
 		}
-		text := string(data)
-		if entry.Name() == "00_marketplace.sql" {
-			// A strict CREATE protects against a concurrent creator after the
-			// namespace check; never silently overlay an existing schema.
-			text = strings.Replace(text, "CREATE SCHEMA IF NOT EXISTS __SCHEMA__;", "CREATE SCHEMA __SCHEMA__;", 1)
+		count := strings.Count(source, "CREATE SCHEMA __SCHEMA__;")
+		if strings.Contains(source, "CREATE SCHEMA IF NOT EXISTS") ||
+			(len(files) == 0 && (count != 1 || !strings.HasPrefix(name, "00_"))) ||
+			(len(files) > 0 && count != 0) {
+			return errors.New("DSH baseline must create exactly one fresh namespace")
 		}
-		files = append(files, freshBaselineSource{name: entry.Name(), sql: strings.ReplaceAll(text, "__SCHEMA__", o.Schema)})
+		files = append(files, freshBaselineSource{name: name, sql: strings.ReplaceAll(source, "__SCHEMA__", o.Schema)})
 	}
 	return o.applyFreshBaseline(ctx, files)
 }

@@ -22,20 +22,89 @@ func (r *deliveryPolicyTestReader) ReadCityDeliveryPolicy(_ context.Context, cit
 	}
 	return CityDeliveryPolicy{CityID: city, Version: 2, RadiusMetres: 30000, UpdatedAt: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}, nil
 }
+
+type deliveryProjectionOwner struct {
+	recordedCityPolicyReader
+	policy CityDeliveryPolicy
+}
+
+func (o deliveryProjectionOwner) ReadCityDeliveryPolicy(context.Context, string) (CityDeliveryPolicy, error) {
+	return o.policy, nil
+}
+func (o deliveryProjectionOwner) ApplyCityDeliveryPolicy(context.Context, string, string, string, int64, int64, []DistanceBand, string) (CityDeliveryPolicy, bool, error) {
+	return o.policy, false, nil
+}
+
+func TestDeliveryPolicyExactProjection(t *testing.T) {
+	const path = "/v1/operators/cities/sanaa/delivery-policy"
+	const preview = `{"expectedVersion":2,"radiusMetres":18000,"distanceMetres":1000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":300}]}`
+	const change = `{"operationId":"delivery-001","expectedVersion":2,"radiusMetres":18000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":300}],"reason":"Reviewed"}`
+	valid := CityDeliveryPolicy{CityID: "sanaa", Version: 2, RadiusMetres: 18000, UpdatedAt: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), DistanceBands: []DistanceBand{{RatePerKmMinor: 300}}}
+	request := func(t *testing.T, policy CityDeliveryPolicy, method, target, body string, want int) {
+		t.Helper()
+		h, err := NewCityPolicyHandler(policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, &deliveryProjectionOwner{policy: policy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer verified")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%s status=%d want=%d body=%s", method, w.Code, want, w.Body.String())
+		}
+	}
+	request(t, valid, "GET", path, "", 200)
+	request(t, valid, "POST", path+"/preview", preview, 200)
+	committed := valid
+	committed.Version = 3
+	request(t, committed, "PATCH", path, change, 200)
+	legacy := valid
+	legacy.DistanceBands = nil
+	request(t, legacy, "GET", path, "", 200)
+	request(t, legacy, "POST", path+"/preview", preview, 200)
+	request(t, CityDeliveryPolicy{CityID: "sanaa"}, "GET", path, "", 200)
+	for name, alter := range map[string]func(*CityDeliveryPolicy){
+		"negative version": func(p *CityDeliveryPolicy) { p.Version = -1 },
+		"unsafe version":   func(p *CityDeliveryPolicy) { p.Version = 9007199254740992 },
+		"zero radius":      func(p *CityDeliveryPolicy) { p.RadiusMetres = 0 },
+		"overflow radius":  func(p *CityDeliveryPolicy) { p.RadiusMetres = 2147483648 },
+		"zero timestamp":   func(p *CityDeliveryPolicy) { p.UpdatedAt = time.Time{} },
+		"invalid tariff":   func(p *CityDeliveryPolicy) { p.DistanceBands = []DistanceBand{{RatePerKmMinor: 0}} },
+		"empty tariff":     func(p *CityDeliveryPolicy) { p.DistanceBands = []DistanceBand{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := valid
+			alter(&bad)
+			request(t, bad, "GET", path, "", 503)
+			request(t, bad, "POST", path+"/preview", preview, 503)
+		})
+	}
+	for name, alter := range map[string]func(*CityDeliveryPolicy){
+		"wrong radius":      func(p *CityDeliveryPolicy) { p.RadiusMetres = 18001 },
+		"wrong tariff":      func(p *CityDeliveryPolicy) { p.DistanceBands = []DistanceBand{{RatePerKmMinor: 301}} },
+		"missing tariff":    func(p *CityDeliveryPolicy) { p.DistanceBands = nil },
+		"invalid timestamp": func(p *CityDeliveryPolicy) { p.UpdatedAt = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) { bad := committed; alter(&bad); request(t, bad, "PATCH", path, change, 503) })
+	}
+}
+
 func TestDeliveryPolicyReadBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, suffix, token string
-		identity                    fakeIdentity
+		identity                    policyTestIdentity
 		fail                        bool
 		status, reads               int
 	}{
-		{"current", "GET", "", "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 200, 1},
-		{"missing", "GET", "", "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, true, 503, 1},
-		{"no token", "GET", "", "", fakeIdentity{}, false, 401, 0},
-		{"wrong role", "GET", "", "verified", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, false, 403, 0},
-		{"no grant", "GET", "", "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, false, 403, 0},
-		{"foreign selector", "GET", "?actorId=other", "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 400, 0},
-		{"write forbidden", "PATCH", "", "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 405, 0},
+		{"current", "GET", "", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 200, 1},
+		{"missing", "GET", "", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, true, 503, 1},
+		{"no token", "GET", "", "", policyTestIdentity{}, false, 401, 0},
+		{"wrong role", "GET", "", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, false, 403, 0},
+		{"no grant", "GET", "", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, false, 403, 0},
+		{"foreign selector", "GET", "?actorId=other", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 400, 0},
+		{"write forbidden", "PATCH", "", "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, false, 405, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := &deliveryPolicyTestReader{fail: tc.fail}
@@ -61,7 +130,7 @@ func TestDeliveryPolicyReadBoundary(t *testing.T) {
 
 func TestDeliveryPolicyRevokedDuringRead(t *testing.T) {
 	reader := &deliveryPolicyTestReader{}
-	identity := &cityPolicyAuditIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, revokeAfterFirst: true}
+	identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, revokeAfterFirst: true}
 	h, err := NewCityPolicyHandler(identity, reader)
 	if err != nil {
 		t.Fatal(err)
@@ -76,15 +145,15 @@ func TestDeliveryPolicyPreviewBoundary(t *testing.T) {
 	const body = `{"expectedVersion":2,"radiusMetres":30000,"distanceMetres":2001,"distanceBands":[{"upToMeters":2000,"ratePerKmMinor":300},{"upToMeters":null,"ratePerKmMinor":200}]}`
 	for _, tc := range []struct {
 		name, body, token string
-		identity          fakeIdentity
+		identity          policyTestIdentity
 		want, reads       int
 	}{
-		{"valid", body, "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 200, 1},
-		{"stale", `{"expectedVersion":1,"radiusMetres":30000,"distanceMetres":1000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":200}]}`, "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 409, 1},
-		{"out of radius", `{"expectedVersion":2,"radiusMetres":1000,"distanceMetres":1001,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":200}]}`, "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 400, 0},
-		{"bad band", `{"expectedVersion":2,"radiusMetres":30000,"distanceMetres":1000,"distanceBands":[{"ratePerKmMinor":200}]}`, "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 400, 0},
-		{"no grant", body, "verified", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, 403, 0},
-		{"no bearer", body, "", fakeIdentity{}, 401, 0},
+		{"valid", body, "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 200, 1},
+		{"stale", `{"expectedVersion":1,"radiusMetres":30000,"distanceMetres":1000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":200}]}`, "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 409, 1},
+		{"out of radius", `{"expectedVersion":2,"radiusMetres":1000,"distanceMetres":1001,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":200}]}`, "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 400, 0},
+		{"bad band", `{"expectedVersion":2,"radiusMetres":30000,"distanceMetres":1000,"distanceBands":[{"ratePerKmMinor":200}]}`, "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 400, 0},
+		{"no grant", body, "verified", policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, 403, 0},
+		{"no bearer", body, "", policyTestIdentity{}, 401, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := &deliveryPolicyTestReader{}
@@ -139,7 +208,7 @@ func TestDeliveryPolicyVersionedWriteBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &deliveryPolicyWriteFixture{}
-			h, e := NewCityPolicyHandler(fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: tc.denied}, f)
+			h, e := NewCityPolicyHandler(policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: tc.denied}, f)
 			if e != nil {
 				t.Fatal(e)
 			}

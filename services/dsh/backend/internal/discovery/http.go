@@ -3,7 +3,6 @@ package discovery
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,13 +11,14 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 type Server struct {
 	Owner          *Owner
 	AllowedOrigins map[string]bool
-	// The isolated Store availability capability requires migrations 002–003.
-	// Discovery deployments with the public baseline alone can still serve.
+	// Store schedule reads are admitted only when the capability is enabled.
+	// The public readiness probe uses the same configured projection.
 	StoreAvailabilityEnabled bool
 }
 type publicStore struct {
@@ -38,19 +38,22 @@ type publicStoreSelection struct {
 // The same published/active boundary serves a direct Store link and the
 // marketplace listing. Only bound selectors vary; hours-disabled deployments
 // must not reference operational tables that have not been installed.
-func (s *Server) queryPublicStores(ctx context.Context, tx *sql.Tx, selection publicStoreSelection) (*sql.Rows, error) {
-	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit}
+func (s *Server) queryPublicStores(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), selection publicStoreSelection) (*sql.Rows, error) {
+	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
+		searchArabicVariants, searchArabicReplacements}
 	if s.StoreAvailabilityEnabled {
-		return tx.QueryContext(ctx, storeavailability.PublicStoresWithScheduleSQL, args...)
+		return query(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
 	}
-	return tx.QueryContext(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
+	return query(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
 		NULL::jsonb, transaction_timestamp()
-		FROM stores s
-		JOIN service_cities c ON c.id=s.city_id
-		JOIN verticals v ON v.id=s.vertical_id
+		FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
 		WHERE s.published AND c.active AND v.active
 		  AND (($1::text<>'' AND s.id=$1) OR ($1='' AND s.relation='MARKETPLACE'
-			AND s.city_id=$2 AND s.id>$3 AND strpos(lower(s.name),lower($4))>0
+			AND s.city_id=$2 AND s.id>$3
+			AND ($4='' OR strpos(translate(lower(normalize(s.name)), $7, $8),
+				NULLIF(translate(lower(normalize($4)), $7, $8), ''))>0)
 			AND ($5='' OR s.vertical_id=$5)))
 		ORDER BY s.id LIMIT $6`, args...)
 }
@@ -106,81 +109,189 @@ type page[T any] struct {
 	NextCursor string `json:"nextCursor,omitempty"`
 	Revision   int64  `json:"revision"`
 }
-type pageCursor struct {
-	Kind     string `json:"kind"`
-	Scope    string `json:"scope"`
-	After    string `json:"after"`
-	Revision int64  `json:"revision"`
+
+// Public route admission is shared by the actual GET dispatch and CORS
+// preflight. Match the canonical escaped path; an encoded or trailing-slash
+// alias must not acquire a different Store or Offer scope.
+type publicRouteKind uint8
+
+const (
+	publicCities publicRouteKind = iota + 1
+	publicVerticals
+	publicStores
+	publicStoreDetail
+	publicOffers
+	publicEstimate
+)
+
+type publicRoute struct {
+	kind             publicRouteKind
+	storeID, offerID string
 }
 
-var errStale = errors.New("cursor is stale")
-var errInvalid = errors.New("invalid cursor")
+func matchPublicRoute(path string) (publicRoute, bool) {
+	parts := strings.Split(path, "/")
+	if len(parts) < 4 || parts[0] != "" || parts[1] != "v1" || parts[2] != "public" {
+		return publicRoute{}, false
+	}
+	if len(parts) == 4 {
+		switch parts[3] {
+		case "cities":
+			return publicRoute{kind: publicCities}, true
+		case "verticals":
+			return publicRoute{kind: publicVerticals}, true
+		case "stores":
+			return publicRoute{kind: publicStores}, true
+		}
+	}
+	if len(parts) < 5 || parts[3] != "stores" || !validID(parts[4]) {
+		return publicRoute{}, false
+	}
+	route := publicRoute{storeID: parts[4]}
+	switch {
+	case len(parts) == 5:
+		route.kind = publicStoreDetail
+	case len(parts) == 6 && parts[5] == "offers":
+		route.kind = publicOffers
+	case len(parts) == 8 && parts[5] == "offers" && validID(parts[6]) && parts[7] == "estimate":
+		route.kind, route.offerID = publicEstimate, parts[6]
+	default:
+		return publicRoute{}, false
+	}
+	return route, true
+}
 
-// ServeHTTP admits bodyless public reads before any owner transaction.
-// Health is a separate readiness probe and CORS preflight never reads owner data.
+func (s *Server) publicOrigin(r *http.Request) string {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 1 && origins[0] != "" && origins[0] != "null" && s.AllowedOrigins[origins[0]] {
+		return origins[0]
+	}
+	return ""
+}
+
+func publicReadEnvelope(r *http.Request, route publicRoute) bool {
+	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && !r.URL.ForceQuery &&
+		(route.kind != publicStoreDetail || r.URL.RawQuery == "")
+}
+
+// Preflight describes only an admitted public GET and its supported headers;
+// it never enters an owner transaction or grants access to private routes.
+func publicPreflight(w http.ResponseWriter, r *http.Request, route publicRoute, matched bool, origin string) {
+	w.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+	requested := r.Header.Values("Access-Control-Request-Method")
+	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route) {
+		errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
+		return
+	}
+	for _, value := range r.Header.Values("Access-Control-Request-Headers") {
+		for _, part := range strings.Split(value, ",") {
+			switch strings.ToLower(strings.TrimSpace(part)) {
+			case "accept", "content-type":
+			default:
+				errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
+				return
+			}
+		}
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", http.MethodGet)
+	w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/health" {
+	path := r.URL.EscapedPath()
+	if path == "/health" {
 		s.health(w, r)
 		return
 	}
-	origin := r.Header.Get("Origin")
-	if origin != "" && s.AllowedOrigins[origin] {
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Vary", "Origin")
+	origin := s.publicOrigin(r)
+	bounded := len(r.URL.RawQuery) <= 4096 && len(path) <= 400
+	var route publicRoute
+	var matched bool
+	if bounded {
+		route, matched = matchPublicRoute(path)
 	}
-	switch r.Method {
-	case http.MethodOptions:
-		if origin != "" && !s.AllowedOrigins[origin] {
-			errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+	if r.Method == http.MethodOptions {
+		publicPreflight(w, r, route, matched, origin)
 		return
-	case http.MethodGet:
-	default:
+	}
+	// Public reads also serve native and non-browser clients. An untrusted
+	// browser Origin receives no CORS grant; it does not become an auth gate.
+	if origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	if len(r.URL.RawQuery) > 4096 || len(r.URL.Path) > 400 {
+	if !bounded {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(segments) < 3 || segments[0] != "v1" || segments[1] != "public" {
+	if !matched {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
-	// Reject fixed-length and streamed bodies instead of discarding them.
-	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !publicReadEnvelope(r, route) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	switch {
-	case len(segments) == 3 && segments[2] == "cities":
+	switch route.kind {
+	case publicCities:
 		s.listCities(ctx, w, r)
-	case len(segments) == 3 && segments[2] == "verticals":
+	case publicVerticals:
 		s.listVerticals(ctx, w, r)
-	case len(segments) == 3 && segments[2] == "stores":
+	case publicStores:
 		s.listStores(ctx, w, r)
-	case len(segments) == 4 && segments[2] == "stores" && validID(segments[3]):
-		// Detail uses only the path Store ID, never query selectors.
-		if r.URL.RawQuery != "" || r.URL.ForceQuery {
-			errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		s.storeDetail(ctx, w, segments[3])
-	case len(segments) == 5 && segments[2] == "stores" && validID(segments[3]) && segments[4] == "offers":
-		s.listOffers(ctx, w, r, segments[3])
-	case len(segments) == 7 && segments[2] == "stores" && validID(segments[3]) &&
-		segments[4] == "offers" && validID(segments[5]) && segments[6] == "estimate":
-		s.estimateOffer(ctx, w, r, segments[3], segments[5])
-	default:
-		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
+	case publicStoreDetail:
+		s.storeDetail(ctx, w, route.storeID)
+	case publicOffers:
+		s.listOffers(ctx, w, r, route.storeID)
+	case publicEstimate:
+		s.estimateOffer(ctx, w, r, route.storeID, route.offerID)
 	}
+}
+
+// Readiness covers the same configured public projections that handle requests.
+// Zero-row reads validate their SQL and access without scanning business data or
+// requiring a nonempty catalog. The revision and projections share one snapshot.
+func (s *Server) verifyPublicReadiness(ctx context.Context) error {
+	tx, err := s.Owner.viewTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := s.Owner.revision(ctx, tx); err != nil {
+		return err
+	}
+	stores, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{limit: 0})
+	if err != nil {
+		return err
+	}
+	if err := stores.Close(); err != nil {
+		return err
+	}
+	if err := stores.Err(); err != nil {
+		return err
+	}
+	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements)
+	if err != nil {
+		return err
+	}
+	if err := offers.Close(); err != nil {
+		return err
+	}
+	if err := offers.Err(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -190,12 +301,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	tx, err := s.Owner.viewTx(ctx)
-	if err == nil {
-		defer tx.Rollback()
-		_, err = s.Owner.revision(ctx, tx)
-	}
-	if err != nil {
+	if err := s.verifyPublicReadiness(ctx); err != nil {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
@@ -232,39 +338,13 @@ func limitParam(r *http.Request) (int, bool) {
 		return 0, false
 	}
 	n, e := strconv.Atoi(values[0])
-	return n, e == nil && n >= 1 && n <= 50
+	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
 }
-func makeCursor(c pageCursor) string {
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-func parseCursor(raw, kind, scope string, rev int64) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	if len(raw) > 512 {
-		return "", errInvalid
-	}
-	b, e := base64.RawURLEncoding.DecodeString(raw)
-	if e != nil {
-		return "", errInvalid
-	}
-	var c pageCursor
-	if e = json.Unmarshal(b, &c); e != nil || c.Kind != kind || c.Scope != scope || !validID(c.After) || c.Revision <= 0 {
-		return "", errInvalid
-	}
-	if c.Revision != rev {
-		return "", errStale
-	}
-	return c.After, nil
-}
+
+// A page and its revision must come from the same PostgreSQL snapshot.
 func (o *Owner) viewTx(ctx context.Context) (*sql.Tx, error) {
-	return o.beginScopedTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-}
-func cursorError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errStale) {
-		errorJSON(w, 409, "STALE_CURSOR")
-		return
+	if o == nil || o.DB == nil {
+		return nil, errors.New("DSH owner unavailable")
 	}
-	errorJSON(w, 400, "INVALID_CURSOR")
+	return o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 }

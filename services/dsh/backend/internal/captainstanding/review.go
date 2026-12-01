@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 type StandingPage struct {
@@ -19,8 +21,8 @@ func reviewStatus(status Status) bool {
 	return status == Pending || status == Approved || status == Suspended || status == Revoked
 }
 func reviewActorID(actorID string) bool {
-	return validActorID(actorID) && utf8.ValidString(actorID) &&
-		!strings.ContainsAny(actorID, "/\\\x00") && actorID != "." && actorID != ".."
+	return identityaccess.ValidActorID(actorID) &&
+		!strings.ContainsAny(actorID, "/\\") && actorID != "." && actorID != ".."
 }
 func reviewAfter(status Status, cursor string) (string, error) {
 	if cursor == "" {

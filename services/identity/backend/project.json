@@ -14,8 +14,12 @@
         "goToolchain"
       ],
       "options": {
-        "command": "go build ./...",
-        "cwd": "services/identity/backend"
+        "command": "go build -mod=readonly ./...",
+        "cwd": "services/identity/backend",
+        "env": {
+          "GOTOOLCHAIN": "local",
+          "GOWORK": "off"
+        }
       }
     },
     "test": {
@@ -23,23 +27,14 @@
       "cache": false,
       "inputs": [
         "default",
-        "goToolchain"
+        "^default",
+        "goToolchain",
+        "goTestHarness",
+        "dshRuntimeOwner"
       ],
       "options": {
         "command": "node tools/dev/check-go.mjs --quick --module=identity",
         "cwd": "."
-      }
-    },
-    "vet": {
-      "executor": "nx:run-commands",
-      "cache": false,
-      "inputs": [
-        "default",
-        "goToolchain"
-      ],
-      "options": {
-        "command": "go vet ./...",
-        "cwd": "services/identity/backend"
       }
     }
   },

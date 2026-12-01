@@ -11,7 +11,7 @@ import (
 )
 
 func TestCartDirectoryRejectsInvalidScope(t *testing.T) {
-	h, err := NewHandler(&sql.DB{}, "dsh_test_directory", cartSessionAdapter{&testSession{}})
+	h, err := NewHandler(&sql.DB{}, "dsh_test_directory", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

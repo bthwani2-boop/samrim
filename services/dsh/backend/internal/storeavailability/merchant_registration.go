@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"mime"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,12 +16,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/lib/pq"
 )
 
 var (
-	ErrRegistrationInvalid       = errors.New("INVALID_STORE_REGISTRATION")
-	ErrRegistrationClosed        = errors.New("STORE_REGISTRATION_CLOSED")
-	ErrRegistrationPolicyChanged = errors.New("STORE_REGISTRATION_POLICY_CHANGED")
+	ErrRegistrationReceiptNotFound = errors.New("REGISTRATION_RECEIPT_NOT_FOUND")
+	ErrRegistrationInvalid         = errors.New("INVALID_STORE_REGISTRATION")
+	ErrRegistrationClosed          = errors.New("STORE_REGISTRATION_CLOSED")
+	ErrRegistrationPolicyChanged   = errors.New("STORE_REGISTRATION_POLICY_CHANGED")
 )
 var termsVersionRule = regexp.MustCompile(`^[a-z0-9._-]{3,80}$`)
 var registrationPublicID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -54,6 +55,11 @@ type MerchantRegistrationOptions struct {
 type MerchantRegistrationResult struct {
 	Store  MerchantStore `json:"store"`
 	Replay bool          `json:"replay"`
+}
+
+type MerchantRegistrationReceipt struct {
+	OperationID string        `json:"operationId"`
+	Store       MerchantStore `json:"store"`
 }
 
 type MerchantStoreRegistrar struct {
@@ -108,15 +114,15 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 	if _, err := s.actor(ctx, token); err != nil {
 		return MerchantRegistrationOptions{}, err
 	}
-	tx, err := beginScopedStoreTx(ctx, s.grants.db, s.grants.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
 	result := MerchantRegistrationOptions{Choices: []MerchantRegistrationChoice{}, Verticals: []string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT p.city_id,p.relation,p.version,p.terms_version,t.body FROM store_registration_policies p
-        JOIN store_registration_terms t ON t.version=p.terms_version
-        JOIN service_cities c ON c.id=p.city_id WHERE p.enabled AND c.active
+	rows, err := tx.QueryContext(ctx, `SELECT p.city_id,p.relation,p.version,p.terms_version,t.body FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_policies p
+        JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_terms t ON t.version=p.terms_version
+        JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.service_cities c ON c.id=p.city_id WHERE p.enabled AND c.active
         ORDER BY p.city_id,p.relation LIMIT 101`)
 	if err != nil {
 		return result, ErrStoreOwnerUnavailable
@@ -138,7 +144,7 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 	if err != nil {
 		return result, ErrStoreOwnerUnavailable
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT id FROM verticals WHERE active ORDER BY id LIMIT 101`)
+	rows, err = tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.verticals WHERE active ORDER BY id LIMIT 101`)
 	if err != nil {
 		return result, ErrStoreOwnerUnavailable
 	}
@@ -170,11 +176,11 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 	return result, nil
 }
 
-func readRegisteredStore(ctx context.Context, tx *sql.Tx, storeID, actorID string) (MerchantStore, error) {
+func (s *MerchantStoreRegistrar) readRegisteredStore(ctx context.Context, tx *sql.Tx, storeID, actorID string) (MerchantStore, error) {
 	var store MerchantStore
 	var owner string
 	err := tx.QueryRowContext(ctx, `SELECT id,name,relation,published,owner_actor_id
-        FROM stores WHERE id=$1`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
+        FROM `+pq.QuoteIdentifier(s.grants.schema)+`.stores WHERE id=$1`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
 	if err != nil {
 		return MerchantStore{}, ErrStoreOwnerUnavailable
 	}
@@ -202,7 +208,7 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	}
 	sum := sha256.Sum256(body)
 	fingerprint := hex.EncodeToString(sum[:])
-	tx, err := beginScopedStoreTx(ctx, s.grants.db, s.grants.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
@@ -211,13 +217,13 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	var previousHash, storeID string
-	err = tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM store_registration_commands
+	err = tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands
         WHERE actor_id=$1 AND operation_id=$2`, actorID, input.OperationID).Scan(&previousHash, &storeID)
 	if err == nil {
 		if previousHash != fingerprint {
 			return MerchantRegistrationResult{}, ErrOperationConflict
 		}
-		store, readErr := readRegisteredStore(ctx, tx, storeID, actorID)
+		store, readErr := s.readRegisteredStore(ctx, tx, storeID, actorID)
 		if readErr != nil {
 			return MerchantRegistrationResult{}, readErr
 		}
@@ -230,14 +236,14 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	var activeCity, activeVertical bool
-	err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR SHARE", input.CityID).Scan(&activeCity)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(s.grants.schema)+".service_cities WHERE id=$1 FOR SHARE", input.CityID).Scan(&activeCity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationResult{}, ErrRegistrationInvalid
 	}
 	if err != nil {
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
-	err = tx.QueryRowContext(ctx, "SELECT active FROM verticals WHERE id=$1 FOR SHARE", input.VerticalID).Scan(&activeVertical)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(s.grants.schema)+".verticals WHERE id=$1 FOR SHARE", input.VerticalID).Scan(&activeVertical)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationResult{}, ErrRegistrationInvalid
 	}
@@ -250,7 +256,7 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	var enabled bool
 	var policyVersion int64
 	var termsVersion string
-	err = tx.QueryRowContext(ctx, `SELECT enabled,version,terms_version FROM store_registration_policies
+	err = tx.QueryRowContext(ctx, `SELECT enabled,version,terms_version FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_policies
         WHERE city_id=$1 AND relation=$2 FOR SHARE`, input.CityID, input.Relation).
 		Scan(&enabled, &policyVersion, &termsVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -266,7 +272,7 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		return MerchantRegistrationResult{}, ErrRegistrationPolicyChanged
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM stores WHERE owner_actor_id=$1", actorID).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(s.grants.schema)+".stores WHERE owner_actor_id=$1", actorID).Scan(&count); err != nil {
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	if count >= 100 {
@@ -277,14 +283,14 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	storeID = "store-" + hex.EncodeToString(random[:])
-	_, err = tx.ExecContext(ctx, `INSERT INTO stores
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.stores
         (id,owner_actor_id,city_id,vertical_id,relation,name,published,latitude,longitude)
         VALUES($1,$2,$3,$4,$5,$6,false,$7,$8)`,
 		storeID, actorID, input.CityID, input.VerticalID, input.Relation, input.Name, *input.Latitude, *input.Longitude)
 	if err != nil {
 		return MerchantRegistrationResult{}, ErrUnknownResult
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO store_registration_commands
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands
         (actor_id,operation_id,request_hash,store_id,policy_version,terms_version)
         VALUES($1,$2,$3,$4,$5,$6)`, actorID, input.OperationID, fingerprint, storeID, policyVersion, termsVersion)
 	if err != nil {
@@ -296,6 +302,39 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	return MerchantRegistrationResult{Store: MerchantStore{
 		ID: storeID, Name: input.Name, Relation: input.Relation, Published: false,
 	}, Replay: false}, nil
+}
+
+// Receipt is a read-only lookup of the committed command under the current
+// Merchant and current Store ownership. Absence never proves a future or
+// in-flight command cannot commit; it does not release an idempotency key.
+func (s *MerchantStoreRegistrar) Receipt(ctx context.Context, token, operationID string) (MerchantRegistrationReceipt, error) {
+	actorID, err := s.actor(ctx, token)
+	if err != nil {
+		return MerchantRegistrationReceipt{}, err
+	}
+	if !operationIDRule.MatchString(operationID) {
+		return MerchantRegistrationReceipt{}, ErrRegistrationInvalid
+	}
+	result := MerchantRegistrationReceipt{OperationID: operationID}
+	err = s.grants.db.QueryRowContext(ctx, `SELECT s.id,s.name,s.relation,s.published
+		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands c JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.stores s ON s.id=c.store_id
+		WHERE c.actor_id=$1 AND c.operation_id=$2 AND s.owner_actor_id=$1`,
+		actorID, operationID).Scan(&result.Store.ID, &result.Store.Name, &result.Store.Relation, &result.Store.Published)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return MerchantRegistrationReceipt{}, ErrStoreOwnerUnavailable
+	}
+	absent := errors.Is(err, sql.ErrNoRows)
+	current, err := s.actor(ctx, token)
+	if err != nil {
+		return MerchantRegistrationReceipt{}, err
+	}
+	if current != actorID {
+		return MerchantRegistrationReceipt{}, ErrForbidden
+	}
+	if absent {
+		return MerchantRegistrationReceipt{}, ErrRegistrationReceiptNotFound
+	}
+	return result, nil
 }
 
 // This handler is mounted only by the already-isolated DSH Merchant writer.
@@ -319,6 +358,24 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 		}
 		writeJSON(w, http.StatusOK, options)
 	})
+	mux.HandleFunc("GET /v1/store-registration-receipts/{operationID}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.RawQuery != "" {
+			writeRegistrationFailure(w, ErrRegistrationInvalid)
+			return
+		}
+		bearer, ok := bearerToken(r)
+		if !ok {
+			writeRegistrationFailure(w, ErrUnauthorized)
+			return
+		}
+		receipt, err := service.Receipt(r.Context(), bearer, r.PathValue("operationID"))
+		if err != nil {
+			writeRegistrationFailure(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, receipt)
+	})
 	mux.HandleFunc("POST /v1/stores", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.RawQuery != "" || r.Header.Get("Origin") != "" ||
@@ -329,11 +386,6 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 		bearer, ok := bearerToken(r)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
-			return
-		}
-		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || media != "application/json" {
-			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
 		var request MerchantRegistrationRequest
@@ -356,6 +408,10 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 }
 func writeRegistrationFailure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrRegistrationReceiptNotFound):
+		writeJSON(w, http.StatusNotFound, struct {
+			Code string `json:"code"`
+		}{Code: "REGISTRATION_RECEIPT_NOT_FOUND"})
 	case errors.Is(err, ErrRegistrationInvalid):
 		writeJSON(w, 400, struct {
 			Code string `json:"code"`

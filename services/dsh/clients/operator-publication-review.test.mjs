@@ -34,7 +34,7 @@ test("publication review reads only the current authorized DSH scope", async t =
   assert.equal(f.mock.callCount(), 1);
 });
 test("publication review fails closed on revoked operator access", async t => {
-  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer), { status: 403 });
 });
 

@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { brandRoots } from "../src/brand/colors.ts";
+import {
+  darkThemeColors, isThemePreference, lightThemeColors, resolveTheme,
+  resolveThemeName, themePreferences, themes,
+} from "../src/semantics/themes.ts";
+import { themeToCssVariables } from "../src/web/css-projection.ts";
+
+const root = new URL("../../../", import.meta.url);
+const read = path => readFileSync(new URL(path, root), "utf8");
+const exists = path => existsSync(new URL(path, root));
+
+// The approved brand anchors are regression expectations, not another
+// palette consumed by a renderer.
+test("the authored brand anchors and semantic roles remain stable", () => {
+  assert.deepEqual(brandRoots, {
+    brandAction: "#F36B21", surfaceBase: "#FFFFFF", brandStructure: "#102B4E",
+    brandTurquoise: "#83DDF3", brandBurgundy: "#7B1E3A",
+  });
+  assert.deepEqual(Object.keys(lightThemeColors).sort(), Object.keys(darkThemeColors).sort());
+  assert.equal(themes.light, lightThemeColors);
+  assert.equal(themes.dark, darkThemeColors);
+  for (const colors of Object.values(themes)) {
+    for (const role of ["brandAction", "brandStructure", "brandTurquoise", "brandBurgundy"]) {
+      assert.equal(colors[role], brandRoots[role]);
+    }
+  }
+});
+
+test("appearance preferences resolve through the semantic owner and reject invalid choices", () => {
+  assert.deepEqual(themePreferences, ["system", "light", "dark"]);
+  assert.ok(themePreferences.every(isThemePreference));
+  for (const invalid of [null, undefined, false, "", "Light", "other", {}]) {
+    assert.equal(isThemePreference(invalid), false);
+  }
+  for (const scheme of ["light", "dark", "unspecified", null, undefined]) {
+    assert.equal(resolveThemeName("light", scheme), "light");
+    assert.equal(resolveThemeName("dark", scheme), "dark");
+    assert.equal(resolveThemeName("system", scheme), scheme === "dark" ? "dark" : "light");
+    assert.equal(resolveThemeName("invalid", scheme), scheme === "dark" ? "dark" : "light");
+  }
+  assert.equal(resolveTheme("light"), lightThemeColors);
+  assert.equal(resolveTheme("dark"), darkThemeColors);
+  assert.equal(resolveTheme("invalid"), lightThemeColors);
+});
+
+// WCAG 2.2 relative luminance and contrast (1.4.3, 1.4.11).
+// Every admitted pair below uses opaque sRGB colors. Do not discard alpha
+// and claim contrast for an unknown compositing backdrop.
+function luminance(hex) {
+  assert.match(hex, /^#[0-9a-f]{6}$/i, "Contrast pair requires opaque sRGB");
+  return [0, 2, 4].map((index) => {
+    const value = Number.parseInt(hex.slice(index + 1, index + 3), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+}
+
+for (const [name, colors] of Object.entries(themes)) {
+  test(name + " semantic text and focus pairs meet the source contrast thresholds", () => {
+    for (const [foreground, background, minimum] of [
+      ["color", "background", 4.5], ["color", "surface", 4.5],
+      ["onAction", "actionBackground", 4.5], ["actionText", "background", 4.5],
+      ["successText", name === "light" ? "successSoft" : "surface", 4.5],
+      ["warningText", name === "light" ? "warningSoft" : "surface", 4.5],
+      ["dangerText", name === "light" ? "dangerSoft" : "surface", 4.5],
+      ["focusRing", "background", 3],
+    ]) {
+      const a = luminance(colors[foreground]), b = luminance(colors[background]);
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      assert.ok(ratio >= minimum, name + " " + foreground + "/" + background + ": " + ratio);
+    }
+  });
+}
+
+test("both browser projections expose the same semantic variables without renderer-owned scales", () => {
+  const light = themeToCssVariables(lightThemeColors);
+  const dark = themeToCssVariables(darkThemeColors);
+  assert.deepEqual(Object.keys(light).sort(), Object.keys(dark).sort());
+  const css = read("packages/design-system/theme.css");
+  for (const vars of [light, dark]) {
+    for (const [name, value] of Object.entries(vars)) {
+      assert.ok(css.includes(name + ": " + value + ";"), "Missing projected role " + name);
+    }
+  }
+  assert.doesNotMatch(css, /--(?:space|size|radius|duration|elevation|font-size|font-family|breakpoint|z)-/);
+});
+
+test("Operator and mobile renderers consume the one semantic authority", () => {
+  const layout = read("apps/control-panel/app/layout.tsx");
+  const provider = read("apps/control-panel/app/providers.tsx");
+  assert.match(layout, /import "@bthwani\/design-system\/theme\.css"/);
+  assert.match(provider, /from "@bthwani\/design-system\/theme"/);
+  assert.match(provider, /direction="rtl"/);
+  assert.match(provider, /locale=\{arEG\}/);
+  const renderer = read("packages/tamagui-config/src/index.ts");
+  assert.match(renderer, /from "@bthwani\/design-system\/theme"/);
+  assert.match(renderer, /import \{ animations \} from "\.\/animations"/);
+  assert.match(renderer, /^\s+animations,/m);
+  assert.doesNotMatch(renderer, /\.\.\.defaultConfig\.themes\s*,/);
+  assert.match(read("packages/tamagui-config/src/animations.ts"), /from "@tamagui\/config\/animations-css"/);
+  assert.match(read("packages/tamagui-config/src/animations.native.ts"), /from "@tamagui\/config\/animations-rn"/);
+  assert.equal(exists("packages/tamagui-config/src/animations.web.ts"), false, "Web and SSR must share the same animation owner");
+  const appearance = read("packages/tamagui-config/src/appearance.tsx");
+  assert.doesNotMatch(appearance, /if\s*\(\s*!ready\s*\)\s*return null/);
+  assert.doesNotMatch(appearance, /from "@expo\/ui"/);
+  for (const app of ["customer", "merchant", "captain"]) {
+    const pkg = JSON.parse(read("apps/" + app + "/package.json"));
+    assert.equal(pkg.dependencies["@bthwani/tamagui-config"], "workspace:*");
+    assert.equal(pkg.dependencies["@bthwani/design-system"], undefined);
+  }
+});

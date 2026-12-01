@@ -40,13 +40,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if fixtureRoot == "" {
 		fixtureRoot = "/agent02"
 	}
-	network := "@127.0.0.1:" + port + "/bthwani_wlt_test?sslmode=disable"
-	readerDSN := "postgres://bthwani_wlt_reader:synthetic-only" + network
+	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
+	runtimeDSN := "postgres://bthwani_wlt_runtime:synthetic-only" + network
 	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only" + network
 	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
 	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
-	reader := openTestDB(t, readerDSN)
+	reader := openTestDB(t, runtimeDSN)
 	executor := openTestDB(t, "postgres://bthwani_wlt_command:synthetic-only"+network)
 	identity := openTestDB(t, identityDSN)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -83,9 +83,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if err != nil || baselineBalance != "9007199254740993" {
 		t.Fatalf("fresh Customer balance=%q err=%v", baselineBalance, err)
 	}
+	// Core journal integrity cannot depend on optional synthetic commands.
+	t.Run("core journal admission independent of sandbox", func(t *testing.T) {
+		verifyCoreJournalAdmission(t, ctx, owner, reader)
+	})
 	apply("sandbox", "10_test_funding.sql")
-	if err := checkDatabase(ctx, reader); err == nil {
-		t.Fatal("current runtime accepted a database without sandbox reversal support")
+	if err := checkDatabase(ctx, reader); err != nil {
+		t.Fatal("optional reversal command must not prevent core reader admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
@@ -98,50 +102,50 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		name, grant, revoke string
 	}{
 		{"agreement review projection write",
-			"GRANT UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_reader",
-			"REVOKE UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (review_state) ON wlt.latest_commercial_agreement_reviews FROM bthwani_wlt_runtime"},
 		{"private agreement decision read",
-			"GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_reader",
-			"REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_reader"},
+			"GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_runtime",
+			"REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_runtime"},
 		{"private agreement review state read",
-			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_reader",
-			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_reader"},
+			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_runtime",
+			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_runtime"},
 		{"agreement decision execution",
-			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"wallet availability write",
-			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_reader",
-			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_runtime"},
 		{"allocation projection write",
-			"GRANT UPDATE (wallet_yer) ON wlt.customer_order_payment_readback TO bthwani_wlt_reader",
-			"REVOKE UPDATE (wallet_yer) ON wlt.customer_order_payment_readback FROM bthwani_wlt_reader"},
+			"GRANT UPDATE (wallet_yer) ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime",
+			"REVOKE UPDATE (wallet_yer) ON wlt.customer_order_payment_readback FROM bthwani_wlt_runtime"},
 		{"private reservation read",
-			"GRANT SELECT (wallet_yer) ON wlt.order_payment_allocations TO bthwani_wlt_reader",
-			"REVOKE SELECT (wallet_yer) ON wlt.order_payment_allocations FROM bthwani_wlt_reader"},
+			"GRANT SELECT (wallet_yer) ON wlt.order_payment_allocations TO bthwani_wlt_runtime",
+			"REVOKE SELECT (wallet_yer) ON wlt.order_payment_allocations FROM bthwani_wlt_runtime"},
 		{"reservation execution",
-			"GRANT EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) FROM bthwani_wlt_runtime"},
 		{"release execution",
-			"GRANT EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.release_order_payment(text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"private commercial proposal column read",
-			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_reader",
-			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_reader"},
+			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_runtime",
+			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_runtime"},
 		{"commercial proposal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
 		{"private journal column read",
-			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_reader",
-			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_reader"},
+			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_runtime",
+			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_runtime"},
 		{"funding history write",
-			"GRANT INSERT (amount_yer) ON wlt.customer_funding_history TO bthwani_wlt_reader",
-			"REVOKE INSERT (amount_yer) ON wlt.customer_funding_history FROM bthwani_wlt_reader"},
+			"GRANT INSERT (amount_yer) ON wlt.customer_funding_history TO bthwani_wlt_runtime",
+			"REVOKE INSERT (amount_yer) ON wlt.customer_funding_history FROM bthwani_wlt_runtime"},
 		{"WLT schema creation",
-			"GRANT CREATE ON SCHEMA wlt TO bthwani_wlt_reader",
-			"REVOKE CREATE ON SCHEMA wlt FROM bthwani_wlt_reader"},
+			"GRANT CREATE ON SCHEMA wlt TO bthwani_wlt_runtime",
+			"REVOKE CREATE ON SCHEMA wlt FROM bthwani_wlt_runtime"},
 		{"sandbox reversal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_reader",
-			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_reader"},
+			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_runtime"},
 	} {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
@@ -162,20 +166,20 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			name, create, grant, revoke, drop string
 		}{
 			{"unexpected projection", "CREATE VIEW wlt.admission_test_projection AS SELECT 1 AS value",
-				"GRANT SELECT ON wlt.admission_test_projection TO bthwani_wlt_reader",
-				"REVOKE SELECT ON wlt.admission_test_projection FROM bthwani_wlt_reader",
+				"GRANT SELECT ON wlt.admission_test_projection TO bthwani_wlt_runtime",
+				"REVOKE SELECT ON wlt.admission_test_projection FROM bthwani_wlt_runtime",
 				"DROP VIEW wlt.admission_test_projection"},
 			{"unexpected column projection", "CREATE TABLE wlt.admission_test_private(value integer)",
-				"GRANT SELECT (value) ON wlt.admission_test_private TO bthwani_wlt_reader",
-				"REVOKE SELECT (value) ON wlt.admission_test_private FROM bthwani_wlt_reader",
+				"GRANT SELECT (value) ON wlt.admission_test_private TO bthwani_wlt_runtime",
+				"REVOKE SELECT (value) ON wlt.admission_test_private FROM bthwani_wlt_runtime",
 				"DROP TABLE wlt.admission_test_private"},
 			{"unexpected command", "CREATE FUNCTION wlt.admission_test_command() RETURNS integer LANGUAGE SQL AS 'SELECT 1'; REVOKE ALL ON FUNCTION wlt.admission_test_command() FROM PUBLIC",
-				"GRANT EXECUTE ON FUNCTION wlt.admission_test_command() TO bthwani_wlt_reader",
-				"REVOKE EXECUTE ON FUNCTION wlt.admission_test_command() FROM bthwani_wlt_reader",
+				"GRANT EXECUTE ON FUNCTION wlt.admission_test_command() TO bthwani_wlt_runtime",
+				"REVOKE EXECUTE ON FUNCTION wlt.admission_test_command() FROM bthwani_wlt_runtime",
 				"DROP FUNCTION wlt.admission_test_command()"},
 			{"unexpected sequence", "CREATE SEQUENCE wlt.admission_test_sequence",
-				"GRANT USAGE ON SEQUENCE wlt.admission_test_sequence TO bthwani_wlt_reader",
-				"REVOKE USAGE ON SEQUENCE wlt.admission_test_sequence FROM bthwani_wlt_reader",
+				"GRANT USAGE ON SEQUENCE wlt.admission_test_sequence TO bthwani_wlt_runtime",
+				"REVOKE USAGE ON SEQUENCE wlt.admission_test_sequence FROM bthwani_wlt_runtime",
 				"DROP SEQUENCE wlt.admission_test_sequence"},
 		} {
 			t.Run(object.name, func(t *testing.T) {
@@ -194,11 +198,11 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				}
 			})
 		}
-		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_test TO bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("temporary-object creation admitted")
 		}
-		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_test FROM bthwani_wlt_reader")
+		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_runtime")
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.commercial_agreement_review_states RENAME TO admission_test_missing_state")
 		if err := checkDatabase(ctx, reader); err == nil {
 			t.Error("missing required owner projection admitted")
@@ -297,7 +301,14 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actors(id,status) VALUES ('finance-command','ACTIVE'),('finance-command-other','ACTIVE'),('finance-proposer','ACTIVE'),('finance-command-revoked','ACTIVE')")
 		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actor_roles(actor_id,role,status) VALUES ('finance-command','operator','ACTIVE'),('finance-command-other','operator','ACTIVE'),('finance-proposer','operator','ACTIVE'),('finance-command-revoked','operator','ACTIVE')")
 		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.operator_permissions(actor_id,permission) VALUES ('finance-command','finance'),('finance-proposer','finance'),('finance-command-revoked','finance')")
-		verifyFinanceCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, session("finance-command", "operator", 21), session("finance-command-other", "operator", 22), session("finance-proposer", "operator", 23), session("finance-command-revoked", "operator", 24))
+		finance := session("finance-command", "operator", 21)
+		other := session("finance-command-other", "operator", 22)
+		proposer := session("finance-proposer", "operator", 23)
+		revoked := session("finance-command-revoked", "operator", 24)
+		verifyFinanceCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, finance, other, proposer, revoked)
+		t.Run("proposal authority", func(t *testing.T) {
+			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
+		})
 	})
 	handler, err := wallet.NewHandler(reader, origin)
 	if err != nil {
@@ -338,8 +349,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, one, base+"short", 400)
 		readWallet(t, ctx, server.URL, empty, base+"checkout-cash-only", 200)
 		t.Run("owner read failure returns no allocation", func(t *testing.T) {
-			executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_order_payment_readback FROM bthwani_wlt_reader")
-			defer executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_reader")
+			executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_order_payment_readback FROM bthwani_wlt_runtime")
+			defer executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_order_payment_readback TO bthwani_wlt_runtime")
 			body := readWallet(t, ctx, server.URL, one, base+"checkout-exact-big", 503)
 			if strings.Contains(string(body), "allocation") {
 				t.Fatalf("unavailable owner leaked allocation: %s", body)
@@ -407,6 +418,37 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, merchant, path, 403)
 		readWallet(t, ctx, server.URL, one, path, 403)
 		readWallet(t, ctx, server.URL, finance, path+"?actorId=other-operator", 400)
+		// A corrupt owner projection must fail closed, not return a zero or
+		// unencodable timestamp as a successful review. Only this disposable
+		// owner fixture is changed; the original view is restored and checked.
+		t.Run("invalid agreement instant projection", func(t *testing.T) {
+			var definition string
+			if err := owner.QueryRowContext(ctx, "SELECT pg_get_viewdef('wlt.latest_commercial_agreement_reviews'::regclass, false)").Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			definition = strings.TrimSuffix(strings.TrimSpace(definition), ";")
+			const replaceView = "CREATE OR REPLACE VIEW wlt.latest_commercial_agreement_reviews WITH (security_barrier=true) AS "
+			defer executeFixture(t, ctx, owner, replaceView+definition)
+			for _, stamp := range []string{
+				"0001-01-01 00:00:00+00",
+				"0001-12-31 23:59:59+00 BC",
+				"10000-01-01 00:00:00+00",
+				"infinity",
+				"-infinity",
+			} {
+				projection := "SELECT store_id,version,operation_id,store_relation,fee_model,collector,currency," +
+					"commission_basis_points,subscription_amount_yer,subscription_period_days,fulfillment_modes," +
+					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state FROM (" + definition + ") AS original"
+				executeFixture(t, ctx, owner, replaceView+projection)
+				body := readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
+				var failure map[string]string
+				if err := json.Unmarshal(body, &failure); err != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+					t.Fatalf("invalid instant %q leaked an agreement: %s %v", stamp, body, err)
+				}
+				readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-b/commercial-agreement", http.StatusOK)
+			}
+		})
+		readWallet(t, ctx, server.URL, finance, path, http.StatusOK)
 		// The second current-grant verification must discard a completed SQL read
 		// when Finance access was revoked while that read was blocked.
 		lock, err := owner.BeginTx(ctx, nil)
@@ -699,4 +741,196 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 		t.Fatalf("wallet HTTP status=%d expected=%d err=%v body=%s", response.StatusCode, status, err, body)
 	}
 	return body
+}
+
+func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
+	t.Helper()
+	var absent bool
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_customer_funding(text,text)') IS NULL").Scan(&absent); err != nil || !absent {
+		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
+	}
+	if err := checkDatabase(ctx, reader); err != nil {
+		t.Fatal("complete core baseline refused without sandbox commands", err)
+	}
+	for _, name := range []string{"customer_funding_immutable", "customer_funding_reversal_matches_original", "customer_funding_reservation_guard"} {
+		t.Run(name, func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DISABLE TRIGGER "+name)
+			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ENABLE TRIGGER "+name)
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted without required enabled journal trigger")
+			}
+		})
+	}
+	t.Run("funding timestamp domain", func(t *testing.T) {
+		const insert = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at) VALUES('core-proof-time','core-proof-time-actor','synthetic','core-proof-time',19,$1::timestamptz)"
+		for _, tc := range []struct {
+			name, stamp string
+			valid       bool
+		}{
+			{"earliest valid", "0001-01-01T00:00:00.000001Z", true},
+			{"latest valid", "9999-12-31T23:59:59.999999Z", true},
+			{"normal microsecond", "2026-11-29T00:00:00.123456Z", true},
+			{"zero instant", "0001-01-01T00:00:00Z", false},
+			{"BC", "0001-12-31 23:59:59+00 BC", false},
+			{"year 10000", "10000-01-01 00:00:00+00", false},
+			{"infinity", "infinity", false},
+			{"negative infinity", "-infinity", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				_, err = tx.ExecContext(ctx, insert, tc.stamp)
+				if !tc.valid {
+					assertSQLState(t, err, "23514")
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var equal bool
+				if err := tx.QueryRowContext(ctx, "SELECT posted_at=$1::timestamptz FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'", tc.stamp).Scan(&equal); err != nil || !equal {
+					t.Fatalf("funding instant changed: %t %v", equal, err)
+				}
+			})
+		}
+		var retained int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'").Scan(&retained); err != nil || retained != 0 {
+			t.Fatalf("timestamp fixture survived rollback: %d %v", retained, err)
+		}
+	})
+	t.Run("actor byte domain", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, actor string
+			valid       bool
+		}{
+			{"ASCII127", strings.Repeat("a", 127), true},
+			{"ASCII128", strings.Repeat("a", 128), true},
+			{"ASCII129", strings.Repeat("a", 129), false},
+			{"Arabic64", strings.Repeat("\u0628", 64), true},
+			{"Arabic65", strings.Repeat("\u0628", 65), false},
+			{"astral32", strings.Repeat("\U0001F600", 32), true},
+			{"astral33", strings.Repeat("\U0001F600", 33), false},
+			{"empty", "", false},
+			{"BOM", "\uFEFFactor", true},
+			{"interior space", "actor one", true},
+			{"leading NBSP", "\u00A0actor", false},
+			{"trailing EM space", "actor\u2003", false},
+			{"C1 control", "a\u0085b", false},
+			{"C0 control", "a\u001Fb", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				var actor string
+				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer) VALUES('actor-domain-check',$1,'synthetic','actor-domain-check',1) RETURNING actor_id", tc.actor).Scan(&actor)
+				if !tc.valid {
+					assertSQLState(t, err, "23514")
+					return
+				}
+				if err != nil || actor != tc.actor {
+					t.Fatalf("actor changed: %q %v", actor, err)
+				}
+			})
+		}
+		var retained int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='actor-domain-check'").Scan(&retained); err != nil || retained != 0 {
+			t.Fatalf("actor fixture survived rollback: %d %v", retained, err)
+		}
+	})
+	for _, check := range []struct{ relation, name string }{
+		{"customer_funding_journal", "customer_funding_reversal_provider"},
+		{"customer_funding_journal", "customer_funding_posted_at_domain"},
+		{"customer_funding_journal", "customer_funding_actor_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_actor_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_effective_at_domain"},
+		{"store_commercial_agreement_proposals", "commercial_proposal_reason_domain"},
+		{"store_commercial_agreement_decisions", "commercial_decision_actor_domain"},
+		{"store_commercial_agreement_decisions", "commercial_decision_reason_domain"},
+		{"order_payment_allocations", "order_payment_actor_domain"},
+	} {
+		name := check.name
+		t.Run(name+" absent", func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
+			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted without required journal check")
+			}
+		})
+		for _, mode := range []string{"NOT ENFORCED", "NOT VALID"} {
+			t.Run(name+" "+mode, func(t *testing.T) {
+				// Keep the actual enforced constraint intact while testing a
+				// catalog entry with the expected name but inadequate status.
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_original_check")
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_original_check TO "+name)
+				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" ADD CONSTRAINT "+name+" CHECK (true) "+mode)
+				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" DROP CONSTRAINT "+name)
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Fatal("reader admitted without enforced and validated journal check")
+				}
+			})
+		}
+	}
+	if err := checkDatabase(ctx, reader); err != nil {
+		t.Fatal("restored complete core baseline refused", err)
+	}
+	// Direct owner fixture writes exercise the durable constraints, not an
+	// alternate financial API. Roll back each synthetic case; no fixture
+	// posting survives this proof or changes subsequent balances.
+	const post = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at,reverses_funding_id) VALUES($1,$2,$3,$4,$5,$6,$7)"
+	for _, tc := range []struct {
+		name, actor, provider, reference, originalProvider, originalID string
+		amount                                                         int64
+		offset                                                         time.Duration
+		want                                                           string
+	}{
+		{"valid exact reversal", "core-proof-actor", "sandbox-reversal", "core-proof-reference", "sandbox", "core-proof-original", 19, 0, ""},
+		{"foreign actor", "core-proof-other", "sandbox-reversal", "core-proof-reference", "sandbox", "core-proof-original", 19, 0, "23514"},
+		{"wrong amount", "core-proof-actor", "sandbox-reversal", "core-proof-reference", "sandbox", "core-proof-original", 20, 0, "23514"},
+		{"wrong reference", "core-proof-actor", "sandbox-reversal", "core-proof-other", "sandbox", "core-proof-original", 19, 0, "23514"},
+		{"not sandbox original", "core-proof-actor", "sandbox-reversal", "core-proof-reference", "synthetic", "core-proof-original", 19, 0, "23514"},
+		{"wrong reversal provider", "core-proof-actor", "synthetic", "core-proof-reference", "sandbox", "core-proof-original", 19, 0, "23514"},
+		{"missing original", "core-proof-actor", "sandbox-reversal", "core-proof-reference", "sandbox", "core-proof-missing", 19, 0, "23514"},
+		{"reversal before original", "core-proof-actor", "sandbox-reversal", "core-proof-reference", "sandbox", "core-proof-original", 19, -time.Second, "23514"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := owner.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := tx.ExecContext(ctx, post, "core-proof-original", "core-proof-actor", tc.originalProvider, "core-proof-reference", int64(19), at, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, err = tx.ExecContext(ctx, post, "core-proof-reversal", tc.actor, tc.provider, tc.reference, tc.amount, at.Add(tc.offset), tc.originalID)
+			if tc.want != "" {
+				assertSQLState(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var balance string
+			var legs int
+			if err := tx.QueryRowContext(ctx, "SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id='core-proof-actor'").Scan(&balance); err != nil || balance != "0" {
+				t.Fatalf("core reversal balance=%s err=%v", balance, err)
+			}
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_entries WHERE actor_id='core-proof-actor'").Scan(&legs); err != nil || legs != 4 {
+				t.Fatalf("core reversal legs=%d err=%v", legs, err)
+			}
+		})
+	}
+	var retained int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id IN ('core-proof-original','core-proof-reversal')").Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("core proof fixture survived rollback: %d %v", retained, err)
+	}
+	if !t.Failed() {
+		t.Log("WLT_CORE_JOURNAL_ADMISSION_PASS no_sandbox_required=true trigger_denial=true required_checks_enforced=true funding_timestamp_domain=true reversal_identity_amount_reference_time=true rollback=true")
+	}
 }

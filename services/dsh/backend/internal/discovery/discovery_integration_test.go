@@ -2,8 +2,11 @@ package discovery
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
+
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -12,541 +15,590 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 )
 
-func setupIntegratedOwner(t *testing.T) (*Owner, *Server) {
+func newDiscoveryTestOwner(t *testing.T) *Owner {
 	t.Helper()
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("Owner-backed PostgreSQL integration requires explicit BTHWANI_ISOLATED_TEST_MODE; not counted as PASS here")
+		t.Skip("requires explicitly isolated owner PostgreSQL")
+	}
+	if os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" ||
+		os.Getenv("DSH_DB_HOST") != "127.0.0.1" ||
+		os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
+		t.Fatal("refusing noncanonical disposable health fixture")
 	}
 	db, err := OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if !strings.HasPrefix(os.Getenv("DSH_DB_SCHEMA"), "dsh_test_") {
-		t.Fatal("owner-backed integration requires an explicitly isolated dsh_test_* schema")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var isolated bool
+	if err := db.QueryRowContext(ctx, `SELECT current_database()='bthwani_refoundation'
+		AND current_user='bthwani_ci'
+		AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=pg_roles.oid)
+		FROM pg_catalog.pg_roles WHERE rolname=current_user`).Scan(&isolated); err != nil || !isolated {
+		t.Fatalf("disposable fixture principal not proven: %v", err)
 	}
-	owner, err := New(db, fmt.Sprintf("dsh_test_discovery_%x", time.Now().UnixNano()))
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := New(db, "dsh_test_discovery_"+hex.EncodeToString(nonce[:]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := filepath.Join("..", "..", "..", "database", "schema")
-	if err = owner.BootstrapFresh(t.Context(), baseline); err != nil {
-		t.Fatal(err)
-	}
-	if err = owner.ImportSynthetic(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return owner, &Server{Owner: owner, AllowedOrigins: map[string]bool{"http://localhost:18101": true}}
+	return owner
 }
-func request(s *Server, path string) (*httptest.ResponseRecorder, map[string]any) {
-	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
-	var parsed map[string]any
-	_ = json.Unmarshal(w.Body.Bytes(), &parsed)
-	return w, parsed
+
+func discoveryBaselineDirectory() string {
+	return filepath.Join("..", "..", "..", "database", "schema")
 }
-func results(t *testing.T, parsed map[string]any) []any {
+
+func newDiscoveryTestServer(t *testing.T, owner *Owner) *httptest.Server {
 	t.Helper()
-	got, ok := parsed["items"].([]any)
-	if !ok {
-		t.Fatalf("response missing items: %#v", parsed)
-	}
-	return got
+	server := httptest.NewServer(&Server{Owner: owner, AllowedOrigins: map[string]bool{"http://localhost:18101": true}})
+	t.Cleanup(server.Close)
+	return server
 }
-func TestOwnerBackedMarketplaceVisibility(t *testing.T) {
-	_, s := setupIntegratedOwner(t)
-	w, body := request(s, "/v1/public/stores?city_id=sanaa")
-	if w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body.String())
+
+func seededDiscoveryFixture(t *testing.T) (*Owner, *httptest.Server) {
+	t.Helper()
+	owner := newDiscoveryTestOwner(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
+		t.Fatal(err)
 	}
-	items := results(t, body)
-	if len(items) != 2 {
-		t.Fatalf("expected two published Sana'a stores, got %d: %s", len(items), w.Body.String())
+	if err := owner.ImportSynthetic(ctx); err != nil {
+		t.Fatal(err)
 	}
-	found := map[string]bool{}
-	for _, v := range items {
-		x := v.(map[string]any)
-		id := x["id"].(string)
-		found[id] = true
-		if x["orderingAvailable"] != false {
-			t.Errorf("no supported checkout should be shown as available")
-		}
+	return owner, newDiscoveryTestServer(t, owner)
+}
+
+func readDiscoveryJSON(t *testing.T, server *httptest.Server, path string, status int, target any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !found["market-sanaa"] || !found["market-sanaa-paused"] {
-		t.Fatalf("wrong marketplace %+v", found)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(w.Body.String(), "owner-a") || strings.Contains(w.Body.String(), "direct-sanaa") ||
-		strings.Contains(w.Body.String(), "draft-sanaa") || strings.Contains(w.Body.String(), "market-aden") ||
-		strings.Contains(w.Body.String(), "disabled-vertical-store") {
-		t.Fatalf("public data leak: %s", w.Body.String())
+	defer resp.Body.Close()
+	if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("%s: status=%d expected=%d cache=%q", path, resp.StatusCode, status, resp.Header.Get("Cache-Control"))
 	}
-	w, _ = request(s, "/v1/public/stores?city_id=unknown")
-	if w.Code != 200 || len(results(t, decode(t, w.Body.Bytes()))) != 0 {
-		t.Fatal("unknown city not empty")
-	}
-	w, body = request(s, "/v1/public/stores/direct-sanaa")
-	if w.Code != 200 || body["id"] != "direct-sanaa" {
-		t.Fatal("published Direct link not accessible")
-	}
-	w, _ = request(s, "/v1/public/stores/draft-sanaa")
-	if w.Code != 404 {
-		t.Fatal("unpublished store leaked")
-	}
-	w, _ = request(s, "/v1/public/stores/disabled-vertical-store")
-	if w.Code != 404 {
-		t.Fatal("disabled vertical leaked")
-	}
-	w, body = request(s, "/v1/public/stores/market-sanaa-paused")
-	if w.Code != 200 || body["orderabilityStatus"] != "OPERATIONALLY_UNAVAILABLE" || body["orderingAvailable"] != false {
-		t.Fatal("paused store status lost")
+	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+		t.Fatal(err)
 	}
 }
 
+func TestOwnerBackedMarketplaceVisibility(t *testing.T) {
+	_, server := seededDiscoveryFixture(t)
+	var raw json.RawMessage
+	readDiscoveryJSON(t, server, "/v1/public/stores?city_id=sanaa", 200, &raw)
+	var listed page[publicStore]
+	if err := json.Unmarshal(raw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Items) != 2 || listed.Items[0].ID != "market-sanaa" || listed.Items[1].ID != "market-sanaa-paused" {
+		t.Fatalf("unexpected public marketplace: %s", raw)
+	}
+	for _, item := range listed.Items {
+		if item.OrderingAvailable {
+			t.Fatal("unsupported checkout shown as available")
+		}
+	}
+	for _, private := range []string{"owner-a", "owner-b", "direct-sanaa", "draft-sanaa", "market-aden", "disabled-vertical-store"} {
+		if strings.Contains(string(raw), private) {
+			t.Fatalf("public data leak: %s", raw)
+		}
+	}
+	var empty page[publicStore]
+	readDiscoveryJSON(t, server, "/v1/public/stores?city_id=unknown", 200, &empty)
+	if len(empty.Items) != 0 {
+		t.Fatal("unknown city not empty")
+	}
+	var detail publicStore
+	readDiscoveryJSON(t, server, "/v1/public/stores/direct-sanaa", 200, &detail)
+	if detail.ID != "direct-sanaa" {
+		t.Fatal("published Direct link not accessible")
+	}
+	for _, id := range []string{"draft-sanaa", "disabled-vertical-store"} {
+		var failure map[string]string
+		readDiscoveryJSON(t, server, "/v1/public/stores/"+id, 404, &failure)
+		if len(failure) != 1 || failure["error"] != "NOT_FOUND" {
+			t.Fatalf("private store disclosed: %v", failure)
+		}
+	}
+	readDiscoveryJSON(t, server, "/v1/public/stores/market-sanaa-paused", 200, &detail)
+	if detail.OrderabilityStatus != "OPERATIONALLY_UNAVAILABLE" || detail.OrderingAvailable {
+		t.Fatalf("unexpected orderability: %+v", detail)
+	}
+}
+
+func readDiscoveryPage(t *testing.T, server *httptest.Server, path string, status int) map[string]any {
+	t.Helper()
+	var body map[string]any
+	readDiscoveryJSON(t, server, path, status, &body)
+	return body
+}
+
+func discoveryItems(t *testing.T, body map[string]any) []any {
+	t.Helper()
+	items, ok := body["items"].([]any)
+	if !ok {
+		t.Fatalf("missing public items: %v", body)
+	}
+	return items
+}
+
 func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
-	owner, server := setupIntegratedOwner(t)
-	ctx := context.Background()
-	tx, err := owner.beginScopedTx(ctx, nil)
+	owner, _ := seededDiscoveryFixture(t)
+	ctx := t.Context()
+	tx, err := owner.DB.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	var configuredCities int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM service_cities
-		WHERE id IN ('sanaa','aden') AND timezone_name='Asia/Aden'`).Scan(&configuredCities); err != nil || configuredCities != 2 {
-		t.Fatalf("synthetic import configured %d city timezones, want 2: %v", configuredCities, err)
+	var configured int
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(owner.Schema)+".service_cities WHERE id IN ('sanaa','aden') AND timezone_name='Asia/Aden'").Scan(&configured); err != nil || configured != 2 {
+		t.Fatalf("city timezones %d %v", configured, err)
 	}
-	// Each isolated projection fixture has a distinct coverage case. Store
-	// mutation authorization and durable commands have their own tests.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_operational_availability
-		(store_id,store_timezone,paused_until,preparation_minutes,changed_by_actor,change_reason)
-		VALUES ('market-sanaa','Asia/Aden',now()+interval '30 minutes',15,'private-actor','private-reason'),
-		('direct-sanaa','Asia/Aden',now()-interval '1 minute',15,'private-actor','private-reason'),
-		('market-aden','Asia/Aden',NULL,15,'private-actor','private-reason'),
-		('market-sanaa-paused','UTC',NULL,15,'private-actor','private-reason'),
-		('draft-sanaa','Asia/Aden',now()+interval '30 minutes',15,'private-actor','private-reason')
-		ON CONFLICT (store_id) DO UPDATE SET paused_until=EXCLUDED.paused_until,
-		preparation_minutes=EXCLUDED.preparation_minutes, store_timezone=EXCLUDED.store_timezone`); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(owner.Schema)+`.store_operational_availability
+ (store_id,store_timezone,paused_until,preparation_minutes,changed_by_actor,change_reason)
+ VALUES ('market-sanaa','Asia/Aden',now()+interval '30 minutes',15,'private-actor','private-reason'),
+ ('direct-sanaa','Asia/Aden',now()-interval '1 minute',15,'private-actor','private-reason'),
+ ('market-aden','Asia/Aden',NULL,15,'private-actor','private-reason'),
+ ('market-sanaa-paused','UTC',NULL,15,'private-actor','private-reason'),
+ ('draft-sanaa','Asia/Aden',now()+interval '30 minutes',15,'private-actor','private-reason')
+ ON CONFLICT (store_id) DO UPDATE SET paused_until=EXCLUDED.paused_until,
+ preparation_minutes=EXCLUDED.preparation_minutes,store_timezone=EXCLUDED.store_timezone`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO store_operational_weekly_hours
-		(store_id,weekday,opens_minute,closes_minute)
-		SELECT 'market-aden', weekday, 0, 1440 FROM generate_series(0,6) weekday
-		ON CONFLICT (store_id,weekday,opens_minute) DO NOTHING`); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(owner.Schema)+`.store_operational_weekly_hours(store_id,weekday,opens_minute,closes_minute)
+ SELECT 'market-aden',weekday,0,1440 FROM generate_series(0,6) weekday
+ ON CONFLICT (store_id,weekday,opens_minute) DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	server.StoreAvailabilityEnabled = true
-	w, active := request(server, "/v1/public/stores/market-sanaa")
-	if w.Code != 200 || active["orderabilityStatus"] != "PAUSED" ||
-		active["orderingAvailable"] != false || len(active) != 6 {
-		t.Fatalf("unexpected public paused Store response: %d %s", w.Code, w.Body.String())
-	}
-	w, page := request(server, "/v1/public/stores?city_id=sanaa&limit=1")
-	if w.Code != 200 {
-		t.Fatalf("listing failed: %d %s", w.Code, w.Body.String())
-	}
-	items := results(t, page)
-	if len(items) != 1 || items[0].(map[string]any)["orderabilityStatus"] != "PAUSED" ||
-		items[0].(map[string]any)["orderingAvailable"] != false {
-		t.Fatalf("listing lost active pause: %s", w.Body.String())
-	}
-	cursor, ok := page["nextCursor"].(string)
-	if !ok || cursor == "" {
-		t.Fatal("schedule-enabled listing lost pagination cursor")
-	}
-	w, page = request(server, "/v1/public/stores?city_id=sanaa&limit=1&cursor="+url.QueryEscape(cursor))
-	if w.Code != 200 {
-		t.Fatalf("schedule-enabled continuation failed: %d %s", w.Code, w.Body.String())
-	}
-	items = results(t, page)
-	if len(items) != 1 || items[0].(map[string]any)["id"] != "market-sanaa-paused" ||
-		items[0].(map[string]any)["orderingAvailable"] != false {
-		t.Fatalf("schedule-enabled continuation crossed Store scope: %s", w.Body.String())
-	}
-	for _, query := range []string{"q=" + url.QueryEscape("' OR true --"), "vertical_id=disabled-vertical"} {
-		w, page = request(server, "/v1/public/stores?city_id=sanaa&"+query)
-		if w.Code != 200 || len(results(t, page)) != 0 {
-			t.Fatalf("schedule-enabled selector crossed publication boundary: %d %s", w.Code, w.Body.String())
+	server := httptest.NewServer(&Server{Owner: owner, StoreAvailabilityEnabled: true})
+	t.Cleanup(server.Close)
+	for _, tc := range []struct{ id, status string }{{"market-sanaa", "PAUSED"}, {"direct-sanaa", "CLOSED_BY_SCHEDULE"}, {"market-aden", "OPERATIONALLY_UNAVAILABLE"}, {"market-sanaa-paused", "OPERATIONALLY_UNAVAILABLE"}} {
+		body := readDiscoveryPage(t, server, "/v1/public/stores/"+tc.id, 200)
+		if len(body) != 6 || body["id"] != tc.id || body["orderingAvailable"] != false || body["orderabilityStatus"] != tc.status {
+			t.Fatalf("wrong operational projection: %v", body)
 		}
 	}
-	if w, _ = request(server, "/v1/public/stores/disabled-vertical-store"); w.Code != 404 {
-		t.Fatalf("schedule-enabled direct link leaked disabled vertical: %d %s", w.Code, w.Body.String())
+	const path = "/v1/public/stores?city_id=sanaa"
+	var first, second page[publicStore]
+	readDiscoveryJSON(t, server, path+"&limit=1", 200, &first)
+	if len(first.Items) != 1 || first.Items[0].ID != "market-sanaa" || first.Items[0].OrderabilityStatus != "PAUSED" || first.Items[0].OrderingAvailable || first.NextCursor == "" {
+		t.Fatalf("wrong first page: %+v", first)
 	}
-	for _, example := range []struct{ store, status string }{
-		{"direct-sanaa", "CLOSED_BY_SCHEDULE"},
-		{"market-aden", "OPERATIONALLY_UNAVAILABLE"},
-		{"market-sanaa-paused", "OPERATIONALLY_UNAVAILABLE"},
+	readDiscoveryJSON(t, server, path+"&limit=1&cursor="+url.QueryEscape(first.NextCursor), 200, &second)
+	if len(second.Items) != 1 || second.Items[0].ID != "market-sanaa-paused" || second.Items[0].OrderingAvailable || second.NextCursor != "" {
+		t.Fatalf("wrong continuation: %+v", second)
+	}
+	for _, selector := range []string{"q=" + url.QueryEscape("' OR true --"), "vertical_id=disabled-vertical"} {
+		body := readDiscoveryPage(t, server, path+"&"+selector, 200)
+		if len(discoveryItems(t, body)) != 0 {
+			t.Fatalf("selector leaked Store: %v", body)
+		}
+	}
+	for _, id := range []string{"draft-sanaa", "disabled-vertical-store"} {
+		body := readDiscoveryPage(t, server, "/v1/public/stores/"+id, 404)
+		if len(body) != 1 || body["error"] != "NOT_FOUND" {
+			t.Fatalf("hidden Store exposed: %v", body)
+		}
+	}
+}
+
+func TestOwnerBackedOfferVisibilityAndCursorRecovery(t *testing.T) {
+	owner, server := seededDiscoveryFixture(t)
+	const path = "/v1/public/stores/market-sanaa/offers"
+	var first, second page[map[string]any]
+	readDiscoveryJSON(t, server, path+"?limit=1", 200, &first)
+	if len(first.Items) != 1 || len(first.Items[0]) != 6 || first.Items[0]["id"] != "of-flour" || first.Items[0]["priceYer"] != float64(1200) || first.NextCursor == "" {
+		t.Fatalf("wrong initial offer page: %+v", first)
+	}
+	cursor := url.QueryEscape(first.NextCursor)
+	readDiscoveryJSON(t, server, path+"?limit=1&cursor="+cursor, 200, &second)
+	if len(second.Items) != 1 || second.Items[0]["id"] != "of-water" || second.Items[0]["priceYer"] != float64(150) || second.NextCursor != "" || second.Revision != first.Revision {
+		t.Fatalf("wrong second offer page: %+v", second)
+	}
+	if len(discoveryItems(t, readDiscoveryPage(t, server, "/v1/public/stores/direct-sanaa/offers", 200))) != 0 {
+		t.Fatal("Direct Store disclosed foreign Offers")
+	}
+	for _, tc := range []struct {
+		path, code string
+		status     int
+	}{
+		{"/v1/public/stores/draft-sanaa/offers", "NOT_FOUND", 404},
+		{path + "?cursor=bad", "INVALID_CURSOR", 400},
+		{path + "?limit=999", "INVALID_LIMIT", 400},
 	} {
-		w, result := request(server, "/v1/public/stores/"+example.store)
-		if w.Code != 200 || result["orderabilityStatus"] != example.status ||
-			result["orderingAvailable"] != false || len(result) != 6 {
-			t.Fatalf("unexpected Store %s projection: %d %s", example.store, w.Code, w.Body.String())
+		body := readDiscoveryPage(t, server, tc.path, tc.status)
+		if body["error"] != tc.code {
+			t.Fatalf("unexpected rejection: %v", body)
 		}
 	}
-	if w, _ = request(server, "/v1/public/stores/draft-sanaa"); w.Code != 404 {
-		t.Fatalf("draft Store leaked: %d %s", w.Code, w.Body.String())
+	if err := owner.ImportSynthetic(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body := readDiscoveryPage(t, server, path+"?limit=1&cursor="+cursor, 409); body["error"] != "STALE_CURSOR" {
+		t.Fatalf("stale cursor admitted: %v", body)
+	}
+}
+
+func TestOwnerBackedUnpublishedStoreRejectsOfferContinuation(t *testing.T) {
+	owner, server := seededDiscoveryFixture(t)
+	const path = "/v1/public/stores/market-sanaa"
+	var first page[publicOffer]
+	readDiscoveryJSON(t, server, path+"/offers?limit=1", 200, &first)
+	if first.NextCursor == "" {
+		t.Fatal("missing published cursor")
+	}
+	ctx := t.Context()
+	tx, err := owner.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".stores SET published=false WHERE id='market-sanaa'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	readback, err := owner.viewTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published bool
+	err = readback.QueryRowContext(ctx, "SELECT published FROM "+pq.QuoteIdentifier(owner.Schema)+".stores WHERE id='market-sanaa'").Scan(&published)
+	_ = readback.Rollback()
+	if err != nil || published {
+		t.Fatalf("durable withdrawal not proven: %t %v", published, err)
+	}
+	for _, target := range []string{path, path + "/offers?limit=1&cursor=" + url.QueryEscape(first.NextCursor)} {
+		body := readDiscoveryPage(t, server, target, 404)
+		if len(body) != 1 || body["error"] != "NOT_FOUND" {
+			t.Fatalf("withdrawn Store exposed: %v", body)
+		}
+	}
+}
+
+func TestOwnerBackedConcurrentReadsAndSafeFailures(t *testing.T) {
+	owner, server := seededDiscoveryFixture(t)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 20; i++ {
+		wg.Go(func() {
+			<-start
+			// Avoid Fatal from a non-test goroutine. Collect actual result and error.
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/v1/public/stores?city_id=sanaa", nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp, err := server.Client().Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer resp.Body.Close()
+			var got page[publicStore]
+			if err = json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != 200 || len(got.Items) != 2 || got.Items[0].ID != "market-sanaa" || got.Items[1].ID != "market-sanaa-paused" {
+				t.Errorf("concurrent owner read: %d %+v %v", resp.StatusCode, got, err)
+			}
+		})
+	}
+	wg.Go(func() {
+		<-start
+		if err := owner.ImportSynthetic(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
+	close(start)
+	wg.Wait()
+	for _, tc := range []struct {
+		path, code string
+		status     int
+	}{{"/v1/public/stores?city_id=INVALID", "INVALID_CITY", 400}, {"/v1/public/stores/../../private", "NOT_FOUND", 404}} {
+		body := readDiscoveryPage(t, server, tc.path, tc.status)
+		if body["error"] != tc.code {
+			t.Fatalf("unexpected rejection: %v", body)
+		}
+	}
+	if _, err := New(owner.DB, "x;drop"); err == nil {
+		t.Fatal("SQL identifier injection admitted")
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/public/stores?city_id=sanaa", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 405 {
+		t.Fatalf("public write accepted: %d", resp.StatusCode)
+	}
+	t.Run("public-revision-domain", testPublicRevisionDomain)
+}
+
+func testPublicRevisionDomain(t *testing.T) {
+	const maxSafeRevision int64 = 9007199254740991
+	owner, server := seededDiscoveryFixture(t)
+	ctx := t.Context()
+	table := owner.Schema + ".public_revision"
+	store := owner.Schema + ".stores"
+	setRevision := func(v int64) {
+		t.Helper()
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readRevision := func(want int64) {
+		t.Helper()
+		var got int64
+		if err := owner.DB.QueryRowContext(ctx, "SELECT revision FROM "+table+" WHERE singleton").Scan(&got); err != nil || got != want {
+			t.Fatalf("revision readback=%d, want=%d, error=%v", got, want, err)
+		}
+	}
+	setName := func(name string) {
+		t.Helper()
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+store+" SET name=$1 WHERE id='market-sanaa'", name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readName := func(want string) {
+		t.Helper()
+		var got string
+		if err := owner.DB.QueryRowContext(ctx, "SELECT name FROM "+store+" WHERE id='market-sanaa'").Scan(&got); err != nil || got != want {
+			t.Fatalf("Store readback=%q, want=%q, error=%v", got, want, err)
+		}
+	}
+	paths := []string{"/v1/public/cities?limit=1", "/v1/public/verticals?city_id=sanaa&limit=1", "/v1/public/stores?city_id=sanaa&limit=1", "/v1/public/stores/market-sanaa/offers?limit=1"}
+	readPages := func(want int64) {
+		t.Helper()
+		for _, path := range paths {
+			var result page[json.RawMessage]
+			readDiscoveryJSON(t, server, path, http.StatusOK, &result)
+			if result.Revision != want {
+				t.Fatalf("%s revision=%d, want=%d", path, result.Revision, want)
+			}
+		}
+	}
+	rejectPages := func() {
+		t.Helper()
+		for _, path := range append([]string{"/health"}, paths...) {
+			body := readDiscoveryPage(t, server, path, http.StatusServiceUnavailable)
+			if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+				t.Fatalf("%s exposed invalid revision: %v", path, body)
+			}
+		}
+	}
+	// At the last writable version, concurrent owner imports must commit
+	// exactly once. The losing transaction must never publish a new snapshot.
+	setRevision(maxSafeRevision - 1)
+	readPages(maxSafeRevision - 1)
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { results <- owner.ImportSynthetic(ctx) })
+	}
+	wg.Wait()
+	close(results)
+	committed := 0
+	for err := range results {
+		if err == nil {
+			committed++
+		}
+	}
+	if committed != 1 {
+		t.Fatalf("terminal concurrent revision admitted %d commits, want one", committed)
+	}
+	readRevision(maxSafeRevision)
+	readPages(maxSafeRevision)
+	for _, bad := range []int64{-1, maxSafeRevision + 1, 9223372036854775807} {
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", bad); err == nil {
+			t.Fatalf("fresh owner accepted out-of-domain revision %d", bad)
+		}
+		readRevision(maxSafeRevision)
+	}
+	const sentinel = "Unchanged isolated revision sentinel"
+	setName(sentinel)
+	if err := owner.ImportSynthetic(ctx); err == nil {
+		t.Fatal("terminal revision silently advanced")
+	}
+	readRevision(maxSafeRevision)
+	readName(sentinel)
+	// The disposable fixture alone models an older/corrupt schema to prove
+	// fail-closed reads. No retained schema or data is changed by this test.
+	if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT public_revision_revision_check"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []int64{-1, maxSafeRevision + 1} {
+		setRevision(bad)
+		rejectPages()
+		if err := owner.ImportSynthetic(ctx); err == nil {
+			t.Fatalf("invalid persisted revision %d admitted write", bad)
+		}
+		readRevision(bad)
+		readName(sentinel)
+	}
+	if _, err := owner.DB.ExecContext(ctx, "DELETE FROM "+table+" WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	rejectPages()
+	if err := owner.ImportSynthetic(ctx); err == nil {
+		t.Fatal("missing revision row admitted owner mutation")
+	}
+	readName(sentinel)
+}
+
+func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T) {
+	owner, server := seededDiscoveryFixture(t)
+	owner.DB.SetMaxOpenConns(1)
+	ctx := t.Context()
+	other, err := New(owner.DB, owner.Schema+"_absent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := owner.DB.QueryRowContext(ctx, "SHOW search_path").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	for _, relation := range []string{"public_revision", "stores", "service_cities", "verticals", "offers", "products", "variants"} {
+		if _, err = owner.DB.ExecContext(ctx, "CREATE TEMP TABLE "+relation+" AS SELECT * FROM "+owner.Schema+"."+relation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := newDiscoveryTestServer(t, other)
+	for _, path := range []string{"/health", "/v1/public/cities", "/v1/public/verticals?city_id=sanaa", "/v1/public/stores?city_id=sanaa", "/v1/public/stores/market-sanaa", "/v1/public/stores/market-sanaa/offers", "/v1/public/stores/market-sanaa/offers/of-flour/estimate?quantity=1"} {
+		body := readDiscoveryPage(t, missing, path, 503)
+		if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("temporary relation substituted for absent owner: %v", body)
+		}
+	}
+	if body := readDiscoveryPage(t, server, "/v1/public/stores/market-sanaa", 200); body["id"] != "market-sanaa" {
+		t.Fatalf("valid owner not restored: %v", body)
+	}
+	var after string
+	if err := owner.DB.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+		t.Fatalf("pooled session search_path changed: %q -> %q: %v", before, after, err)
 	}
 }
 
 func TestRegressionFixtureDatabaseAdmission(t *testing.T) {
 	if !isRegressionFixtureDatabase("bthwani_refoundation") {
-		t.Fatal("disposable regression fixture database denied")
+		t.Fatal("disposable database denied")
 	}
-	for _, database := range []string{"bthwani_dsh_dev", "bthwani_dsh_boundary_fixture", "bthwani_identity_dev", "bthwani_wlt_test", "postgres", ""} {
+	for _, database := range []string{"bthwani_dsh_dev", "bthwani_dsh_boundary_fixture", "bthwani_identity_dev", "bthwani_wlt_dev", "postgres", ""} {
 		if isRegressionFixtureDatabase(database) {
 			t.Errorf("regression writes admitted to %q", database)
 		}
 	}
 }
 
-func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_TEST_SEED_BOUNDARY") != "true" {
-		t.Skip("requires a disposable PostgreSQL runner with cloned DSH fixture databases")
-	}
-	for _, database := range []string{"bthwani_dsh_boundary_fixture", "bthwani_dsh_dev"} {
-		t.Run(database, func(t *testing.T) {
-			t.Setenv("REF_POSTGRES_DB", database)
-			db, err := OpenFromEnvironment()
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			owner, err := New(db, "dsh_test_seed_boundary")
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx := t.Context()
-			// The runner creates both databases in its own network-disabled,
-			// disposable PostgreSQL container. Never arrange data in shared development.
-			readback := func() [2]int64 {
-				t.Helper()
-				tx, err := owner.viewTx(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback()
-				var counts [2]int64
-				if err = tx.QueryRowContext(ctx, "SELECT revision, (SELECT count(*) FROM stores) FROM public_revision WHERE singleton").Scan(&counts[0], &counts[1]); err != nil {
-					t.Fatal(err)
-				}
-				return counts
-			}
-			before := readback()
-			importErr := owner.ImportSynthetic(ctx)
-			if after := readback(); after != before {
-				t.Errorf("synthetic import modified the protected fixture: %v -> %v", before, after)
-			}
-			if importErr == nil || !strings.Contains(importErr.Error(), "outside the isolated refoundation database") {
-				t.Fatalf("expected synthetic import to deny the protected database, got %v", importErr)
-			}
-		})
-	}
-}
-
-func decode(t *testing.T, raw []byte) map[string]any {
-	t.Helper()
-	var b map[string]any
-	if err := json.Unmarshal(raw, &b); err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-func TestOwnerBackedOfferVisibilityAndCursorRecovery(t *testing.T) {
-	owner, s := setupIntegratedOwner(t)
-	w, body := request(s, "/v1/public/stores/market-sanaa/offers?limit=1")
-	if w.Code != 200 {
-		t.Fatalf("status %d %s", w.Code, w.Body.String())
-	}
-	items := results(t, body)
-	if len(items) != 1 {
-		t.Fatalf("expected first page: %s", w.Body.String())
-	}
-	first := items[0].(map[string]any)
-	if first["priceYer"] != float64(1200) || first["id"] != "of-flour" {
-		t.Fatalf("price mismatch: %v", first)
-	}
-	cursor, ok := body["nextCursor"].(string)
-	if !ok || cursor == "" {
-		t.Fatal("expected cursor")
-	}
-	w, body = request(s, "/v1/public/stores/market-sanaa/offers?limit=1&cursor="+cursor)
-	if w.Code != 200 || len(results(t, body)) != 1 {
-		t.Fatalf("second page %d %s", w.Code, w.Body.String())
-	}
-	if body["items"].([]any)[0].(map[string]any)["priceYer"] != float64(150) {
-		t.Fatal("wrong second price")
-	}
-	w, body = request(s, "/v1/public/stores/direct-sanaa/offers")
-	if w.Code != 200 || len(results(t, body)) != 0 {
-		t.Fatal("direct Store should be link-accessible but empty")
-	}
-	w, _ = request(s, "/v1/public/stores/draft-sanaa/offers")
-	if w.Code != 404 {
-		t.Fatal("draft offer route must not disclose Store")
-	}
-	w, _ = request(s, "/v1/public/stores/market-sanaa/offers?cursor=bad")
-	if w.Code != 400 {
-		t.Fatalf("malformed cursor accepted: %d", w.Code)
-	}
-	w, _ = request(s, "/v1/public/stores/market-sanaa/offers?limit=999")
-	if w.Code != 400 {
-		t.Fatal("unbounded page accepted")
-	}
-	if err := owner.ImportSynthetic(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	w, _ = request(s, "/v1/public/stores/market-sanaa/offers?limit=1&cursor="+cursor)
-	if w.Code != 409 {
-		t.Fatalf("stale cursor accepted: %d", w.Code)
-	}
-}
-func TestOwnerBackedUnpublishedStoreRejectsOfferContinuation(t *testing.T) {
-	owner, server := setupIntegratedOwner(t)
-	w, firstPage := request(server, "/v1/public/stores/market-sanaa/offers?limit=1")
-	if w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
-	cursor, ok := firstPage["nextCursor"].(string)
-	if !ok || cursor == "" {
-		t.Fatal("expected a continuation cursor from the published Store")
-	}
-	// Explicit DSH-owner test-state transition on the isolated synthetic Store.
-	// This proves public-read revocation, not an implemented Merchant publication API.
-	t.Cleanup(func() {
-		if err := owner.ImportSynthetic(context.Background()); err != nil {
-			t.Error(err)
-		}
-	})
-	tx, err := owner.beginScopedTx(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if _, err = tx.Exec("UPDATE stores SET published=false WHERE id='market-sanaa'"); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	readback, err := owner.viewTx(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer readback.Rollback()
-	var published bool
-	if err = readback.QueryRow("SELECT published FROM stores WHERE id='market-sanaa'").Scan(&published); err != nil || published {
-		t.Fatalf("durable publication denial not established: published=%v error=%v", published, err)
-	}
-	for _, path := range []string{"/v1/public/stores/market-sanaa", "/v1/public/stores/market-sanaa/offers?limit=1&cursor=" + cursor} {
-		w, body := request(server, path)
-		if w.Code != 404 || body["error"] != "NOT_FOUND" {
-			t.Fatalf("unpublished Store read did not fail closed: %d %s", w.Code, w.Body.String())
-		}
-	}
-}
-
-func TestOwnerBackedConcurrentReadsAndSafeFailures(t *testing.T) {
-	owner, s := setupIntegratedOwner(t)
-	var wg sync.WaitGroup
-	failed := make(chan string, 64)
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w, b := request(s, "/v1/public/stores?city_id=sanaa")
-			if w.Code != 200 || len(resultsSafe(b)) != 2 {
-				failed <- w.Body.String()
-			}
-		}()
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if err := owner.ImportSynthetic(context.Background()); err != nil {
-			failed <- err.Error()
-		}
-	}()
-	wg.Wait()
-	close(failed)
-	for message := range failed {
-		t.Errorf("concurrent read failed: %s", message)
-	}
-	w, _ := request(s, "/v1/public/stores?city_id=INVALID")
-	if w.Code != 400 {
-		t.Fatal("invalid city accepted")
-	}
-	w, _ = request(s, "/v1/public/stores/../../private")
-	if w.Code != 404 {
-		t.Fatal("path traversal accepted")
-	}
-	if _, err := New(owner.DB, "x;drop"); err == nil {
-		t.Fatal("SQL identifier injection accepted")
-	}
-	w = httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/v1/public/stores?city_id=sanaa", strings.NewReader("{}"))
-	s.ServeHTTP(w, req)
-	if w.Code != 405 {
-		t.Fatal("public write method accepted")
-	}
-}
-func resultsSafe(b map[string]any) []any { v, _ := b["items"].([]any); return v }
-
-func TestOwnerScopedTransactionSearchPathResetsOnPooledConnection(t *testing.T) {
-	owner, _ := setupIntegratedOwner(t)
-	// Force reuse of one physical PostgreSQL connection to detect scope leakage.
-	owner.DB.SetMaxOpenConns(1)
-	ctx := context.Background()
-	tx, err := owner.viewTx(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var scoped string
-	if err = tx.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&scoped); err != nil {
-		_ = tx.Rollback()
-		t.Fatal(err)
-	}
-	if !strings.Contains(scoped, owner.Schema) {
-		_ = tx.Rollback()
-		t.Fatalf("transaction did not select its DSH schema: %q", scoped)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	var after string
-	if err = owner.DB.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(after, owner.Schema) {
-		t.Fatalf("DSH schema leaked across pooled transactions: %q", after)
-	}
-
-	other, err := New(owner.DB, "dsh_test_uncreated_isolation")
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherTx, err := other.viewTx(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer otherTx.Rollback()
-	var otherPath string
-	if err = otherTx.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&otherPath); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(otherPath, other.Schema) || strings.Contains(otherPath, owner.Schema) {
-		t.Fatalf("cross-scope DSH schema contamination: %q", otherPath)
-	}
-}
-
 func TestOwnerBackedDiscoveryDemoSeed(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("requires disposable owner PostgreSQL")
-	}
-	t.Setenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION", "false")
-	db, err := OpenFromEnvironment()
+	base := newDiscoveryTestOwner(t)
+	owner, err := New(base.DB, "dsh_test_demo_"+strings.TrimPrefix(base.Schema, "dsh_test_discovery_"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	owner, err := New(db, fmt.Sprintf("dsh_test_demo_%x", time.Now().UnixNano()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = owner.BootstrapFresh(ctx, filepath.Join("..", "..", "..", "database", "schema")); err != nil {
+	ctx := t.Context()
+	if err = owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
 	if err = owner.ImportSynthetic(ctx); err == nil {
-		t.Fatal("regression seed must refuse demo schema")
+		t.Fatal("regression seed admitted demo schema")
 	}
-	var wg sync.WaitGroup
 	outcomes := make(chan error, 2)
-	for i := 0; i < 2; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); outcomes <- owner.ImportSyntheticDemo(ctx) }()
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { outcomes <- owner.ImportSyntheticDemo(ctx) })
 	}
 	wg.Wait()
 	close(outcomes)
 	committed := 0
-	for e := range outcomes {
-		if e == nil {
+	for err := range outcomes {
+		if err == nil {
 			committed++
-		} else if !strings.Contains(e.Error(), "empty demo schema") {
-			t.Fatal(e)
+		} else if !strings.Contains(err.Error(), "empty demo schema") {
+			t.Fatal(err)
 		}
 	}
 	if committed != 1 {
-		t.Fatalf("exactly one seed may commit, got %d", committed)
+		t.Fatalf("expected one seed commit, got %d", committed)
 	}
-	var stores, products, variants, offers int
-	var revision int64
-	q := "SELECT (SELECT count(*) FROM " + owner.Schema + ".stores),(SELECT count(*) FROM " + owner.Schema + ".products),(SELECT count(*) FROM " + owner.Schema + ".variants),(SELECT count(*) FROM " + owner.Schema + ".offers),(SELECT revision FROM " + owner.Schema + ".public_revision WHERE singleton)"
-	if err = db.QueryRowContext(ctx, q).Scan(&stores, &products, &variants, &offers, &revision); err != nil {
-		t.Fatal(err)
-	}
-	if stores != 30 || products != 500 || variants != 500 || offers != 500 || revision != 1 {
-		t.Fatalf("unexpected durable demo result %d/%d/%d/%d revision=%d", stores, products, variants, offers, revision)
-	}
-	if err = owner.ImportSyntheticDemo(ctx); err == nil {
-		t.Fatal("must refuse reimport")
-	}
-	s := &Server{Owner: owner}
-	assertPages := func(path string, want int) {
+	readback := func() {
 		t.Helper()
+		var stores, products, variants, offers int
+		var revision int64
+		q := "SELECT (SELECT count(*) FROM " + owner.Schema + ".stores),(SELECT count(*) FROM " + owner.Schema + ".products),(SELECT count(*) FROM " + owner.Schema + ".variants),(SELECT count(*) FROM " + owner.Schema + ".offers),(SELECT revision FROM " + owner.Schema + ".public_revision WHERE singleton)"
+		if err := owner.DB.QueryRowContext(ctx, q).Scan(&stores, &products, &variants, &offers, &revision); err != nil || stores != 30 || products != 500 || variants != 500 || offers != 500 || revision != 1 {
+			t.Fatalf("wrong demo facts %d/%d/%d/%d revision %d: %v", stores, products, variants, offers, revision, err)
+		}
+	}
+	readback()
+	if err = owner.ImportSyntheticDemo(ctx); err == nil {
+		t.Fatal("demo reimport admitted")
+	}
+	server := newDiscoveryTestServer(t, owner)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"/v1/public/stores?city_id=sanaa&limit=20", 25}, {"/v1/public/stores?city_id=aden&limit=20", 3}, {"/v1/public/stores/demo-store-01/offers?limit=20", 23}} {
 		seen := map[string]bool{}
-		next := path
+		path := tc.path
 		for i := 0; i < 4; i++ {
-			w, body := request(s, next)
-			if w.Code != 200 {
-				t.Fatalf("%s: %d %s", next, w.Code, w.Body.String())
+			var got page[map[string]any]
+			readDiscoveryJSON(t, server, path, 200, &got)
+			if got.Revision != 1 {
+				t.Fatalf("demo revision %d", got.Revision)
 			}
-			if body["revision"] != float64(1) {
-				t.Fatalf("revision %v", body)
-			}
-			for _, v := range results(t, body) {
-				item := v.(map[string]any)
-				id := item["id"].(string)
-				if seen[id] {
-					t.Fatalf("duplicate %s", id)
+			for _, item := range got.Items {
+				id, ok := item["id"].(string)
+				if !ok || id == "" || seen[id] || item["orderingAvailable"] == true {
+					t.Fatalf("invalid demo result %v", item)
 				}
 				seen[id] = true
-				if item["orderingAvailable"] == true {
-					t.Fatal("demo cannot promise checkout")
-				}
 			}
-			cursor, _ := body["nextCursor"].(string)
-			if cursor == "" {
-				if len(seen) != want {
-					t.Fatalf("%s got %d, want %d", path, len(seen), want)
+			if got.NextCursor == "" {
+				if len(seen) != tc.want {
+					t.Fatalf("%s: %d want %d", tc.path, len(seen), tc.want)
 				}
-				return
+				break
 			}
-			next = path + "&cursor=" + cursor
+			if i == 3 {
+				t.Fatal("demo pagination did not terminate")
+			}
+			path = tc.path + "&cursor=" + url.QueryEscape(got.NextCursor)
 		}
-		t.Fatal("pagination did not terminate")
 	}
-	assertPages("/v1/public/stores?city_id=sanaa&limit=20", 25)
-	assertPages("/v1/public/stores?city_id=aden&limit=20", 3)
-	assertPages("/v1/public/stores/demo-store-01/offers?limit=20", 23)
-	if w, _ := request(s, "/v1/public/stores/demo-store-29"); w.Code != 200 {
-		t.Fatal("Direct Store link missing")
+	if body := readDiscoveryPage(t, server, "/v1/public/stores/demo-store-29", 200); body["id"] != "demo-store-29" {
+		t.Fatalf("Direct link missing: %v", body)
 	}
-	if w, _ := request(s, "/v1/public/stores/demo-store-30"); w.Code != 404 {
-		t.Fatal("draft Store exposed")
+	if body := readDiscoveryPage(t, server, "/v1/public/stores/demo-store-30", 404); body["error"] != "NOT_FOUND" {
+		t.Fatalf("draft exposed: %v", body)
 	}
-	if err = db.QueryRowContext(ctx, q).Scan(&stores, &products, &variants, &offers, &revision); err != nil || stores != 30 || offers != 500 || revision != 1 {
-		t.Fatalf("rejected replay changed fixture: %v", err)
-	}
-	other, err := New(db, "dsh_test_not_demo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = other.ImportSyntheticDemo(ctx); err == nil {
-		t.Fatal("demo seed accepted ordinary schema")
+	readback()
+	if err = base.ImportSyntheticDemo(ctx); err == nil {
+		t.Fatal("ordinary schema accepted demo import")
 	}
 }

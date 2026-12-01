@@ -1,104 +1,117 @@
-// Read the locally indexed graph even when Git has pending changes.
-// Provenance/coverage warnings never silently claim current-source proof.
+// Graphify is a local analysis index, never a source of business truth.
+// Explicit refresh/sync own publication; readers never rebuild.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { forbiddenName } from "../security/verify-secrets.mjs";
-import { admittedPath, captureSourceSnapshot, readVerifiedFile, samePath, sha256 } from "./source-snapshot.mjs";
+import { canonicalGitEnvironment, forbiddenName, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { captureSourceSnapshot, sha256 } from "./source-snapshot.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const graph = join(root, "graphify-out", "graph.json");
-const stamp = join(root, "graphify-out", "local-index-state.json");
-const lock = join(root, "graphify-out", ".local-refresh.lock");
-const candidate = join(root, "graphify-out", ".candidate");
+const outputDir = join(root, "graphify-out");
+const graph = join(outputDir, "graph.json");
+const stamp = join(outputDir, "local-index-state.json");
+const lock = join(outputDir, ".local-refresh.lock");
+const candidate = join(outputDir, ".candidate");
 const candidateGraph = join(candidate, "graph.json");
-const hookNames = ["post-commit", "post-checkout", "post-merge", "post-rewrite"];
-const gitExe = process.platform === "win32" ? "git.exe" : "git";
 const graphifyExe = process.platform === "win32" ? "graphify.exe" : "graphify";
+const graphLimit = 64 * 1024 * 1024;
+const busyCode = "GRAPHIFY_REFRESH_LOCK_EXISTS";
+const stampVersion = 2;
+const engineVersionPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
 function execute(program, args, timeout = 30000, env = process.env) {
   const result = spawnSync(program, args, {
     cwd: root, env, encoding: "buffer", shell: false, windowsHide: true,
-    timeout, maxBuffer: 64 * 1024 * 1024,
+    timeout, maxBuffer: graphLimit,
   });
   if (result.error || result.status !== 0) {
     const message = result.error?.code || (result.stderr || Buffer.alloc(0)).toString("utf8").slice(0, 500);
-    throw new Error(program + " failed: " + (message || "exit " + result.status));
+    const failure = new Error(program + " failed: " + (message || "exit " + result.status));
+    // A terminated native launcher may leave Python descendants behind.
+    if (program === graphifyExe && (result.signal || ["ETIMEDOUT", "ENOBUFS"].includes(result.error?.code))) {
+      failure.preserveRefreshLock = true;
+    }
+    throw failure;
   }
   return result.stdout;
 }
 
-function git(...args) {
-  return execute(gitExe, args);
-}
-
-function gitString(...args) {
-  return git(...args).toString("utf8").trim();
-}
-
-function branchAndHead() {
-  const checkout = gitString("rev-parse", "--show-toplevel").replaceAll("\\", "/");
-  if (checkout.toLowerCase() !== root.replaceAll("\\", "/").toLowerCase()) {
-    throw new Error("BLOCKED: command must run against its own local checkout");
-  }
-  const branch = gitString("symbolic-ref", "--quiet", "--short", "HEAD");
-  if (branch.startsWith("archive/")) {
-    throw new Error("BLOCKED: historical archive is read-only");
-  }
-  return { branch, head: gitString("rev-parse", "HEAD") };
-}
-
 export function evaluateIndex(stored, current, graphHash) {
-  // Only trusted provenance can authorize reading the index for this checkout.
   const blocked = (reason) => ({ status: "BLOCKED", queryable: false, reason });
-  if (stored?.version !== 1) return blocked("unverified local Graphify index");
+  if (stored?.version !== stampVersion || !engineVersionPattern.test(stored.engineVersion ?? ""))
+    return blocked("unverified local Graphify index; explicit refresh required");
+  if (stored.engineVersion !== current.engineVersion) return blocked("indexed engine differs");
   if (stored.repository !== current.repository) return blocked("indexed repository differs");
   if (stored.branch !== current.branch) return blocked("indexed branch differs");
+  if (!graphHash) return blocked("local graph file is absent");
+  if (stored.graphSha256 !== graphHash) return blocked("graph changed since last verified local stamp; revision is unverified");
   const gaps = [];
   if (current.unsafeTracked || current.unsafeUntracked) gaps.push("source paths require safe admission");
-  if (stored.graphSha256 !== graphHash) gaps.push("graph changed since last verified local stamp; revision is unverified");
   if (stored.head !== current.head) gaps.push("indexed HEAD differs from current HEAD");
   if (stored.worktree !== current.worktree) gaps.push("local tracked, staged or untracked changes are not proven indexed");
-  return {
-    status: gaps.length ? "INVALIDATED" : "PASS",
-    queryable: true,
-    reason: gaps.length ? gaps.join("; ") : null,
-  };
+  return { status: gaps.length ? "INVALIDATED" : "PASS", queryable: true, reason: gaps.length ? gaps.join("; ") : null };
 }
 
 function currentState() {
-  const { files: _files, ...state } = captureSourceSnapshot(root, { requireBranch: true });
-  return state;
+  const version = execute(graphifyExe, ["--version"], 30000, canonicalGitEnvironment())
+    .toString("utf8").trim();
+  const engineVersion = /^graphify (\S+)$/.exec(version)?.[1];
+  if (!engineVersionPattern.test(engineVersion ?? "")) throw new Error("BLOCKED: unverified native Graphify engine version");
+  return { ...captureSourceSnapshot(root, { requireBranch: true }), engineVersion };
 }
 
-function graphHash() {
-  if (!existsSync(graph)) throw new Error("BLOCKED: local graph file is absent");
-  return sha256(readFileSync(graph));
+function assertRealDirectory(path) {
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.isSymbolicLink() || !samePath(realpathSync(path), resolve(path)))
+    throw new Error("BLOCKED: redirected local Graphify directory");
+}
+
+// The exclusive refresh writer owns this generated scratch tree. Reject
+// special/linked content instead of deleting a path with uncertain ownership.
+function clearCandidate() {
+  if (!lstatSync(candidate, { throwIfNoEntry: false })) return;
+  function verify(path) {
+    assertRealDirectory(path);
+    for (const name of readdirSync(path)) {
+      const child = join(path, name);
+      const info = lstatSync(child);
+      if (info.isDirectory() && !info.isSymbolicLink()) verify(child);
+      else if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 ||
+          !samePath(realpathSync(child), resolve(child))) {
+        throw new Error("BLOCKED: non-regular candidate content");
+      }
+    }
+  }
+  verify(candidate);
+  rmSync(candidate, { recursive: true });
+}
+
+function readPublishedGraph() {
+  return readVerifiedFile(graph, graphLimit, { allowMissing: true })?.bytes ?? null;
 }
 
 function readStamp() {
-  try {
-    return JSON.parse(readFileSync(stamp, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw new Error("BLOCKED: local Graphify index stamp is unreadable");
-  }
+  const record = readVerifiedFile(stamp, 65536, { allowMissing: true });
+  if (!record) return null;
+  try { return JSON.parse(record.bytes.toString("utf8")); }
+  catch { throw new Error("BLOCKED: local Graphify index stamp is unreadable"); }
 }
 
 function validate() {
+  if (lstatSync(outputDir, { throwIfNoEntry: false })) assertRealDirectory(outputDir);
   const current = currentState();
   const indexed = readStamp();
-  const graphDigest = graphHash();
+  const bytes = readPublishedGraph();
+  const graphDigest = bytes ? sha256(bytes) : null;
   return { current, indexed, graphDigest, assessment: evaluateIndex(indexed, current, graphDigest) };
 }
 
 export function planSync(indexed, current, graphDigest) {
-  // A previously initialized local repository is required. A branch mismatch
-  // authorizes a rebuild of this checkout, never a query against the old branch.
-  if (indexed?.version !== 1) throw new Error("BLOCKED: unverified local Graphify index; explicit refresh required");
+  if (indexed?.version !== stampVersion || !engineVersionPattern.test(indexed.engineVersion ?? ""))
+    throw new Error("BLOCKED: unverified local Graphify index; explicit refresh required");
   if (indexed.repository !== current.repository) throw new Error("BLOCKED: indexed repository differs");
   if (current.unsafeTracked || current.unsafeUntracked) return "deferred";
   return evaluateIndex(indexed, current, graphDigest).status === "PASS" ? "current" : "refresh";
@@ -106,25 +119,24 @@ export function planSync(indexed, current, graphDigest) {
 
 export function withRefreshLock(path, operation) {
   let descriptor;
-  try {
-    descriptor = openSync(path, "wx");
-  } catch (error) {
-    if (error.code === "EEXIST") throw new Error("BLOCKED: local Graphify refresh is already in progress or requires lock recovery");
+  try { descriptor = openSync(path, "wx"); }
+  catch (error) {
+    if (error.code === "EEXIST") {
+      throw Object.assign(new Error("BLOCKED: local Graphify refresh is already in progress or requires lock recovery"), { code: busyCode });
+    }
     throw error;
   }
+  let release = true;
   try {
     try {
-      // Keep a durable owner record: a crashed process no longer leaves an
-      // anonymous lock indistinguishable from a live refresh.
       writeFileSync(descriptor, JSON.stringify({ version: 1, pid: process.pid, startedAt: new Date().toISOString() }) + "\n");
       fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+    } finally { closeSync(descriptor); }
     return operation();
-  } finally {
-    unlinkSync(path);
-  }
+  } catch (error) {
+    if (error?.preserveRefreshLock) release = false;
+    throw error;
+  } finally { if (release) unlinkSync(path); }
 }
 
 function inspectRefreshLock(path) {
@@ -143,8 +155,8 @@ function inspectRefreshLock(path) {
   return { digest, owner, identity: [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.birthtimeNs].map(String) };
 }
 
-// Recovery is a separate, explicitly reviewed operation by the sole local
-// coordinator. A dead PID alone is not sufficient: a native child can survive.
+// Recovery is a verified operation by the sole local
+// writer. A dead PID alone is not sufficient: a native child can survive.
 export function recoverRefreshLock(path, expectedDigest, assertNoWriters) {
   const initial = inspectRefreshLock(path);
   if (!/^[a-f0-9]{64}$/.test(expectedDigest) || initial.digest !== expectedDigest) {
@@ -197,52 +209,41 @@ function assertNoLocalGraphifyWriters() {
   execute("C:\\Program Files\\PowerShell\\7\\pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", script], 15000);
 }
 
-function refresh(automatic = false) {
-  return withRefreshLock(lock, () => {
-    const initial = currentState();
-    const stored = readStamp();
-    if (stored && stored.repository !== initial.repository) throw new Error("BLOCKED: indexed repository differs");
-    if (automatic) {
-      const action = planSync(stored, initial, existsSync(graph) ? graphHash() : null);
-      if (action === "deferred") {
-        throw new Error("BLOCKED: source paths require safe admission");
-      }
-      if (action === "current") {
-        process.stdout.write("PASS: local Graphify index already matches current checkout\n");
-        return;
-      }
-    }
-    // Build against the actual checkout with the native incremental AST cache,
-    // but never let an interrupted extraction replace the published graph.
-    if (initial.unsafeTracked || initial.unsafeUntracked) throw new Error("BLOCKED: source paths require safe admission");
+export function withSyncRefreshLock(path, operation, assertNoWriters) {
+  try { return withRefreshLock(path, operation); }
+  catch (error) {
+    if (error.code !== busyCode) throw error;
+    const reviewed = inspectRefreshLock(path);
+    recoverRefreshLock(path, reviewed.digest, assertNoWriters);
+    return withRefreshLock(path, operation);
+  }
+}
+
+function refresh(sync = false) {
+  mkdirSync(outputDir, { recursive: true });
+  assertRealDirectory(outputDir);
+  const acquire = sync
+    ? operation => withSyncRefreshLock(lock, operation, assertNoLocalGraphifyWriters)
+    : operation => withRefreshLock(lock, operation);
+  return acquire(() => {
     const before = currentState();
-    if (JSON.stringify(initial) !== JSON.stringify(before)) {
-      throw new Error("INVALIDATED: checkout changed before refresh");
+    const stored = readStamp();
+    const oldGraph = readPublishedGraph();
+    const oldDigest = oldGraph ? sha256(oldGraph) : null;
+    if (stored && stored.repository !== before.repository) throw new Error("BLOCKED: indexed repository differs");
+    if (before.unsafeTracked || before.unsafeUntracked) throw new Error("BLOCKED: source paths require safe admission");
+    if (sync && planSync(stored, before, oldDigest) === "current") {
+      process.stdout.write("PASS: local Graphify index already matches current checkout\n");
+      return;
     }
-    mkdirSync(candidate, { recursive: true });
-    if (!lstatSync(candidate).isDirectory() || !samePath(realpathSync(candidate), resolve(candidate))) {
-      throw new Error("BLOCKED: redirected candidate directory");
-    }
-    const oldGraph = existsSync(graph) ? readFileSync(graph) : null;
-    // Replace the candidate directory entry, never truncate a path after a
-    // separate validation. The existing exclusive refresh lock owns it.
-    try {
-      const info = lstatSync(candidateGraph);
-      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) {
-        throw new Error("BLOCKED: non-regular candidate graph");
-      }
-    } catch (error) { if (error.code !== "ENOENT") throw error; }
-    if (oldGraph) {
-      const seed = candidateGraph + "." + randomUUID() + ".seed";
-      const seedDescriptor = openSync(seed, "wx");
-      try {
-        try { writeFileSync(seedDescriptor, oldGraph); } finally { closeSync(seedDescriptor); }
-        renameSync(seed, candidateGraph);
-      } finally { rmSync(seed, { force: true }); }
-    } else {
-      try { unlinkSync(candidateGraph); } catch (error) { if (error.code !== "ENOENT") throw error; }
-    }
-    const env = { ...process.env, GRAPHIFY_OUT: "graphify-out/.candidate" };
+    // The native incremental manifest/cache can retain the previous engine's
+    // extraction even when the published graph digest is valid. Every changed
+    // candidate is rebuilt in an empty scratch tree. A current sync above is
+    // still a no-op; the last published graph remains untouched until proof.
+    clearCandidate();
+    mkdirSync(candidate);
+    assertRealDirectory(candidate);
+    const env = { ...canonicalGitEnvironment(), GRAPHIFY_OUT: "graphify-out/.candidate" };
     delete env.GRAPHIFY_CHANGED;
     delete env.GRAPHIFY_FORCE;
     const output = execute(graphifyExe, ["update", ".", "--no-cluster"], 180000, env);
@@ -250,15 +251,13 @@ function refresh(automatic = false) {
     if (after.unsafeTracked || after.unsafeUntracked || JSON.stringify(before) !== JSON.stringify(after)) {
       throw new Error("INVALIDATED: checkout changed during local Graphify indexing");
     }
-    const graphBytes = readVerifiedFile(candidateGraph, 64 * 1024 * 1024).bytes;
+    const graphBytes = readVerifiedFile(candidateGraph, graphLimit).bytes;
     const parsed = JSON.parse(graphBytes.toString("utf8"));
-    if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) {
-      throw new Error("FAIL: local Graphify refresh produced no nodes");
-    }
-    const next = {
-      version: 1, repository: after.repository, branch: after.branch,
-      head: after.head, worktree: after.worktree, graphSha256: sha256(graphBytes),
-    };
+    if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0 || !Array.isArray(parsed.links))
+      throw new Error("FAIL: local Graphify refresh produced an invalid graph");
+    const next = { version: stampVersion, repository: after.repository, branch: after.branch,
+      head: after.head, worktree: after.worktree, engineVersion: after.engineVersion, graphSha256: sha256(graphBytes) };
+    clearCandidate();
     const tempGraph = graph + "." + process.pid + ".tmp";
     const tempStamp = stamp + "." + process.pid + ".tmp";
     const rollback = graph + "." + process.pid + ".rollback";
@@ -285,88 +284,12 @@ function refresh(automatic = false) {
   });
 }
 
-export function hookSource(name) {
-  if (!hookNames.includes(name)) throw new Error("Unsupported Graphify hook");
-  const checkout = name === "post-checkout" ? '[ "$3" = "1" ] || exit 0\n' : "";
-  const drain = name === "post-rewrite" ? "cat >/dev/null\n" : "";
-  return [
-    "#!/bin/sh",
-    "# bthwani-graphify-hook-start",
-    '[ "${GRAPHIFY_SKIP_HOOK:-0}" != "1" ] || exit 0',
-    checkout.trimEnd(),
-    drain.trimEnd(),
-    'root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0',
-    'gitdir=$(git rev-parse --absolute-git-dir 2>/dev/null) || exit 0',
-    '[ "$gitdir" = "$root/.git" ] || exit 0',
-    'branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || exit 0',
-    'case "$branch" in archive/*) exit 0 ;; esac',
-    'for marker in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD; do',
-    '  [ ! -e "$gitdir/$marker" ] || exit 0',
-    'done',
-    'cd "$root" || exit 0',
-    '[ -f tools/dev/graphify-local.mjs ] || exit 0',
-    'node tools/dev/graphify-local.mjs sync || echo "[Graphify] index not current; inspect status and retry safely" >&2',
-    'exit 0',
-    "# bthwani-graphify-hook-end",
-    "",
-  ].join("\n");
-}
-
-export function canReplaceHook(content, name) {
-  if (content === null) return true;
-  const normalized = content.replaceAll("\r\n", "\n").trimEnd();
-  if (normalized === hookSource(name).trimEnd()) return true;
-  const legacy = name === "post-commit" ? "graphify-hook" : name === "post-checkout" ? "graphify-checkout-hook" : null;
-  return Boolean(legacy && normalized.startsWith("#!/bin/sh\n# " + legacy + "-start\n") &&
-    normalized.endsWith("\n# " + legacy + "-end"));
-}
-
-function installHooks() {
-  branchAndHead();
-  const gitDir = resolve(root, gitString("rev-parse", "--absolute-git-dir"));
-  if (!samePath(gitDir, join(root, ".git"))) throw new Error("BLOCKED: hooks must belong to the primary checkout");
-  const hooks = resolve(root, gitString("rev-parse", "--git-path", "hooks"));
-  if (!samePath(hooks, join(gitDir, "hooks")) || !lstatSync(hooks).isDirectory() || !samePath(realpathSync(hooks), resolve(hooks))) {
-    throw new Error("BLOCKED: custom or redirected hooks directory");
-  }
-  return withRefreshLock(lock, () => {
-    const planned = hookNames.map(name => {
-      const path = join(hooks, name);
-      let content = null;
-      try {
-        content = readVerifiedFile(path, 1024 * 1024).bytes.toString("utf8");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      if (!canReplaceHook(content, name)) {
-        throw new Error("BLOCKED: unrelated Git hook " + name);
-      }
-      return { name, path, content, next: hookSource(name) };
-    });
-    for (const item of planned) {
-      if (item.content === item.next) continue;
-      if (item.content !== null) {
-        const backup = item.path + ".graphify-original";
-        if (!existsSync(backup)) writeFileSync(backup, item.content, { flag: "wx" });
-      }
-      const temp = item.path + "." + process.pid + ".tmp";
-      try {
-        writeFileSync(temp, item.next, { flag: "wx", mode: 0o755 });
-        renameSync(temp, item.path);
-      } finally {
-        if (existsSync(temp)) unlinkSync(temp);
-      }
-      process.stdout.write("PASS: unified local Graphify hook " + item.name + "\n");
-    }
-  });
-}
-
 function query(question) {
   const before = validate();
   if (!before.assessment.queryable) throw new Error("BLOCKED: " + before.assessment.reason);
   let output;
   try {
-    output = execute(graphifyExe, ["query", question, "--graph", graph], 45000);
+    output = execute(graphifyExe, ["query", question, "--graph", graph], 45000, canonicalGitEnvironment());
   } catch (error) {
     throw new Error("BLOCKED: local Graphify CLI query failed: " + error.message);
   }
@@ -440,26 +363,19 @@ function coverage(paths) {
       ...result, coverageKind: "FILE_NODE_MEMBERSHIP_ONLY",
       branch: before.current.branch, head: before.current.head,
       indexedHead: before.indexed?.head ?? null, graphSha256: before.graphDigest,
-      sourceFingerprint: before.current.worktree,
+      sourceFingerprint: before.current.worktree, engineVersion: before.current.engineVersion,
+      indexedEngineVersion: before.indexed?.engineVersion ?? null,
     }, null, 2) + "\n");
     if (result.coverage !== "PASS") process.exitCode = 2;
   };
   if (before.assessment.status !== "PASS") {
     return emit({ coverage: before.assessment.status, requested: paths, reason: before.assessment.reason });
   }
-  const bytes = readFileSync(graph);
-  if (sha256(bytes) !== before.graphDigest) {
+  const bytes = readPublishedGraph();
+  if (!bytes || sha256(bytes) !== before.graphDigest) {
     return emit({ coverage: "INVALIDATED", requested: paths, reason: "graph changed during coverage measurement" });
   }
-  const authored = new Set(git("ls-files", "--cached", "--others", "--exclude-standard", "-z").toString("utf8").split("\0"));
-  const admitted = new Set(paths.filter(name => {
-    if (!authored.has(name)) return false;
-    const path = resolve(root, name);
-    try {
-      admittedPath(root, name, false);
-      return true;
-    } catch { return false; }
-  }));
+  const admitted = new Set(before.current.files);
   const result = measureFileCoverage(paths, admitted, JSON.parse(bytes.toString("utf8")).nodes, root);
   const after = validate();
   if (!after.assessment.queryable || JSON.stringify(before) !== JSON.stringify(after)) {
@@ -481,13 +397,14 @@ function main() {
   }
   if (action === "refresh" && args.length === 0) return refresh();
   if (action === "sync" && args.length === 0) return refresh(true);
-  if (action === "install-hooks" && args.length === 0) return installHooks();
   if (action === "status" && args.length === 0) {
-    const { current, indexed, assessment } = validate();
+    const { current, indexed, graphDigest, assessment } = validate();
     process.stdout.write(JSON.stringify({
       status: assessment.status, queryable: assessment.queryable,
       reason: assessment.reason, branch: current.branch, head: current.head,
       indexedHead: indexed?.head ?? null, dirty: current.dirty,
+      engineVersion: current.engineVersion, indexedEngineVersion: indexed?.engineVersion ?? null,
+      graphSha256: graphDigest, sourceFingerprint: current.worktree,
       refreshing: existsSync(lock), unsafeTracked: current.unsafeTracked, unsafeUntracked: current.unsafeUntracked,
       lockReview: existsSync(lock) ? (() => {
         try {
@@ -495,14 +412,14 @@ function main() {
           return { digest, owner };
         } catch { return null; }
       })() : null,
-      coverage: assessment.status === "PASS" ? "NOT_RUN" : "INVALIDATED",
+      coverage: assessment.status === "PASS" ? "NOT_RUN" : assessment.status,
     }, null, 2) + "\n");
     if (!assessment.queryable) process.exitCode = 2;
     return;
   }
   if (action === "coverage" && args.length > 0) return coverage(args);
   if (action === "query" && args.length === 1 && args[0].trim()) return query(args[0]);
-  throw new Error("Usage: node tools/dev/graphify-local.mjs status | refresh | sync | recover-lock <reviewed SHA-256> | install-hooks | coverage <repo-relative paths...> | query \"question\"");
+  throw new Error("Usage: node tools/dev/graphify-local.mjs status | refresh | sync | recover-lock <reviewed SHA-256> | coverage <repo-relative paths...> | query \"question\"");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

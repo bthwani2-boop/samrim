@@ -1,195 +1,147 @@
+import { readBoundedJSON } from "@bthwani/http-json";
 import {
-  establishPersistentIdentitySession,
-  IdentityClientError,
-  issueCustomerPhoneChallenge,
-  readVerifiedIdentitySession,
-  revokePersistentIdentitySession,
-  revokeVerifiedIdentitySession,
-  rotatePersistentIdentitySession,
-  type VerifiedIdentitySession,
-  verifyCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
+  revokePersistentIdentitySession, revokeVerifiedIdentitySession,
+  rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
-import { readBoundedCustomerJSON } from "../../src/features/access/bounded-customer-json.ts";
-import { bearerForCustomerRequest as bearerFor, customerCookieName as cookieName } from "../../src/features/access/customer-session-cookie.ts";
+import {
+  type CustomerCookies, customerCookieName, customerRefreshCookieName, readCustomerCookies,
+} from "../../src/features/access/customer-session-cookie.ts";
 
-/** Customer's test-only, same-origin BFF. Only Identity issues and revokes sessions. */
-const noStore = {
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-} as const;
+import { type CustomerWebConfig as Config, customerWebConfig as config, readCurrentCustomer as current, trustedCustomerRequest } from "../../src/features/access/customer-web-boundary.ts";
 
-function configuredOwner(request: Request) {
-  const host = new URL(request.url).hostname;
-  if (host !== "localhost" && host !== "127.0.0.1") return null;
-  return process.env.CUSTOMER_SYNTHETIC_IDENTITY_ORIGIN ?? null;
+type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
+const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+const state = (enabled: boolean, session: VerifiedIdentitySession | null, renewalRequired = false) =>
+  ({ enabled, session, renewalRequired });
+const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
+const error = (code: string, status: number) => json({ code }, status);
+
+function lifetime(expiry: string): number {
+  return Math.max(0, Math.floor((Date.parse(expiry) - Date.now()) / 1000));
+}
+function cookie(name: string, value: string, seconds: number): string {
+  return name + "=" + value + "; Path=/api/customer-auth; HttpOnly; SameSite=Strict; Max-Age=" + seconds;
+}
+function credentials(response: Response, bearer = "", seconds = 0, grant?: Grant): Response {
+  response.headers.append("Set-Cookie", cookie(customerCookieName, bearer, seconds));
+  response.headers.append("Set-Cookie", cookie(customerRefreshCookieName, grant?.refreshToken ?? "",
+    grant ? lifetime(grant.refreshExpiresAt) : 0));
+  return response;
+}
+function ownerFailure(cause: unknown): Response {
+  if (cause instanceof IdentityClientError && cause.status >= 400 && cause.status < 500) {
+    return error(cause.code, cause.status);
+  }
+  return error("OWNER_UNAVAILABLE", 503);
+}
+const denied = (cause: unknown) => cause instanceof IdentityClientError && cause.status === 401;
+async function confirmRevocation(action: () => Promise<void>): Promise<void> {
+  try { await action(); } catch (cause) { if (!denied(cause)) throw cause; }
+}
+async function cleanup(owner: string, bearer: string, refresh?: string): Promise<void> {
+  if (refresh) await revokePersistentIdentitySession(owner, refresh, AbortSignal.timeout(2000)).catch(() => undefined);
+  await revokeVerifiedIdentitySession(owner, bearer, AbortSignal.timeout(2000)).catch(() => undefined);
+}
+function receipt(session: VerifiedIdentitySession, bearer: string, grant: Grant, login: boolean): Response {
+  const seconds = lifetime(session.sessionExpiresAt);
+  if (seconds <= 0 || lifetime(grant.refreshExpiresAt) <= 0) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+  return credentials(json(login ? { session } : state(true, session)), bearer, seconds, grant);
 }
 
-function json(value: unknown, status = 200, cookie?: string) {
-  const headers = new Headers(noStore);
-  if (cookie !== undefined) headers.set("Set-Cookie", cookie);
-  return Response.json(value, { status, headers });
-}
-
-function cookieFor(request: Request, bearer: string, seconds: number) {
-  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
-  return `${cookieName}=${bearer}; Path=/api/customer-auth; HttpOnly; SameSite=Strict; Max-Age=${seconds}${secure}`;
-}
-
-const refreshCookieName = `${cookieName}.refresh`;
-function refreshFrom(request: Request): string | null {
-  const value = request.headers.get("Cookie")?.split(";").map(part => part.trim())
-    .find(part => part.startsWith(refreshCookieName + "="))?.slice(refreshCookieName.length + 1);
-  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
-}
-function refreshCookieFor(request: Request, token: string, expiry: string) {
-  const seconds = Math.max(0, Math.floor((Date.parse(expiry) - Date.now()) / 1000));
-  const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
-  return `${refreshCookieName}=${token}; Path=/api/customer-auth; HttpOnly; SameSite=Strict; Max-Age=${seconds}${secure}`;
-}
-function bothCookies(request: Request, bearer: string, seconds: number, refresh: { refreshToken: string; refreshExpiresAt: string } | null) {
-  const headers = new Headers(noStore);
-  headers.append("Set-Cookie", cookieFor(request, bearer, seconds));
-  if (refresh) headers.append("Set-Cookie", refreshCookieFor(request, refresh.refreshToken, refresh.refreshExpiresAt));
-  else headers.append("Set-Cookie", refreshCookieFor(request, "", new Date(0).toISOString()));
-  return headers;
-}
-async function resumeWithRefresh(request: Request, origin: string): Promise<Response> {
-  const refresh = refreshFrom(request);
-  if (!refresh) return Response.json({ enabled: true, session: null },
-    { headers: bothCookies(request, "", 0, null) });
+// GET observes only; it never rotates, enrolls or revokes a credential.
+export async function GET(request: Request): Promise<Response> {
+  const target = config();
+  if (!target) return json(state(false, null));
+  if (!trustedCustomerRequest(request, target, "GET", "/api/customer-auth")) return error("FORBIDDEN", 403);
+  const saved = readCustomerCookies(request);
+  if (!saved) return error("INVALID_REQUEST", 400);
+  if (!saved.access) return json(state(true, null, Boolean(saved.refresh)));
   try {
-    const rotated = await rotatePersistentIdentitySession(origin, refresh, AbortSignal.timeout(5000));
-    const renewed = await readVerifiedIdentitySession(origin, rotated.accessToken, AbortSignal.timeout(5000));
-    if (renewed.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");
-    const remaining = Math.max(0, Math.floor((Date.parse(renewed.sessionExpiresAt) - Date.now()) / 1000));
-    return Response.json({ enabled: true, session: renewed },
-      { headers: bothCookies(request, rotated.accessToken, remaining, rotated) });
-  } catch (error) {
-    if (!(error instanceof IdentityClientError && [401,403].includes(error.status))) return ownerFailure(error);
-    return Response.json({ enabled: true, session: null },
-      { headers: bothCookies(request, "", 0, null) });
+    const session = await current(target, saved.access, request.signal);
+    return json(state(true, session, Boolean(saved.refresh) && lifetime(session.sessionExpiresAt) <= 120));
+  } catch (cause) {
+    if (denied(cause)) return json(state(true, null, true));
+    return ownerFailure(cause);
   }
 }
 
-function isSameOrigin(request: Request) {
-  return request.headers.get("Origin") === new URL(request.url).origin;
-}
-
-function ownerFailure(error: unknown) {
-  if (error instanceof IdentityClientError && error.status >= 400 && error.status < 500) {
-    return json({ code: error.code }, error.status);
+async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal): Promise<Response> {
+  let before: VerifiedIdentitySession | null = null;
+  if (saved.access) {
+    try { before = await current(target, saved.access, signal); }
+    catch (cause) { if (!denied(cause)) throw cause; }
   }
-  return json({ code: "OWNER_UNAVAILABLE" }, 503);
-}
-
-async function revokeFailedProof(origin: string, bearer: string) {
-  await revokeVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(2000)).catch(() => undefined);
-}
-
-export async function GET(request: Request) {
-  const origin = configuredOwner(request);
-  if (!origin) return json({ enabled: false, session: null });
-  if (new URL(request.url).search) return json({ code: "INVALID_REQUEST" }, 400);
-  const bearer = bearerFor(request);
-  if (!bearer) return resumeWithRefresh(request, origin);
+  if (!saved.refresh) {
+    return before ? json(state(true, before)) : credentials(json(state(true, null)));
+  }
+  if (before && lifetime(before.sessionExpiresAt) > 120) return json(state(true, before));
+  signal.throwIfAborted();
+  let rotated: Awaited<ReturnType<typeof rotatePersistentIdentitySession>>;
+  try { rotated = await rotatePersistentIdentitySession(target.owner, saved.refresh); }
+  catch (cause) {
+    if (denied(cause)) return credentials(json(state(true, null)));
+    throw cause;
+  }
   try {
-    const session = await readVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(5000));
-    if (session.role !== "customer") return json({ code: "FORBIDDEN" }, 403, cookieFor(request, "", 0));
-    return json({ enabled: true, session });
-  } catch (error) {
-    if (error instanceof IdentityClientError && error.status === 401) {
-      const refresh = refreshFrom(request);
-      if (refresh) {
-        try {
-          const rotated = await rotatePersistentIdentitySession(origin, refresh, AbortSignal.timeout(5000));
-          const renewed = await readVerifiedIdentitySession(origin, rotated.accessToken, AbortSignal.timeout(5000));
-          if (renewed.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");
-          const remaining = Math.max(0, Math.floor((Date.parse(renewed.sessionExpiresAt)-Date.now())/1000));
-          return Response.json({ enabled: true, session: renewed }, { headers: bothCookies(request, rotated.accessToken, remaining, rotated) });
-        } catch (failure) {
-          if (!(failure instanceof IdentityClientError && failure.status === 401)) return ownerFailure(failure);
-        }
-      }
-      return Response.json({ enabled: true, session: null }, { headers: bothCookies(request, "", 0, null) });
-    }
-    if (error instanceof IdentityClientError && error.status === 403) {
-      return json({ code: "FORBIDDEN" }, 403, cookieFor(request, "", 0));
-    }
-    return ownerFailure(error);
+    const verified = await current(target, rotated.accessToken, signal);
+    if (before && before.actorId !== verified.actorId) throw new IdentityClientError(403, "FORBIDDEN");
+    return receipt(verified, rotated.accessToken, rotated, false);
+  } catch (cause) {
+    await cleanup(target.owner, rotated.accessToken, rotated.refreshToken);
+    return credentials(ownerFailure(cause));
   }
 }
 
-export async function POST(request: Request) {
-  const origin = configuredOwner(request);
-  if (!origin) return json({ code: "OWNER_UNAVAILABLE" }, 503);
-  if (!isSameOrigin(request)) return json({ code: "FORBIDDEN" }, 403);
-  const parsed = await readBoundedCustomerJSON(request, 256);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return json({ code: "INVALID_REQUEST" }, 400);
+export async function POST(request: Request): Promise<Response> {
+  const target = config();
+  if (!target) return error("OWNER_UNAVAILABLE", 503);
+  if (!trustedCustomerRequest(request, target, "POST", "/api/customer-auth")) return error("FORBIDDEN", 403);
+  const saved = readCustomerCookies(request);
+  if (!saved) return error("INVALID_REQUEST", 400);
+  const parsed = await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 });
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return error("INVALID_REQUEST", 400);
   const body = parsed as Record<string, unknown>;
+  const keys = Object.keys(body);
   try {
-    const signal = AbortSignal.timeout(15000);
-    if (Object.keys(body).length === 1 && typeof body.phone === "string") {
-      const ticket = await issueCustomerPhoneChallenge(origin, body.phone, signal);
-      return json({ ticket }, 201);
+    if (keys.length === 1 && body.refresh === true) return await renew(target, saved, request.signal);
+    if (saved.access || saved.refresh) return error("SIGN_OUT_REQUIRED", 409);
+    if (keys.length === 1 && typeof body.phone === "string") {
+      return json({ ticket: await issueCustomerPhoneChallenge(target.owner, body.phone, request.signal) }, 201);
     }
-    if (Object.keys(body).length !== 2 || typeof body.ticket !== "string" || typeof body.code !== "string") {
-      return json({ code: "INVALID_REQUEST" }, 400);
+    if (keys.length !== 2 || typeof body.ticket !== "string" || typeof body.code !== "string") {
+      return error("INVALID_REQUEST", 400);
     }
-    // A live or recoverable family must be explicitly revoked before changing accounts.
-    if (refreshFrom(request)) return json({ code: "SIGN_OUT_REQUIRED" }, 409);
-    const existing = bearerFor(request);
-    if (existing) {
-      try {
-        const active = await readVerifiedIdentitySession(origin, existing, signal);
-        if (active.role !== "customer") return json({ code: "FORBIDDEN" }, 403, cookieFor(request, "", 0));
-        return json({ code: "SIGN_OUT_REQUIRED" }, 409);
-      } catch (error) {
-        if (!(error instanceof IdentityClientError && error.status === 401)) throw error;
-      }
-    }
-    const issued = await verifyCustomerPhoneChallenge(origin, body.ticket, body.code, signal);
-    let verified: VerifiedIdentitySession;
+    const issued = await verifyCustomerPhoneChallenge(target.owner, body.ticket, body.code, request.signal);
+    let grant: Grant | undefined;
     try {
-      verified = await readVerifiedIdentitySession(origin, issued.accessToken, signal);
-      if (verified.role !== "customer" || signal.aborted) {
-        throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-      }
-      const persistent = await establishPersistentIdentitySession(origin, issued.accessToken, signal);
-      const remaining = Math.max(0, Math.floor((Date.parse(verified.sessionExpiresAt) - Date.now()) / 1000));
-      if (signal.aborted || remaining <= 0) throw new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
-      return Response.json({ session: verified }, { headers: bothCookies(request, issued.accessToken, remaining, persistent) });
-    } catch (error) {
-      await revokeFailedProof(origin, issued.accessToken);
-      throw error;
+      const verified = await current(target, issued.accessToken, request.signal);
+      grant = await establishPersistentIdentitySession(target.owner, issued.accessToken, request.signal);
+      request.signal.throwIfAborted();
+      return receipt(verified, issued.accessToken, grant, true);
+    } catch (cause) {
+      await cleanup(target.owner, issued.accessToken, grant?.refreshToken);
+      throw cause;
     }
-  } catch (error) {
-    return ownerFailure(error);
-  }
+  } catch (cause) { return ownerFailure(cause); }
 }
 
-export async function DELETE(request: Request) {
-  const origin = configuredOwner(request);
-  if (!origin) return json({ code: "OWNER_UNAVAILABLE" }, 503);
-  if (!isSameOrigin(request)) return json({ code: "FORBIDDEN" }, 403);
-  const bearer = bearerFor(request);
-  const refresh = refreshFrom(request);
-  if (refresh) {
-    try { await revokePersistentIdentitySession(origin, refresh, AbortSignal.timeout(5000)); }
-    catch (error) {
-      if (!(error instanceof IdentityClientError && error.status === 401)) return ownerFailure(error);
+export async function DELETE(request: Request): Promise<Response> {
+  const target = config();
+  if (!target) return error("OWNER_UNAVAILABLE", 503);
+  if (!trustedCustomerRequest(request, target, "DELETE", "/api/customer-auth")) return error("FORBIDDEN", 403);
+  if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
+    request.headers.has("Transfer-Encoding")) return error("INVALID_REQUEST", 400);
+  const saved = readCustomerCookies(request);
+  if (!saved) return error("INVALID_REQUEST", 400);
+  try {
+    const { access, refresh } = saved;
+    if (access) {
+      try { await current(target, access, request.signal); }
+      catch (cause) { if (!denied(cause)) throw cause; }
     }
-  }
-  if (bearer) {
-    try {
-      const verified = await readVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(5000));
-      if (verified.role !== "customer") return json({ code: "FORBIDDEN" }, 403, cookieFor(request, "", 0));
-      await revokeVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(5000));
-    } catch (error) {
-      if (!(error instanceof IdentityClientError && (error.status === 401 || error.status === 403))) {
-        return ownerFailure(error);
-      }
-    }
-  }
-  return new Response(null, { status: 204, headers: bothCookies(request, "", 0, null) });
+    if (refresh) await confirmRevocation(() => revokePersistentIdentitySession(target.owner, refresh, request.signal));
+    if (access) await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
+    return credentials(new Response(null, { status: 204, headers }));
+  } catch (cause) { return ownerFailure(cause); }
 }

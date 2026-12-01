@@ -47,6 +47,46 @@ test("receipt schedule must contain exact own fields", () => {
   }
 });
 
+test("checkout accepts an exact UTC expiry only for a paused Store", () => {
+  const oldPause = { status: "PAUSED", version: 4 };
+  const pause = { ...oldPause, pausedUntil: "2026-11-27T20:00:00.123456Z" };
+  const parseSchedule = storeSchedule => parseCustomerCheckoutReview({ ...result, storeSchedule }, "store-a", "customer-a", input).storeSchedule;
+  assert.deepEqual(parseSchedule(pause), pause);
+  assert.deepEqual(parseSchedule(oldPause), oldPause);
+  for (const schedule of [
+    { ...pause, status: "OPEN_BY_SCHEDULE" },
+    { ...pause, status: "CLOSED_BY_SCHEDULE" },
+    { status: "UNAVAILABLE", pausedUntil: pause.pausedUntil },
+    { ...pause, pausedUntil: "2026-02-30T20:00:00Z" },
+    { ...pause, pausedUntil: "2026-11-27T20:00:00.1234567890Z" },
+    { ...pause, pausedUntil: "2026-11-27T23:00:00+03:00" },
+    { ...pause, pausedUntil: null },
+    { ...pause, reason: "internal" },
+  ]) assert.throws(() => parseSchedule(schedule), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("checkout keeps the city policy separate from the sales channel and overall eligibility", () => {
+  const allowed = { storeRelation: "MARKETPLACE", status: "ALLOWED_BY_CITY_POLICY", version: 4 };
+  for (const cityFulfillmentPolicy of [
+    allowed,
+    { ...allowed, status: "DENIED_BY_CITY_POLICY" },
+    { storeRelation: "DIRECT", status: "UNCONFIGURED" },
+  ]) {
+    const evidence = { ...result, cityFulfillmentPolicy };
+    assert.deepEqual(parseCustomerCheckoutReview(evidence, "store-a", "customer-a", input), evidence);
+  }
+  for (const cityFulfillmentPolicy of [
+    { ...allowed, status: "UNCONFIGURED" }, { ...allowed, status: "OPEN" },
+    { ...allowed, version: 0 }, { ...allowed, changedByActor: "private" }, null,
+  ]) {
+    assert.throws(() => parseCustomerCheckoutReview({ ...result, cityFulfillmentPolicy }, "store-a", "customer-a", input),
+      { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => parseCustomerCheckoutReview({ ...result, salesChannel: "MARKETPLACE",
+    cityFulfillmentPolicy: { ...allowed, storeRelation: "DIRECT" } }, "store-a", "customer-a",
+  { ...input, salesChannel: "MARKETPLACE" }), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+});
+
 test("admission follows exact pickup and delivery recipient combinations", () => {
   const addressId = "addr-00000000000000000000000000000001";
   const other = { recipientPurpose: "OTHER", recipientName: "Recipient", recipientPhone: "+967770000001" };
@@ -78,4 +118,18 @@ test("serviceability and fee evidence remain version-bound and non-payable", () 
     blockers:result.blockers,distanceFeeEstimate:{policyVersion:7,distanceMetres:0,feeYer:"0"}};
   assert.deepEqual(parseCustomerCheckoutReview(zero,"store-a","customer-a",command),zero);
   assert.throws(()=>parseCustomerCheckoutReview({...zero,distanceFeeEstimate:Object.assign(Object.create({feeYer:"0"}),{policyVersion:7,distanceMetres:0,extra:true})},"store-a","customer-a",command),{status:502,code:"OWNER_RESPONSE_INVALID"});
+});
+
+
+test("checkout rejects malformed actor context before transport or nested readback", async t => {
+  const invalidActors = [null,123,true,["customer-a"],{},"","a "," a","a\u0000b","a\u0085b","\uD800","\u0639".repeat(65),"\u{1F600}".repeat(33),"a".repeat(129)];
+  const validActors = ["customer-a","\u0639".repeat(64),"\u{1F600}".repeat(32),"\uFEFFactor","a\uFFFDb","a b","a".repeat(128)];
+  const bodyFor = actorId => ({...result,actorId,merchandise:{...result.merchandise,actorId}});
+  for (const actorId of validActors) assert.equal(parseCustomerCheckoutReview(bodyFor(actorId),"store-a",actorId,input).actorId,actorId);
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid context must not dispatch"));
+  for (const actorId of invalidActors) {
+    assert.throws(()=>parseCustomerCheckoutReview(bodyFor(actorId),"store-a",actorId,input),{status:502,code:"OWNER_RESPONSE_INVALID"});
+    await assert.rejects(reviewCurrentCustomerCheckout(origin,bearer,actorId,"store-a",input),{status:400,code:"INVALID_REQUEST"});
+  }
+  assert.equal(fetch.mock.callCount(),0);
 });

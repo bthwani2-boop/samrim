@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import YAML from "yaml";
 import {
   DshPublicError, getStoreOperationalAvailability, updateStoreOperationalAvailability,
 } from "./index.ts";
@@ -112,7 +114,7 @@ test("Store availability wire limits match owner OpenAPI Unicode length and time
   for (const invalid of [
     { ...availability, timezone: "XY" },
     { ...availability, timezone: "A".repeat(65) },
-    { ...availability, actingActorId: "actor-" + "x".repeat(129) },
+    { ...availability, actingActorId: `actor-${"x".repeat(129)}` },
     { ...availability, reason: "x".repeat(301) },
     { ...availability, pausedUntil: "not-a-date" },
   ]) {
@@ -184,4 +186,164 @@ test("Store PATCH owner transport stops oversized streamed confirmations without
   assert.equal(writes, 1, "ambiguous owner confirmation must not create another mutation");
   assert.ok(chunks < 100, "oversized private reply must be rejected while streaming");
   assert.equal(cancelled, true);
+});
+
+test("weekly window schema preserves weekday semantics and exact validation constraints", () => {
+  const contract = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  assert.deepEqual(contract.components.schemas.OperationalWeeklyWindow, {
+    type: "object",
+    additionalProperties: false,
+    required: ["weekday", "opens", "closes"],
+    properties: {
+      weekday: { type: "integer", minimum: 0, maximum: 6, description: "0=Sunday, 6=Saturday in DSH city timezone" },
+      opens: { type: "integer", minimum: 0, maximum: 1439 },
+      closes: { type: "integer", minimum: 0, maximum: 1440 },
+    },
+  });
+});
+
+test("Store availability distinguishes unconfigured and explicitly closed schedules", async () => {
+  for (const weekly of [null, []]) {
+    const snapshot = { ...availability, weekly, preparationMinutes: 0,
+      ...(weekly === null ? { actingActorId: "", reason: "" } : {}) };
+    await withFetch(async () => ownerJson(snapshot), async () => {
+      assert.deepEqual(await getStoreOperationalAvailability(base, storeId, bearer), snapshot);
+    });
+  }
+});
+
+test("Store availability binds owner readback and rejects invalid weekly window boundaries", async () => {
+  for (const invalid of [
+    null, [], { ...availability, storeId: "other-store" },
+    { ...availability, timezone: "Local" },
+    { ...availability, preparationMinutes: -1 },
+    { ...availability, version: 0 },
+    { ...availability, weekly: [{ weekday: 7, opens: 0, closes: 1440 }] },
+    { ...availability, weekly: [{ weekday: 0, opens: 1440, closes: 1440 }] },
+    { ...availability, weekly: [{ weekday: 0, opens: 0, closes: 1441 }] },
+  ]) {
+    await withFetch(async () => ownerJson(invalid), () =>
+      rejectsAs(() => getStoreOperationalAvailability(base, storeId, bearer), "OWNER_RESPONSE_INVALID"));
+  }
+});
+
+test("Store availability rejects malformed Store selectors and commands before dispatch", async () => {
+  let calls = 0;
+  await withFetch(async () => { calls++; throw new Error("unexpected dispatch"); }, async () => {
+    await rejectsAs(() => getStoreOperationalAvailability(base, "store/other", bearer), "STORE_ID_INVALID");
+    await rejectsAs(() => updateStoreOperationalAvailability(base, "store/other", bearer, change), "STORE_ID_INVALID");
+    for (const invalid of [null, [], { ...change, operationId: "short" },
+      { ...change, expectedVersion: 0 }, { ...change, preparationMinutes: -1 },
+      { ...change, reason: " " }, { ...change, weekly: null }]) {
+      await rejectsAs(() => updateStoreOperationalAvailability(base, storeId, bearer, invalid), "INVALID_OPERATIONAL_CHANGE");
+    }
+  });
+  assert.equal(calls, 0);
+});
+
+test("Store command receipt binds replacement schedule, preparation, pause, reason and actor", async () => {
+  for (const actual of [
+    {...updatedAvailability, reason:"substituted"},
+    {...updatedAvailability, weekly:[]},
+    {...updatedAvailability, preparationMinutes:11},
+    {...updatedAvailability, pausedUntil:"2099-01-01T00:00:00Z"},
+    {...updatedAvailability, actingActorId:"another-actor"},
+  ]) {
+    await withFetch(async () => ownerJson({availability:actual,replay:true}), () =>
+      rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,change,undefined,"merchant-a"),"OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
+test("Store command confirmation remains bound to original wire payload across mutation", async () => {
+  const input = {...change,weekly:change.weekly.map(window=>({...window}))};
+  await withFetch(async (_,options) => {
+    assert.deepEqual(JSON.parse(options.body),change);
+    input.reason="substituted";
+    input.weekly[0].opens=481;
+    return ownerJson({availability:{...updatedAvailability,reason:input.reason,weekly:input.weekly},replay:false});
+  }, () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,input,undefined,"merchant-a"),"OPERATION_RESULT_UNKNOWN"));
+});
+
+test("Store command rejects inherited, sparse and custom serialized payloads before dispatch", async () => {
+  let calls=0;
+  const invalid=[
+    Object.create(change),
+    {...change,weekly:Array(1)},
+    {...change,weekly:[Object.create(change.weekly[0])]},
+    {...change,toJSON:()=>({...change,reason:"substituted"})},
+    Object.defineProperty({...change},"reason",{enumerable:true,get(){return "updated";}}),
+  ];
+  await withFetch(async()=>{calls++;return ownerJson({availability:updatedAvailability,replay:false});}, async()=>{
+    for(const input of invalid) await rejectsAs(()=>updateStoreOperationalAvailability(base,storeId,bearer,input),"INVALID_OPERATIONAL_CHANGE");
+  });
+  assert.equal(calls,0);
+});
+
+test("Store confirmation preserves the original command and accepts Go-normalized reason and nanoseconds", async () => {
+  const input = {...change, reason:"\u0085updated\u0085", pausedUntil:"2026-12-31T03:00:00.123456789012+03:00", weekly:change.weekly.map(w=>({...w}))};
+  await withFetch(async (_, options) => {
+    assert.equal(JSON.parse(options.body).reason,"\u0085updated\u0085");
+    input.weekly[0].opens=481;
+    input.reason="substituted";
+    return ownerJson({availability:{...updatedAvailability,pausedUntil:"2026-12-31T00:00:00.123456789Z"},replay:true});
+  }, async () => {
+    const result=await updateStoreOperationalAvailability(base,storeId,bearer,input,undefined,"merchant-a");
+    assert.equal(result.replay,true);
+    assert.equal(result.availability.reason,"updated");
+  });
+});
+
+test("Store pause receipt must agree at nanosecond precision and a null pause must be cleared", async () => {
+  const command={...change,pausedUntil:"2026-12-31T00:00:00.123456789Z"};
+  for(const [input,actual] of [
+    [command,{...updatedAvailability,pausedUntil:"2026-12-31T00:00:00.123456788Z"}],
+    [command,updatedAvailability],
+    [{...change,pausedUntil:null},{...updatedAvailability,pausedUntil:command.pausedUntil}],
+  ]) {
+    await withFetch(async()=>ownerJson({availability:actual,replay:false}),()=>rejectsAs(
+      ()=>updateStoreOperationalAvailability(base,storeId,bearer,input),"OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
+test("Store readback uses the DSH owner Actor ID domain without rejecting the unconfigured sentinel", async () => {
+  const validActors=["merchant-a","\u0639".repeat(64),"\ufeffactor","\ud83d\ude00".repeat(32)];
+  for (const actingActorId of validActors) {
+    await withFetch(async()=>ownerJson({...availability,actingActorId}),async()=>{
+      assert.equal((await getStoreOperationalAvailability(base,storeId,bearer)).actingActorId,actingActorId);
+    });
+  }
+  const initial={...availability,weekly:null,preparationMinutes:0,version:1,actingActorId:"",reason:""};
+  await withFetch(async()=>ownerJson(initial),async()=>assert.deepEqual(await getStoreOperationalAvailability(base,storeId,bearer),initial));
+  for(const actingActorId of ["", "merchant-a ", " actor", "\u0085actor", "a\u0000b", "\u0639".repeat(65), "\ud83d\ude00".repeat(33), 123, ["actor"]]){
+    await withFetch(async()=>ownerJson({...availability,actingActorId}),()=>rejectsAs(
+      ()=>getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async()=>ownerJson({...initial,actingActorId:"merchant-a"}),()=>rejectsAs(
+    ()=>getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+});
+
+test("Store commands reject coerced selectors and invalid expected actors before dispatch", async () => {
+  let calls=0;
+  await withFetch(async()=>{calls++;return ownerJson({availability:updatedAvailability,replay:false});},async()=>{
+    for(const selector of [123,true,["store-a"],null]){
+      await rejectsAs(()=>getStoreOperationalAvailability(base,selector,bearer),"STORE_ID_INVALID");
+      await rejectsAs(()=>updateStoreOperationalAvailability(base,selector,bearer,change),"STORE_ID_INVALID");
+    }
+    for(const actor of ["", "merchant-a ", "\u0639".repeat(65),123]){
+      await rejectsAs(()=>updateStoreOperationalAvailability(base,storeId,bearer,change,undefined,actor),"INVALID_OPERATIONAL_CHANGE");
+    }
+  });
+  assert.equal(calls,0);
+});
+
+test("Store receipt confirms the exact schedule regardless of canonical storage ordering", async () => {
+  const weekly=[{weekday:5,opens:600,closes:900},{weekday:0,opens:480,closes:1020}];
+  const command={...change,weekly};
+  const actual={...updatedAvailability,weekly:[...weekly].reverse()};
+  await withFetch(async(_, options)=>{
+    assert.deepEqual(JSON.parse(options.body),command);
+    return ownerJson({availability:actual,replay:false});
+  },async()=>assert.deepEqual(await updateStoreOperationalAvailability(base,storeId,bearer,command),{availability:actual,replay:false}));
+  await withFetch(async()=>ownerJson({availability:{...actual,weekly:[weekly[0],weekly[0]]},replay:false}),()=>rejectsAs(
+    ()=>updateStoreOperationalAvailability(base,storeId,bearer,command),"OPERATION_RESULT_UNKNOWN"));
 });

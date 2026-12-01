@@ -18,32 +18,74 @@ type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
 type RequestScope = Readonly<{ signal: AbortSignal; caller: AbortSignal | undefined; mutation: boolean }>;
 
-export const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export function isIdentityCredential(value: unknown): value is string {
+  return typeof value === "string" && value.length === 43 && credential.test(value);
+}
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-const ownerErrors = new Set([
-  "INVALID_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "VERIFICATION_REQUIRED",
-  "ALREADY_PROVISIONED", "MERCHANT_NOT_ACTIVE", "OWNER_UNAVAILABLE",
-  "NOT_FOUND", "METHOD_NOT_ALLOWED", "CONFLICT",
-  "PHONE_CHALLENGE_LIMIT", "CAPTAIN_NOT_APPROVED", "CAPTAIN_NOT_ACTIVE",
-]);
+/** A definitive refusal must match the owner operation, status and exact Error envelope. */
+function confirmedOwnerError(path: string, method: Method, status: number, value: unknown): string | undefined {
+  const failure = record(value);
+  if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
+  const code = failure.error;
+  const ops = identityOperations;
+  const phoneIssue = path === ops.issueCustomerPhoneChallenge.path;
+  const merchantAdmit = path === ops.admitVerifiedCurrentCustomerAsMerchant.path;
+  const merchantResume = path === ops.resumeVerifiedCurrentCustomerMerchantSession.path;
+  const captainAdmit = path === ops.admitVerifiedCustomerAsApprovedCaptain.path;
+  const captainResume = path === ops.resumeApprovedCaptainRoleSession.path;
+  const operatorAccess = /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions(?:\/[A-Za-z0-9_-]+)?$/.test(path);
+
+  switch (status) {
+    case 400: return code === "INVALID_REQUEST" ? code : undefined;
+    case 401: return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
+    case 403:
+      if (operatorAccess && code === "FORBIDDEN") return code;
+      if ((merchantAdmit || merchantResume || captainAdmit || captainResume) && code === "VERIFICATION_REQUIRED") return code;
+      if (merchantResume && code === "MERCHANT_NOT_ACTIVE") return code;
+      if ((captainAdmit || captainResume) && code === "CAPTAIN_NOT_APPROVED") return code;
+      return captainResume && code === "CAPTAIN_NOT_ACTIVE" ? code : undefined;
+    case 404: return operatorAccess && code === "NOT_FOUND" ? code : undefined;
+    case 409:
+      if (merchantAdmit || captainAdmit) return code === "ALREADY_PROVISIONED" ? code : undefined;
+      return (method === "PATCH" && operatorAccess || method === "POST" &&
+        (path === ops.establishPersistentIdentitySession.path || path === ops.rotatePersistentIdentitySession.path)) &&
+        code === "CONFLICT" ? code : undefined;
+    case 429: return phoneIssue && code === "PHONE_CHALLENGE_LIMIT" ? code : undefined;
+    case 503: return code === "OWNER_UNAVAILABLE" ? code : undefined;
+    default: return undefined;
+  }
+}
 
 function endpoint(origin: string, path: string): URL {
+  if (typeof origin !== "string") {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
+  }
   let base: URL;
   try {
     base = new URL(origin);
   } catch {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
   }
+
+  // Admit the configured origin as written, not a normalized alias.
   const localHttp = base.protocol === "http:" &&
     ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (!(base.protocol === "https:" || localHttp) || base.username || base.password ||
-      base.pathname !== "/" || base.search || base.hash ||
-      !path.startsWith("/") || path.startsWith("//")) {
+  if (!(base.protocol === "https:" || localHttp) ||
+      (origin !== base.origin && origin !== base.origin + "/")) {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  }
+
+  // Generated Identity operations and validated permission identifiers use
+  // literal ASCII segments only. No query, fragment or encoded route alias.
+  if (typeof path !== "string" || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   }
   const target = new URL(path, base);
-  if (target.origin !== base.origin) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  if (target.href !== base.origin + path) {
+    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  }
   return target;
 }
 
@@ -56,14 +98,29 @@ export function exactKeys(value: Record<string, unknown>, fields: readonly strin
   return Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
 }
 
-export function validDate(value: unknown): value is string {
-  if (typeof value !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return false;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) && timestamp > Date.now();
+/** Identity Go emits RFC3339 timestamps with at most nanosecond precision.
+ * Validate the local calendar before conversion: Date.parse normalizes
+ * impossible days and 24:00 instead of rejecting them.
+ */
+export function sessionExpiryMilliseconds(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const [, wall = "", fraction = "", zone = ""] = match;
+  const local = Date.parse(wall + "Z");
+  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== wall) return null;
+  const instant = Date.parse(wall + zone);
+  if (!Number.isFinite(instant)) return null;
+  // Browser clocks compare milliseconds; truncate rather than extending expiry.
+  return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
 }
 
-function validActorId(value: unknown): value is string {
+export function validSessionExpiry(value: unknown): value is string {
+  const expiry = sessionExpiryMilliseconds(value);
+  return expiry !== null && expiry > Date.now();
+}
+
+export function isIdentityActorId(value: unknown): value is string {
   // The owner uses Go strings.TrimSpace, unicode.IsControl and valid UTF-8.
   return typeof value === "string" && value.length > 0 &&
     !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
@@ -73,17 +130,17 @@ function validActorId(value: unknown): value is string {
 export function sessionFrom(value: unknown): VerifiedIdentitySession {
   const session = record(value);
   if (!session || !exactKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
-      !validActorId(session.actorId) || typeof session.role !== "string" ||
+      !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
       !["customer", "merchant", "captain", "operator"].includes(session.role) ||
-      !validDate(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   return session as unknown as VerifiedIdentitySession;
 }
 
 export function issuedSessionFrom(value: unknown): IssuedRoleSession {
   const session = record(value);
   if (!session || !exactKeys(session, ["accessToken", "sessionExpiresAt"]) ||
-      typeof session.accessToken !== "string" || !credential.test(session.accessToken) ||
-      !validDate(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+      !isIdentityCredential(session.accessToken) ||
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   return session as unknown as IssuedRoleSession;
 }
 
@@ -137,20 +194,90 @@ function discardReply(reply: Response): void {
   });
 }
 
-function admitsRepresentation(headers: Headers, representation: Representation): boolean {
-  // Identity OpenAPI and Go owner emit the single no-store directive.
-  // Never treat a comma inside an extension's quoted value as that directive.
-  if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") return false;
-  const declared = headers.get("Content-Length");
+type OwnerFrame = Readonly<{ ceiling: number; expectedBytes: number | null }>;
+
+function ownerFrame(headers: Headers, representation: Representation): OwnerFrame | null {
+  // Identity publishes one exact no-store directive, not a list of hints.
+  if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") return null;
+  const length = headers.get("Content-Length");
+  const transfer = headers.get("Transfer-Encoding");
+  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
+
   if (representation === "empty") {
-    return (declared === null || declared === "0") && !headers.has("Transfer-Encoding");
+    return (length === null || length === "0") && transfer === null && encoding === "identity"
+      ? { ceiling: 0, expectedBytes: 0 } : null;
   }
-  return headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json" &&
-    (declared === null || (/^\d+$/.test(declared) && Number(declared) <= responseByteLimit));
+
+  const media = headers.get("Content-Type");
+  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) {
+    return null;
+  }
+  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) return null;
+  const declared = length === null ? null : Number(length);
+  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
+      declared <= 0 || declared > responseByteLimit)) return null;
+
+  if (encoding === "identity") {
+    return { ceiling: declared ?? responseByteLimit, expectedBytes: declared };
+  }
+  // Fetch exposes decoded bytes for supported content codings; the declared
+  // length describes the encoded representation, not the decoded stream.
+  return ["gzip", "deflate", "br", "zstd"].includes(encoding)
+    ? { ceiling: responseByteLimit, expectedBytes: null } : null;
+}
+
+// Identity exposes only exact safe-integer permission revisions as numbers.
+// Validate their original decimal tokens, independently of runtime reviver
+// context support and without allocating exponent-sized integers.
+function exactWireInteger(lexeme: string): boolean {
+  const value = Number(lexeme);
+  if (!Number.isSafeInteger(value)) return false;
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(lexeme);
+  if (!match) return false;
+  const fraction = match[3] ?? "";
+  const digits = ((match[2] ?? "") + fraction).replace(/^0+/, "");
+  if (digits.length === 0 && value === 0) return true;
+  const significant = digits.replace(/0+$/, "");
+  const shift = Number(match[4] ?? "0") - fraction.length + digits.length - significant.length;
+  return Number.isSafeInteger(shift) && shift >= 0 && shift <= 15 &&
+    significant.length + shift <= 16 &&
+    (match[1] ?? "") + significant + "0".repeat(shift) === String(value);
+}
+
+// The native parser owns JSON syntax. Inspect the same bounded document for
+// ambiguous member names and numeric precision lost during ordinary parsing.
+function parseOwnerJSON(text: string): unknown {
+  const parsed: unknown = JSON.parse(text);
+  const stack: (Set<string> | null)[] = [];
+  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
+  for (const token of text.matchAll(tokens)) {
+    const lexeme = token[0];
+    switch (lexeme) {
+      case "{": stack.push(new Set<string>()); break;
+      case "[": stack.push(null); break;
+      case "}":
+      case "]": stack.pop(); break;
+      default: {
+        if (lexeme[0] !== '"') {
+          if (!exactWireInteger(lexeme)) throw new Error("Invalid Identity owner integer");
+          break;
+        }
+        let after = token.index + lexeme.length;
+        while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
+        if (text.charAt(after) !== ":") break;
+        const names = stack.at(-1);
+        const name: string = JSON.parse(lexeme);
+        if (!names || names.has(name)) throw new Error("Duplicate Identity owner member");
+        names.add(name);
+      }
+    }
+  }
+  return parsed;
 }
 
 async function receive(reply: Response, representation: Representation, signal: AbortSignal): Promise<unknown> {
-  if (!admitsRepresentation(reply.headers, representation)) {
+  const frame = ownerFrame(reply.headers, representation);
+  if (!frame) {
     discardReply(reply);
     throw new Error("Invalid owner representation");
   }
@@ -162,12 +289,11 @@ async function receive(reply: Response, representation: Representation, signal: 
     throw new Error("Missing owner byte stream");
   }
   const reader = body.getReader();
-  let completed = false;
+  let ended = false;
   try {
     const expires = performance.now() + responseBodyBudget;
-    const limit = representation === "empty" ? 0 : responseByteLimit;
-    const data = await within(signal, async () => {
-      const bytes = new Uint8Array(limit);
+    const bytes = await within(signal, async () => {
+      const buffer = new Uint8Array(frame.ceiling);
       let size = 0;
       const assertCurrent = () => {
         if (signal.aborted || performance.now() >= expires) throw new Error("Owner body deadline");
@@ -176,18 +302,26 @@ async function receive(reply: Response, representation: Representation, signal: 
         assertCurrent();
         const chunk = await reader.read();
         assertCurrent();
-        if (chunk.done) break;
-        if (chunk.value.byteLength > limit - size) throw new Error("Owner byte limit");
-        bytes.set(chunk.value, size);
+        if (chunk.done) {
+          ended = true;
+          if (frame.expectedBytes !== null && size !== frame.expectedBytes) {
+            throw new Error("Owner length mismatch");
+          }
+          return buffer.subarray(0, size);
+        }
+        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > buffer.length - size) {
+          throw new Error("Owner byte limit");
+        }
+        buffer.set(chunk.value, size);
         size += chunk.value.byteLength;
       }
-      return representation === "empty" ? undefined :
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size))) as unknown;
     }, responseBodyBudget);
-    completed = true;
-    return data;
+    if (representation === "empty") return undefined;
+    // Keep the BOM visible to the native JSON parser, which rejects it.
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return parseOwnerJSON(text);
   } finally {
-    if (!completed) void discard(() => reader);
+    if (!ended) void discard(() => reader);
     reader.releaseLock();
   }
 }
@@ -216,7 +350,7 @@ async function dispatch(
   }
 }
 
-async function admit(reply: Response, expectedStatus: number, scope: RequestScope): Promise<unknown> {
+async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method): Promise<unknown> {
   if (scope.signal.aborted) {
     discardReply(reply);
     throw interrupted(scope);
@@ -234,14 +368,19 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
     discardReply(reply);
     throw invalidReply(scope);
   }
-  let code = "OWNER_REQUEST_FAILED";
+  let code: string | undefined;
   try {
-    const failure = record(await receive(reply, "json", scope.signal));
-    if (typeof failure?.error === "string" && ownerErrors.has(failure.error)) code = failure.error;
-  } catch { /* Never admit an unverified error description. */ }
+    code = confirmedOwnerError(path, method, reply.status, await receive(reply, "json", scope.signal));
+  } catch { /* An unavailable representation cannot establish a refusal. */ }
   if (scope.signal.aborted) throw interrupted(scope);
-  throw new IdentityClientError(reply.status,
-    scope.mutation && reply.status >= 500 ? "OPERATION_RESULT_UNKNOWN" : code);
+  // A failed owner command may already have committed. No error payload can
+  // turn a server failure into confirmed rejection or authorize replay.
+  if (scope.mutation && reply.status >= 500) {
+    throw new IdentityClientError(reply.status, "OPERATION_RESULT_UNKNOWN");
+  }
+  if (code !== undefined) throw new IdentityClientError(reply.status, code);
+  if (reply.status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
+  throw invalidReply(scope);
 }
 
 export async function ownerRequest(
@@ -249,7 +388,7 @@ export async function ownerRequest(
   method: Method, expectedStatus: number, caller?: AbortSignal,
   payload?: Payload, cleanup = false,
 ): Promise<unknown> {
-  if (bearer !== null && (typeof bearer !== "string" || !credential.test(bearer))) {
+  if (bearer !== null && !isIdentityCredential(bearer)) {
     throw new IdentityClientError(401, "UNAUTHORIZED");
   }
   const target = endpoint(baseUrl, path);
@@ -260,7 +399,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, requestBudget(method, path, cleanup));
   try {
-    return await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope);
+    return await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope, path, method);
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", stop);

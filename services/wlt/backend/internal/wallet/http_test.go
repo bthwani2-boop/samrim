@@ -2,8 +2,11 @@ package wallet
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,23 +18,44 @@ import (
 	"time"
 )
 
-func TestContainerIdentityRequiresExplicitTrustedService(t *testing.T) {
-	if _, err := newIdentityReader("http://identity:3302"); err == nil {
-		t.Fatal("local reader trusted container hostname")
-	}
-	if reader, err := newIdentityReader("http://identity:3302", true); err != nil ||
-		reader.endpoint != "http://identity:3302/v1/sessions/current" {
-		t.Fatalf("explicit container service origin denied: %v", err)
-	}
-	for _, candidate := range []string{
-		"http://identity:3303", "https://identity:3302",
-		"http://identity:3302/elsewhere", "http://identity.evil:3302",
-		"http://user@identity:3302", "http://identity:3302?redirect=1",
-		"http://127.0.0.1:3302",
+func TestIdentityReaderAdmitsExactlyOneOriginMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin    string
+		container, want bool
+	}{
+		{"local", "http://127.0.0.1:3302", false, true},
+		{"local other port", "http://127.0.0.1:49231", false, true},
+		{"container", "http://identity:3302", true, true},
+		{"container loopback", "http://127.0.0.1:3302", true, false},
+		{"local container", "http://identity:3302", false, false},
+		{"container wrong port", "http://identity:3303", true, false},
+		{"container TLS mismatch", "https://identity:3302", true, false},
+		{"container path", "http://identity:3302/elsewhere", true, false},
+		{"container other host", "http://identity.evil:3302", true, false},
+		{"container userinfo", "http://user@identity:3302", true, false},
+		{"container query", "http://identity:3302?redirect=1", true, false},
+		{"local zero port", "http://127.0.0.1:0", false, false},
+		{"local overflow port", "http://127.0.0.1:65536", false, false},
+		{"local path", "http://127.0.0.1:3302/", false, false},
+		{"local userinfo", "http://user@127.0.0.1:3302", false, false},
+		{"local query", "http://127.0.0.1:3302?", false, false},
+		{"local fragment", "http://127.0.0.1:3302#other", false, false},
+		{"local foreign", "http://example.invalid:3302", false, false},
+		{"empty local", "", false, false},
+		{"empty container", "", true, false},
 	} {
-		if _, err := newIdentityReader(candidate, true); err == nil && candidate != "http://127.0.0.1:3302" {
-			t.Fatalf("unexpected container trust: %s", candidate)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			reader, err := newIdentityReader(tc.origin, tc.container)
+			if (err == nil) != tc.want {
+				t.Fatalf("origin %q container=%t admitted=%t want=%t", tc.origin, tc.container, err == nil, tc.want)
+			}
+			if tc.want && reader.endpoint != tc.origin+sessionPath {
+				t.Fatalf("unexpected endpoint %q", reader.endpoint)
+			}
+			if !tc.want && reader.endpoint != "" {
+				t.Fatal("rejected origin retained endpoint")
+			}
+		})
 	}
 }
 
@@ -59,6 +83,9 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", scenario.cache)
+				if writeIdentityRejectionFixture(w, scenario.identityStatus) {
+					return
+				}
 				w.WriteHeader(scenario.identityStatus)
 				_, _ = w.Write([]byte(scenario.principal))
 			}))
@@ -117,6 +144,9 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 				w.Header().Set("Cache-Control", "no-store")
 				if calls.Add(1) == 1 {
 					_, _ = w.Write([]byte(session))
+					return
+				}
+				if writeIdentityRejectionFixture(w, scenario.identity) {
 					return
 				}
 				w.WriteHeader(scenario.identity)
@@ -254,6 +284,10 @@ func TestFundingHistoryCursorIsCanonicalAndCannotSelectAnActor(t *testing.T) {
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03+03:00|funding-0001")),
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03Z|short")),
 		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("not-a-time|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03.123456001Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("2026-11-20T01:02:03.123456789Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0000-12-31T23:59:59Z|funding-0001")),
+		"cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0001-01-01T00:00:00Z|funding-0001")),
 	}
 	for _, raw := range malformed {
 		if parsed, err := parseHistoryCursor(raw); err == nil || parsed != nil {
@@ -333,7 +367,7 @@ func TestOwnerTransportRejectsAmbientProxy(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
-	reader.client.Transport = tr
+	reader.client = &http.Client{Transport: tr, Timeout: reader.client.Timeout, CheckRedirect: reader.client.CheckRedirect}
 	actor, status := reader.readRole(t.Context(), token, "merchant")
 	relation, standingStatus := ownedStoreRelation(t.Context(), reader, "http://dsh:8080/v1/stores/mine", token, "merchant-one", "store-a")
 	if status != http.StatusOK || actor.ActorID != "merchant-one" ||
@@ -362,7 +396,7 @@ func TestFinanceRejectsAmbiguousGrantBeforeRead(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}))
 			defer owner.Close()
-			reader, err := newIdentityReader(owner.URL)
+			reader, err := newIdentityReader(owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,7 +421,7 @@ func TestMerchantStandingRejectsAmbiguousOwnerWire(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}))
 			defer owner.Close()
-			reader, err := newIdentityReader(owner.URL)
+			reader, err := newIdentityReader(owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -418,6 +452,9 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == sessionPath {
+					if writeIdentityRejectionFixture(w, tc.sessionStatus) {
+						return
+					}
 					w.WriteHeader(tc.sessionStatus)
 					_, _ = w.Write([]byte(session))
 					return
@@ -425,11 +462,14 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 				if r.URL.Path != financePermissionPath {
 					t.Error("unexpected permission path")
 				}
+				if writeIdentityRejectionFixture(w, tc.grantStatus) {
+					return
+				}
 				w.WriteHeader(tc.grantStatus)
 				_, _ = w.Write([]byte(tc.grant))
 			}))
 			defer owner.Close()
-			reader, err := newIdentityReader(owner.URL)
+			reader, err := newIdentityReader(owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -449,7 +489,7 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 	if _, status := (identityReader{}).read(t.Context(), "invalid"); status != 401 {
 		t.Fatal(status)
 	}
-	reader, err := newIdentityReader("http://127.0.0.1:1")
+	reader, err := newIdentityReader("http://127.0.0.1:1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +515,7 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer owner.Close()
-			reader, err := newIdentityReader(owner.URL)
+			reader, err := newIdentityReader(owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -484,4 +524,577 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOwnerJSONWireAdmission(t *testing.T) {
+	const body = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, encoding := range []string{"", "identity", "unknown", "gzip", "identity, unknown"} {
+		t.Run("encoding="+encoding, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if encoding != "" {
+					w.Header().Set("Content-Encoding", encoding)
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			reader, err := newIdentityReader(server.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, status := reader.read(t.Context(), token)
+			want := http.StatusServiceUnavailable
+			if encoding == "" || encoding == "identity" {
+				want = http.StatusOK
+			}
+			if status != want {
+				t.Fatalf("encoding %q: status=%d want=%d", encoding, status, want)
+			}
+		})
+	}
+}
+
+func TestOwnerJSONNormalizedFrame(t *testing.T) {
+	const body = "{}"
+	for _, tc := range []struct {
+		name, payload string
+		length        int64
+		transfer      []string
+		uncompressed  bool
+		want          bool
+	}{
+		{"exact", body, 2, nil, false, true},
+		{"unknown", body, -1, nil, false, true},
+		{"chunked", body, -1, []string{"chunked"}, false, true},
+		{"zero", body, 0, nil, false, false},
+		{"short", body, 1, nil, false, false},
+		{"long", body, 3, nil, false, false},
+		{"contradictory", body, 2, []string{"chunked"}, false, false},
+		{"unsupported transfer", body, -1, []string{"gzip"}, false, false},
+		{"decoded", body, -1, nil, true, false},
+		{"null", "null", 4, nil, false, false},
+		{"array", "[]", 2, nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := &http.Response{
+				Header:        http.Header{"Content-Type": []string{"application/json"}},
+				Body:          io.NopCloser(strings.NewReader(tc.payload)),
+				ContentLength: tc.length, TransferEncoding: tc.transfer, Uncompressed: tc.uncompressed,
+			}
+			defer response.Body.Close()
+			var dst struct{}
+			if err := decodeBoundedOwnerReply(response, &dst, 8); (err == nil) != tc.want {
+				t.Fatalf("frame acceptance=%t want=%t err=%v", err == nil, tc.want, err)
+			}
+		})
+	}
+}
+
+func TestOwnerJSONRejectsActualCompressedHTTPAndRecovers(t *testing.T) {
+	const body = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cache-Control") != "no-store" || r.Header.Get("Authorization") != token {
+			t.Error("unexpected authority transport metadata")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if calls.Add(1) == 1 {
+			w.Header().Set("Content-Encoding", "gzip")
+			writer := gzip.NewWriter(w)
+			_, _ = writer.Write([]byte(body))
+			_ = writer.Close()
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+	reader, err := newIdentityReader(server.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, status := reader.read(t.Context(), token); status != http.StatusServiceUnavailable {
+		t.Fatalf("compressed owner accepted: %d", status)
+	}
+	if actor, status := reader.read(t.Context(), token); status != http.StatusOK || actor.ActorID != "wallet-one" {
+		t.Fatalf("plain recovery failed: %d", status)
+	}
+}
+
+func TestFinanceObservationRejectsSessionChangeDuringGrant(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, successor string
+		status, want    int
+	}{
+		{"revoked", "", 401, 401},
+		{"different actor", `{"actorId":"operator-b","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 401},
+		{"different role", `{"actorId":"operator-a","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200, 403},
+		{"expired", `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2000-01-01T00:00:00Z"}`, 200, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var grants atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case sessionPath:
+					if grants.Load() > 0 {
+						if writeIdentityRejectionFixture(w, tc.status) {
+							return
+						}
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.successor))
+						return
+					}
+					_, _ = w.Write([]byte(`{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`))
+				case financePermissionPath:
+					grants.Add(1)
+					_, _ = w.Write([]byte(`{"actorId":"operator-a","permission":"finance"}`))
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer server.Close()
+			reader, err := newIdentityReader(server.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor, status := reader.finance(t.Context(), token)
+			if status != tc.want || actor.ActorID != "" {
+				t.Errorf("stale finance proof admitted: status=%d actor=%q", status, actor.ActorID)
+			}
+		})
+	}
+}
+
+func TestOwnerRepresentationTrailers(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, field, value string
+		announced, reject  bool
+	}{
+		{"no trailers", "", "", false, false},
+		{"optional metrics", "Server-Timing", "db;dur=1", true, false},
+		{"announced media", "Content-Type", "text/plain", true, true},
+		{"announced cache", "Cache-Control", "public", true, true},
+		{"announced encoding", "Content-Encoding", "gzip", true, true},
+		{"unannounced media", "Content-Type", "text/plain", false, true},
+		{"unannounced cache", "Cache-Control", "public", false, true},
+		{"unannounced encoding", "Content-Encoding", "gzip", false, true},
+		{"announced challenge", "WWW-Authenticate", "Basic", true, true},
+		{"unannounced challenge", "WWW-Authenticate", "Basic", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Exercise each boundary independently. In particular, a malformed
+			// grant must fail even when both session observations are valid.
+			for _, target := range []string{sessionPath, financePermissionPath, "/health", "/sandbox/v1/funding/cash-in-accepted-01"} {
+				t.Run(target, func(t *testing.T) {
+					owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Cache-Control", "no-store")
+						w.Header().Set("Content-Type", "application/json")
+						hasTrailer := r.URL.Path == target && tc.field != ""
+						if hasTrailer && tc.announced {
+							w.Header().Set("Trailer", tc.field)
+						}
+						var body string
+						switch r.URL.Path {
+						case sessionPath:
+							body = "{\"actorId\":\"wallet-one\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}"
+						case financePermissionPath:
+							body = "{\"actorId\":\"wallet-one\",\"permission\":\"finance\"}"
+						case "/health":
+							body = "{\"status\":\"ok\"}"
+						case "/sandbox/v1/funding/cash-in-accepted-01":
+							body = "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}"
+						default:
+							t.Errorf("unexpected route %s", r.URL.Path)
+							w.WriteHeader(404)
+							return
+						}
+						if hasTrailer {
+							w.(http.Flusher).Flush()
+						}
+						_, _ = w.Write([]byte(body))
+						if hasTrailer {
+							field := tc.field
+							if !tc.announced {
+								field = http.TrailerPrefix + field
+							}
+							w.Header().Set(field, tc.value)
+						}
+					}))
+					defer owner.Close()
+					reader, err := newIdentityReader(owner.URL, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wantStatus := http.StatusOK
+					if tc.reject {
+						wantStatus = http.StatusServiceUnavailable
+					}
+					switch target {
+					case sessionPath:
+						actor, status := reader.readRole(t.Context(), token, "operator")
+						if status != wantStatus || (tc.reject && actor.ActorID != "") || (!tc.reject && actor.ActorID != "wallet-one") {
+							t.Fatalf("session status=%d actor=%+v", status, actor)
+						}
+					case financePermissionPath:
+						actor, status := reader.finance(t.Context(), token)
+						if status != wantStatus || (tc.reject && actor.ActorID != "") || (!tc.reject && actor.ActorID != "wallet-one") {
+							t.Fatalf("grant status=%d actor=%+v", status, actor)
+						}
+					case "/health":
+						if err := CheckDevelopmentIdentityHealth(t.Context(), owner.URL); (err != nil) != tc.reject {
+							t.Fatalf("health rejection=%t err=%v", tc.reject, err)
+						}
+					default:
+						if err := verifySandboxProviderEvidence(t.Context(), owner.URL, "cash-in-accepted-01", "wallet-one", 17); (err != nil) != tc.reject {
+							t.Fatalf("provider rejection=%t err=%v", tc.reject, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestFinanceStoreStandingRequiresExactOwnerFacts(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	const valid = "{\"actorId\":\"operator-a\",\"storeId\":\"store-a\",\"relation\":\"DIRECT\",\"ownerActorId\":\"merchant-a\"}"
+	replace := func(old, replacement string) string { return strings.Replace(valid, old, replacement, 1) }
+	for _, tc := range []struct {
+		name, body, cache string
+		status, want      int
+	}{
+		{"direct", valid, "no-store", 200, 200},
+		{"marketplace", replace("DIRECT", "MARKETPLACE"), "no-store", 200, 200},
+		{"foreign actor", replace("operator-a", "operator-b"), "no-store", 200, 503},
+		{"foreign store", replace("store-a", "store-b"), "no-store", 200, 503},
+		{"invalid relation", replace("DIRECT", "UNKNOWN"), "no-store", 200, 503},
+		{"empty owner", replace("merchant-a", ""), "no-store", 200, 503},
+		{"ambiguous owner", replace("merchant-a", "merchant-a\",\"ownerActorId\":\"merchant-b"), "no-store", 200, 503},
+		{"unknown member", strings.TrimSuffix(valid, "}") + ",\"amount\":1}", "no-store", 200, 503},
+		{"cached", valid, "public", 200, 503},
+		{"revoked session", "{\"code\":\"UNAUTHENTICATED\"}", "no-store", 401, 401},
+		{"revoked grant", "{\"code\":\"STORE_OPERATION_FORBIDDEN\"}", "no-store", 403, 403},
+		{"owner outage", "", "no-store", 503, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/operators/stores/store-a/financial-standing" || r.Header.Get("Authorization") != token || r.Header.Get("Cache-Control") != "no-store" {
+					t.Error("unexpected DSH authority request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", tc.cache)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer owner.Close()
+			reader, err := newIdentityReader(owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			if status != tc.want || calls.Load() != 1 {
+				t.Fatalf("standing status=%d calls=%d", status, calls.Load())
+			}
+			if tc.want == 200 {
+				if standing.ActorID != "operator-a" || standing.StoreID != "store-a" || standing.OwnerActorID != "merchant-a" {
+					t.Fatal("incorrect owner facts")
+				}
+			} else if standing != (financialStanding{}) {
+				t.Fatal("rejected standing escaped the owner boundary")
+			}
+		})
+	}
+}
+
+func TestOwnerTransportRejectsRedirectAndCancellation(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	var calls, redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	reader, err := newIdentityReader(owner.URL, false)
+	if err != nil {
+		owner.Close()
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	if p, status := reader.read(t.Context(), token); status != 503 || p.ActorID != "" || calls.Load() != 1 || redirected.Load() != 0 {
+		t.Fatal("redirect escaped the direct owner boundary")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if p, status := reader.read(ctx, token); status != 503 || p.ActorID != "" || calls.Load() != 1 {
+		t.Fatal("cancelled owner read admitted or reached network")
+	}
+}
+
+func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
+	item := fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)}
+	cursor := makeHistoryCursor(item)
+	h, err := newHandlerWithHistory("http://127.0.0.1:1", func(context.Context, string) (walletAmounts, error) {
+		t.Fatal("unexpected balance read")
+		return walletAmounts{}, nil
+	}, func(context.Context, string, *historyCursor) (fundingHistory, error) {
+		t.Fatal("unexpected history read")
+		return fundingHistory{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, query string
+		want        int
+	}{
+		{"first", "", 401}, {"canonical", "?cursor=" + cursor, 401}, {"empty", "?", 400},
+		{"leading", "?&cursor=" + cursor, 400}, {"trailing", "?cursor=" + cursor + "&", 400}, {"multiple", "?&&cursor=" + cursor + "&&", 400},
+		{"encoded_name", "?%63ursor=" + cursor, 400}, {"encoded_value", "?cursor=%" + fmt.Sprintf("%02X", cursor[0]) + cursor[1:], 400},
+		{"duplicate", "?cursor=" + cursor + "&cursor=" + cursor, 400}, {"unknown", "?cursor=" + cursor + "&actorId=wallet-two", 400}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/wallets/me/transactions"+c.query, nil))
+			if w.Code != c.want {
+				t.Errorf("status=%d want=%d", w.Code, c.want)
+			}
+		})
+	}
+}
+
+func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name, actor string
+		admitted    bool
+	}{
+		{"ascii127", strings.Repeat("a", 127), true},
+		{"ascii128", strings.Repeat("a", 128), true},
+		{"ascii129", strings.Repeat("a", 129), false},
+		{"arabic64", strings.Repeat("\u0639", 64), true},
+		{"arabic65", strings.Repeat("\u0639", 65), false},
+		{"astral32", strings.Repeat("\U0001f600", 32), true},
+		{"astral33", strings.Repeat("\U0001f600", 33), false},
+		{"bom", "\ufeffactor", true},
+		{"edge whitespace", "actor\u00a0", false},
+		{"control", "a\u0085b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if r.URL.Path == sessionPath {
+					fmt.Fprintf(w, "{\"actorId\":%q,\"role\":\"operator\",\"sessionExpiresAt\":%q}", tc.actor, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+				} else {
+					fmt.Fprintf(w, "{\"actorId\":\"operator-a\",\"storeId\":\"store-a\",\"relation\":\"DIRECT\",\"ownerActorId\":%q}", tc.actor)
+				}
+			}))
+			defer owner.Close()
+			reader, err := newIdentityReader(owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := http.StatusServiceUnavailable
+			if tc.admitted {
+				want = http.StatusOK
+			}
+			actor, status := reader.readRole(t.Context(), token, "operator")
+			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
+				t.Errorf("Identity admission status=%d want=%d", status, want)
+			}
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			if status != want || (tc.admitted && standing.OwnerActorID != tc.actor) || (!tc.admitted && standing != (financialStanding{})) {
+				t.Errorf("DSH standing admission status=%d want=%d", status, want)
+			}
+		})
+	}
+}
+
+func TestOwnerDenialRepresentation(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	const session = "{\"actorId\":\"operator-a\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}"
+	const challenge = "Bearer realm=\"identity\""
+	for _, boundary := range []struct {
+		name, path, field, unauthorized, forbidden string
+		identity                                   bool
+	}{
+		{"session", sessionPath, "error", "UNAUTHORIZED", "", true},
+		{"permission", financePermissionPath, "error", "UNAUTHORIZED", "FORBIDDEN", true},
+		{"merchant standing", "/v1/stores/mine", "code", "UNAUTHENTICATED", "STORE_OPERATION_FORBIDDEN", false},
+		{"financial standing", "/v1/operators/stores/store-a/financial-standing", "code", "UNAUTHENTICATED", "STORE_OPERATION_FORBIDDEN", false},
+	} {
+		for _, status := range []int{401, 403} {
+			code := boundary.unauthorized
+			if status == 403 {
+				code = boundary.forbidden
+			}
+			body := fmt.Sprintf("{%q:%q}", boundary.field, code)
+			validChallenge := ""
+			if boundary.identity && status == 401 {
+				validChallenge = challenge
+			}
+			want := status
+			if code == "" {
+				want = 503
+			}
+			for _, tc := range []struct {
+				name, body, cache, media, encoding, challenge string
+				want                                          int
+			}{
+				{"canonical", body, "no-store", "application/json; charset=utf-8", "", validChallenge, want},
+				{"empty", "", "no-store", "application/json", "", validChallenge, 503},
+				{"wrong code", fmt.Sprintf("{%q:%q}", boundary.field, "OWNER_UNAVAILABLE"), "no-store", "application/json", "", validChallenge, 503},
+				{"wrong field", "{\"unexpected\":\"UNAUTHORIZED\"}", "no-store", "application/json", "", validChallenge, 503},
+				{"unknown member", strings.TrimSuffix(body, "}") + ",\"detail\":\"unexpected\"}", "no-store", "application/json", "", validChallenge, 503},
+				{"duplicate field", strings.TrimSuffix(body, "}") + fmt.Sprintf(",%q:%q}", boundary.field, code), "no-store", "application/json", "", validChallenge, 503},
+				{"null", fmt.Sprintf("{%q:null}", boundary.field), "no-store", "application/json", "", validChallenge, 503},
+				{"trailing body", body + " {}", "no-store", "application/json", "", validChallenge, 503},
+				{"cached", body, "public", "application/json", "", validChallenge, 503},
+				{"wrong media", body, "no-store", "text/html", "", validChallenge, 503},
+				{"wrong charset", body, "no-store", "application/json; charset=iso-8859-1", "", validChallenge, 503},
+				{"unknown media parameter", body, "no-store", "application/json; profile=unknown", "", validChallenge, 503},
+				{"wrong encoding", body, "no-store", "application/json", "gzip", validChallenge, 503},
+				{"oversize", strings.Repeat(" ", int(maxOwnerReplyLimit)) + body, "no-store", "application/json", "", validChallenge, 503},
+			} {
+				t.Run(fmt.Sprintf("%s/%d/%s", boundary.name, status, tc.name), func(t *testing.T) {
+					owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("Cache-Control", "no-store")
+						w.Header().Set("Content-Type", "application/json")
+						if boundary.path != sessionPath && r.URL.Path == sessionPath {
+							_, _ = io.WriteString(w, session)
+							return
+						}
+						if r.URL.Path != boundary.path {
+							t.Errorf("unexpected path %s", r.URL.Path)
+						}
+						w.Header().Set("Cache-Control", tc.cache)
+						w.Header().Set("Content-Type", tc.media)
+						if tc.encoding != "" {
+							w.Header().Set("Content-Encoding", tc.encoding)
+						}
+						if tc.challenge != "" {
+							w.Header().Set("WWW-Authenticate", tc.challenge)
+						}
+						w.WriteHeader(status)
+						_, _ = io.WriteString(w, tc.body)
+					}))
+					defer owner.Close()
+					reader, err := newIdentityReader(owner.URL, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var got int
+					switch boundary.name {
+					case "session":
+						actor, result := reader.readRole(t.Context(), token, "operator")
+						got = result
+						if actor != (principal{}) {
+							t.Fatal("rejection disclosed principal")
+						}
+					case "permission":
+						actor, result := reader.finance(t.Context(), token)
+						got = result
+						if actor != (principal{}) {
+							t.Fatal("rejection disclosed grant")
+						}
+					case "merchant standing":
+						relation, result := ownedStoreRelation(t.Context(), reader, owner.URL+boundary.path, token, "merchant-a", "store-a")
+						got = result
+						if relation != "" {
+							t.Fatal("rejection disclosed relation")
+						}
+					case "financial standing":
+						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+						got = result
+						if standing != (financialStanding{}) {
+							t.Fatal("rejection disclosed standing")
+						}
+					}
+					if got != tc.want {
+						t.Fatalf("owner classification=%d want=%d", got, tc.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Mirror the actual Identity response contract in synthetic HTTP fixtures.
+func TestIdentityDenialChallenge(t *testing.T) {
+	const challenge = "Bearer realm=\"identity\""
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name       string
+		challenges []string
+		trailer    bool
+		want       int
+	}{
+		{"canonical", []string{challenge}, false, 401},
+		{"missing", nil, false, 503},
+		{"wrong", []string{"Basic"}, false, 503},
+		{"duplicate", []string{challenge, challenge}, false, 503},
+		{"late challenge", []string{challenge}, true, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				for _, value := range tc.challenges {
+					w.Header().Add("WWW-Authenticate", value)
+				}
+				if tc.trailer {
+					w.Header().Set("Trailer", "WWW-Authenticate")
+				}
+				w.WriteHeader(401)
+				if tc.trailer {
+					w.(http.Flusher).Flush()
+				}
+				_, _ = io.WriteString(w, "{\"error\":\"UNAUTHORIZED\"}")
+				if tc.trailer {
+					w.Header().Set("WWW-Authenticate", "Basic")
+				}
+			}))
+			defer owner.Close()
+			reader, err := newIdentityReader(owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actor, got := reader.readRole(t.Context(), token, "operator")
+			if got != tc.want || actor != (principal{}) {
+				t.Fatalf("classification=%d want=%d actor=%v", got, tc.want, actor)
+			}
+		})
+	}
+}
+
+func writeIdentityRejectionFixture(w http.ResponseWriter, status int) bool {
+	code := ""
+	switch status {
+	case http.StatusUnauthorized:
+		code = "UNAUTHORIZED"
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+	case http.StatusForbidden:
+		code = "FORBIDDEN"
+	default:
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintf(w, "{\"error\":%q}", code)
+	return true
 }

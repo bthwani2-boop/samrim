@@ -1,0 +1,34 @@
+# Architecture corpus only. Git and security admission remain independent.
+# Native Graphify exclusions; never use these patterns to route tests or CI.
+/archive/
+/docs/
+/governance/
+/specs/
+/.agents/
+/.specify/
+/.github/
+/tests/
+**/__tests__/
+**/tests/
+**/fixtures/
+**/testfixture/
+**/mocks/
+**/__mocks__/
+*.test.*
+*.spec.*
+*_test.go
+*.md
+*.mdx
+/pnpm-lock.yaml
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.ico
+*.svg
+*.pdf
+*.zip
+*.log
+# Retain contract-derived SDK operation metadata consumed at runtime.
+# Retain owner SQL, including sandbox SQL, and runtime YAML; verify YAML semantics with native owner checks.

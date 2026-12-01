@@ -1,74 +1,67 @@
 package discovery
 
 import (
-	"context"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/lib/pq"
 )
 
 func TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead(t *testing.T) {
-	for _, query := range []string{"limit=51", "cursor=first&cursor=second", "cursor=", "city_id=aden", "%GG=1"} {
-		w := httptest.NewRecorder()
-		(&Server{}).ServeHTTP(w, httptest.NewRequest("GET", "/v1/public/cities?"+query, nil))
-		if w.Code != 400 {
-			t.Fatalf("invalid query %q returned %d", query, w.Code)
-		}
+	for _, query := range []string{"limit=51", "limit=01", "limit=%2B1", "cursor=first&cursor=second", "cursor=", "cursor=%0A", "cursor=" + strings.Repeat("a", 513), "city_id=aden", "%GG=1"} {
+		t.Run(query, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/public/cities?"+query, nil))
+			if w.Code != 400 {
+				t.Fatalf("invalid query %q returned %d", query, w.Code)
+			}
+		})
 	}
 }
 
 func TestOwnerBackedActiveCityDirectory(t *testing.T) {
-	owner, server := setupIntegratedOwner(t)
-	ctx := context.Background()
-	setActive := func(active bool) error {
-		tx, err := owner.beginScopedTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err = tx.ExecContext(ctx, "UPDATE service_cities SET active=$1 WHERE id='sanaa'", active); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE public_revision SET revision=revision+1 WHERE singleton"); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	t.Cleanup(func() {
-		if err := setActive(true); err != nil {
-			t.Errorf("restore synthetic city: %v", err)
-		}
-	})
+	owner, server := seededDiscoveryFixture(t)
 	const route = "/v1/public/cities"
-	w, body := request(server, route+"?limit=1")
-	items := results(t, body)
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || len(items) != 1 || items[0] != "aden" {
-		t.Fatalf("bad first city page: %d %s", w.Code, w.Body.String())
+	var first, second page[string]
+	readDiscoveryJSON(t, server, route+"?limit=1", 200, &first)
+	if len(first.Items) != 1 || first.Items[0] != "aden" || first.NextCursor == "" {
+		t.Fatalf("bad first city page: %+v", first)
 	}
-	cursor, ok := body["nextCursor"].(string)
-	if !ok || cursor == "" {
-		t.Fatal("missing city cursor")
+	continuation := "?limit=1&cursor=" + url.QueryEscape(first.NextCursor)
+	readDiscoveryJSON(t, server, route+continuation, 200, &second)
+	if len(second.Items) != 1 || second.Items[0] != "sanaa" || second.NextCursor != "" || second.Revision != first.Revision {
+		t.Fatalf("bad second city page: %+v", second)
 	}
-	continuation := "?limit=1&cursor=" + url.QueryEscape(cursor)
-	w, body = request(server, route+continuation)
-	items = results(t, body)
-	if w.Code != 200 || len(items) != 1 || items[0] != "sanaa" || body["nextCursor"] != nil {
-		t.Fatalf("bad second city page: %d %s", w.Code, w.Body.String())
+	var failure map[string]string
+	readDiscoveryJSON(t, server, "/v1/public/verticals"+continuation+"&city_id=aden", 400, &failure)
+	if failure["error"] != "INVALID_CURSOR" {
+		t.Fatalf("cross directory cursor: %v", failure)
 	}
-	w, _ = request(server, "/v1/public/verticals"+continuation+"&city_id=aden")
-	if w.Code != 400 {
-		t.Fatalf("city cursor crossed into another directory: %d", w.Code)
-	}
-	if err := setActive(false); err != nil {
+	tx, err := owner.DB.BeginTx(t.Context(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	w, body = request(server, route+continuation)
-	if w.Code != 409 || body["error"] != "STALE_CURSOR" {
-		t.Fatalf("old city cursor survived the owner revision: %d %s", w.Code, w.Body.String())
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".service_cities SET active=false WHERE id='sanaa'"); err != nil {
+		t.Fatal(err)
 	}
-	w, body = request(server, route)
-	items = results(t, body)
-	if w.Code != 200 || len(items) != 1 || items[0] != "aden" {
-		t.Fatalf("inactive city exposed: %d %s", w.Code, w.Body.String())
+	if _, err = tx.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".public_revision SET revision=revision+1 WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	failure = nil
+	readDiscoveryJSON(t, server, route+continuation, 409, &failure)
+	if failure["error"] != "STALE_CURSOR" {
+		t.Fatalf("old cursor survived owner revision: %v", failure)
+	}
+	var current page[string]
+	readDiscoveryJSON(t, server, route, 200, &current)
+	if len(current.Items) != 1 || current.Items[0] != "aden" || current.NextCursor != "" || current.Revision <= first.Revision {
+		t.Fatalf("inactive city exposed: %+v", current)
 	}
 }

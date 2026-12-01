@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 const cartDirectoryLimit = 20
@@ -37,7 +39,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, "customer_carts", "customer_cart_lines", "stores", "service_cities", "verticals")
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -47,11 +49,11 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.store_id,
    CASE WHEN s.published AND sc.active AND v.active THEN trim(s.name) ELSE '' END,
    c.version, lines.count
- FROM customer_carts c
- JOIN stores s ON s.id=c.store_id
- JOIN service_cities sc ON sc.id=s.city_id
- JOIN verticals v ON v.id=s.vertical_id
- JOIN LATERAL (SELECT count(*) AS count FROM customer_cart_lines l
+ FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts c
+ JOIN `+pq.QuoteIdentifier(h.schema)+`.stores s ON s.id=c.store_id
+ JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities sc ON sc.id=s.city_id
+ JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+ JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines l
    WHERE l.actor_id=c.actor_id AND l.store_id=c.store_id) lines ON lines.count>0
  WHERE c.actor_id=$1 AND c.store_id COLLATE "C">$2
  ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, query.Get("after"), cartDirectoryLimit+1)

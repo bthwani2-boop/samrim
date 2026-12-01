@@ -1,12 +1,401 @@
-// Keep the Expo Router API path stable; the admission feature owns its browser transport.
-import { GET as readAdmission } from "../../src/features/access/browser-admission-read.ts";
-import { DELETE as deleteAdmission, PATCH as patchAdmission, POST as postAdmission } from "../../src/features/access/browser-admission-write.ts";
+import * as dsh from "@bthwani/dsh";
+import { readBoundedJSON } from "@bthwani/http-json";
+import * as identity from "@bthwani/identity";
+import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
+import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
 
-import { catalogImportAdmission } from "../../src/features/access/browser-catalog-import.ts";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+type Config = Readonly<{ browser: string; identity: string; dsh: string | null; wlt: string | null }>;
+type Cookies = Readonly<{ access: string | null; refresh: string | null; actorId: string | null }>;
+type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
+type Session = identity.VerifiedIdentitySession;
+type Data = Record<string, unknown>;
+const path = "/api/admission";
+const accessCookie = "bthwani_merchant_admission";
+const refreshCookie = accessCookie + ".refresh";
+const opaque = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
+const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
+const failure = (code: string, status: number) => json({ code }, status);
+const state = (enabled: boolean, session: Session | null, renewalRequired = false) => ({ enabled, session, renewalRequired });
 
-const isImport = (request:Request) => new URL(request.url).searchParams.has("catalogImport");
-export async function GET(request: Request) { return isImport(request) ? catalogImportAdmission(request) : readAdmission(request); }
-export async function PUT(request: Request) { return catalogImportAdmission(request); }
-export async function PATCH(request: Request) { return isImport(request) ? catalogImportAdmission(request) : patchAdmission(request); }
-export async function POST(request: Request) { return postAdmission(request); }
-export async function DELETE(request: Request) { return deleteAdmission(request); }
+function loopback(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) &&
+      url.port && raw === url.origin ? raw : null;
+  } catch { return null; }
+}
+function config(): Config | null {
+  if (process.env.BTHWANI_ISOLATED_TEST_MODE !== "true") return null;
+  const browser = loopback(process.env.BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN);
+  const owner = loopback(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  const dshOrigin = loopback(process.env.BTHWANI_ISOLATED_DSH_ORIGIN);
+  const wltOrigin = loopback(process.env.BTHWANI_ISOLATED_WLT_ORIGIN);
+  if (!browser || !owner || new URL(browser).port === new URL(owner).port) return null;
+  const ports = new Set([new URL(browser).port, new URL(owner).port]);
+  const commerce = dshOrigin && !ports.has(new URL(dshOrigin).port) ? dshOrigin : null;
+  if (commerce) ports.add(new URL(commerce).port);
+  const finance = wltOrigin && !ports.has(new URL(wltOrigin).port) ? wltOrigin : null;
+  return { browser, identity: owner, dsh: commerce, wlt: finance };
+}
+function trusted(request: Request, target: Config, method: Method): boolean {
+  try {
+    const url = new URL(request.url);
+    const origin = request.headers.get("Origin");
+    const host = request.headers.get("X-Forwarded-Host");
+    const protocol = request.headers.get("X-Forwarded-Proto");
+    return request.method === method && url.origin === target.browser && url.pathname === path && !url.hash &&
+      request.headers.get("Host") === url.host && request.headers.get("Sec-Fetch-Site") === "same-origin" &&
+      (method === "GET" ? origin === null || origin === target.browser : origin === target.browser) &&
+      (host === null || host === url.host) && (protocol === null || protocol === "http") &&
+      !["Forwarded", "Authorization", "X-Actor-Id", "X-Role", "X-Operator-Role"].some(name => request.headers.has(name));
+  } catch { return false; }
+}
+// The header and bound cookies carry the same opaque actor representation.
+// The decoded expectation never grants authority: current() checks Identity.
+function decodeMerchantActor(encoded: string): string | null {
+  try {
+    const actor = decodeURIComponent(encoded);
+    if (!actor || [...actor].length > 128 || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(actor) ||
+        encodeURIComponent(actor) !== encoded) return null;
+    return actor;
+  } catch {
+    return null;
+  }
+}
+
+/** One cookie per opaque credential, with its local origin/actor binding.
+ * The binding is not authorization: Identity must confirm the same actor.
+ * Preserve ambiguous legacy credentials without forwarding or clearing them.
+ */
+function boundCredential(value: string, target: Config): { token: string; actorId: string } | null {
+  const fields = value.split("|");
+  const [token, encodedOrigin, encodedActor] = fields;
+  if (fields.length !== 3 || !token || !opaque.test(token) || !encodedOrigin || !encodedActor) return null;
+  try {
+    const origin = decodeURIComponent(encodedOrigin);
+    const actorId = decodeMerchantActor(encodedActor);
+    if (origin !== target.identity || encodeURIComponent(origin) !== encodedOrigin || !actorId) return null;
+    return { token, actorId };
+  } catch { return null; }
+}
+function cookies(request: Request, target: Config): Cookies | null {
+  const raw = request.headers.get("Cookie") ?? "";
+  if (raw.length > 8192) return null;
+  const values = new Map<string, { token: string; actorId: string }>();
+  for (const field of raw.split(";")) {
+    const index = field.indexOf("=");
+    const name = (index < 0 ? field : field.slice(0, index)).trim();
+    if (name !== accessCookie && name !== refreshCookie) continue;
+    const value = boundCredential(index < 0 ? "" : field.slice(index + 1).trim(), target);
+    if (values.has(name) || !value) return null;
+    values.set(name, value);
+  }
+  const access = values.get(accessCookie), refresh = values.get(refreshCookie);
+  if (access && refresh && access.actorId !== refresh.actorId) return null;
+  return { access: access?.token ?? null, refresh: refresh?.token ?? null, actorId: access?.actorId ?? refresh?.actorId ?? null };
+}
+function seconds(expiry: string) {
+  return Math.max(0, Math.floor((Date.parse(expiry) - Date.now()) / 1000));
+}
+function cookie(name: string, value: string, lifetime: number) {
+  return name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=" + lifetime;
+}
+function credentials(response: Response, target?: Config, session?: Session, bearer = "", grant?: Grant) {
+  const binding = target && session ? "|" + encodeURIComponent(target.identity) + "|" + encodeURIComponent(session.actorId) : "";
+  response.headers.append("Set-Cookie", cookie(accessCookie, bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(refreshCookie, grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
+  return response;
+}
+function sessionReceipt(target: Config, session: Session, bearer: string, grant: Grant, login: boolean) {
+  if (seconds(session.sessionExpiresAt) <= 0 || seconds(grant.refreshExpiresAt) <= 0) throw new identity.IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+  return credentials(json(login ? { session } : state(true, session)), target, session, bearer, grant);
+}
+async function current(target: Config, bearer: string, signal: AbortSignal, actorId?: string | null) {
+  const session = await identity.readVerifiedIdentitySession(target.identity, bearer, signal);
+  if (session.role !== "merchant" || (actorId != null && session.actorId !== actorId)) {
+    throw new identity.IdentityClientError(403, "FORBIDDEN");
+  }
+  signal.throwIfAborted();
+  return session;
+}
+async function cleanup(target: Config, bearer: string, refresh?: string) {
+  if (refresh) await identity.revokePersistentIdentitySession(target.identity, refresh, AbortSignal.timeout(2000)).catch(() => undefined);
+  await identity.revokeVerifiedIdentitySession(target.identity, bearer, AbortSignal.timeout(2000)).catch(() => undefined);
+}
+function ownerFailure(error: unknown, writing: boolean) {
+  if (error instanceof identity.IdentityClientError || error instanceof dsh.DshPublicError || error instanceof dsh.MerchantStandingError) {
+    if (error.code === "OPERATION_RESULT_UNKNOWN") return failure(error.code, 503);
+    if (error.status >= 400 && error.status < 500) return failure(error.code, error.status);
+  }
+  if (error instanceof WltReadError && [401, 403].includes(error.status)) return failure("STORE_ACCESS_DENIED", error.status);
+  return failure(writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE", 503);
+}
+function record(value: unknown): Data | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Data : null;
+}
+function exact(value: Data, keys: readonly string[]) {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+function noBody(request: Request) {
+  return request.body === null && [null, "0"].includes(request.headers.get("Content-Length")) && !request.headers.has("Transfer-Encoding");
+}
+
+async function observe(target: Config, saved: Cookies, signal: AbortSignal) {
+  if (!saved.access) return json(state(true, null, Boolean(saved.refresh)));
+  try {
+    const session = await current(target, saved.access, signal, saved.actorId);
+    return json(state(true, session, Boolean(saved.refresh) && seconds(session.sessionExpiresAt) <= 120));
+  } catch (error) {
+    if (revoked(error)) return json(state(true, null, true));
+    throw error;
+  }
+}
+async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
+  let before: Session | null = null;
+  if (saved.access) {
+    try { before = await current(target, saved.access, signal, saved.actorId); }
+    catch (error) { if (!revoked(error)) throw error; }
+  }
+  if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)));
+  if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
+  signal.throwIfAborted();
+  let rotated: identity.RotatedIdentitySession;
+  try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
+  catch (error) {
+    if (revoked(error)) return credentials(json(state(true, null)));
+    throw error;
+  }
+  try {
+    const session = await current(target, rotated.accessToken, signal, saved.actorId);
+    if (before && session.actorId !== before.actorId) throw new identity.IdentityClientError(403, "FORBIDDEN");
+    return sessionReceipt(target, session, rotated.accessToken, rotated, false);
+  } catch (error) {
+    await cleanup(target, rotated.accessToken, rotated.refreshToken);
+    return credentials(ownerFailure(error, true));
+  }
+}
+async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal) {
+  // GET is observational only. Rotation and revocation are explicit mutations.
+  if (method === "GET") {
+    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
+    return observe(target, saved, signal);
+  }
+  if (method === "DELETE") {
+    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
+    if (saved.access) {
+      try { await current(target, saved.access, signal, saved.actorId); }
+      catch (error) { if (!revoked(error)) throw error; }
+    }
+    if (saved.refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, saved.refresh as string, signal));
+    if (saved.access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, saved.access as string, signal));
+    return credentials(new Response(null, { status: 204, headers }));
+  }
+  if (method !== "POST") return failure("INVALID_REQUEST", 400);
+  const input = record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 }));
+  if (!input) return failure("INVALID_REQUEST", 400);
+  if (exact(input, ["refresh"]) && input.refresh === true) return renew(target, saved, signal);
+  if (saved.access || saved.refresh) return failure("SIGN_OUT_REQUIRED", 409);
+  if (exact(input, ["phone"]) && typeof input.phone === "string") {
+    return json({ ticket: await identity.issueCustomerPhoneChallenge(target.identity, input.phone, signal) }, 201);
+  }
+  if (!exact(input, ["ticket", "code"]) || typeof input.ticket !== "string" || typeof input.code !== "string") {
+    return failure("INVALID_REQUEST", 400);
+  }
+  const issued = await verifyMerchantAdmission(target.identity, input.ticket, input.code, signal);
+  let grant: Grant | undefined;
+  try {
+    grant = await identity.establishPersistentIdentitySession(target.identity, issued.bearer, signal);
+    signal.throwIfAborted();
+    return sessionReceipt(target, issued.session, issued.bearer, grant, true);
+  } catch (error) {
+    await cleanup(target, issued.bearer, grant?.refreshToken);
+    throw error;
+  }
+}
+
+type Operation = "standing" | "options" | "register" | "receipt" | "availability" | "profile" |
+  "catalog" | "draft" | "edit" | "inventory" | "history" | "employees" | "employee" |
+  "hire" | "agreement" | "import";
+function selection(q: URLSearchParams, method: Method): Operation | null {
+  // Every admitted selector has an explicit shape. There is no arbitrary path,
+  // external destination, method forwarding, or caller-supplied credential.
+  const only = (...keys: string[]) => [...q.keys()].every(key => keys.includes(key) && q.getAll(key).length === 1);
+  const id = (key: string) => dsh.isPublicId(q.get(key));
+  const single = (key: string) => q.size === 1 && id(key);
+  const limit = q.get("limit");
+  const validLimit = limit === null || /^(?:[1-9]|[1-4][0-9]|50)$/u.test(limit);
+  const cursor = q.get("cursor");
+  if (method === "GET") {
+    if (q.size === 1 && q.get("stores") === "mine") return "standing";
+    if (q.size === 1 && q.get("registration") === "options") return "options";
+    if (q.size === 1 && dsh.validMerchantRegistrationOperationID(q.get("registrationReceipt"))) return "receipt";
+    if (single("inventory")) return "inventory";
+    if (single("agreement")) return "agreement";
+    const query = q.get("q"), status = q.get("status");
+    if (id("catalog") && only("catalog", "cursor", "limit", "q", "status") && validLimit &&
+      (cursor === null || dsh.isPublicId(cursor)) && (query === null || dsh.validMerchantCatalogSearch(query)) &&
+      (status === null || dsh.validMerchantCatalogStatus(status))) return "catalog";
+    if (id("draftHistory") && id("offer") && only("draftHistory", "offer", "limit", "beforeVersion") && validLimit) return "history";
+    if (id("employees") && only("employees", "employeeId", "cursor", "endState")) {
+      const employee = q.get("employeeId"), end = q.get("endState");
+      if (employee !== null) return q.size === 2 && dsh.isCompanyEmployeeId(employee) ? "employee" : null;
+      if ((cursor === null || dsh.isCompanyEmployeeId(cursor)) && (end === null || dsh.validEmployeeEndState(end))) return "employees";
+    }
+  }
+  if (method === "GET" || method === "PATCH") {
+    if (single("profile")) return "profile";
+    if (single("availability")) return "availability";
+  }
+  if (method === "POST") {
+    if (q.size === 1 && q.get("registration") === "create") return "register";
+    if (single("catalog")) return "draft";
+    if (single("employees")) return "hire";
+  }
+  if (method === "PATCH" && q.size === 2 && id("catalog") && id("offer")) return "edit";
+  if (method === "GET" || method === "PUT" || method === "PATCH") {
+    const run = q.get("run"), offset = q.get("offset");
+    if (id("catalogImport") && run !== null && /^[A-Za-z0-9._-]{8,128}$/u.test(run) &&
+      only("catalogImport", "run", ...(method === "GET" ? ["offset"] : [])) &&
+      (offset === null || (/^(?:0|[1-9][0-9]{0,3})$/u.test(offset) && Number(offset) <= 5000))) return "import";
+  }
+  return null;
+}
+const invalid = () => new dsh.DshPublicError(400, "INVALID_REQUEST");
+
+async function ownerProjection(op: Operation, q: URLSearchParams, method: Method, target: Config,
+  actor: string, bearer: string, body: Data | null, signal: AbortSignal): Promise<{ data: unknown; status: number }> {
+  const ok = (data: unknown, status = 200) => ({ data, status });
+  if (op === "agreement") {
+    if (!target.wlt) throw new WltReadError(503);
+    return ok({ agreement: { actorId: actor, review: await readOwnedMerchantCommercialAgreementReview(target.wlt, bearer, q.get("agreement")!, signal) } });
+  }
+  if (!target.dsh) throw new dsh.DshPublicError(503, "OWNER_UNAVAILABLE");
+  const origin = target.dsh;
+  switch (op) {
+    case "standing": {
+      const standing = await dsh.readMerchantDSHStanding(origin, bearer, signal);
+      if (standing.actorId !== actor) throw new dsh.MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+      return ok({ standing });
+    }
+    case "options": return ok({ options: await dsh.readMerchantRegistrationOptions(origin, bearer, signal) });
+    case "receipt": return ok({ receipt: await dsh.readMerchantRegistrationReceipt(origin, bearer, q.get("registrationReceipt")!, signal) });
+    case "register": {
+      if (!body || !exact(body, ["storeRegistration"])) throw invalid();
+      const registration = await dsh.registerMerchantStore(origin, bearer, dsh.prepareMerchantStoreRegistration(body.storeRegistration), signal);
+      return ok({ registration }, registration.replay ? 200 : 201);
+    }
+    case "availability": {
+      const store = q.get("availability")!;
+      if (method === "GET") return ok({ availability: await dsh.getStoreOperationalAvailability(origin, store, bearer, signal) });
+      if (!dsh.validStoreOperationalChange(body)) throw invalid();
+      return ok(await dsh.updateStoreOperationalAvailability(origin, store, bearer, body, signal, actor));
+    }
+    case "profile": {
+      const store = q.get("profile")!;
+      if (method === "GET") return ok({ profile: await dsh.getMerchantStoreProfile(origin, store, actor, bearer, signal) });
+      if (!dsh.validMerchantStoreProfileChange(body)) throw invalid();
+      return ok(await dsh.changeMerchantStoreProfile(origin, store, actor, bearer, body, signal));
+    }
+    case "catalog": {
+      const status = q.get("status");
+      return ok({ catalog: await dsh.listMerchantCatalog(origin, q.get("catalog")!, actor, bearer, {
+        signal, ...(q.has("limit") ? { limit: Number(q.get("limit")) } : {}),
+        ...(q.has("cursor") ? { cursor: q.get("cursor")! } : {}),
+        ...(q.has("q") ? { query: q.get("q")! } : {}),
+        ...(dsh.validMerchantCatalogStatus(status) ? { status } : {}),
+      }) });
+    }
+    case "draft":
+    case "edit": {
+      const store = q.get("catalog")!;
+      if (op === "draft") {
+        if (!body || !exact(body, ["operationId", "name", "priceYer", "stockUnits"]) ||
+          !dsh.validMerchantCatalogDraft(body as dsh.MerchantCatalogDraftChange)) throw invalid();
+        const draft = await dsh.createMerchantCatalogDraft(origin, store, bearer, body as dsh.MerchantCatalogDraftChange, signal);
+        return ok({ draft }, draft.replay ? 200 : 201);
+      }
+      if (!body || !exact(body, ["operationId", "name", "priceYer", "stockUnits", "expectedVersion"]) ||
+        !dsh.validMerchantCatalogDraftEdit(body as dsh.MerchantCatalogDraftEditChange)) throw invalid();
+      return ok({ edit: await dsh.updateMerchantCatalogDraft(origin, store, q.get("offer")!, bearer, body as dsh.MerchantCatalogDraftEditChange, signal) });
+    }
+    case "inventory": return ok({ inventory: await dsh.readMerchantInventorySummary(origin, q.get("inventory")!, actor, bearer, signal) });
+    case "history": return ok({ draftHistory: await dsh.readMerchantCatalogDraftHistory(origin, q.get("draftHistory")!, q.get("offer")!, actor, bearer, {
+      signal, limit: q.has("limit") ? Number(q.get("limit")) : 20,
+      ...(q.has("beforeVersion") ? { beforeVersion: q.get("beforeVersion")! } : {}),
+    }) });
+    case "employees": {
+      const storeId = q.get("employees")!, end = q.get("endState");
+      const page = await dsh.listMerchantEmployees(origin, bearer, storeId, q.get("cursor") ?? undefined, signal, dsh.validEmployeeEndState(end) ? end : undefined);
+      return ok({ employees: { actorId: actor, storeId, page } });
+    }
+    case "employee": {
+      const storeId = q.get("employees")!, id = q.get("employeeId")!;
+      const employee = await dsh.getMerchantEmployee(origin, bearer, storeId, id, signal);
+      const audit = await dsh.getMerchantEmployeeRegistrationAudit(origin, bearer, storeId, id, signal);
+      return ok({ employees: { actorId: actor, storeId, detail: { employee, audit } } });
+    }
+    case "hire": {
+      if (!dsh.validEmployeeRegistration(body)) throw invalid();
+      const storeId = q.get("employees")!;
+      return ok({ employee: { actorId: actor, storeId, id: await dsh.registerMerchantEmployee(origin, bearer, storeId, body, signal) } });
+    }
+    case "import": {
+      if (method !== "GET" && method !== "PUT" && method !== "PATCH") throw invalid();
+      if (method === "PUT" && !dsh.validMerchantCatalogImportChange(body)) throw invalid();
+      return ok({ catalogImport: await dsh.merchantCatalogImport(origin, actor, q.get("catalogImport")!, q.get("run")!, bearer,
+        method, signal, dsh.validMerchantCatalogImportChange(body) ? body : undefined, Number(q.get("offset") ?? 0)) });
+    }
+  }
+}
+
+async function serve(request: Request, method: Method): Promise<Response> {
+  const url = new URL(request.url);
+  const q = url.searchParams;
+  const target = config();
+  if (!target) return method === "GET" && q.size === 0 ? json(state(false, null)) : failure("OWNER_UNAVAILABLE", 503);
+  if (!trusted(request, target, method)) return failure("FORBIDDEN", 403);
+  try { decodeURIComponent(url.search); } catch { return failure("INVALID_REQUEST", 400); }
+  const saved = cookies(request, target);
+  if (!saved) return failure("INVALID_REQUEST", 400);
+  const writing = method !== "GET";
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(writing ? 15000 : 10000)]);
+  try {
+    if (q.size === 0) {
+      if (request.headers.has("X-Merchant-Context")) return failure("INVALID_REQUEST", 400);
+      return await sessionRequest(request, method, target, saved, signal);
+    }
+    const op = selection(q, method);
+    if (!op) return failure("INVALID_REQUEST", 400);
+    const encodedActor = request.headers.get("X-Merchant-Context");
+    if (!saved.access) return failure("UNAUTHORIZED", 401);
+    if (!encodedActor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
+    const actor = decodeMerchantActor(encodedActor);
+    if (!actor) return failure("INVALID_REQUEST", 400);
+    const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
+    if (withoutBody && !noBody(request)) return failure("INVALID_REQUEST", 400);
+    const body = withoutBody ? null : record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: op === "import" ? 8 * 1024 * 1024 : 16 * 1024, timeoutMs: 2000 }));
+    if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
+    const session = await current(target, saved.access, signal, saved.actorId);
+    if (session.actorId !== actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
+    const result = await ownerProjection(op, q, method, target, actor, saved.access, body, signal);
+    // No successful response survives a revoked session or a changed actor.
+    // A mutation may already have committed: never turn lost confirmation into
+    // a definitive command rejection that would authorize a replacement key.
+    try {
+      const after = await current(target, saved.access, signal, saved.actorId);
+      if (after.actorId !== actor) throw new identity.IdentityClientError(403, "FORBIDDEN");
+    } catch (error) {
+      if (writing) return failure("OPERATION_RESULT_UNKNOWN", 503);
+      throw error;
+    }
+    return json(result.data, result.status);
+  } catch (error) { return ownerFailure(error, writing); }
+}
+export const GET = (request: Request) => serve(request, "GET");
+export const POST = (request: Request) => serve(request, "POST");
+export const PUT = (request: Request) => serve(request, "PUT");
+export const PATCH = (request: Request) => serve(request, "PATCH");
+export const DELETE = (request: Request) => serve(request, "DELETE");

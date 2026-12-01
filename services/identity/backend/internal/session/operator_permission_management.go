@@ -18,6 +18,21 @@ var (
 	ErrOperatorAdminInvalid        = errors.New("invalid Operator permission command")
 )
 
+// Permission revisions cross the exact JSON-number boundary. Reserve the
+// terminal revision for revocation so every admitted active revision has a
+// representable successor that can remove its grant.
+const maxOperatorPermissionVersion int64 = 1<<53 - 1
+
+func validOperatorPermissionRevision(state string, version int64) bool {
+	return version >= 1 && version <= maxOperatorPermissionVersion &&
+		(state == "REVOKED" || (state == "ACTIVE" && version < maxOperatorPermissionVersion))
+}
+
+func validOperatorPermissionTransition(state string, expectedVersion int64) bool {
+	return expectedVersion >= 0 && expectedVersion < maxOperatorPermissionVersion &&
+		validOperatorPermissionRevision(state, expectedVersion+1)
+}
+
 var operatorAdminID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 var operatorAdminOperationID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$`)
 
@@ -43,8 +58,7 @@ func validateOperatorPermissionCommand(command OperatorPermissionCommand) error 
 	reasonLength := utf8.RuneCountInString(command.Reason)
 	if !operatorAdminID.MatchString(command.TargetActorID) ||
 		!isOperatorPermission(command.Permission) ||
-		(command.State != "ACTIVE" && command.State != "REVOKED") ||
-		command.ExpectedVersion < 0 ||
+		!validOperatorPermissionTransition(command.State, command.ExpectedVersion) ||
 		!operatorAdminOperationID.MatchString(command.OperationID) ||
 		command.Reason != strings.TrimSpace(command.Reason) ||
 		!utf8.ValidString(command.Reason) ||
@@ -79,6 +93,12 @@ func (r *PostgresReader) ManageOperatorPermission(
 	// A forged role/actor header, non-root Operator, stale permission grant,
 	// suspended actor or expired bearer cannot become the original admin.
 	// PostgreSQL's clock is evaluated after any row-lock wait.
+	if err = lockAccessActorTx(ctx, tx, digest); err != nil {
+		if errors.Is(err, ErrUnauthorized) {
+			return OperatorPermissionResult{}, ErrOperatorAdminForbidden
+		}
+		return OperatorPermissionResult{}, err
+	}
 	var adminActor string
 	err = tx.QueryRowContext(ctx, `SELECT a.id FROM auth_sessions s
         JOIN actors a ON a.id=s.actor_id
@@ -89,7 +109,7 @@ func (r *PostgresReader) ManageOperatorPermission(
           AND s.issued_at <= clock_timestamp() AND s.expires_at > clock_timestamp()
           AND a.status='ACTIVE' AND ar.status='ACTIVE'
           AND a.auth_version=s.actor_version AND ar.version=s.role_version
-        FOR UPDATE OF s,a,ar,b`, digest[:]).Scan(&adminActor)
+        FOR UPDATE OF s,b FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&adminActor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OperatorPermissionResult{}, ErrOperatorAdminForbidden
 	}
@@ -108,7 +128,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 	err = tx.QueryRowContext(ctx, `SELECT ar.version,a.status,ar.status
         FROM actors a JOIN actor_roles ar ON ar.actor_id=a.id
         WHERE a.id=$1 AND ar.role='operator'
-        FOR UPDATE OF a,ar`, command.TargetActorID).Scan(&roleVersion, &actorStatus, &roleStatus)
+        FOR NO KEY UPDATE OF a,ar`, command.TargetActorID).Scan(&roleVersion, &actorStatus, &roleStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OperatorPermissionResult{}, ErrOperatorAdminTargetNotFound
 	}
@@ -130,6 +150,9 @@ func (r *PostgresReader) ManageOperatorPermission(
 			storedPermission != command.Permission || storedState != command.State ||
 			storedExpected != command.ExpectedVersion || storedReason != command.Reason {
 			return OperatorPermissionResult{}, ErrOperatorAdminConflict
+		}
+		if !validOperatorPermissionRevision(storedState, storedResultVersion) || storedResultVersion != command.ExpectedVersion+1 {
+			return OperatorPermissionResult{}, errors.New("unexpected stored Operator permission revision")
 		}
 		if err = tx.Commit(); err != nil {
 			return OperatorPermissionResult{}, err
@@ -159,6 +182,8 @@ func (r *PostgresReader) ManageOperatorPermission(
 	}
 	if missing {
 		previousVersion = 0
+	} else if !validOperatorPermissionRevision(previousState, previousVersion) {
+		return OperatorPermissionResult{}, errors.New("unexpected Operator permission revision")
 	}
 	if previousVersion != command.ExpectedVersion || (!missing && previousState == command.State) ||
 		(missing && command.State == "REVOKED") {
@@ -179,19 +204,7 @@ func (r *PostgresReader) ManageOperatorPermission(
 		return OperatorPermissionResult{}, err
 	}
 
-	// Version invalidation makes even future-issued/stale cached credentials
-	// unusable. Do not revoke future-issued test rows before their issued_at,
-	// because auth_sessions has a revoked_at >= issued_at check.
-	_, err = tx.ExecContext(ctx, `UPDATE actor_roles
-        SET version=version+1,updated_at=clock_timestamp()
-        WHERE actor_id=$1 AND role='operator' AND status='ACTIVE'`, command.TargetActorID)
-	if err != nil {
-		return OperatorPermissionResult{}, err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-        WHERE actor_id=$1 AND role='operator' AND revoked_at IS NULL
-          AND issued_at <= clock_timestamp()`, command.TargetActorID)
-	if err != nil {
+	if err = invalidateOperatorSessionsTx(ctx, tx, command.TargetActorID); err != nil {
 		return OperatorPermissionResult{}, err
 	}
 

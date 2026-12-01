@@ -1,16 +1,12 @@
 package storeavailability
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
+
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,41 +17,11 @@ import (
 // setup below provisions ONLY synthetic Store prerequisites; it is not proof
 // of Identity/merchant admission, an actual checkout or a production upgrade.
 func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: dedicated agent-02 PostgreSQL URL is not configured")
-	}
-	uri, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The only approved targets are the dedicated synthetic agent-02
-	// database from Windows loopback, or localhost inside its own Docker
-	// container. Neither path can point at a shared/production database.
-	containerLocal := uri.Host == "127.0.0.1:5432" &&
-		os.Getenv("BTHWANI_DSH_TEST_CONTAINER") == "bthwani-session02-orderability-pg"
-	windowsLoopback := uri.Host == "127.0.0.1:35322"
-	if uri.Scheme != "postgres" || (!containerLocal && !windowsLoopback) ||
-		strings.TrimPrefix(uri.Path, "/") != "orderability_agent02" ||
-		uri.User.Username() != "bthwani_agent02" {
-		t.Fatal("refusing any DB except the dedicated synthetic agent-02 PostgreSQL")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := orderabilityFixture(t, "operational", 45*time.Second)
 	db.SetMaxOpenConns(5)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("dsh_test_orderability_%d", time.Now().UnixNano())
-	testfixture.Fresh(t, ctx, db, "dsh", schema, filepath.Join("..", "..", "..", "database", "schema"))
 	id := fmt.Sprintf("synthetic-a02-%d", time.Now().UnixNano())
 	cityID := fmt.Sprintf("sanaa-a02-%d", time.Now().UnixNano())
-	_, err = db.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s.service_cities(id,active,timezone_name)
+	_, err := db.ExecContext(ctx, fmt.Sprintf(`INSERT INTO %s.service_cities(id,active,timezone_name)
 		VALUES ($1,true,'Asia/Aden')`, schema), cityID)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +42,49 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		VALUES ($1,3600,90,1,'synthetic-operator','Isolated scoped policy')`, schema), cityID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	shadow, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shadow.Close()
+	shadow.SetMaxOpenConns(1)
+	for _, relation := range []string{"stores", "service_cities", "store_operational_limits", "store_operational_availability", "store_operational_weekly_hours"} {
+		if _, err = shadow.ExecContext(ctx, "CREATE TEMP TABLE "+relation+" AS SELECT * FROM "+schema+"."+relation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := schema + "_missing"
+	shadowGrants, err := NewPostgresStoreGrants(shadow, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = shadowGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err == nil {
+		t.Error("missing owner admitted a temporary Store grant")
+	}
+	shadowPolicy, err := NewPostgresPolicySource(shadow, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shadowPolicy.ReadCityPolicy(ctx, cityID); !errors.Is(err, ErrPolicyUnavailable) {
+		t.Errorf("missing owner admitted a temporary city policy: %v", err)
+	}
+	shadowRepo, err := NewPostgresRepository(shadow, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shadowRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT"); err == nil {
+		t.Error("missing owner admitted a temporary availability snapshot")
+	}
+	validGrants, err := NewPostgresStoreGrants(shadow, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = validGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err != nil {
+		t.Errorf("valid owner scope rejected: %v", err)
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 	policy, err := NewPostgresPolicySource(db, schema)
 	if err != nil {
@@ -208,12 +217,8 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err = isolatedGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err != nil {
 		t.Fatalf("Store owner on same connection: %v", err)
 	}
-	wrongSchemaRepo, err := NewPostgresRepository(singleConnDB, "public")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = wrongSchemaRepo.Read(ctx, id); err == nil {
-		t.Fatal("another schema incorrectly exposed the Store")
+	if _, err = NewPostgresRepository(singleConnDB, "public"); !errors.Is(err, ErrInvalidChange) {
+		t.Fatal("foreign schema incorrectly admitted")
 	}
 	if _, err = isolatedRepo.Read(ctx, id); err != nil {
 		t.Fatalf("schema was not restored after failed read: %v", err)
@@ -242,9 +247,11 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil || first.Version != 1 || first.Timezone != "Asia/Aden" || first.Weekly != nil {
 		t.Fatalf("unexpected empty Store availability %+v %v", first, err)
 	}
+	pause := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	command := AuthorizedChange{
 		Change: Change{StoreID: id, OperationID: "agent02-op-0001", ExpectedVersion: 1,
-			Timezone: "Asia/Aden", Weekly: []WeeklyWindow{{Weekday: time.Monday, Opens: 9 * 60, Closes: 17 * 60}},
+			Timezone: "Asia/Aden", Weekly: []WeeklyWindow{{Weekday: time.Friday, Opens: 600, Closes: 900}, {Weekday: time.Monday, Opens: 9 * 60, Closes: 17 * 60}},
+			PausedUntil:        &pause,
 			PreparationMinutes: 15, Reason: "Scheduled opening"},
 		ActorID: "synthetic-merchant-01", AuthoritySource: "MERCHANT_STORE_GRANT", PolicyVersion: limits.Version,
 	}
@@ -258,13 +265,22 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if _, _, err := repo.Apply(ctx, forgedOwner); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("owner changed before SQL commit was not denied: %v", err)
 	}
+	lossy := command
+	lossyPause := pause.Add(time.Nanosecond)
+	lossy.PausedUntil = &lossyPause
+	if _, _, err := repo.Apply(ctx, lossy); !errors.Is(err, ErrInvalidChange) {
+		t.Fatalf("direct writer admitted a lossy pause: %v", err)
+	}
 	committed, replay, err := repo.Apply(ctx, command)
 	if err != nil || replay || committed.Version != 2 {
 		t.Fatalf("first commit %+v replay %v err %v", committed, replay, err)
 	}
 	readback, err := repo.Read(ctx, id)
 	if err != nil || readback.Version != 2 || readback.Reason != command.Reason ||
-		len(readback.Weekly) != 1 || readback.Timezone != "Asia/Aden" {
+		len(readback.Weekly) != 2 || readback.Timezone != "Asia/Aden" ||
+		readback.PausedUntil == nil || committed.PausedUntil == nil || !readback.PausedUntil.Equal(pause) ||
+		!committed.PausedUntil.Equal(*readback.PausedUntil) ||
+		len(committed.Weekly) != 2 || committed.Weekly[0] != readback.Weekly[0] || committed.Weekly[1] != readback.Weekly[1] {
 		t.Fatalf("owner-backed readback %+v err %v", readback, err)
 	}
 	replayed, wasReplay, err := repo.Apply(ctx, command)
@@ -298,7 +314,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 			c.ExpectedVersion = 2
 			c.OperationID = fmt.Sprintf("agent02-race-%04d", i)
 			c.Reason = fmt.Sprintf("Concurrent version attempt %d", i)
-			result, _, errorResult := repo.Apply(context.Background(), c)
+			result, _, errorResult := repo.Apply(ctx, c)
 			results <- outcome{version: result.Version, err: errorResult}
 		}(i)
 	}
@@ -430,7 +446,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 			go func() {
 				defer sameWG.Done()
 				<-startSame
-				got, wasReplay, applyErr := repo.Apply(context.Background(), duplicate)
+				got, wasReplay, applyErr := repo.Apply(ctx, duplicate)
 				sameResults <- sameOutcome{version: got.Version, replay: wasReplay, err: applyErr}
 			}()
 		}
@@ -546,7 +562,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	// Host-local time is not a Store IANA timezone: a different host's TZ
 	// must never make opening hours or a Store mutation permissive.
 	for caseIndex, invalidZone := range []string{"Local", "Not/AZone"} {
-		if _, err := db.ExecContext(ctx, fmt.Sprintf("UPDATE %s.service_cities SET timezone_name=$2 WHERE id=$1", schema), cityID, invalidZone); err != nil {
+		if _, err = db.ExecContext(ctx, fmt.Sprintf("UPDATE %s.service_cities SET timezone_name=$2 WHERE id=$1", schema), cityID, invalidZone); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := grants.StoreTimezone(ctx, id); !errors.Is(err, ErrInvalidTimezone) {

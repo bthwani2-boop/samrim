@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"time"
 )
 
 const historySQL = `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id
@@ -17,6 +18,13 @@ const balanceSQL = `SELECT COALESCE(b.balance_yer,0)::text,COALESCE(b.available_
 	FROM (SELECT $1::text AS actor_id) a
 	LEFT JOIN wlt.customer_wallet_availability b ON b.actor_id=a.actor_id`
 
+// Financial instants must be exact PostgreSQL microseconds and nonzero
+// UTC RFC 3339 dates. Rounding changes replay and keyset identity.
+func validFinancialInstant(at time.Time) bool {
+	at = at.UTC()
+	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
+}
+
 func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
 	return newWalletHandler(db, identityOrigin, false, dshOrigin...)
 }
@@ -24,9 +32,6 @@ func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Ha
 // NewContainerHandler permits only the named, internal synthetic Identity service.
 // It does not expand the local CLI or preview origin trust boundary.
 func NewContainerHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	if identityOrigin != "http://identity:3302" {
-		return nil, errors.New("WLT requires the isolated container Identity origin")
-	}
 	return newWalletHandler(db, identityOrigin, true, dshOrigin...)
 }
 
@@ -56,7 +61,7 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 			if err := rows.Scan(&entry.FundingID, &entry.AmountYER, &entry.PostedAt, &entry.ReversesFundingID); err != nil {
 				return result, err
 			}
-			if !decimalYER.MatchString(entry.AmountYER) || entry.AmountYER == "0" || entry.PostedAt.IsZero() {
+			if !decimalYER.MatchString(entry.AmountYER) || entry.AmountYER == "0" || !validFinancialInstant(entry.PostedAt) {
 				return result, errors.New("invalid posted funding transaction")
 			}
 			if len(result.Items) == 10 {

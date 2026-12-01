@@ -10,6 +10,19 @@ const origin="http://127.0.0.1:3203";
 const agreement={storeId:"store-a",proposal:null};
 const allocation={actorId:"wallet-one",checkoutId:"checkout-0001",allocation:null};
 const opts={headers:{"Content-Type":"application/json","Cache-Control":"no-store"}};
+// Exercise a Fetch-compatible native-shaped byte source, including UTF-8
+// characters split between chunks, without depending on Node's Response.
+function fragmentedReply(text, headers) {
+  const bytes = Buffer.from(text);
+  let offset = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (offset === bytes.length) controller.close();
+      else controller.enqueue(bytes.subarray(offset, ++offset));
+    },
+  }, { highWaterMark: 0 });
+  return { status: 200, headers: new Headers(headers), body };
+}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const readAgreement=s=>readOwnedMerchantCommercialAgreementReview(origin,token,"store-a",s);
 const readAllocation=s=>readCurrentCustomerOrderPaymentAllocation(origin,token,"wallet-one","checkout-0001",s);
@@ -29,13 +42,28 @@ test("cancelled allocation awaiting headers settles and discards late response",
  await new Promise(r=>setImmediate(r));
  assert.equal(actual,"rejected");assert.equal(cancelled,1);
 });
-test("cancelled agreement native text read settles before bridge reply",async t=>{
- const wait=deferred();const entered=deferred();
- t.mock.method(globalThis,"fetch",async()=>({status:200,headers:new Headers(opts.headers),body:null,text(){entered.resolve();return wait.promise;}}));
- const c=new AbortController();const pending=readAgreement(c.signal);
- await entered.promise;c.abort();
- const actual=await outcome(pending);wait.resolve(JSON.stringify(agreement));
- assert.equal(actual,"rejected");
+test("cancelled native byte read settles before a late bridge chunk", async t => {
+  const wait = deferred(), entered = deferred();
+  let cancelled = 0;
+  const body = new ReadableStream({
+    async pull(controller) {
+      entered.resolve();
+      const bytes = await wait.promise;
+      // A native source may finish work after cancellation.
+      try { controller.enqueue(bytes); } catch { /* closed stream */ }
+    },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 });
+  t.mock.method(globalThis, "fetch", async () => ({ status: 200, headers: new Headers(opts.headers), body }));
+  const c = new AbortController();
+  const pending = readAgreement(c.signal);
+  await entered.promise;
+  c.abort();
+  assert.equal(await outcome(pending), "rejected");
+  wait.resolve(Buffer.from(JSON.stringify(agreement)));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
 });
 test("cancelled stream releases reader and successor remains usable",async t=>{
  let cancel=0;const entered=deferred();const stream=new ReadableStream({pull(){entered.resolve();return new Promise(()=>{});},cancel(){cancel++;}},{highWaterMark:0});
@@ -165,7 +193,7 @@ test("WLT normalizes network failures and malformed metadata without exposing a 
     globalThis.fetch.mock.mockImplementation(async()=>new Response("{}",{headers:{...opts.headers,"Content-Length":length}}));
     await assert.rejects(()=>readAgreement(signal),{status:502});
   }
-  globalThis.fetch.mock.mockImplementation(async()=>({status:200,headers:new Headers(opts.headers),body:null,text:async()=>"{bad"}));
+  globalThis.fetch.mock.mockImplementation(async()=>new Response("{bad",opts));
   await assert.rejects(()=>readAgreement(signal),{status:502});
   assert.equal(getEventListeners(signal,"abort").length,0);
 });
@@ -207,12 +235,12 @@ test("WLT never dispatches an invalid credential or a synchronously abandoned re
   assert.equal(getEventListeners(caller.signal,"abort").length,0);
 });
 
-test("WLT retains denial even when a native body accessor throws during discard", async t => {
+test("WLT cannot confirm denial when the native response body is inaccessible", async t => {
   t.mock.method(globalThis,"fetch",async()=>({
     status:403, headers:new Headers(opts.headers),
     get body(){throw new Error("bridge cleanup error");},
   }));
-  await assert.rejects(()=>readAgreement(new AbortController().signal),{status:403});
+  await assert.rejects(()=>readAgreement(new AbortController().signal),{status:502});
 });
 
 test("private WLT transport dispatches only contracted read paths and cursor operation", async t => {
@@ -275,4 +303,309 @@ test("WLT invalid origins, malformed cursor and broken header bridge never admit
   assert.equal(calls, 1);
   globalThis.fetch.mock.mockImplementation(async () => Response.json(agreement, opts));
   assert.deepEqual(await readAgreement(signal), agreement);
+});
+test("WLT refuses contradictory framing and declared-length mismatch before publishing a financial reply", async t => {
+  const payload = JSON.stringify(agreement);
+  const exact = String(Buffer.byteLength(payload));
+  const cases = [
+    { "Content-Length": "0" },
+    { "Content-Length": String(Number(exact) - 1) },
+    { "Content-Length": String(Number(exact) + 1) },
+    { "Content-Length": exact, "Transfer-Encoding": "chunked" },
+    { "Transfer-Encoding": "gzip, chunked" },
+    { "Content-Encoding": "gzip" },
+  ];
+  let next;
+  t.mock.method(globalThis, "fetch", async () => next);
+  for (const extra of cases) {
+    next = new Response(payload, { headers: {...opts.headers, ...extra} });
+    await assert.rejects(() => readAgreement(new AbortController().signal), {status:502}, JSON.stringify(extra));
+    assert.equal(next.body.locked, false);
+  }
+  for (const extra of cases) {
+    next = fragmentedReply(payload, {...opts.headers, ...extra});
+    await assert.rejects(() => readAgreement(new AbortController().signal), {status:502}, JSON.stringify(extra));
+  }
+  for (const extra of [{"Content-Length":exact}, {"Transfer-Encoding":"chunked"}, {}]) {
+    next = new Response(payload, {headers:{...opts.headers,...extra}});
+    assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
+    next = fragmentedReply(payload, {...opts.headers,...extra});
+    assert.deepEqual(await readAgreement(new AbortController().signal), agreement);
+  }
+});
+
+test("WLT verifies declared UTF-8 length rather than JavaScript string length", async t => {
+  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const reply = {actorId:"عميل-أ",currency:"YER",balanceYer:"17",availableYer:"17"};
+  const payload = JSON.stringify(reply);
+  let response;
+  t.mock.method(globalThis,"fetch",async()=>response);
+  for (const length of [payload.length, Buffer.byteLength(payload)]) {
+    response = fragmentedReply(payload, {...opts.headers,"Content-Length":String(length)});
+    const read = () => readCurrentCustomerWallet(origin,token,new AbortController().signal);
+    if (length === payload.length) await assert.rejects(read,{status:502});
+    else assert.deepEqual(await read(),reply);
+  }
+});
+
+test("every WLT owner read rejects ambiguous JSON documents across whole and fragmented byte streams", async t => {
+  const { readOwner } = await import("./transport.ts");
+  const paths = [
+    "/v1/wallets/me",
+    "/v1/wallets/me/transactions",
+    "/v1/wallets/me/order-payment-allocations/checkout-0001",
+    "/v1/merchants/stores/store-a/commercial-agreement",
+    "/v1/operators/stores/store-a/commercial-agreement",
+  ];
+  const bad = [
+    '{"actorId":"wallet-other","actorId":"wallet-one"}',
+    '{"actorId":"wallet-one","\\u0061ctorId":"wallet-one"}',
+    '{"allocation":{"totalYer":"999","totalYer":"12"}}',
+    '{"items":[{"fundingId":"one","fundingId":"two"}]}',
+    '{"nested":{"a\\"b":1,"a\\u0022b":2}}',
+    '{"nested":{"😀":1,"\\ud83d\\ude00":2}}',
+    '{"__proto__":1,"__proto__":2}',
+    '{"version":2.00000000000000001}',
+    '{"nested":{"period":30.00000000000000001}}',
+    '{"items":[{"fee":1e-9999}]}',
+    '{"version":9007199254740992}',
+    '{"version":1e9999}',
+    '{"version":-9007199254740992}',
+    '\uFEFF{"actorId":"wallet-one"}',
+    '{"invalid":}',
+    '[{"actorId":"wallet-one"}]',
+    'null',
+  ];
+  const good = {
+    actorId: "wallet-one",
+    items: [{ fundingId: "one" }, { fundingId: "two" }],
+    nested: { 'a"b': "string with { [ \" : }", other: { 'a"b': 2 } },
+  };
+  let raw;
+  let native = false;
+  let last;
+  t.mock.method(globalThis, "fetch", async () => {
+    last = native
+      ? fragmentedReply(raw, opts.headers)
+      : new Response(raw, opts);
+    return last;
+  });
+  const signal = new AbortController().signal;
+  for (const path of paths) {
+    for (const isNative of [false, true]) {
+      native = isNative;
+      for (raw of bad) {
+        await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 502 }, raw);
+        assert.equal(last.body.locked, false);
+        assert.equal(getEventListeners(signal, "abort").length, 0);
+      }
+      raw = JSON.stringify(good);
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), good);
+      raw = '{"version":20e-1,"fee":0e-9999,"period":30.00,"max":9007199254740991,"literal":"2.00000000000000001","amount":"9007199254740993"}';
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), {
+        version: 2, fee: 0, period: 30, max: Number.MAX_SAFE_INTEGER,
+        literal: "2.00000000000000001", amount: "9007199254740993",
+      });
+    }
+  }
+});
+
+test("actual loopback WLT read rejects contradictory financial evidence and recovers", async () => {
+  const { readCurrentCustomerWallet } = await import("./wallet-balance.ts");
+  const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
+  const raw = '{"actorId":"wallet-other","actorId":"wallet-one","currency":"YER","balanceYer":"999","balanceYer":"12","availableYer":"12"}';
+  let requests = 0;
+  const server = createServer((req, res) => {
+    assert.equal(req.url, "/v1/wallets/me");
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    const payload = ++requests === 1 ? raw : JSON.stringify(valid);
+    res.writeHead(200, { ...opts.headers, "Content-Length": String(Buffer.byteLength(payload)) });
+    res.end(payload);
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  const url = "http://127.0.0.1:" + server.address().port;
+  try {
+    await assert.rejects(() => readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), { status: 502 });
+    assert.deepEqual(await readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), valid);
+    assert.equal(requests, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+
+test("all WLT reads require primitive connection fields without coercion or dispatch", async t => {
+  const sdk = await import("./index.ts");
+  const { readOwner, requestIsolatedAgreementCommand } = await import("./transport.ts");
+  const signal = AbortSignal.timeout(2000);
+  let coercions = 0;
+  const object = { toString() { coercions++; return origin; } };
+  const credential = { toString() { coercions++; return token; } };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
+  const reads = [
+    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, "wallet-one", "checkout-0001", signal),
+    (base, bearer) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal),
+    (base, bearer) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal),
+  ];
+  for (const read of reads) {
+    for (const invalid of [null, [], [origin], new String(origin), object, "http://127.0.0.1:3203\n"]) {
+      await assert.rejects(() => read(invalid, token), { status: 503 });
+    }
+    for (const invalid of [null, [], [token], new String(token), credential, token + "\n", 5]) {
+      await assert.rejects(() => read(origin, invalid), { status: 401 });
+    }
+  }
+  for (const path of [null, ["/v1/wallets/me"], new String("/v1/wallets/me")]) {
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 503 });
+  }
+  const { wltOperations } = await import("./generated/wlt-operations.ts");
+  const command = wltOperations.recordIsolatedFinanceAgreementProposal.path;
+  const target = command.replace("{storeID}", "store-a");
+  await assert.rejects(() => readOwner(origin, token, "POST", target, signal), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal), { status: 401 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal), { status: 400 });
+  assert.equal(coercions, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("all five WLT read operations require exact admitted rejection evidence", async () => {
+  const sdk = await import("./index.ts");
+  let current;
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    assert.equal(req.method, "GET");
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    res.writeHead(current.status, current.headers ?? opts.headers);
+    res.end(current.body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const url = "http://127.0.0.1:" + server.address().port;
+  const signal = () => AbortSignal.timeout(2000);
+  const reads = [
+    () => sdk.readCurrentCustomerWallet(url, token, signal()),
+    () => sdk.readCurrentCustomerWalletTransactions(url, token, signal()),
+    () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
+    () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
+    () => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()),
+  ];
+  const variants = [
+    { status: 400, body: '{"error":"INVALID_REQUEST"}', expected: 400 },
+    { status: 401, body: '{"error":"UNAUTHORIZED"}', expected: 401 },
+    { status: 403, body: '{"error":"FORBIDDEN"}', expected: 403 },
+    { status: 503, body: '{"error":"OWNER_UNAVAILABLE"}', expected: 503 },
+    { status: 401, body: '{"error":"FORBIDDEN"}', expected: 502 },
+    { status: 403, body: '{"error":"UNRELATED_FIXTURE"}', expected: 502 },
+    { status: 400, body: '{"error":"INVALID_REQUEST","extra":true}', expected: 502 },
+    { status: 401, body: '{"error":"UNAUTHORIZED","error":"UNAUTHORIZED"}', expected: 502 },
+    { status: 403, body: '{"code":"FORBIDDEN"}', expected: 502 },
+    { status: 401, body: 'null', expected: 502 },
+    { status: 401, body: '<html>gateway</html>', headers: {"Content-Type":"text/html","Cache-Control":"public"}, expected: 503 },
+    { status: 403, body: '{"error":"FORBIDDEN"}', headers: {"Content-Type":"application/json","Cache-Control":"public"}, expected: 503 },
+    { status: 409, body: '{"error":"FORBIDDEN"}', expected: 503 },
+  ];
+  try {
+    for (const read of reads) {
+      for (const variant of variants) {
+        current = variant;
+        const before = requests;
+        await assert.rejects(read, { status: variant.expected });
+        assert.equal(requests, before + 1);
+      }
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("financial owner admission requires original bytes and unambiguous UTF-8 media", async t => {
+  const payload = JSON.stringify(agreement);
+  const signal = AbortSignal.timeout(2000);
+  let next;
+  let textReads = 0;
+  t.mock.method(globalThis, "fetch", async () => next);
+  next = {
+    status: 200, headers: new Headers(opts.headers), body: null,
+    text: async () => { textReads++; return payload; },
+  };
+  await assert.rejects(() => readAgreement(signal), { status: 502 });
+  assert.equal(textReads, 0);
+  for (const type of ["application/json; charset=latin1", "application/json; charset=utf-8; charset=utf-8", "application/json; unknown=value"]) {
+    next = new Response(payload, { headers: { ...opts.headers, "Content-Type": type } });
+    await assert.rejects(() => readAgreement(signal), { status: 502 });
+    assert.equal(next.body.locked, false);
+  }
+  for (const type of ["application/json", "application/json; charset=UTF-8", 'application/json; charset="utf-8"']) {
+    next = new Response(payload, { headers: { ...opts.headers, "Content-Type": type } });
+    assert.deepEqual(await readAgreement(signal), agreement);
+  }
+});
+
+test("financial owner byte admission rejects invalid UTF-8 without normalizing it", async t => {
+  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
+  const prefix = Buffer.from('{"actorId":"wallet-');
+  const suffix = Buffer.from('","currency":"YER","balanceYer":"12","availableYer":"12"}');
+  let response;
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const bytes of [[0xff], [0xc0,0xaf], [0xed,0xa0,0x80], [0xe2,0x82]]) {
+    response = new Response(Buffer.concat([prefix,Buffer.from(bytes),suffix]),opts);
+    await assert.rejects(() => readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)), {status:502});
+    assert.equal(response.body.locked,false);
+  }
+  response = Response.json(valid,opts);
+  assert.deepEqual(await readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)),valid);
+});
+
+test("WLT reader finalization cannot replace established success, denial or cancellation", async t => {
+  const caller = new AbortController();
+  const cases = [
+    { status: 200, text: JSON.stringify(agreement), expected: agreement },
+    { status: 401, text: JSON.stringify({error:"UNAUTHORIZED"}), error: 401 },
+    { status: 200, text: "{bad", error: 502 },
+    { status: 200, text: "x".repeat(4097), error: 502, cancel: 1 },
+    { status: 200, text: "x".repeat(4097), error: 502, cancel: 1, cancelThrows: true },
+  ];
+  for (const item of cases) {
+    const body = new Response(item.text, opts).body;
+    const reader = body.getReader();
+    let cancels = 0, releases = 0;
+    t.mock.method(globalThis, "fetch", async () => ({status:item.status, headers:new Headers(opts.headers), body:{
+      getReader:()=>({read:()=>reader.read(),cancel(){cancels++;if(item.cancelThrows)throw new Error("synthetic synchronous cancellation failure");return reader.cancel();},
+        releaseLock(){releases++;reader.releaseLock();throw new Error("synthetic adapter release failure");}}),
+    }}));
+    if (item.error) await assert.rejects(()=>readAgreement(caller.signal),{status:item.error});
+    else assert.deepEqual(await readAgreement(caller.signal),item.expected);
+    assert.equal(cancels,item.cancel??0);
+    assert.equal(releases,1);
+    assert.equal(body.locked,false);
+    assert.equal(getEventListeners(caller.signal,"abort").length,0);
+    t.mock.restoreAll();
+  }
+  const entered=deferred(), stalled=deferred();
+  let cancels=0,releases=0;
+  t.mock.method(globalThis,"fetch",async()=>({status:200,headers:new Headers(opts.headers),body:{
+    getReader:()=>({read(){entered.resolve();return stalled.promise;},cancel(){cancels++;return Promise.reject(new Error("cancel failure"));},
+      releaseLock(){releases++;throw new Error("release failure");}}),
+  }}));
+  const aborting=new AbortController();
+  const pending=assert.rejects(()=>readAgreement(aborting.signal),{status:503});
+  await entered.promise;
+  aborting.abort();
+  await pending;
+  stalled.resolve({done:true});
+  assert.equal(cancels,1);
+  assert.equal(releases,1);
+  assert.equal(getEventListeners(aborting.signal,"abort").length,0);
+  t.mock.restoreAll();
+  t.mock.method(globalThis,"fetch",async()=>Response.json(agreement,opts));
+  assert.deepEqual(await readAgreement(caller.signal),agreement);
 });

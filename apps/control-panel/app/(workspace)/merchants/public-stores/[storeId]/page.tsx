@@ -1,12 +1,11 @@
 import {
-  getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore,
+  getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
-import {
-  parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref, resolvePublicDshOrigin,
-} from "../../../../../src/features/stores/public-store-query";
+import { parsePublicStoreDetail, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
 import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +29,7 @@ export default async function PublicStoreOffers({
 
   const { storeId } = await params;
   const scope = parsePublicStoreDetail(storeId, await searchParams);
-  const owner = resolvePublicDshOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN, process.env.NODE_ENV);
+  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let error = "";
@@ -88,7 +87,7 @@ export default async function PublicStoreOffers({
             {scope.vertical ? <input type="hidden" name="vertical" value={scope.vertical} /> : null}
             <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 12rem" }}>
               اسم العرض
-              <input name="offerQ" type="search" defaultValue={scope.offerQuery ?? ""} maxLength={160}
+              <input name="offerQ" type="search" defaultValue={scope.offerQuery ?? ""} pattern={publicSearchInputPattern} title={publicSearchInputTitle}
                 style={{ minHeight: 44 }} />
             </label>
             <button type="submit" style={{ minHeight: 44, paddingInline: "1rem" }}>البحث في عروض المتجر</button>

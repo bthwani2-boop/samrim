@@ -1,87 +1,111 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry.ts";
-import { canEnterOperatorWorkspace, canShowNavigation, visibleWorkspaceEntries } from "../session/operator-permissions.ts";
+import { identityOperatorPermissions } from "@bthwani/identity";
+import {
+  findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections,
+} from "../navigation/workspace-registry.ts";
+import {
+  canEnterOperatorWorkspace, canShowNavigation, isOperatorPermission, operatorPermissionLabels,
+  operatorPermissions, visibleWorkspaceEntries,
+} from "../session/operator-permissions.ts";
 
-test("access: routes have the expected navigation permission boundary", () => {
-  for (const path of ["/access","/access/operators/abc"]) {
-    assert.equal(findWorkspaceEntry(path)?.permission ?? null, null);
+// Independent expected projection; the actual server authorization is separate.
+const routesByGrant = {
+  operations: ["/operations", "/captains"],
+  merchant: ["/merchants"],
+  catalog: ["/catalog"],
+  marketing: ["/marketing", "/studio"],
+  finance: ["/finance"],
+  hr: ["/hr"],
+  platform_policies: ["/policies"],
+};
+const grants = Object.keys(routesByGrant);
+const deniedRoutes = ["/customers", "/notifications", "/unknown", "/operations-other", "/"];
+
+test("permission names and labels project the Identity owner without invented grants", () => {
+  assert.equal(operatorPermissions, identityOperatorPermissions);
+  assert.deepEqual([...operatorPermissions], grants);
+  assert.deepEqual(Object.keys(operatorPermissionLabels), grants);
+  for (const grant of grants) {
+    assert.equal(isOperatorPermission(grant), true);
+    assert.ok(operatorPermissionLabels[grant].trim());
+  }
+  for (const value of [null, undefined, 42, {}, "", "admin", "Operations", "hr "]) {
+    assert.equal(isOperatorPermission(value), false);
   }
 });
 
-test("access: unauthenticated or unmapped sessions never expose navigation", () => {
-  assert.equal(canShowNavigation(false, ["operations", "finance", "platform_policies"], null), false);
-  assert.equal(canShowNavigation(true, [], null), false);
-});
-
-test("access: only current effective Identity grants allow mapped Operator routes", () => {
-  assert.equal(canEnterOperatorWorkspace([], "/workspace"), false);
-  assert.equal(canEnterOperatorWorkspace(["operations"], "/workspace"), true);
-  assert.equal(canEnterOperatorWorkspace(["operations"], "/operations"), true);
-  assert.equal(canEnterOperatorWorkspace(["operations"], "/operations/orders/one"), true);
-  for (const path of ["/finance", "/hr", "/access", "/customers", "/notifications", "/somewhere", "/operations-other"]) {
-    assert.equal(canEnterOperatorWorkspace(["operations"], path), false, path);
+test("all 256 grant and original-Operator combinations project exactly the permitted destinations", () => {
+  for (let mask = 0; mask < 2 ** grants.length; mask += 1) {
+    const current = grants.filter((_, index) => (mask & (1 << index)) !== 0);
+    for (const original of [false, true]) {
+      const expected = new Set(current.flatMap(grant => routesByGrant[grant]));
+      if (current.length) expected.add("/workspace");
+      if (original) expected.add("/access");
+      const visible = visibleWorkspaceEntries(current, original).map(entry => entry.href);
+      assert.equal(visible.length, expected.size);
+      assert.deepEqual(new Set(visible), expected);
+      for (const entry of workspaceRegistry) {
+        assert.equal(canEnterOperatorWorkspace(current, entry.href, original), expected.has(entry.href), entry.href);
+        assert.equal(canEnterOperatorWorkspace(current, `${entry.href}/detail`, original), expected.has(entry.href), entry.href);
+      }
+      for (const path of deniedRoutes) {
+        assert.equal(canEnterOperatorWorkspace(current, path, original), false, path);
+      }
+    }
   }
-  assert.equal(canEnterOperatorWorkspace(["finance"], "/finance"), true);
-  assert.equal(canEnterOperatorWorkspace(["finance"], "/operations"), false);
-  assert.equal(canEnterOperatorWorkspace(["platform_policies"], "/policies/stage-sla"), true);
 });
 
-test("access: the owner-confirmed original Operator enters without a delegated scope", () => {
-  assert.equal(canEnterOperatorWorkspace(["finance", "platform_policies"], "/access"), false);
-  assert.equal(canEnterOperatorWorkspace([], "/access", true), true);
-  assert.equal(canEnterOperatorWorkspace([], "/access/operators/operator-1", true), true);
-  assert.equal(canEnterOperatorWorkspace([], "/hr", true), false);
-  assert.deepEqual(visibleWorkspaceEntries([], true).map(item => item.href), ["/access"]);
-});
-
-test("Operator navigation retains all routes allowed by the current grants", () => {
-  assert.deepEqual(visibleWorkspaceEntries([]), []);
-  assert.deepEqual(visibleWorkspaceEntries(["operations"]).map(item => item.href), ["/workspace", "/operations", "/captains"]);
-  assert.deepEqual(visibleWorkspaceEntries(["marketing"]).map(item => item.href), ["/workspace", "/marketing", "/studio"]);
-  const grants = ["operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies"];
-  const entries = visibleWorkspaceEntries(grants);
-  assert.deepEqual([...new Set(entries.map(item => item.group))], [
-    "home", "operations", "stores", "catalog", "marketing", "finance", "administration", "policies",
-  ]);
-  assert.equal(new Set(entries.map(item => item.href)).size, entries.length);
-  for (const entry of entries) {
-    assert.ok(workspaceGroupLabels[entry.group]);
-    assert.equal(canEnterOperatorWorkspace(grants, entry.href), true);
+test("unverified navigation and unrelated permissions never admit scoped destinations", () => {
+  for (const permission of [...grants, null]) {
+    assert.equal(canShowNavigation(false, grants, permission), false);
+    assert.equal(canShowNavigation(true, [], permission), false);
+    for (const granted of grants) {
+      assert.equal(canShowNavigation(true, [granted], permission), granted === permission);
+    }
   }
-  assert.equal(entries.some(item => ["/access", "/customers", "/notifications"].includes(item.href)), false);
+  assert.equal(canEnterOperatorWorkspace(grants, "/access"), false);
+  assert.equal(canEnterOperatorWorkspace([], "/access/operators/one", true), true);
+  assert.equal(canEnterOperatorWorkspace([], "/workspace", true), false);
 });
 
-test("function tabs point to existing pages under their canonical permissioned section", () => {
-  const panelRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-  const seen = new Set();
+test("registry matches independent grant projection and route boundaries", () => {
+  assert.equal(new Set(workspaceRegistry.map(entry => entry.href)).size, workspaceRegistry.length);
+  for (const [permission, routes] of Object.entries(routesByGrant)) {
+    for (const route of routes) {
+      const entry = findWorkspaceEntry(route);
+      assert.equal(entry?.permission, permission);
+      assert.equal(findWorkspaceEntry(`${route}/detail/?query=value#anchor`), entry);
+      assert.equal(findWorkspaceEntry(`${route}-other`), null);
+      assert.ok(workspaceGroupLabels[entry.group]);
+    }
+  }
+  for (const path of ["", "/", "/unknown", "/operations-other"]) assert.equal(findWorkspaceEntry(path), null);
+  assert.deepEqual(visibleWorkspaceEntries(["marketing"]).map(entry => entry.href), ["/workspace", "/marketing", "/studio"]);
+  assert.deepEqual(visibleWorkspaceEntries(["operations"]).map(entry => entry.href), ["/workspace", "/operations", "/captains"]);
+});
+
+test("each subsection has an existing page and inherits its canonical parent permission", () => {
+  assert.equal(new Set(workspaceSubsections.map(section => section.href)).size, workspaceSubsections.length);
   for (const section of workspaceSubsections) {
-    assert.equal(seen.has(section.href), false, section.href);
-    seen.add(section.href);
     const parent = workspaceRegistry.find(entry => entry.href === section.parent);
-    assert.ok(parent, section.parent);
-    assert.ok(parent.permission, section.parent);
-    assert.equal(section.href.startsWith(`${section.parent}/`), true, section.href);
-    assert.equal(findWorkspaceEntry(section.href)?.href, section.parent);
+    assert.ok(parent?.permission, section.parent);
+    assert.ok(section.href.startsWith(`${section.parent}/`));
+    assert.equal(findWorkspaceEntry(section.href), parent);
     assert.equal(canEnterOperatorWorkspace([], section.href), false);
-    assert.equal(canEnterOperatorWorkspace([parent.permission], section.href), true);
-    assert.ok(existsSync(path.join(panelRoot, "app", "(workspace)", section.href.slice(1), "page.tsx")), section.href);
+    for (const grant of grants) assert.equal(canEnterOperatorWorkspace([grant], section.href), grant === parent.permission);
+    assert.ok(existsSync(new URL(`../../../app/(workspace)${section.href}/page.tsx`, import.meta.url)), section.href);
   }
 });
 
-test("merchant navigation and page headings use canonical trader/store terminology without altering grants", () => {
-  const merchant = workspaceRegistry.find((entry) => entry.href === "/merchants");
-  assert.equal(merchant?.label, "التجار والمتاجر");
-  assert.equal(merchant?.permission, "merchant");
-  assert.deepEqual(workspaceSubsections.filter((entry) => entry.parent === "/merchants").slice(0, 2).map((entry) => entry.label), [
-    "طلبات انضمام التجار",
-    "إضافة تاجر",
+test("canonical merchant and store labels remain without changing grants", () => {
+  assert.equal(findWorkspaceEntry("/merchants")?.label, "التجار والمتاجر");
+  assert.equal(findWorkspaceEntry("/merchants")?.permission, "merchant");
+  assert.deepEqual(workspaceSubsections.filter(entry => entry.parent === "/merchants").slice(0, 2).map(entry => entry.label), [
+    "مراجعة المتاجر غير المنشورة", "إضافة تاجر",
   ]);
-  const panelRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-  for (const [relative, text] of [
+  for (const [relative, label] of [
     ["app/(workspace)/merchants/page.tsx", "إدارة التجار والمتاجر"],
     ["src/features/stores/stores-workspace.tsx", "التجار والمتاجر"],
     ["app/(workspace)/finance/merchant-store-commissions/page.tsx", "عمولات المتاجر"],
@@ -89,8 +113,8 @@ test("merchant navigation and page headings use canonical trader/store terminolo
     ["app/(workspace)/merchants/public-stores/page.tsx", "صلاحية إدارة التجار"],
     ["app/(workspace)/merchants/public-stores/[storeId]/page.tsx", "صلاحية إدارة التجار"],
   ]) {
-    const source = readFileSync(path.join(panelRoot, relative), "utf8");
-    assert.ok(source.includes(text), relative);
+    const source = readFileSync(new URL(`../../../${relative}`, import.meta.url), "utf8");
+    assert.ok(source.includes(label), relative);
     assert.doesNotMatch(source, /الشركاء|شريك/, relative);
   }
 });

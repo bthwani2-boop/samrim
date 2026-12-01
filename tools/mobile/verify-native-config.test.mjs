@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ for (const [key, slug, packageName, easId] of apps) {
     assert.deepEqual(value.platforms, ["ios", "android", "web"]);
     assert.equal(value.updates.url, `https://u.expo.dev/${easId}`);
     assert.equal(value.runtimeVersion.policy, "appVersion");
+    assert.ok(!Object.hasOwn(value, "entryPoint"), "package main is the only Expo entry owner");
     assert.ok(value.plugins.some(p => p === "expo-router" || (Array.isArray(p) && p[0] === "expo-router")));
     for (const plugin of ["expo-asset", "expo-font", "expo-image", "expo-status-bar", "expo-video"]) {
       assert.ok(value.plugins.includes(plugin), key + " missing SDK58 config plugin " + plugin);
@@ -34,6 +35,33 @@ for (const [key, slug, packageName, easId] of apps) {
   });
 }
 
+test("isolated native config rejects missing owner sources and retains optional asset behavior", () => {
+  const base = mkdtempSync(join(tmpdir(), "bthwani-expo-config-source-"));
+  const relative = "tools/mobile/define-bthwani-expo-app.cjs";
+  const entry = join(base, relative);
+  const css = join(base, "packages/design-system/theme.css");
+  const manifest = join(base, "apps/customer/mobile.config.json");
+  try {
+    for (const folder of ["tools/mobile", "packages/design-system", "apps/customer"])
+      mkdirSync(join(base, folder), { recursive: true });
+    copyFileSync(new URL("./define-bthwani-expo-app.cjs", import.meta.url), entry);
+    const theme = fs.readFileSync(new URL("../../packages/design-system/theme.css", import.meta.url), "utf8");
+    writeFileSync(css, theme.replaceAll("--surface-warm:", "--missing-surface-warm:"));
+    assert.throws(() => require(entry), /Missing --surface-warm/);
+    writeFileSync(css, theme);
+    const { defineBthwaniExpoApp: define } = require(entry);
+    assert.throws(() => define("customer"), /Missing app-owned mobile config/);
+    copyFileSync(new URL("../../apps/customer/mobile.config.json", import.meta.url), manifest);
+    const config = define("customer");
+    assert.equal(config.icon, undefined);
+    assert.equal(config.android.adaptiveIcon, undefined);
+    assert.ok(config.plugins.includes("expo-splash-screen"));
+    assert.ok(!Object.hasOwn(config, "entryPoint"));
+  } finally {
+    delete require.cache[entry];
+    rmSync(base, { recursive: true, force: true });
+  }
+});
 test("native config rejects unadmitted app and unsafe option values", () => {
   assert.throws(() => defineBthwaniExpoApp("app-unknown"), /UNKNOWN_EXPO_SURFACE/);
   assert.throws(() => defineBthwaniExpoApp("app-client"), /UNKNOWN_EXPO_SURFACE/);
@@ -74,6 +102,11 @@ test("remote Android build fails closed for missing maps/Firebase or mismatched 
       () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
       /Missing GOOGLE_SERVICES_JSON EAS file secret/
     );
+    process.env.GOOGLE_SERVICES_JSON = join(folder, "missing-firebase.json");
+    assert.throws(
+      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
+      /Missing GOOGLE_SERVICES_JSON EAS file secret/
+    );
     const directory = join(folder, "firebase-directory-not-file");
     mkdirSync(directory);
     process.env.GOOGLE_SERVICES_JSON = directory;
@@ -103,6 +136,7 @@ test("remote Android build fails closed for missing maps/Firebase or mismatched 
     for (const wrongProject of [
       { project_id: "not-bthwani-platform", project_number: "663095381335" },
       { project_id: "bthwani-platform", project_number: "111111111111" },
+      { project_id: "bthwani-platform" },
     ]) {
       writeFileSync(file, JSON.stringify({
         project_info: wrongProject,
@@ -223,7 +257,8 @@ test("Maps config requires explicit opt-in to mobile.env and rejects missing key
   const names = [
     "BTHWANI_SECRETS_ROOT", "GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER",
     "GOOGLE_MAPS_ANDROID_API_KEY", "GOOGLE_MAPS_IOS_API_KEY_CUSTOMER",
-    "EAS_BUILD", "BTHWANI_ENFORCE_NATIVE_KEYS",
+    "GOOGLE_MAPS_IOS_API_KEY", "GOOGLE_MAPS_ANDROID_API_KEY_APP_CAPTAIN",
+    "GOOGLE_MAPS_IOS_API_KEY_APP_CAPTAIN", "EAS_BUILD", "BTHWANI_ENFORCE_NATIVE_KEYS",
   ];
   const originals = Object.fromEntries(names.map(name => [name, process.env[name]]));
   try {
@@ -248,6 +283,16 @@ test("Maps config requires explicit opt-in to mobile.env and rejects missing key
     assert.ok(maps, "approved explicit root must activate the maps plugin");
     assert.equal(maps[1].androidGoogleMapsApiKey, "synthetic-android");
     assert.equal(maps[1].iosGoogleMapsApiKey, "synthetic-ios");
+    writeFileSync(join(dir, "env", "mobile.env"),
+      "GOOGLE_MAPS_ANDROID_API_KEY=synthetic-shared-android\nGOOGLE_MAPS_IOS_API_KEY=synthetic-shared-ios\n", "utf8");
+    const captain = defineBthwaniExpoApp("app-captain", { maps: true });
+    const captainMaps = captain.plugins.find(p => Array.isArray(p) && p[0] === "react-native-maps");
+    assert.equal(captainMaps?.[1].androidGoogleMapsApiKey, "synthetic-shared-android");
+    assert.equal(captainMaps?.[1].iosGoogleMapsApiKey, "synthetic-shared-ios");
+    process.env.GOOGLE_MAPS_ANDROID_API_KEY_APP_CAPTAIN = "synthetic-specific";
+    const specific = defineBthwaniExpoApp("app-captain", { maps: true });
+    assert.equal(specific.plugins.find(p => Array.isArray(p) && p[0] === "react-native-maps")?.[1].androidGoogleMapsApiKey,
+      "synthetic-specific");
   } finally {
     for (const name of names) {
       if (originals[name] === undefined) delete process.env[name];
@@ -378,6 +423,56 @@ test("conditional Maps config plugins retain their real native dependency withou
     for (const name of names) {
       if (originals[name] === undefined) delete process.env[name];
       else process.env[name] = originals[name];
+    }
+  }
+});
+
+test("canonical registered identities admit all current manifests and reject cross-app ownership", async () => {
+  const { assertRegisteredIdentity } = await import("./verify-app-identity.mjs");
+  const manifests = Object.fromEntries(["customer", "merchant", "captain"].map(name => [
+    name, JSON.parse(fs.readFileSync(new URL("../../apps/" + name + "/mobile.config.json", import.meta.url), "utf8")),
+  ]));
+  for (const [name, manifest] of Object.entries(manifests)) {
+    assert.doesNotThrow(() => assertRegisteredIdentity(name, manifest));
+    for (const [other, foreign] of Object.entries(manifests)) {
+      if (other !== name) assert.throws(() => assertRegisteredIdentity(name, foreign), /registered identity changed/);
+    }
+  }
+});
+
+test("registered identity table fails closed for missing and duplicate rows", async () => {
+  const { assertRegisteredIdentity } = await import("./verify-app-identity.mjs");
+  const source = fs.readFileSync(new URL("../../governance/platform.md", import.meta.url), "utf8");
+  const manifest = JSON.parse(fs.readFileSync(new URL("../../apps/customer/mobile.config.json", import.meta.url), "utf8"));
+  const row = source.split(/\r?\n/).find(line => line.startsWith("| customer | customer |"));
+  assert.ok(row);
+  const folder = mkdtempSync(join(tmpdir(), "bthwani-identity-table-"));
+  try {
+    mkdirSync(join(folder, "governance"));
+    const file = join(folder, "governance", "platform.md");
+    writeFileSync(file, source.replace(row, ""));
+    assert.throws(() => assertRegisteredIdentity("customer", manifest, folder), /Missing registered mobile identity/);
+    writeFileSync(file, source.replace(row, row + "\n" + row));
+    assert.throws(() => assertRegisteredIdentity("customer", manifest, folder), /Invalid registered identity/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("EAS profile admission rejects credential, distribution and toolchain drift", async () => {
+  const { easBuildIssues } = await import("./verify-app-identity.mjs");
+  for (const name of ["customer", "merchant", "captain"]) {
+    const config = JSON.parse(fs.readFileSync(new URL("../../apps/" + name + "/eas.json", import.meta.url), "utf8"));
+    assert.deepEqual(easBuildIssues(name, config), []);
+    for (const [mutate, diagnostic] of [
+      [value => { value.build.development.credentialsSource = "local"; }, /credential ownership/],
+      [value => { value.build.development.distribution = "store"; }, /internally installable APK/],
+      [value => { value.build.base.node = "22.0.0"; }, /toolchain mismatch/],
+      [value => { value.cli.requireCommit = false; }, /safe build settings drift/],
+    ]) {
+      const changed = structuredClone(config);
+      mutate(changed);
+      assert.match(easBuildIssues(name, changed).join("; "), diagnostic);
     }
   }
 });

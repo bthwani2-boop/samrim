@@ -1,46 +1,27 @@
 import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
-import {
-  boundedResponseJSON,
-  isEmptyRequestBody,
-  isTrustedOperatorRequest,
-  operatorIdentityRequest,
-  parsePasskeyOptions,
-  resolveIsolatedOperatorConfig,
-} from "../../../../../src/server/operator-passkey-bff";
-import { unavailableSessionResponse } from "../../../../../src/server/request-security";
+import { isTrustedOperatorRequest, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
+import { boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
+import { parsePasskeyOptions } from "../../../../../src/server/operator-passkey-validation";
+import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  Pragma: "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 
 export async function POST(request: Request) {
   const config = resolveIsolatedOperatorConfig(process.env);
   if (!config) return unavailableSessionResponse();
   if (!isTrustedOperatorRequest(request, config) || !(await isEmptyRequestBody(request))) {
-    return NextResponse.json({ code: "INVALID_REQUEST" }, { status: 400, headers: privateHeaders });
+    return passkeyFailureResponse(400);
   }
+
   try {
-    const upstream = await operatorIdentityRequest(
-      config,
-      identityOperations.beginOperatorPasskeyAuthentication,
-      {},
-    );
-    if (upstream.status !== 200) {
-      return NextResponse.json({ code: "OWNER_UNAVAILABLE" }, { status: 503, headers: privateHeaders });
-    }
-    const options = parsePasskeyOptions(await boundedResponseJSON(upstream));
-    if (!options) {
-      return NextResponse.json({ code: "OWNER_UNAVAILABLE" }, { status: 503, headers: privateHeaders });
-    }
-    return NextResponse.json(options, { status: 200, headers: privateHeaders });
+    const reply = await operatorIdentityRequest(config, identityOperations.beginOperatorPasskeyAuthentication, {});
+    if (reply.status !== 200) return passkeyFailureResponse(reply.status);
+    const options = parsePasskeyOptions(await boundedResponseJSON(reply));
+    if (!options) return passkeyFailureResponse(503);
+    return NextResponse.json(options, { status: 200, headers: privateResponseHeaders });
   } catch {
-    return NextResponse.json({ code: "OWNER_UNAVAILABLE" }, { status: 503, headers: privateHeaders });
+    return passkeyFailureResponse(503);
   }
 }

@@ -1,46 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { loadMappedRenderFixture } from "../../../tools/dev/mapped-render-fixture.mjs";
-
-// Compile the original source with its verified source map for native LCOV.
-const root = fileURLToPath(new URL("../../..", import.meta.url));
-const sourceFile = fileURLToPath(new URL("../src/appearance.tsx", import.meta.url));
-const scratch = mkdtempSync(join(tmpdir(), "bthwani-appearance-test-"));
-let compiled;
-try {
-  const result = spawnSync(
-    process.execPath,
-    [
-      join(root, "node_modules/@typescript/native/bin/tsc"),
-      sourceFile,
-      "--ignoreConfig",
-      "--noResolve",
-      "--noCheck",
-      "--target",
-      "es2022",
-      "--module",
-      "commonjs",
-      "--jsx",
-      "react-jsx",
-      "--inlineSourceMap",
-      "--inlineSources",
-      "--outDir",
-      scratch,
-    ],
-    { cwd: root, encoding: "utf8", timeout: 20000, windowsHide: true },
-  );
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  compiled = readFileSync(join(scratch, "appearance.js"), "utf8");
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
-}
-const loaded = [];
-process.once("exit", () => loaded.length);
+import { resolveTheme } from "@bthwani/design-system/theme";
+import { createMobileAppearanceController } from "../src/appearance-controller.ts";
 
 function deferred() {
   let resolve;
@@ -54,52 +15,22 @@ function deferred() {
 
 const noStorage = { getItem: async () => null, setItem: async () => {} };
 
-function fixture({ platform = "android", nativeSetter = true } = {}) {
+function fixture({ nativeSetter = true } = {}) {
   let scheme = "light";
   const applied = [];
   const subscriptions = new Set();
-  const effects = [];
-  let context;
-  let serverSnapshot = false;
   const appearance = {
     getColorScheme: () => scheme,
     addChangeListener(callback) {
       subscriptions.add(callback);
       return { remove: () => subscriptions.delete(callback) };
     },
-    ...(nativeSetter ? { setColorScheme: (value) => applied.push(value) } : {}),
+    ...(nativeSetter ? { setColorScheme: value => applied.push(value) } : {}),
   };
-  const jsx = (type, props) => ({ type, props });
-  const react = {
-    createContext(initial) {
-      context = { value: initial, Provider: "AppearanceContext" };
-      return context;
-    },
-    useContext: (value) => value.value,
-    useMemo: (factory) => factory(),
-    useEffect: (effect) => effects.push(effect),
-    useSyncExternalStore: (_subscribe, get, getServer) => (serverSnapshot ? getServer() : get()),
-  };
-  const module = loadMappedRenderFixture(compiled, sourceFile, {
-    "@bthwani/design-system/theme": {
-      isThemePreference: (value) => ["system", "light", "dark"].includes(value),
-      resolveTheme: (value) => ({ value, background: value }),
-      resolveThemeName: (value, system) => (value === "system" ? (system === "dark" ? "dark" : "light") : value),
-    },
-    react,
-    "react/jsx-runtime": { jsx, jsxs: jsx },
-    "react-native": { Appearance: appearance, Platform: { OS: platform } },
-    tamagui: { TamaguiProvider: "TamaguiProvider", Theme: "Theme" },
-    "./index": { tamaguiConfig: {} },
-  });
-  loaded.push(module);
   return {
-    api: module.exports,
+    create: options => createMobileAppearanceController({ ...options, appearance }),
     applied,
-    effects,
     subscriptions,
-    setContext: (controller) => { context.value = controller; },
-    useServerSnapshot: () => { serverSnapshot = true; },
     setSystemTheme(value) {
       scheme = value;
       for (const callback of subscriptions) callback({ colorScheme: value });
@@ -109,7 +40,7 @@ function fixture({ platform = "android", nativeSetter = true } = {}) {
 
 function harness(storage = noStorage, options = {}) {
   const env = fixture(options);
-  const controller = env.api.createMobileAppearanceController({ key: "test.theme", storage });
+  const controller = env.create({ key: "test.theme", storage });
   const unmount = controller.mount();
   return { ...env, controller, unmount };
 }
@@ -123,7 +54,7 @@ test("restoration reads the original key and initializes the selected theme", as
   await controller.restore();
   assert.deepEqual(reads, ["test.theme"]);
   assert.deepEqual(controller.getSnapshot(), {
-    preference: "dark", themeName: "dark", theme: { value: "dark", background: "dark" }, ready: true,
+    preference: "dark", themeName: "dark", theme: resolveTheme("dark"), ready: true, saveState: "idle",
   });
   assert.deepEqual(applied, ["dark"]);
   unmount();
@@ -276,13 +207,16 @@ for (const outcome of ["success", "failure"]) {
 test("subscribers observe changes; unsubscribe and invalid choice leave state intact", async () => {
   const { controller, applied, unmount } = harness();
   const observed = [];
-  const unsubscribe = controller.subscribe(() => observed.push(controller.getSnapshot().preference));
+  const unsubscribe = controller.subscribe(() => {
+    const { preference, saveState } = controller.getSnapshot();
+    observed.push([preference, saveState]);
+  });
   await controller.restore();
   await controller.setPreference("dark");
   unsubscribe();
   await controller.setPreference("light");
   await assert.rejects(controller.setPreference("invalid"), /Invalid theme preference/);
-  assert.deepEqual(observed, ["system", "dark"]);
+  assert.deepEqual(observed, [["system", "idle"], ["dark", "saving"], ["dark", "idle"]]);
   assert.deepEqual(applied, ["unspecified", "dark", "light"]);
   assert.equal(controller.getSnapshot().preference, "light");
   unmount();
@@ -305,14 +239,16 @@ test("invalid, absent or unavailable storage initializes system without a second
   }
 });
 
-test("render-only construction has no subscriptions or native writes on Web or Android", () => {
-  for (const platform of ["web", "android"]) {
-    const { api, subscriptions, applied } = fixture({ platform });
-    const controller = api.createMobileAppearanceController({ key: "test.theme", storage: noStorage });
-    assert.equal(controller.getSnapshot().ready, false);
-    assert.equal(subscriptions.size, 0);
-    assert.deepEqual(applied, []);
-  }
+test("render-only construction has no subscriptions, storage access or platform writes", () => {
+  const { create, subscriptions, applied } = fixture();
+  const storage = {
+    getItem() { assert.fail("read during construction"); },
+    setItem() { assert.fail("write during construction"); },
+  };
+  const controller = create({ key: "test.theme", storage });
+  assert.equal(controller.getSnapshot().ready, false);
+  assert.equal(subscriptions.size, 0);
+  assert.deepEqual(applied, []);
 });
 
 test("replayed restore cannot overwrite a pending or committed user intent", async () => {
@@ -356,8 +292,8 @@ test("concurrent initial restoration reads storage once", async () => {
 test("effect cleanup and replay retain one subscription and one initial read", async () => {
   const pending = deferred();
   let reads = 0;
-  const { api, subscriptions, applied } = fixture();
-  const controller = api.createMobileAppearanceController({
+  const { create, subscriptions, applied } = fixture();
+  const controller = create({
     key: "test.theme",
     storage: { getItem: () => { reads++; return pending.promise; }, setItem: async () => {} },
   });
@@ -430,119 +366,188 @@ test("native appearance setter is optional; storage still owns intent", async ()
   unmount();
 });
 
-test("provider wires mount cleanup, stable server snapshot and renderer to the same controller", async () => {
-  const { api, effects, subscriptions, setContext, useServerSnapshot } = fixture();
-  assert.throws(() => api.useMobileAppearance(), /AppearanceProvider required/);
-  const rootLayout = api.createMobileAppearanceRoot(
-    "native.theme",
-    async (key) => { assert.equal(key, "native.theme"); return "dark"; },
-    async () => {},
-    (background) => ({ background }),
-  );
-  const layout = rootLayout();
-  const controller = layout.props.controller;
-  assert.equal(subscriptions.size, 0);
-  const provider = layout.type(layout.props);
-  assert.equal(provider.props.value, controller);
-  setContext(controller);
-  const cleanup = effects.shift()();
-  await controller.restore();
-  const route = layout.props.children.type();
-  assert.equal(route.props.children.background, "dark");
-  const rendered = route.type(route.props);
-  assert.equal(rendered.props.defaultTheme, "dark");
-  assert.equal(rendered.props.children.props.name, "dark");
-  useServerSnapshot();
-  const server = api.useMobileAppearance();
-  assert.equal(server.themeName, "light");
-  assert.equal(server.ready, false);
-  assert.equal(server.setPreference, controller.setPreference);
-  cleanup();
-  assert.equal(subscriptions.size, 0);
-});
-
-test("Web root uses only its app-scoped localStorage key after mount", async () => {
-  const { api, effects, subscriptions, setContext } = fixture({ platform: "web" });
-  const store = new Map([["web.theme", "dark"], ["other.theme", "light"]]);
-  const prior = globalThis.window;
-  globalThis.window = {
-    localStorage: {
-      getItem: (key) => store.get(key) ?? null,
-      setItem: (key, value) => store.set(key, value),
+test("independent app keys persist and recover without mutating the other preference", async () => {
+  const stored = new Map([["customer.theme", "dark"], ["merchant.theme", "light"]]);
+  let failRead = true;
+  let failWrite = false;
+  const storage = {
+    getItem(key) {
+      if (failRead) throw new Error("storage denied");
+      return stored.get(key) ?? null;
+    },
+    setItem(key, value) {
+      if (failWrite) throw new Error("storage full");
+      stored.set(key, value);
     },
   };
+  const customer = fixture().create({ key: "customer.theme", storage });
+  const merchant = fixture().create({ key: "merchant.theme", storage });
+  assert.equal(customer.getSnapshot().ready, false);
+  assert.equal(merchant.getSnapshot().ready, false);
+  const closeCustomer = customer.mount();
+  const closeMerchant = merchant.mount();
   try {
-    const forbidden = async () => { throw new Error("native storage called on Web"); };
-    const RootLayout = api.createMobileAppearanceRoot("web.theme", forbidden, forbidden, (background) => background);
-    const layout = RootLayout();
-    assert.equal(subscriptions.size, 0);
-    layout.type(layout.props);
-    const controller = layout.props.controller;
-    setContext(controller);
-    const cleanup = effects.shift()();
-    await controller.restore();
-    assert.equal(controller.getSnapshot().preference, "dark");
-    await controller.setPreference("light");
-    assert.equal(store.get("web.theme"), "light");
-    assert.equal(store.get("other.theme"), "light");
-    cleanup();
-    assert.equal(subscriptions.size, 0);
+    await customer.restore();
+    assert.equal(customer.getSnapshot().preference, "system");
+    failRead = false;
+    await merchant.restore();
+    assert.equal(merchant.getSnapshot().preference, "light");
+    await customer.setPreference("light");
+    failWrite = true;
+    await assert.rejects(customer.setPreference("dark"), /storage full/);
+    assert.equal(customer.getSnapshot().preference, "light");
+    assert.equal(stored.get("customer.theme"), "light");
+    failWrite = false;
+    await customer.setPreference("dark");
+    assert.equal(stored.get("customer.theme"), "dark");
+    assert.equal(stored.get("merchant.theme"), "light");
+    assert.equal(merchant.getSnapshot().preference, "light");
   } finally {
-    if (prior === undefined) delete globalThis.window;
-    else globalThis.window = prior;
+    closeCustomer();
+    closeMerchant();
   }
 });
 
-test("Web storage is lazy, scoped, and recovers from synchronous access and write failures", async () => {
-  const { api, effects, subscriptions } = fixture({ platform: "web" });
-  const store = new Map([["web.theme", "dark"], ["other.theme", "light"]]);
-  const prior = globalThis.window;
-  let reads = 0;
-  let failAccess = true;
-  let failWrite = false;
-  globalThis.window = {
-    get localStorage() {
-      reads++;
-      if (failAccess) throw new Error("storage denied");
-      return {
-        getItem: (key) => store.get(key) ?? null,
-        setItem: (key, value) => {
-          if (failWrite) throw new Error("storage full");
-          store.set(key, value);
-        },
-      };
-    },
-  };
+test("save admission and failure remain visible to a newly mounted preference surface", async () => {
+  const pending = deferred();
+  const { controller, unmount } = harness({
+    getItem: () => "light",
+    setItem: () => pending.promise,
+  });
+  assert.equal(controller.canSelectPreference(), false);
+  await controller.restore();
+  assert.equal(controller.canSelectPreference(), true);
+  assert.equal(controller.getSnapshot().saveState, "idle");
+  const saving = controller.setPreference("dark");
+  const failure = assert.rejects(saving, /storage failure/);
+  assert.equal(controller.getSnapshot().saveState, "saving");
+  assert.equal(controller.canSelectPreference(), false);
+  unmount();
+  const close = controller.mount();
   try {
-    const forbidden = async () => { throw new Error("native storage called on Web"); };
-    const RootLayout = api.createMobileAppearanceRoot("web.theme", forbidden, forbidden, (background) => background);
-    const layout = RootLayout();
-    const controller = layout.props.controller;
-    assert.equal(reads, 0, "construction must not access browser storage");
-    assert.equal(subscriptions.size, 0);
-    layout.type(layout.props);
-    const cleanup = effects.shift()();
+    assert.equal(controller.getSnapshot().saveState, "saving");
+    assert.equal(controller.canSelectPreference(), false);
+    pending.reject(new Error("storage failure"));
+    await failure;
+    assert.equal(controller.getSnapshot().preference, "light");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(controller.canSelectPreference(), true);
+  } finally { close(); }
+});
+
+test("failed pre-restore writes reconcile the actual durable preference before settling", async () => {
+  for (const restoringFirst of [false, true]) {
+    const read = deferred();
+    let reads = 0;
+    const stored = "dark";
+    const { controller, unmount } = harness({
+      getItem() { reads++; return read.promise; },
+      setItem() { throw new Error("storage failure"); },
+    });
     try {
+      const restoring = restoringFirst ? controller.restore() : undefined;
+      const first = controller.setPreference("light");
+      const second = controller.setPreference("light");
+      const observed = [first, second].map(save => save.catch(error => ({
+        message: error.message, snapshot: controller.getSnapshot(),
+      })));
+      await new Promise(resolve => setImmediate(resolve));
+      const pending = controller.getSnapshot().saveState;
+      read.resolve(stored);
+      const results = await Promise.all(observed);
+      await restoring;
       await controller.restore();
-      assert.equal(controller.getSnapshot().preference, "system");
-      assert.equal(controller.getSnapshot().ready, true);
-      failAccess = false;
-      await controller.setPreference("light");
-      assert.equal(store.get("web.theme"), "light");
-      failWrite = true;
-      await assert.rejects(controller.setPreference("dark"), /storage full/);
-      assert.equal(controller.getSnapshot().preference, "light");
-      assert.equal(store.get("web.theme"), "light");
-      failWrite = false;
-      await controller.setPreference("dark");
-      assert.equal(store.get("web.theme"), "dark");
-      assert.equal(store.get("other.theme"), "light");
+      assert.equal(controller.getSnapshot().preference, stored);
+      assert.equal(controller.getSnapshot().saveState, "failed");
+      assert.equal(pending, "saving");
+      assert.equal(reads, 1);
+      for (const result of results) {
+        assert.equal(result.message, "storage failure");
+        assert.equal(result.snapshot.preference, stored);
+        assert.equal(result.snapshot.saveState, "failed");
+      }
     } finally {
-      cleanup();
+      unmount();
     }
-    assert.equal(subscriptions.size, 0);
+  }
+});
+
+test("a failed intent awaiting its initial baseline cannot overwrite a newer durable success", async () => {
+  const read = deferred();
+  let stored = "dark";
+  const { controller, unmount } = harness({
+    getItem: () => read.promise,
+    setItem(_, value) {
+      if (value === "light") throw new Error("storage failure");
+      stored = value;
+    },
+  });
+  try {
+    const restoring = controller.restore();
+    const failed = assert.rejects(controller.setPreference("light"), /storage failure/);
+    await new Promise(resolve => setImmediate(resolve));
+    await controller.setPreference("system");
+    read.resolve("dark");
+    await Promise.all([failed, restoring]);
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().saveState, "idle");
   } finally {
-    if (prior === undefined) delete globalThis.window;
-    else globalThis.window = prior;
+    unmount();
+  }
+});
+
+test("a temporary read failure never confirms the rendering default", async () => {
+  let reads = 0;
+  let stored = "dark";
+  let available = false;
+  let writable = false;
+  const { controller, unmount } = harness({
+    getItem() {
+      reads++;
+      if (!available) throw new Error("read unavailable");
+      return stored;
+    },
+    setItem(_, value) {
+      if (!writable) throw new Error("write unavailable");
+      stored = value;
+    },
+  });
+  try {
+    await controller.restore();
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().ready, true);
+    await assert.rejects(controller.setPreference("light"), /write unavailable/);
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    available = true;
+    await assert.rejects(controller.setPreference("light"), /write unavailable/);
+    assert.equal(controller.getSnapshot().preference, "dark");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(reads, 3);
+    assert.equal(stored, "dark");
+    writable = true;
+    await controller.setPreference("light");
+    assert.equal(controller.getSnapshot().preference, "light");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+    assert.equal(stored, "light");
+  } finally {
+    unmount();
+  }
+});
+
+test("a default intent can become durable after an unavailable initial read", async () => {
+  let stored = "dark";
+  const { controller, unmount } = harness({
+    getItem() { throw new Error("read unavailable"); },
+    setItem(_, value) { stored = value; },
+  });
+  try {
+    await controller.restore();
+    await controller.setPreference("system");
+    assert.equal(stored, "system");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+  } finally {
+    unmount();
   }
 });

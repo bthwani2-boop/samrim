@@ -7,7 +7,6 @@ import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from
 import { SafeAreaView } from "react-native-safe-area-context";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
-import { resolvePublicStoreOrigin } from "../stores/public-store-origin";
 import AddressEditor from "./address-editor";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 
@@ -208,7 +207,7 @@ export default function AddressesScreen() {
           <Text style={{color:theme.color,fontWeight:"700"}}>{draft.expectedVersion?"تعديل العنوان":"عنوان جديد"}</Text>
           <Text style={{color:theme.color}}>مدينة الخدمة</Text>
           {draft.cityId?<Text style={{color:theme.colorSecondary}}>المدينة المختارة: {serviceCityLabel(draft.cityId)}</Text>:null}
-          <ServiceCityScope origin={resolvePublicStoreOrigin()} currentCity={draft.cityId} disabled={busy||!!pending}
+          <ServiceCityScope origin={(process.env.EXPO_PUBLIC_DSH_API_URL ?? "")} currentCity={draft.cityId} disabled={busy||!!pending}
             onApply={city=>updateDraft(old=>old?{...old,cityId:city}:null)}/>
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}

@@ -2,10 +2,10 @@ package customercart
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"io"
-	"mime"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 // Review is a non-persisted, version-bound DSH snapshot, not a quote or Order.
@@ -57,6 +58,7 @@ type checkoutReviewResult struct {
 	CheckoutReady    bool                                       `json:"checkoutReady"`
 	Blockers         []string                                   `json:"blockers"`
 	StoreSchedule    storeavailability.CustomerScheduleEvidence `json:"storeSchedule"`
+	CityFulfillment  storeavailability.CityFulfillmentEvidence  `json:"cityFulfillmentPolicy"`
 }
 
 const checkoutReviewMaxBody = 4096
@@ -68,25 +70,6 @@ func validRecipientText(v string, max int) bool {
 		utf8.RuneCountInString(v) <= max && !strings.ContainsFunc(v, func(r rune) bool {
 		return unicode.IsControl(r) || r == unicode.ReplacementChar || unicode.Is(unicode.Cf, r)
 	})
-}
-
-func validCheckoutEnvelope(r *http.Request) bool {
-	media := r.Header.Values("Content-Type")
-	if len(media) != 1 || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || !resourceRule.MatchString(r.PathValue("storeID")) ||
-		r.Body == nil || r.ContentLength > checkoutReviewMaxBody {
-		return false
-	}
-	kind, params, err := mime.ParseMediaType(media[0])
-	if err != nil || kind != "application/json" {
-		return false
-	}
-	for key, value := range params {
-		if key != "charset" || !strings.EqualFold(value, "utf-8") {
-			return false
-		}
-	}
-	return true
 }
 
 func checkoutOptional[T any](raw jsontext.Value, dst *T) bool {
@@ -136,16 +119,9 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 }
 
 func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutReviewInput, bool) {
-	if !validCheckoutEnvelope(r) {
-		return checkoutReviewInput{}, false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, checkoutReviewMaxBody))
-	if err != nil {
-		return checkoutReviewInput{}, false
-	}
 	var wire checkoutReviewWire
-	// JSON v2 rejects duplicate names, invalid Unicode and case variants.
-	if err := json.Unmarshal(body, &wire, json.RejectUnknownMembers(true)); err != nil {
+	if !resourceRule.MatchString(r.PathValue("storeID")) ||
+		!decodeCustomerCommand(w, r, checkoutReviewMaxBody, &wire) {
 		return checkoutReviewInput{}, false
 	}
 	return admitCheckoutReview(wire)
@@ -165,17 +141,13 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	store := r.PathValue("storeID")
-	relations := append(snapshotRelations(), "store_operational_availability", "store_operational_weekly_hours")
-	if input.AddressID != "" {
-		relations = append(relations, "customer_addresses", "service_city_delivery_policies")
-	}
-	tx, err := h.begin(ctx, false, relations...)
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	cart, err := snapshot(ctx, tx, actor, store)
+	cart, err := h.snapshot(ctx, tx, actor, store)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -192,32 +164,35 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	// Read the current Store relation in the same repeatable-read transaction
 	// as the cart, publication and offer evidence. The caller requests a
 	// channel; it never grants itself eligibility or financial rights.
-	var eligible bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM stores s JOIN service_cities c ON c.id=s.city_id
-		JOIN verticals v ON v.id=s.vertical_id
+	var city, relation string
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
 		WHERE s.id=$1 AND s.published AND c.active AND v.active
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
-		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))
-	)`, store, input.SalesChannel).Scan(&eligible)
-	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
+	if errors.Is(err, sql.ErrNoRows) {
+		fail(w, 409, "SALES_CHANNEL_NOT_ELIGIBLE")
 		return
 	}
-	if !eligible {
-		fail(w, 409, "SALES_CHANNEL_NOT_ELIGIBLE")
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, store)
+	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	if input.AddressID != "" {
-		delivery, err := readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
+		delivery, err := h.readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
 		if err != nil {
 			fail(w, 503, "OWNER_UNAVAILABLE")
 			return
@@ -231,7 +206,7 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Delivery = &delivery
-		result.DistanceFee, err = readDistanceFeeEstimate(ctx, tx, delivery)
+		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, delivery)
 		if err != nil {
 			fail(w, 503, "OWNER_UNAVAILABLE")
 			return

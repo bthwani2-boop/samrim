@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import YAML from "yaml";
+
+const workflow = YAML.parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
+const bash = process.platform === "win32" ? join(process.env.ProgramFiles, "Git", "bin", "bash.exe") : "bash";
+const expression = value => "$" + "{{ " + value + " }}";
+const step = (job, name) => {
+  const matches = workflow.jobs[job].steps.filter(item => item.name === name);
+  assert.equal(matches.length, 1, name);
+  assert.equal(typeof matches[0].run, "string", name);
+  return matches[0].run;
+};
+
+// Exercise real shell control flow. Fixtures cannot access external tools.
+function run(setup, command, options = {}) {
+  const result = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", setup + "\n" + command], {
+    encoding: "utf8", windowsHide: true, timeout: 10000,
+    ...options,
+  });
+  if (result.error) throw result.error;
+  return { status: result.status, output: result.stdout.replaceAll("\r\n", "\n"), error: result.stderr };
+}
+
+test("candidate admission rejects a different SHA, dirty source and Git failure", () => {
+  const check = step("workspace", "Verify exact candidate checkout");
+  const fixture = (status, output = "", head = "candidate") => run(
+    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS"; return "$FIXTURE_EXIT";; *) return 99;; esac; }',
+    check, { env: { ...process.env, CI_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: output, FIXTURE_EXIT: String(status) } });
+  assert.equal(fixture(0).status, 0);
+  assert.equal(fixture(17).status, 17);
+  assert.notEqual(fixture(0, "dirty").status, 0);
+  assert.notEqual(fixture(0, "", "another-commit").status, 0);
+});
+
+test("package-store admission rejects command failure and empty output", () => {
+  const check = step("quality", "Activate pinned pnpm");
+  const fixture = (status, output = "") => run(
+    'export GITHUB_OUTPUT=/dev/null\ncorepack() { :; }\npnpm() { case "$1" in --version) :;; store) printf "%s" "' + output + '"; return ' + status + ';; *) return 99;; esac; }',
+    check);
+  assert.equal(fixture(0, "/fixture/store").status, 0);
+  assert.equal(fixture(19, "/fixture/store").status, 19);
+  assert.notEqual(fixture(0).status, 0);
+});
+
+test("required CI guard covers every independent CI job and rejects all non-success results", () => {
+  const guard = workflow.jobs.required_ci;
+  assert.equal(guard.name, "fast-guard");
+  assert.equal(guard.if, expression("always()"));
+  const expected = Object.keys(workflow.jobs).filter(name => name !== "required_ci").sort();
+  assert.deepEqual([...guard.needs].sort(), expected);
+  const [check] = guard.steps;
+  assert.equal(check.env.RESULTS, expression("toJSON(needs)"));
+  const results = Object.fromEntries(expected.map(name => [name, { result: "success" }]));
+  const shell = value => run("", check.run, { env: { ...process.env, RESULTS: JSON.stringify(value) } });
+  assert.equal(shell(results).status, 0);
+  assert.notEqual(shell({}).status, 0);
+  assert.notEqual(shell(undefined).status, 0);
+  for (const name of expected) {
+    for (const result of ["failure", "cancelled", "skipped", undefined]) {
+      assert.notEqual(shell({ ...results, [name]: { result } }).status, 0, name + ":" + result);
+    }
+  }
+});
+
+test("Sonar consumes same-run reports from the exact tested source", () => {
+  assert.equal(workflow.env.CI_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
+  const checkoutRef = expression("env.CI_SOURCE_SHA");
+  const sonar = workflow.jobs.sonar;
+  assert.equal(sonar.name, "SonarQube Cloud Quality Gate");
+  assert.equal(Object.hasOwn(workflow.jobs, "windows"), false);
+  assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
+  for (const job of [...sonar.needs, "sonar"]) {
+    assert.equal(workflow.jobs[job].steps[0].with.ref, checkoutRef);
+    step(job, "Verify exact candidate checkout");
+  }
+  const download = sonar.steps.find(item => item.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(download.with, {
+    pattern: "sonar-*-" + checkoutRef, path: "coverage", "merge-multiple": true,
+  });
+  for (const [job, kind] of [["typescript_tests", "js"], ["backend", "go"]]) {
+    const upload = workflow.jobs[job].steps.at(-1);
+    assert.equal(upload.with.name, "sonar-" + kind + "-" + checkoutRef);
+    assert.equal(upload.with["if-no-files-found"], "error");
+  }
+  assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
+});
+
+test("Sonar requires nonempty coverage from JavaScript and all three Go owners", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "coverage"));
+  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out"]
+    .map(name => join(cwd, "coverage", name));
+  const check = () => run("", step("sonar", "Require every coverage report"), { cwd });
+  for (const report of reports) writeFileSync(report, "fixture");
+  assert.equal(check().status, 0);
+  for (const report of reports) {
+    rmSync(report);
+    assert.notEqual(check().status, 0);
+    writeFileSync(report, "");
+    assert.notEqual(check().status, 0);
+    writeFileSync(report, "fixture");
+  }
+});

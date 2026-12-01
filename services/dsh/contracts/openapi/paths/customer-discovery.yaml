@@ -14,7 +14,8 @@ paths:
         '200':
           description: Private page of visible Store identifiers
           headers:
-            Cache-Control: { $ref: '#/components/headers/NoStore' }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema:
@@ -31,10 +32,10 @@ paths:
                   nextCursor:
                     description: Last identifier of a full page when more visible Stores exist.
                     $ref: '../dsh.openapi.yaml#/components/schemas/PublicId'
-        '400': { $ref: '#/components/responses/InvalidRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '503': { $ref: '#/components/responses/ReadUnavailable' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
   /v1/customers/me/favorite-stores/{storeID}:
     parameters:
       - name: storeID
@@ -48,10 +49,10 @@ paths:
       security: [{ OpaqueSession: [] }]
       responses:
         '200': { $ref: '#/components/responses/FavoriteState' }
-        '400': { $ref: '#/components/responses/InvalidRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '503': { $ref: '#/components/responses/ReadUnavailable' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
     put:
       operationId: setCurrentCustomerFavoriteStore
       summary: Set one Store favorite to the requested boolean state
@@ -69,28 +70,19 @@ paths:
                 favorite: { type: boolean }
       responses:
         '200': { $ref: '#/components/responses/FavoriteState' }
-        '400': { $ref: '#/components/responses/InvalidRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/StoreUnavailable' }
-        '503': { $ref: '#/components/responses/WriteUnavailable' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerFavoriteStoreUnavailable' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }
 
 components:
-  headers:
-    NoStore:
-      schema: { type: string, const: no-store }
-  schemas:
-    SessionError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, const: UNAUTHORIZED_OR_OWNER_UNAVAILABLE }
   responses:
     FavoriteState:
       description: Current verified Customer favorite state
       headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
       content:
         application/json:
           schema:
@@ -101,65 +93,3 @@ components:
               actorId: { type: string, minLength: 1, maxLength: 128 }
               storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
               favorite: { type: boolean }
-    InvalidRequest:
-      description: Invalid request, selector or favorite command
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, const: INVALID_REQUEST }
-    Unauthorized:
-      description: No current verified Customer session
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/SessionError' }
-    Forbidden:
-      description: Current session does not carry the Customer role
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/SessionError' }
-    StoreUnavailable:
-      description: Store not publicly eligible for addition
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, const: STORE_UNAVAILABLE }
-    ReadUnavailable:
-      description: Identity or DSH could not verify current favorite state
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE] }
-    WriteUnavailable:
-      description: Identity or DSH could not confirm the mutation; read the owner before another write
-      headers:
-        Cache-Control: { $ref: '#/components/headers/NoStore' }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN] }

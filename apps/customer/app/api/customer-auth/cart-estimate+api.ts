@@ -1,5 +1,3 @@
-import { handleCustomerMerchandiseEstimate } from "../../../src/features/cart/cart-estimate-bff.ts";
+import { handleCartOwner } from "../../../src/features/cart/cart-owner-read-write.ts";
 
-export function GET(request: Request): Promise<Response> {
-  return handleCustomerMerchandiseEstimate(request);
-}
+export function GET(request: Request) { return handleCartOwner(request, "ESTIMATE"); }

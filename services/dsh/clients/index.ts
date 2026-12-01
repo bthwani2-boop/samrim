@@ -2,7 +2,7 @@
 
 
 export type { CaptainInterestInput, CaptainPhoneType, CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "./captain-interest.ts";
-export { captainPhoneTypes, captainVehicleTypes, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
+export { captainInterestFilterQuery, captainPhoneTypes, captainVehicleTypes, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
 export type { CaptainApplicationStatus, CaptainStanding } from "./captain-standing.ts";
 // DSH-owned Captain eligibility and application transport. No client-side role grant.
 export {
@@ -10,32 +10,33 @@ export {
   readCaptainApplication, requestCaptainApplication,
 } from "./captain-standing.ts";
 export type { MerchantCatalogImportChange, MerchantCatalogImportOutcome, MerchantCatalogImportResult, MerchantCatalogImportRow } from "./catalog-import.ts";
-export { merchantCatalogImport, parseMerchantCatalogImportResult, validMerchantCatalogImportChange } from "./catalog-import.ts";
+export { merchantCatalogImport, parseMerchantCatalogImportResult, prepareMerchantCatalogImport, validMerchantCatalogImportChange } from "./catalog-import.ts";
 export type {
   CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityFulfillmentRelation, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult
 } from "./city-policies.ts";
-export { getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicyHistoryPage, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
+export { getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicyHistoryPage, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
+export { consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
 export type { CustomerAddress, CustomerAddressChange, CustomerAddressPage, CustomerAddressRead, CustomerAddressResult, DeliveryServiceability } from "./customer-addresses.ts";
 export { evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, listCustomerAddresses, matchesCustomerAddressChange, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress, validCustomerAddressChange } from "./customer-addresses.ts";
 export type { CustomerCart, CustomerCartChange, CustomerCartLine, CustomerCartMerchandiseEstimate, CustomerCartMerchandiseEstimateLine, CustomerCartResult } from "./customer-cart.ts";
-export { DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "./customer-cart.ts";
+export { DshCartError, isCustomerCartStoreId, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "./customer-cart.ts";
 export type { CustomerCartDirectory, CustomerCartDirectoryEntry } from "./customer-cart-directory.ts";
 export { listCurrentCustomerCarts, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 export type { CheckoutFulfillmentMode, CheckoutRecipientPurpose, CheckoutSalesChannel, CustomerCheckoutBlocker, CustomerCheckoutReview, CustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 export { parseCustomerCheckoutReview, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
-export type { EmployeeRegistrationAttempt, EmployeeRegistrationDraft, EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
-export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
-export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeRecord, EmployeeRegistration } from "./employees.ts";
-export { getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployees, listMerchantEmployees, parseEmployeeDetail, parseEmployeePage, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
+export type { EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
+export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
+export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";
+export { getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployees, listMerchantEmployees, normalizeEmployeeRegistrationDraft, parseEmployeeDetail, parseEmployeePage, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
 export type { FavoriteStorePage, FavoriteStoreState } from "./favorite-stores.ts";
 export { getCustomerFavoriteStore, isFavoriteStoreId, listCustomerFavoriteStores, parseFavoriteStorePage, parseFavoriteStoreState, setCustomerFavoriteStore } from "./favorite-stores.ts";
 export { dshOperations } from "./generated/dsh-operations.ts";
-export type { MerchantCatalogDraftChange, MerchantCatalogDraftEditChange, MerchantCatalogDraftEditResult, MerchantCatalogDraftResult, MerchantCatalogOffer, MerchantCatalogPage, MerchantCatalogStatus, MerchantInventorySummary } from "./merchant-catalog.ts";
-export { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit, validMerchantCatalogSearch, validMerchantCatalogStatus } from "./merchant-catalog.ts";
+export type { MerchantCatalogDraftChange, MerchantCatalogDraftEditChange, MerchantCatalogDraftEditResult, MerchantCatalogDraftHistoryEntry, MerchantCatalogDraftHistoryPage, MerchantCatalogDraftResult, MerchantCatalogOffer, MerchantCatalogPage, MerchantCatalogStatus, MerchantInventorySummary } from "./merchant-catalog.ts";
+export { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantCatalogDraftHistory, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit, validMerchantCatalogSearch, validMerchantCatalogStatus } from "./merchant-catalog.ts";
 export type { MerchantStoreProfile, MerchantStoreProfileChange, MerchantStoreProfileResult } from "./merchant-profile.ts";
-export { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, getMerchantStoreProfile, parseMerchantStoreProfile, validMerchantStoreProfileChange } from "./merchant-profile.ts";
-export type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantRegistrationResult, MerchantStoreRegistration } from "./merchant-registration.ts";
-export { confirmMerchantRegistrationResult, isMerchantRegistrationRejection, merchantRegistrationOptionsByteLimit, parseMerchantRegistrationOptions, parseMerchantRegistrationResult, readMerchantRegistrationOptions, registerMerchantStore, validMerchantStoreRegistration } from "./merchant-registration.ts";
+export { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, getMerchantStoreProfile, parseMerchantStoreProfile, prepareMerchantStoreProfileChange, validMerchantStoreProfileChange } from "./merchant-profile.ts";
+export type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantRegistrationReceipt, MerchantRegistrationResult, MerchantStoreRegistration } from "./merchant-registration.ts";
+export { confirmMerchantRegistrationResult, isMerchantRegistrationRejection, merchantRegistrationOptionsByteLimit, parseMerchantRegistrationOptions, parseMerchantRegistrationReceipt, parseMerchantRegistrationResult, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantRegistrationOperationID, validMerchantStoreRegistration } from "./merchant-registration.ts";
 // DSH-owned Merchant standing contract and transport.
 export type { MerchantDSHStanding, MerchantOwnedStore } from "./merchant-standing.ts";
 export { MerchantStandingError, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
@@ -45,23 +46,23 @@ export type {
 } from "./operator-captains.ts";
 export {
   captainStandingStatuses, changeOperatorCaptainStanding, getOperatorCaptainStanding,
-  isCaptainStandingActorId, listOperatorCaptainStandings,
+  isCaptainStandingActorId, isOperatorCaptainCursor, isOperatorCaptainStanding, isOperatorCaptainStandingPage,
+  listOperatorCaptainStandings, validOperatorCaptainStandingChange,
 } from "./operator-captains.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
 export { isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";
 export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
-export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyActor, matchesOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
+export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyActor, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 export type { PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicVertical } from "./public-discovery.ts";
 export {
-  DshPublicError, estimatePublicOffer, getPublicStore, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals,
-  parseOfferEstimateQuantity,
+  estimatePublicOffer, getPublicStore,
+  isPublicId, isPublicOfferPriceYer, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
-export { servePublicDiscovery } from "./public-discovery-web.ts";
-export type { PendingRegistration } from "./registration-attempt.ts";
-export { matchingPendingRegistration, parsePendingRegistration } from "./registration-attempt.ts";
+export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
+export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
-export { confirmStoreOperationalResult, getStoreOperationalAvailability, parseStoreOperationalAvailability, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export { confirmStoreOperationalResult, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";

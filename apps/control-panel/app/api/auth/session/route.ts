@@ -7,29 +7,15 @@ import {
   rotatePersistentIdentitySession,
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
-import {
-  cookieLifetimeSeconds,
-  isEmptyRequestBody,
-  isTrustedOperatorLoopbackTarget,
-  isTrustedOperatorRequest,
-  OPERATOR_COOKIE,
-  OPERATOR_REFRESH_COOKIE,
-  type OperatorPasskeyConfig,
-  operatorIdentityRequest,
-  readOperatorAccessState,
-  resolveIsolatedOperatorConfig,
-} from "../../../../src/server/operator-passkey-bff";
-import { unavailableSessionResponse } from "../../../../src/server/request-security";
+import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
+import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, type OperatorPasskeyConfig, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
+import { isEmptyRequestBody, operatorIdentityRequest } from "../../../../src/server/operator-passkey-transport";
+import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
+import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const privateHeaders = {
-  "Cache-Control": "private, no-store, max-age=0",
-  Pragma: "no-cache",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-};
 
 // This endpoint is enabled only for isolated loopback HTTP.
 const cookieOptions = { path: "/", httpOnly: true, secure: false, sameSite: "strict" as const };

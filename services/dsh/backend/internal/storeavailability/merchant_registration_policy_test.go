@@ -2,15 +2,10 @@ package storeavailability
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -61,16 +56,16 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 		origin   string
 		status   int
 	}{
-		{"unauthenticated", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", false, "{}", "", 401},
+		{"unauthenticated", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", false, "{}", "", 401},
 		{"customer role", fakeIdentity{actor: VerifiedActor{Subject: "customer-a", Role: "customer"}}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 403},
 		{"merchant role", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 403},
 		{"operator without policy right", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 403},
-		{"invalid city", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "GET", "/v1/operators/cities/CITY_INVALID/store-registration-policy/MARKETPLACE", true, "", "", 400},
-		{"invalid relation", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/SHADOW", true, "", "", 400},
-		{"query injected", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE?actorId=other", true, "", "", 400},
-		{"HEAD disallowed", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "HEAD", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 405},
-		{"invalid JSON", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, `{"unexpected":"field"}`, "", 400},
-		{"cross-origin", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "{}", "https://untrusted.invalid", 403},
+		{"invalid city", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/CITY_INVALID/store-registration-policy/MARKETPLACE", true, "", "", 400},
+		{"invalid relation", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/SHADOW", true, "", "", 400},
+		{"query injected", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE?actorId=other", true, "", "", 400},
+		{"HEAD disallowed", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "HEAD", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 405},
+		{"invalid JSON", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, `{"unexpected":"field"}`, "", 400},
+		{"cross-origin", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "{}", "https://untrusted.invalid", 403},
 		{"identity unavailable", unavailableIdentitySessionAdapter{}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 503},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -102,29 +97,10 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 }
 
 func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_MERCHANT_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: disposable session-01 Merchant PostgreSQL not configured")
-	}
-	if !isolatedMerchantTestDSN(dsn, os.Getenv("BTHWANI_MERCHANT_TEST_CONTAINER"),
-		os.Getenv("PGHOSTADDR"), os.Getenv("BTHWANI_ISOLATED_TEST_MODE")) {
-		t.Fatal("refusing non-disposable session-01 Merchant PostgreSQL")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := merchantFixture(t, "registration_policy", 55*time.Second)
 	db.SetMaxOpenConns(12)
-	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
-	defer cancel()
-	var dbName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&dbName); err != nil || dbName != "merchant_agent01" {
-		t.Fatalf("isolated DB mismatch: %q %v", dbName, err)
-	}
-	schema := fmt.Sprintf("dsh_test_merchant_policy_%d", time.Now().UnixNano())
-	testfixture.Fresh(t, ctx, db, "dsh", schema, filepath.Join("..", "..", "..", "database", "schema"))
-	defer db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	var err error
+
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active) VALUES('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +111,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	operator, err := NewMerchantStoreRegistrar(fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, grants)
+	operator, err := NewMerchantStoreRegistrar(fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, grants)
 	if err != nil {
 		t.Fatal(err)
 	}

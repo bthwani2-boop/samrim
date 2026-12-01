@@ -6,12 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +81,9 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 	if got := invoke("GET", "/v1/stores/registration-options", "", nil); got != 401 {
 		t.Fatalf("anonymous GET = %d", got)
 	}
+	if got := invoke("GET", "/v1/store-registration-receipts/registration-merchant-a-001", "", nil); got != 401 {
+		t.Fatalf("anonymous receipt GET = %d", got)
+	}
 	if got := invoke("POST", "/v1/stores", "", nil); got != 401 {
 		t.Fatalf("anonymous POST = %d", got)
 	}
@@ -108,29 +107,10 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 }
 
 func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_MERCHANT_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: session-01 disposable Merchant PostgreSQL not configured")
-	}
-	if !isolatedMerchantTestDSN(dsn, os.Getenv("BTHWANI_MERCHANT_TEST_CONTAINER"),
-		os.Getenv("PGHOSTADDR"), os.Getenv("BTHWANI_ISOLATED_TEST_MODE")) {
-		t.Fatal("refusing any database other than session-01 disposable Merchant PostgreSQL")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := merchantFixture(t, "registration", 45*time.Second)
 	db.SetMaxOpenConns(15)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	var database string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || database != "merchant_agent01" {
-		t.Fatalf("disposable database mismatch: %q %v", database, err)
-	}
-	schema := fmt.Sprintf("dsh_test_merchant_registration_%d", time.Now().UnixNano())
-	testfixture.Fresh(t, ctx, db, "dsh", schema, filepath.Join("..", "..", "..", "database", "schema"))
-	defer db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	var err error
+
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active) VALUES('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +237,42 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	if err != nil || !replay.Replay || replay.Store.ID != storeID {
 		t.Fatalf("same command must reconcile after policy close: %+v %v", replay, err)
 	}
+	readReceipt := func(registrar *MerchantStoreRegistrar, operation string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/store-registration-receipts/"+operation, nil)
+		r.Header.Set("Authorization", "Bearer synthetic")
+		w := httptest.NewRecorder()
+		NewMerchantRegistrationHandler(registrar).ServeHTTP(w, r)
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("receipt must not be cached")
+		}
+		return w
+	}
+	receiptResponse := readReceipt(first, input.OperationID)
+	var receipt MerchantRegistrationReceipt
+	if receiptResponse.Code != 200 || json.Unmarshal(receiptResponse.Body.Bytes(), &receipt) != nil ||
+		receipt.OperationID != input.OperationID || receipt.Store.ID != storeID {
+		t.Fatalf("committed receipt unavailable after policy close: %d %s", receiptResponse.Code, receiptResponse.Body.String())
+	}
+	revoked, err := NewMerchantStoreRegistrar(&changingMerchantIdentity{}, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := readReceipt(revoked, input.OperationID); response.Code != 401 || strings.Contains(response.Body.String(), storeID) {
+		t.Fatalf("revoked identity exposed receipt: %d", response.Code)
+	}
+	foreign, err := NewMerchantStoreRegistrar(fakeIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent := readReceipt(first, "registration-unknown-001")
+	wrongActor := readReceipt(foreign, input.OperationID)
+	if absent.Code != 404 || wrongActor.Code != 404 || absent.Body.String() != wrongActor.Body.String() ||
+		!strings.Contains(absent.Body.String(), `"REGISTRATION_RECEIPT_NOT_FOUND"`) {
+		t.Fatal("receipt absence and foreign actor must be indistinguishable")
+	}
+	if got := readReceipt(first, "bad"); got.Code != 400 {
+		t.Fatalf("invalid operation receipt selector = %d", got.Code)
+	}
 	newInput := input
 	newInput.OperationID = "registration-merchant-a-002"
 	if _, err = first.Register(ctx, "synthetic", newInput); !errors.Is(err, ErrRegistrationClosed) {
@@ -264,6 +280,9 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	}
 	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id='merchant-b' WHERE id=$1", storeID); err != nil {
 		t.Fatal(err)
+	}
+	if transferred := readReceipt(first, input.OperationID); transferred.Code != 404 || transferred.Body.String() != absent.Body.String() {
+		t.Fatal("former owner can enumerate transferred registration receipt")
 	}
 	if _, err = first.Register(ctx, "synthetic", input); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("former Store owner must not read transferred replay: %v", err)

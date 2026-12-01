@@ -1,103 +1,116 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import test from "node:test";
-import { isolatedPublicDshOrigin, parsePublicStoreBrowse, publicStorePageHref, resolvePublicDshOrigin } from "./public-store-query.ts";
+import { test } from "node:test";
+import { parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
 
-test("Operator ID fields enforce the owner format with the browser's Unicode Sets syntax", () => {
-  for (const route of [
-    "../workspace/public-market-overview.tsx",
-    "../catalog/published-offers.tsx",
-    "../../../app/(workspace)/catalog/categories/page.tsx",
-    "../../../app/(workspace)/merchants/joining/page.tsx",
-    "../../../app/(workspace)/merchants/public-stores/page.tsx",
-    "../../../app/(workspace)/operations/store-availability/page.tsx",
-  ]) {
-    const source = readFileSync(new URL(route, import.meta.url), "utf8");
-    const patterns = Array.from(source.matchAll(/pattern="([^"]+)"/g), match => match[1]);
-    assert.ok(patterns.length, route);
-    for (const pattern of patterns) {
-      const rule = new RegExp(`^(?:${pattern})$`, "v");
-      for (const id of ["sanaa", "store-001", "a".repeat(64)]) assert.ok(rule.test(id), route);
-      for (const id of ["", "Sanaa", "store/1", "store 1", "a".repeat(65)]) assert.ok(!rule.test(id), route);
-    }
+test("directory empty state and scoped filters round trip", () => {
+  assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });
+  assert.deepEqual(parsePublicStoreBrowse({ city: undefined, vertical: "" }), { city: "", query: "" });
+  assert.deepEqual(parsePublicStoreBrowse({ city: "sanaa", vertical: "" }), { city: "sanaa", query: "" });
+  const scope = parsePublicStoreBrowse({ city: "sanaa", q: " \u0645\u062e\u0628\u0632 & + ", vertical: "grocery", cursor: "Ab_20" });
+  assert.deepEqual(scope, { city: "sanaa", query: "\u0645\u062e\u0628\u0632 & +", vertical: "grocery", cursor: "Ab_20" });
+  const url = new URL(publicStorePageHref(scope), "https://example.invalid");
+  assert.equal(url.pathname, "/merchants/public-stores");
+  assert.deepEqual(parsePublicStoreBrowse(Object.fromEntries(url.searchParams)), scope);
+  assert.equal(publicStorePageHref({ city: "sanaa", query: "" }), "/merchants/public-stores?city=sanaa");
+});
+
+test("catalog offer links preserve exact scope and never switch destinations", () => {
+  assert.deepEqual(parsePublishedOfferQuery({}), { storeId: "", query: "" });
+  const scope = parsePublishedOfferQuery({ store: "market-sanaa", q: " tea & # ", cursor: "next_2" });
+  assert.deepEqual(scope, { storeId: "market-sanaa", query: "tea & #", cursor: "next_2" });
+  for (const route of ["/catalog", "/catalog/products"]) {
+    const url = new URL(publishedOfferHref(scope, route), "https://example.invalid");
+    assert.equal(url.pathname, route);
+    assert.equal(url.hash, "");
+    assert.deepEqual(parsePublishedOfferQuery(Object.fromEntries(url.searchParams)), scope);
+  }
+  assert.equal(publishedOfferHref({ storeId: "market-sanaa", query: "" }), "/catalog?store=market-sanaa");
+});
+
+test("all query boundaries reject malformed and non-own selectors", () => {
+  for (const input of [null, [], 1, Object.create({ q: "test" }), { extra: "x" }, { [Symbol("key")]: "x" }]) {
+    assert.equal(parsePublicStoreBrowse(input), null);
+    assert.equal(parsePublishedOfferQuery(input), null);
+    assert.equal(parsePublicStoreDetail("store-a", input), null);
+  }
+  for (const id of ["", "Sanaa", "../store", "a".repeat(65), ["a", "b"], "store?role=admin"]) {
+    assert.equal(parsePublicStoreBrowse({ city: id }), null);
+    assert.equal(parsePublishedOfferQuery({ store: id }), null);
+    assert.equal(parsePublicStoreDetail(id, { city: "sanaa" }), null);
+  }
+  for (const vertical of ["GROCERY", " ", "../private", ["grocery", "pharmacy"]]) {
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", vertical }), null);
+  }
+  assert.equal(parsePublicStoreBrowse({ q: "tea" }), null);
+  assert.equal(parsePublishedOfferQuery({ cursor: "next" }), null);
+  assert.equal(parsePublicStoreDetail("store-a", {}), null);
+});
+
+test("search uses code point bounds and owner Unicode whitespace, not JS trim", () => {
+  for (const q of ["\uFEFFmarket", "market\uFEFF", "\u2003market\u2003", "\u0085market\u0085", "😀".repeat(80)]) {
+    const expected = q.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }).query, expected);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q }).query, expected);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }).offerQuery, expected);
+  }
+  for (const q of [["a", "b"], "x".repeat(81), "😀".repeat(81), "\u0000", "\uD800", "\uDFFF"]) {
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }), null);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q }), null);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
   }
 });
 
-test("operator public Store query accepts bounded city/search and preserves safe paging", () => {
-  assert.deepEqual(parsePublicStoreBrowse({ city: "sanaa", q: "  مخبز  ", cursor: "Ab_12" }), {
-    city: "sanaa", query: "مخبز", cursor: "Ab_12",
-  });
-  assert.equal(publicStorePageHref({ city: "sanaa", query: "متجر", cursor: "a_b" }),
-    "/merchants/public-stores?city=sanaa&q=%D9%85%D8%AA%D8%AC%D8%B1&cursor=a_b");
-  assert.deepEqual(parsePublicStoreBrowse({ city: undefined }), { city: "", query: "" });
-});
-
-test("Operator Store vertical stays scoped across search, detail and paging URLs", () => {
-  const scope = parsePublicStoreBrowse({ city: "sanaa", q: "market", vertical: "grocery", cursor: "next" });
-  assert.deepEqual(scope, { city: "sanaa", query: "market", vertical: "grocery", cursor: "next" });
-  assert.equal(publicStorePageHref(scope),
-    "/merchants/public-stores?city=sanaa&q=market&vertical=grocery&cursor=next");
-  assert.deepEqual(parsePublicStoreBrowse({ city: "sanaa", vertical: "grocery" }), {
-    city: "sanaa", query: "", vertical: "grocery",
-  });
-  assert.deepEqual(parsePublicStoreBrowse({ city: "sanaa", q: "", vertical: "" }), {
-    city: "sanaa", query: "",
-  });
-});
-
-test("invalid search scopes and duplicate parameters fail before any owner read", () => {
-  for (const params of [
-    { city: "Sanaa" }, { city: "../a" }, { city: ["sanaa", "aden"] },
-    { city: "sanaa", vertical: "GROCERY" }, { city: "sanaa", vertical: " " },
-    { city: "sanaa", vertical: ["", "grocery"] },
-    { city: "sanaa", vertical: "../private" }, { city: "sanaa", vertical: ["grocery", "pharmacy"] },
-    { city: "sanaa", q: ["a", "b"] }, { city: "sanaa", q: "x".repeat(81) },
-    { city: "sanaa", q: "\uD800" }, { city: "sanaa", cursor: "x".repeat(513) },
-    { city: "sanaa", cursor: "invalid/" }, { city: "sanaa", extra: "data" },
-    { city: "", cursor: "some-cursor" },
-  ]) {
-    assert.equal(parsePublicStoreBrowse(params), null, JSON.stringify(params));
+test("bounded cursor is preserved and malformed continuation is refused", () => {
+  for (const cursor of ["a", "Ab_12-9", "a".repeat(512)]) {
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", cursor }).cursor, cursor);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", cursor }).cursor, cursor);
+  }
+  for (const cursor of ["", ".", "a/b", "a=".repeat(2), "x".repeat(513), ["a", "b"]]) {
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", cursor }), null);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", cursor }), null);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", cursor }), null);
   }
 });
 
-test("DSH public-read origin is restricted to an explicitly configured local host", () => {
-  assert.equal(isolatedPublicDshOrigin("http://127.0.0.1:3202"), "http://127.0.0.1:3202");
-  assert.equal(isolatedPublicDshOrigin("http://localhost:3202"), "http://localhost:3202");
-  for (const value of [undefined, "http://evil.example:3202", "https://127.0.0.1:3202",
-    "http://127.0.0.1:3202/sub", "http://user@127.0.0.1:3202", "http://127.0.0.1:3202?x=1"]) {
-    assert.equal(isolatedPublicDshOrigin(value), null);
+test("Store detail preserves directory and offer filters independently", () => {
+  const scope = parsePublicStoreDetail("market-sanaa", { city: "sanaa", vertical: "grocery", q: " market ", offerQ: " flour_% & ", cursor: "Ab_20" });
+  assert.deepEqual(scope, { storeId: "market-sanaa", city: "sanaa", vertical: "grocery", query: "market", offerQuery: "flour_% &", cursor: "Ab_20" });
+  const url = new URL(publicStoreDetailHref(scope.storeId, scope), "https://example.invalid");
+  assert.equal(url.pathname, "/merchants/public-stores/market-sanaa");
+  assert.deepEqual(parsePublicStoreDetail(scope.storeId, Object.fromEntries(url.searchParams)), scope);
+  const back = new URL(publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical }), "https://example.invalid");
+  assert.equal(back.searchParams.get("q"), "market");
+  assert.equal(back.searchParams.has("offerQ"), false);
+  assert.equal(back.searchParams.has("cursor"), false);
+  assert.equal(parsePublicStoreBrowse({ city: "sanaa", offerQ: "flour" }), null);
+  assert.deepEqual(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: " " }), { storeId: "store-a", city: "sanaa", query: "" });
+  assert.equal(publicStoreDetailHref("store-a", { city: "sanaa", query: "" }), "/merchants/public-stores/store-a?city=sanaa");
+});
+
+test("native HTML and URL admission enforce the same Unicode scalar boundary without truncation", async () => {
+  const { publicSearchInputPattern } = await import("@bthwani/dsh");
+  assert.equal(typeof publicSearchInputPattern, "string", "forms need the shared Unicode pattern");
+  const nativePattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
+  const astral = String.fromCodePoint(0x1f600);
+  for (const q of ["", "x".repeat(80), astral.repeat(80), astral.repeat(79) + "x", " \u0085market\u2003 ", "\uFEFFmarket", "\u2028", "\u2029"]) {
+    assert.equal(nativePattern.test(q), true, JSON.stringify(q));
+    assert.notEqual(parsePublicStoreBrowse({ city: "sanaa", q }), null);
+    assert.notEqual(parsePublishedOfferQuery({ store: "store-a", q }), null);
+    assert.notEqual(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
+  }
+  for (const q of ["x".repeat(81), astral.repeat(81), astral.repeat(80) + " ", "\uD800", "\uDFFF", "\u0000"]) {
+    assert.equal(nativePattern.test(q), false, JSON.stringify(q));
+    assert.equal(parsePublicStoreBrowse({ city: "sanaa", q }), null);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q }), null);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q }), null);
   }
 });
 
-test("only development may use the fixed isolated DSH loopback fallback", () => {
-  assert.equal(resolvePublicDshOrigin(undefined, "development"), "http://127.0.0.1:3202");
-  assert.equal(resolvePublicDshOrigin(undefined, "production"), null);
-  assert.equal(resolvePublicDshOrigin("http://evil.example:3202", "development"), null);
-  assert.equal(resolvePublicDshOrigin("http://127.0.0.1:3202", "production"), "http://127.0.0.1:3202");
-});
-
-test("public directory and catalog preserve the DSH Unicode search scope and reject non-own parameters", async () => {
-  const { parsePublishedOfferQuery } = await import("./public-store-query.ts");
-  for (const q of ["\uFEFFmarket", "market\uFEFF", "\u2003market\u2003", "\u0085market\u0085"]) {
+test("owner-admitted non-NUL control scalars retain exact public search scope", () => {
+  for (const q of ["\tmarket\r", "a\u0001b", "a\u007fb", "\u0085market\u0085"]) {
     const expected = q.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
     assert.equal(parsePublicStoreBrowse({ city: "sanaa", q })?.query, expected);
-    assert.equal(parsePublishedOfferQuery({ store: "market-sanaa", q })?.query, expected);
+    assert.equal(parsePublishedOfferQuery({ store: "store-a", q })?.query, expected);
+    assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", offerQ: q })?.offerQuery, expected);
   }
-  assert.equal(parsePublicStoreBrowse(Object.create({city:"sanaa"})),null);
-  assert.equal(parsePublishedOfferQuery(Object.create({store:"market-sanaa"})),null);
-});
-
-test("one query boundary handles malformed inputs, invalid code points and owner origin rejection", async () => {
-  const { parsePublishedOfferQuery, parsePublicStoreDetail } = await import("./public-store-query.ts");
-  for (const params of [null, [], 1, Object.create({q:"test"})]) {
-    assert.equal(parsePublicStoreBrowse(params),null);
-    assert.equal(parsePublishedOfferQuery(params),null);
-    assert.equal(parsePublicStoreDetail("store-a",params),null);
-  }
-  for (const q of ["\u007f","\udfff","\u0001","x".repeat(81)]) {
-    assert.equal(parsePublicStoreBrowse({city:"sanaa",q}),null);
-    assert.equal(parsePublishedOfferQuery({store:"store-a",q}),null);
-  }
-  assert.equal(parsePublicStoreDetail(["store-a"],{city:"sanaa"}),null);
-  assert.equal(isolatedPublicDshOrigin("http://127.0.0.1:99999"),null);
 });

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import YAML from "yaml";
 import { generatedOperationSource, generatedOperationsPath, operationRows } from "./generate-openapi-operations.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -58,6 +60,7 @@ const retainedOperations = {
     ["getCurrentCustomerCaptainEligibility", "GET", "/v1/actors/me/captain-eligibility"],
     ["getCurrentCustomerCart", "GET", "/v1/carts/{storeID}"],
     ["getMerchantStoreRegistrationOptions", "GET", "/v1/stores/registration-options"],
+    ["getMerchantStoreRegistrationReceipt", "GET", "/v1/store-registration-receipts/{operationID}"],
     ["getOperatorCaptainStanding", "GET", "/v1/operators/captains/{actorId}/standing"],
     ["getOperatorStoreRegistrationPolicy", "GET", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}"],
     ["getPublicStore", "GET", "/v1/public/stores/{id}"],
@@ -74,6 +77,8 @@ const retainedOperations = {
     ["listPublicStores", "GET", "/v1/public/stores"],
     ["listPublicVerticals", "GET", "/v1/public/verticals"],
     ["markOperatorCaptainInterestContacted", "PATCH", "/v1/operators/captain-interest/{id}/contact"],
+    ["readCurrentMerchantCatalogDraftHistory", "GET", "/v1/stores/{storeID}/catalog/{offerID}/draft-history"],
+    ["readCurrentMerchantInventorySummary", "GET", "/v1/stores/{storeID}/inventory-summary"],
     ["registerCompanyEmployee", "POST", "/v1/operators/employees"],
     ["registerMerchantStore", "POST", "/v1/stores"],
     ["replaceCityStoreOperationalPolicy", "PATCH", "/v1/operators/cities/{cityID}/store-availability-policy"],
@@ -83,8 +88,15 @@ const retainedOperations = {
     ["updateStoreOperationalAvailability", "PATCH", "/v1/stores/{storeID}/availability"],
   ],
   wlt: [
+    ["getCurrentCustomerOrderPaymentAllocation", "GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}"],
     ["getCurrentCustomerWalletBalance", "GET", "/v1/wallets/me"],
+    ["getOperatorCommercialAgreementReview", "GET", "/v1/operators/stores/{storeID}/commercial-agreement"],
+    ["getOwnedMerchantCommercialAgreementReview", "GET", "/v1/merchants/stores/{storeID}/commercial-agreement"],
+    ["getWltDevelopmentHealth", "GET", "/health"],
     ["listCurrentCustomerWalletTransactions", "GET", "/v1/wallets/me/transactions"],
+    ["recordIsolatedFinanceAgreementDecision", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions"],
+    ["recordIsolatedFinanceAgreementProposal", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals"],
+    ["recordIsolatedMerchantAgreementDecision", "POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions"],
   ],
 };
 const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/mine:", wlt: "/v1/wallets/me:" };
@@ -111,8 +123,17 @@ for (const owner of Object.keys(retainedOperations)) {
     const oldPath = samplePaths[owner];
     assert.ok(entry.includes(oldPath), "mutation must target current contract");
     writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:")));
+    assert.throws(() => generatedOperationSource(owner, base), /PathItem reference does not match declared path/);
+    const pathName = oldPath.slice(0, -1);
+    const main = YAML.parse(entry);
+    const ref = main.paths[pathName].$ref;
+    const fragmentFile = path.join(contract, ref.split("#")[0]);
+    const fragment = readFileSync(fragmentFile, "utf8");
+    writeFileSync(fragmentFile, fragment.replace(oldPath, oldPath.replace(":", "-drift:")));
+    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:"))
+      .replace(ref, ref + "-drift"));
     assert.notEqual(generatedOperationSource(owner, base), initial,
-      "a new owner route must invalidate the checked-in generated operation manifest");
+      "a coherent owner route change must invalidate the generated manifest");
   });
 }
 
@@ -141,7 +162,6 @@ test("owner fingerprints detect changes beyond operation names and routes", t =>
   const mutations = [
     ["paths/wallets.yaml", "'403':", "'404':"],
     ["paths/wallets.yaml", "const: no-store", "const: private"],
-    ["paths/wallets.yaml", "- OpaqueSession: []", "- OpaqueSession: [other]"],
     ["paths/wallets.yaml", "#/components/schemas/Error", "#/components/schemas/CustomerWalletBalance"],
     ["wlt.openapi.yaml", "additionalProperties: false", "additionalProperties: true"],
   ];
@@ -165,4 +185,296 @@ test("fingerprints ignore YAML comments and mapping order", t => {
   assert.notEqual(changed, source);
   writeFileSync(filename, "# comment outside the parsed contract\n" + changed);
   assert.equal(generatedOperationSource("wlt", base), baseline);
+});
+
+test("WLT exact YER domains distinguish individual bigint amounts from aggregates", () => {
+  const filename = path.join(root, "services", "wlt", "contracts", "openapi", "wlt.openapi.yaml");
+  const { schemas } = YAML.parse(readFileSync(filename, "utf8")).components;
+  const positiveRef = "#/components/schemas/PositiveInt64Yer";
+  const nonnegativeRef = "#/components/schemas/NonnegativeInt64Yer";
+  const aggregateRef = "#/components/schemas/NonnegativeAggregateYer";
+  const subscriptionRef = "#/components/schemas/AgreementSubscriptionAmountYer";
+  assert.equal(schemas.CustomerFundingTransaction.properties.amountYer.$ref, positiveRef);
+  assert.equal(schemas.OrderPaymentAllocation.properties.totalYer.$ref, positiveRef);
+  for (const name of ["walletYer", "cashYer"]) {
+    assert.equal(schemas.OrderPaymentAllocation.properties[name].$ref, nonnegativeRef);
+  }
+  for (const name of ["balanceYer", "availableYer"]) {
+    assert.equal(schemas.CustomerWalletBalance.properties[name].$ref, aggregateRef);
+  }
+  for (const name of ["AgreementProposalInput", "CommercialAgreementProposalReview"]) {
+    assert.equal(schemas[name].properties.subscriptionAmountYer.$ref, subscriptionRef);
+  }
+  assert.deepEqual(schemas.NonnegativeInt64Yer.oneOf, [{ type: "string", const: "0" }, { $ref: positiveRef }]);
+  assert.deepEqual(schemas.AgreementSubscriptionAmountYer.oneOf, [{ type: "null" }, { $ref: positiveRef }]);
+  assert.equal(schemas.PositiveInt64Yer.type, "string");
+  assert.equal(schemas.NonnegativeAggregateYer.type, "string");
+  const pattern = new RegExp(schemas.PositiveInt64Yer.pattern);
+  const aggregate = new RegExp(schemas.NonnegativeAggregateYer.pattern);
+  const limit = 9223372036854775807n;
+  const candidates = [1n, 9007199254740993n, 10n ** 18n, limit - 1n, limit, limit + 1n, 10n ** 19n - 1n];
+  for (let place = 10n; place <= 10n ** 18n; place *= 10n) {
+    const prefix = limit / place * place;
+    candidates.push(prefix - 1n, prefix, prefix + place - 1n, prefix + place);
+  }
+  for (const amount of candidates) {
+    assert.equal(pattern.test(String(amount)), amount > 0n && amount <= limit, String(amount));
+    assert.equal(aggregate.test(String(amount)), true, String(amount));
+  }
+  assert.equal(aggregate.test("0"), true);
+  assert.equal(pattern.test("0"), false);
+  assert.equal(aggregate.test("9".repeat(38)), true);
+  assert.equal(aggregate.test("9".repeat(39)), false);
+  assert.equal(pattern.test("9".repeat(38)), false);
+  for (const malformed of ["", "01", "-1", "+1", "1.0", "1e3", "1\n"]) {
+    assert.equal(pattern.test(malformed), false, JSON.stringify(malformed));
+    assert.equal(aggregate.test(malformed), false, JSON.stringify(malformed));
+  }
+});
+
+test("WLT proposal contract admits only time text exact at microsecond precision", () => {
+  const filename = path.join(root, "services", "wlt", "contracts", "openapi", "wlt.openapi.yaml");
+  const { proposedEffectiveAt } = YAML.parse(readFileSync(filename, "utf8")).components.schemas.AgreementProposalInput.properties;
+  assert.equal(proposedEffectiveAt.format, "date-time");
+  const pattern = new RegExp(proposedEffectiveAt.pattern);
+  const instant = "2027-01-01T10:00:00";
+  for (const suffix of ["Z", ".1Z", ".000001+03:00", ".0000010000+03:00"]) {
+    assert.match(instant + suffix, pattern);
+  }
+  for (const suffix of [".0000001Z", ".0000010001+03:00", ",000001Z", "+02:60", "+24:00"]) {
+    assert.doesNotMatch(instant + suffix, pattern);
+  }
+});
+
+// Negative cases preserve the previous admission obligations and verify the
+// complete local owner boundary before native validation can follow references.
+for (const [label, mutate, reason] of [
+  ["protected endpoint made public", doc => doc.paths["/v1/wallets/me"].get.security = [], /Explicit owner security/],
+  ["bearer scopes changed", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: ["other"] }], /Explicit owner security/],
+  ["missing explicit security", doc => delete doc.paths["/v1/wallets/me"].get.security, /Explicit owner security/],
+  ["missing 401", doc => delete doc.paths["/v1/wallets/me"].get.responses["401"], /missing 401/],
+  ["missing JSON error schema", doc => delete doc.paths["/v1/wallets/me"].get.responses["403"].content, /Missing JSON response schema/],
+  ["unresolved schema pointer", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../wlt.openapi.yaml#/components/schemas/Unknown", /Unresolved owner reference/],
+  ["network reference", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "https://example.invalid/schema.yaml#/error", /Reference outside canonical owner/],
+  ["foreign owner reference", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../../../identity/contracts/openapi/identity.openapi.yaml#/components/schemas/Error", /outside canonical owner/],
+  ["unlinked route", doc => doc.paths["/v1/unlinked"] = doc.paths["/v1/wallets/me"], /Unlinked owner path/],
+]) {
+  test("owner admission rejects " + label, t => {
+    const { base, contract } = fixture(t, "wlt");
+    const file = path.join(contract, "paths", "wallets.yaml");
+    const doc = YAML.parse(readFileSync(file, "utf8"));
+    mutate(doc);
+    writeFileSync(file, YAML.stringify(doc, { aliasDuplicateObjects: false }));
+    assert.throws(() => generatedOperationSource("wlt", base), reason);
+  });
+}
+
+test("owner admission rejects an orphan module and duplicate YAML keys", t => {
+  const { base, contract } = fixture(t, "wlt");
+  const orphan = path.join(contract, "paths", "orphan.yaml");
+  writeFileSync(orphan, "paths:\n  /orphan:\n    get:\n      operationId: orphan\n");
+  assert.throws(() => generatedOperationSource("wlt", base), /Unreferenced path module/);
+  rmSync(orphan);
+  const file = path.join(contract, "paths", "wallets.yaml");
+  writeFileSync(file, readFileSync(file, "utf8") + "\npaths: {}\n");
+  assert.throws(() => generatedOperationSource("wlt", base), /Invalid YAML/);
+});
+
+test("owner admission rejects linked fragment directories", t => {
+  const { base, contract } = fixture(t, "wlt");
+  const external = path.join(base, "external");
+  cpSync(path.join(contract, "paths"), external, { recursive: true });
+  rmSync(path.join(contract, "paths"), { recursive: true });
+  const linked = path.join(contract, "paths");
+  symlinkSync(external, linked, process.platform === "win32" ? "junction" : "dir");
+  try { assert.throws(() => generatedOperationSource("wlt", base), /Unsafe contract directory/); }
+  finally { rmSync(linked); }
+});
+
+test("native Redocly specification rules reject structurally invalid operation parameters", t => {
+  const { contract } = fixture(t, "wlt");
+  const file = path.join(contract, "paths", "wallets.yaml");
+  const doc = YAML.parse(readFileSync(file, "utf8"));
+  doc.paths["/v1/wallets/me/transactions"].get.parameters[0].in = "invalid-location";
+  writeFileSync(file, YAML.stringify(doc));
+  const cli = path.join(root, "node_modules", "@redocly", "cli", "bin", "cli.js");
+  assert.throws(() => execFileSync(process.execPath, [cli, "lint", "--extends", "spec", path.join(contract, "wlt.openapi.yaml")],
+    { cwd: root, stdio: "pipe", encoding: "utf8", timeout: 30000 }), error => {
+    assert.equal(error.status, 1);
+    assert.match(error.stderr + error.stdout, /invalid-location|parameters.*in|struct/i);
+    return true;
+  });
+});
+function publicationFixture(t, owner = "wlt") {
+  const { base } = fixture(t, owner);
+  for (const relative of ["tools/dev/generate-openapi-operations.mjs", "tools/security/verify-secrets.mjs"]) {
+    const destination = path.join(base, relative);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    cpSync(path.join(root, relative), destination);
+  }
+  symlinkSync(path.join(root, "node_modules"), path.join(base, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir");
+  const target = generatedOperationsPath(owner, base);
+  mkdirSync(path.dirname(target), { recursive: true });
+  const run = (...options) => {
+    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), owner], {
+      cwd: base, encoding: "utf8", windowsHide: true, timeout: 15000,
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  return { base, target, run, expected: generatedOperationSource(owner, base) };
+}
+
+test("actual generator publishes missing and stale output without rewriting an identical projection", t => {
+  const { target, run, expected } = publicationFixture(t);
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(target, "utf8"), expected);
+  writeFileSync(target, "STALE");
+  assert.equal(run().status, 0);
+  assert.equal(readFileSync(target, "utf8"), expected);
+  const old = new Date("2020-01-01T00:00:00Z");
+  utimesSync(target, old, old);
+  const before = statSync(target, { bigint: true });
+  assert.equal(run().status, 0);
+  const after = statSync(target, { bigint: true });
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("actual generator rejects an existing hard-linked output without changing external bytes", t => {
+  const { base, target, run } = publicationFixture(t);
+  const external = path.join(base, "unrelated.txt");
+  writeFileSync(external, "PRESERVE_EXTERNAL");
+  linkSync(external, target);
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(external, "utf8"), "PRESERVE_EXTERNAL");
+  assert.equal(readFileSync(target, "utf8"), "PRESERVE_EXTERNAL");
+});
+
+test("publication cannot overwrite unrelated bytes when the output name changes at the final write boundary", t => {
+  const { base, target, run, expected } = publicationFixture(t);
+  const external = path.join(base, "unrelated.txt");
+  const preload = path.join(base, "race.cjs");
+  writeFileSync(external, "PRESERVE_EXTERNAL");
+  writeFileSync(target, "STALE");
+  // A deterministic race at the actual native file operation, confined to the
+  // disposable fixture. The old path-write follows the replacement hard link.
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'const target = ' + JSON.stringify(target) + ';',
+    'const external = ' + JSON.stringify(external) + ';',
+    'const write = fs.writeFileSync, rename = fs.renameSync;',
+    'let swapped = false;',
+    'function swap() {',
+    '  if (swapped) return;',
+    '  swapped = true;',
+    '  fs.unlinkSync(target);',
+    '  fs.linkSync(external, target);',
+    '  process.stdout.write("FIXTURE_NAME_CHANGED\\n");',
+    '}',
+    'fs.writeFileSync = function(file, ...args) { if (file === target) swap(); return write.call(this, file, ...args); };',
+    'fs.renameSync = function(source, destination) { if (destination === target) swap(); return rename.call(this, source, destination); };',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.match(result.stdout, /FIXTURE_NAME_CHANGED/);
+  assert.equal(readFileSync(external, "utf8"), "PRESERVE_EXTERNAL");
+  if (result.status === 0) assert.equal(readFileSync(target, "utf8"), expected);
+});
+
+test("a concurrent initial publication cannot be overwritten", t => {
+  const { base, target, run } = publicationFixture(t);
+  const preload = path.join(base, "appearing.cjs");
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'const target = ' + JSON.stringify(target) + ';',
+    'const link = fs.linkSync;',
+    'fs.linkSync = function(source, destination) {',
+    '  if (destination === target) fs.writeFileSync(target, "PEER_OUTPUT", { flag: "wx" });',
+    '  return link.call(this, source, destination);',
+    '};',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(target, "utf8"), "PEER_OUTPUT");
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("a native synchronization failure preserves the previous projection and removes only the prepared file", t => {
+  const { base, target, run } = publicationFixture(t);
+  writeFileSync(target, "PREVIOUS");
+  const preload = path.join(base, "failed-sync.cjs");
+  writeFileSync(preload, [
+    'const fs = require("node:fs");',
+    'const { syncBuiltinESMExports } = require("node:module");',
+    'fs.fsyncSync = function() { throw Object.assign(new Error("FIXTURE_SYNC_FAILED"), { code: "EIO" }); };',
+    'syncBuiltinESMExports();',
+  ].join("\n"));
+  const result = run("--require", preload);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /FIXTURE_SYNC_FAILED/);
+  assert.equal(readFileSync(target, "utf8"), "PREVIOUS");
+  assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("a redirected generated output directory is rejected without creating or changing files there", t => {
+  const { base, target, run } = publicationFixture(t);
+  const external = path.join(base, "unrelated-output");
+  mkdirSync(external);
+  const sentinel = path.join(external, path.basename(target));
+  writeFileSync(sentinel, "PRESERVE");
+  rmdirSync(path.dirname(target));
+  symlinkSync(external, path.dirname(target), process.platform === "win32" ? "junction" : "dir");
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.equal(readFileSync(sentinel, "utf8"), "PRESERVE");
+  assert.deepEqual(readdirSync(external), [path.basename(target)]);
+});
+
+test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", () => {
+  const contract = path.join(root, "services", "identity", "contracts", "openapi");
+  const main = YAML.parse(readFileSync(path.join(contract, "identity.openapi.yaml"), "utf8"));
+  const resolveHeader = header => header?.$ref?.startsWith("../identity.openapi.yaml#/components/headers/")
+    ? main.components.headers?.[header.$ref.split("/").at(-1)] : header;
+  const protectedMethods = {
+    "/v1/sessions/current": "GET, DELETE",
+    "/v1/sessions/persistent": "POST",
+    "/v1/sessions/refresh": "POST, DELETE",
+    "/v1/operators/me/permissions/{permission}": "GET",
+  };
+  const gaps = [];
+  for (const file of readdirSync(path.join(contract, "paths"))) {
+    const doc = YAML.parse(readFileSync(path.join(contract, "paths", file), "utf8"));
+    for (const [route, item] of Object.entries(doc.paths)) {
+      for (const operation of Object.values(item)) {
+        if (!operation.operationId) continue;
+        for (const [status, response] of Object.entries(operation.responses)) {
+          const cache = resolveHeader(response.headers?.["Cache-Control"]);
+          if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
+        }
+        if (operation.security.length && operation.responses["401"]) {
+          const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
+          if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
+        }
+        // Method-specific outer Operator routes use mux routing; do not
+        // invent a JSON refusal for an unsupported method on those paths.
+        if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
+        const refusal = operation.responses["405"];
+        const allowed = protectedMethods[route] ?? "POST";
+        const schema = refusal?.content?.["application/json"]?.schema;
+        const error = schema?.$ref === "../identity.openapi.yaml#/components/schemas/MethodNotAllowed"
+          ? main.components.schemas.MethodNotAllowed : schema;
+        if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
+          error?.additionalProperties !== false || !error.required?.includes("error") ||
+          error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
+      }
+    }
+  }
+  assert.deepEqual(gaps, []);
 });

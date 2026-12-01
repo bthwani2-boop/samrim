@@ -83,8 +83,11 @@ test("Captain queue and detail reject owner privacy leaks, scope mismatches and 
 
 test("Captain owner failures preserve their fixed contract codes and never echo owner details", async () => {
   for (const [status, code] of [[401, "UNAUTHORIZED"], [403, "FORBIDDEN"], [404, "NOT_FOUND"], [503, "OWNER_UNAVAILABLE"]]) {
-    await withFetch(async () => json({ error: code, detail: "private" }, status), () => rejects(
+    await withFetch(async () => json({ error: code }, status), () => rejects(
       () => sdk.getOperatorCaptainStanding(base, standing.actorId, bearer), status, code));
+    await withFetch(async () => json({ error: code, detail: "private" }, status), () => rejects(
+      () => sdk.getOperatorCaptainStanding(base, standing.actorId, bearer), status >= 500 ? 503 : 502,
+      status >= 500 ? "OWNER_UNAVAILABLE" : "OWNER_RESPONSE_INVALID"));
   }
 });
 

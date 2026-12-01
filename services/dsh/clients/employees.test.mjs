@@ -81,8 +81,8 @@ test("individual employee lookup validates path, identity, owner scope and 403",
   assert.deepEqual(paths, [`/v1/operators/employees/${id(1)}`]);
   response = json(employee(2));
   await rejects(() => getCompanyEmployee(owner, token, id(1)), 502, "OWNER_RESPONSE_INVALID");
-  response = json({ code: "EMPLOYEE_FORBIDDEN" }, 403);
-  await rejects(() => getCompanyEmployee(owner, token, id(1)), 403, "EMPLOYEE_FORBIDDEN");
+  response = json({ code: "EMPLOYEE_SCOPE_FORBIDDEN" }, 403);
+  await rejects(() => getCompanyEmployee(owner, token, id(1)), 403, "EMPLOYEE_SCOPE_FORBIDDEN");
   await rejects(() => getCompanyEmployee(owner, token, "other/employee"), 400, "EMPLOYEE_QUERY_INVALID");
   assert.equal(paths.length, 3);
 });
@@ -133,8 +133,8 @@ test("employee registration sends one idempotent authenticated write and validat
   assert.deepEqual(JSON.parse(calls[0].options.body), input);
   response = json({ id: id(20), actorId: "not-an-admission" });
   await rejects(() => registerCompanyEmployee(owner, token, input), 502, "OPERATION_RESULT_UNKNOWN");
-  response = json({ code: "EMPLOYEE_CONFLICT" }, 409);
-  await rejects(() => registerCompanyEmployee(owner, token, input), 409, "EMPLOYEE_CONFLICT");
+  response = json({ code: "EMPLOYEE_OPERATION_REUSED" }, 409);
+  await rejects(() => registerCompanyEmployee(owner, token, input), 409, "EMPLOYEE_OPERATION_REUSED");
   for (const bad of [
     { ...input, operationId: "new-key" },
     { ...input, displayName: "" },
@@ -318,6 +318,209 @@ test("registration outcomes retire only a verified validation rejection, not an 
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(400, "OWNER_RESPONSE_INVALID")), "unknown");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(400, "EMPLOYEE_QUERY_INVALID")), "unknown");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(401, "UNAUTHENTICATED")), "denied");
-  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_CONFLICT")), "conflict");
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_OPERATION_REUSED")), "conflict");
   assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(503, "OPERATION_RESULT_UNKNOWN")), "unknown");
+});
+
+test("employee audit admits exactly the DSH owner actor reference domain", async t => {
+  const { parseEmployeeRegistrationAudit } = await import("./employees.ts");
+  const event = { employeeId: id(1), registeredByActorId: "actor-a", recordedAt: "2026-11-24T01:00:00Z" };
+  let response = json(event);
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const actor of ["a".repeat(128), "\u0639".repeat(64), "\uFEFFactor", "\uFFFD"]) {
+    const value = { ...event, registeredByActorId: actor };
+    response = json(value);
+    assert.deepEqual(parseEmployeeRegistrationAudit(value, id(1)), value);
+    assert.deepEqual(await getCompanyEmployeeRegistrationAudit(owner, token, id(1)), value);
+  }
+  for (const actor of ["a".repeat(129), "\u0639".repeat(65), " actor", "actor\u0085", "actor\u0000", "\uD800", "", 42]) {
+    const value = { ...event, registeredByActorId: actor };
+    response = json(value);
+    assert.throws(() => parseEmployeeRegistrationAudit(value, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+    await rejects(() => getCompanyEmployeeRegistrationAudit(owner, token, id(1)), 502, "OWNER_RESPONSE_INVALID");
+  }
+});
+
+test("employee request and receipt boundaries reject non-scalar text and malformed selectors", async t => {
+  const { parseEmployeePage, parseEmployeeDetail, listMerchantEmployees, validEmployeeRegistration } = await import("./employees.ts");
+  const input = { operationId: id(10), displayName: "Example", department: "Support", jobTitle: "Agent", startDate: "2026-11-20" };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; return json({ id: id(20) }); });
+  for (const field of ["displayName", "department", "jobTitle"]) {
+    const invalid = { ...input, [field]: "\uD800" };
+    assert.equal(validEmployeeRegistration(invalid), false);
+    await rejects(() => registerCompanyEmployee(owner, token, invalid), 400, "EMPLOYEE_REGISTRATION_INVALID");
+    assert.throws(() => parseEmployeeDetail({ ...employee(1), [field]: "\uD800" }, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => parseEmployeePage({ items: [employee(1)], nextCursor: null }, ""), { code: "OWNER_RESPONSE_INVALID" });
+  await rejects(() => listMerchantEmployees(owner, token, ["store-a"]), 400, "EMPLOYEE_QUERY_INVALID");
+  assert.equal(calls, 0);
+});
+
+test("employee recovery rejects noncanonical actors and unknown employers before storage access", async () => {
+  const { openEmployeeRegistrationRecovery } = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let reads = 0, digests = 0;
+  const port = {
+    read: async () => { reads++; return null; },
+    digest: async value => { digests++; return createHash("sha256").update(value).digest("hex"); },
+  };
+  for (const actor of ["", " actor", "a\u0000b", "a\u0085b", "\uD800", "م".repeat(65), 42]) {
+    await assert.rejects(openEmployeeRegistrationRecovery(port, "merchant", actor));
+  }
+  for (const employer of ["other", "", null, 42]) {
+    await assert.rejects(openEmployeeRegistrationRecovery(port, employer, "actor-a"));
+  }
+  assert.equal(reads, 0);
+  assert.equal(digests, 0);
+  for (const actor of ["actor-a", "\uFEFFactor", "م".repeat(64), "😀".repeat(32)]) {
+    for (const employer of ["company", "merchant"]) {
+      const recovered = await openEmployeeRegistrationRecovery(port, employer, actor);
+      const expected = createHash("sha256").update(JSON.stringify([actor, "employee-registration"])).digest("hex");
+      assert.equal(recovered.key, "bthwani." + (employer === "company" ? "operator" : "merchant") + ".employee-attempt." + expected);
+    }
+  }
+  await assert.rejects(openEmployeeRegistrationRecovery({ ...port, digest: async () => "../invalid" }, "merchant", "actor-a"));
+  assert.equal(reads, 8);
+});
+
+test("employee recovery distinguishes confirmed owner outcomes from ambiguous failures", async () => {
+  const { employeeRegistrationErrorOutcome } = await import("./index.ts");
+  const unrelated = Object.assign(new Error("unrelated failure"), { status: 401, code: "UNAUTHORIZED" });
+  for (const error of [unrelated, null, { status: 401 }, { status: 403, code: "FORBIDDEN" },
+    new DshPublicError(401, "OPERATION_RESULT_UNKNOWN"), new DshPublicError(403, "STORE_OPERATION_FAILED"),
+    new DshPublicError(409, "EMPLOYEE_CONFLICT"), new DshPublicError(409, "OPERATION_RESULT_UNKNOWN"),
+    new DshPublicError(400, "INVALID_REQUEST")]) {
+    assert.equal(employeeRegistrationErrorOutcome(error), "unknown");
+  }
+  for (const error of [new DshPublicError(401, "UNAUTHENTICATED"),
+    new DshPublicError(403, "EMPLOYEE_SCOPE_FORBIDDEN"), new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED"),
+    new DshPublicError(403, "FORBIDDEN")]) {
+    assert.equal(employeeRegistrationErrorOutcome(error), "denied");
+  }
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(409, "EMPLOYEE_OPERATION_REUSED")), "conflict");
+});
+
+test("employee recovery refuses invalid digest and cancelled claim before persisting an operation", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, employeeRegistrationErrorOutcome } = await import("./index.ts");
+  const { createHash, randomUUID } = await import("node:crypto");
+  let reads = 0, writes = 0, locks = 0;
+  const port = {
+    read: async () => { reads++; return null; },
+    write: async () => { writes++; },
+    lock: async (_key, action) => { locks++; return action(); },
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID,
+  };
+  const recovery = await openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(claimEmployeeRegistration(port, recovery, draft, controller.signal), { name: "AbortError" });
+  await assert.rejects(claimEmployeeRegistration({ ...port, digest: async () => 42 }, recovery, draft), /digest/);
+  await assert.rejects(claimEmployeeRegistration({ ...port, digest: async () => "x" }, recovery, draft), /digest/);
+  assert.deepEqual([reads, writes, locks], [1, 0, 0]);
+  assert.equal(employeeRegistrationErrorOutcome(new DshPublicError(401, "UNAUTHORIZED")), "denied");
+  assert.equal(employeeRegistrationErrorOutcome(new Error("network")), "unknown");
+  assert.equal(employeeRegistrationErrorOutcome(Object.assign(new Error("network"), { status: 401 })), "unknown");
+  assert.equal(employeeRegistrationErrorOutcome(Object.assign(new Error("network"), { status: 403, code: "UNAUTHORIZED" })), "unknown");
+});
+
+test("employee recovery preserves newer generations and confirms settlement only once", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, settleEmployeeRegistration } = await import("./index.ts");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const records = new Map();
+  let writes = 0;
+  const port = {
+    read: async key => records.get(key) ?? null,
+    write: async (key, value) => { writes++; records.set(key, value); },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID,
+  };
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  const initial = await openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  await assert.rejects(settleEmployeeRegistration(port, initial, "confirmed", false), /pending/);
+  assert.equal((await claimEmployeeRegistration(port, initial, { ...draft, displayName: "" })).status, "invalid");
+  assert.equal(writes, 0);
+  const first = await claimEmployeeRegistration(port, initial, draft);
+  for (const outcome of ["denied", "conflict", "unknown"]) {
+    assert.equal(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
+  }
+  assert.equal(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
+  const settled = await settleEmployeeRegistration(port, first.recovery, "confirmed", false);
+  assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "confirmed", true), settled);
+  assert.equal(writes, 2);
+  await assert.rejects(settleEmployeeRegistration(port, settled, "confirmed", false), /pending/);
+  const next = await claimEmployeeRegistration(port, settled, draft);
+  assert.equal(next.status, "claimed");
+  await assert.rejects(settleEmployeeRegistration(port, first.recovery, "confirmed", false), /changed/);
+  assert.deepEqual((await openEmployeeRegistrationRecovery(port, "merchant", "actor-a")).attempt, next.recovery.attempt);
+  assert.equal(writes, 3);
+});
+
+test("employee wire text follows the owner Unicode scalar and normalization domain", async t => {
+  const { normalizeEmployeeRegistrationDraft, validEmployeeRegistration, parseEmployeeDetail, parseEmployeePage } = await import("./index.ts");
+  const draft = { displayName: "Name", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const input = { ...draft, operationId: id(1) };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    calls++;
+    assert.equal(JSON.parse(options.body).displayName, "Name");
+    return json({ id: id(2) });
+  });
+  for (const space of ["\u0085", "\u00a0", "\u2007", "\u202f", "\u3000", "\t"]) {
+    const raw = { ...draft, displayName: space + "Name" + space };
+    assert.deepEqual(normalizeEmployeeRegistrationDraft(raw), draft);
+    assert.equal(validEmployeeRegistration({ ...raw, operationId: id(1) }), true);
+    await registerCompanyEmployee(owner, token, { ...raw, operationId: id(1) });
+    assert.throws(() => parseEmployeeDetail({ ...employee(1), displayName: raw.displayName }, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  for (const value of ["\uFEFF", "\uFEFFName", "Name\uFEFF", "\u{1F600}".repeat(120), "م".repeat(120)]) {
+    assert.equal(validEmployeeRegistration({ ...input, displayName: value }), true);
+    const row = { ...employee(1), displayName: value };
+    assert.deepEqual(parseEmployeeDetail(row, id(1)), row);
+  }
+  for (const value of ["\u0085", "Name\u0085X", "Name\nX", "\u0000", "\uFFFD", "\uD800", "\u{1F600}".repeat(121)]) {
+    assert.equal(validEmployeeRegistration({ ...input, displayName: value }), false);
+    const row = { ...employee(1), displayName: value };
+    assert.throws(() => parseEmployeeDetail(row, id(1)), { code: "OWNER_RESPONSE_INVALID" });
+    assert.throws(() => parseEmployeePage({ items: [row], nextCursor: null }), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.equal(calls, 6);
+});
+
+test("employee recovery retains old trimmed payload and creates new owner-normalized generations", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, settleEmployeeRegistration } = await import("./index.ts");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const records = new Map();
+  const port = {
+    read: async key => records.get(key) ?? null,
+    write: async (key, value) => { records.set(key, value); },
+    lock: async (_key, action) => action(),
+    digest: async text => createHash("sha256").update(text).digest("hex"),
+    randomUUID,
+  };
+  const raw = { displayName: "\uFEFFName\uFEFF", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const old = { ...raw, displayName: "Name" };
+  const initial = await openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const fingerprint = await port.digest(JSON.stringify(Object.values(old)));
+  const stored = JSON.stringify({ fingerprint, operationId: id(1) });
+  records.set(initial.key, stored);
+  const reopened = await openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const replay = await claimEmployeeRegistration(port, reopened, raw);
+  assert.equal(replay.status, "claimed");
+  assert.equal(replay.replay, true);
+  assert.deepEqual(replay.input, { ...old, operationId: id(1) });
+  assert.equal(records.get(initial.key), stored);
+  const settled = await settleEmployeeRegistration(port, replay.recovery, "confirmed", true);
+  const fresh = await claimEmployeeRegistration(port, settled, raw);
+  assert.equal(fresh.status, "claimed");
+  assert.equal(fresh.replay, false);
+  assert.equal(fresh.input.displayName, raw.displayName);
+  assert.notEqual(fresh.input.operationId, id(1));
+  assert.notEqual(fresh.recovery.attempt.fingerprint, fingerprint);
+  const again = await claimEmployeeRegistration(port, fresh.recovery, raw);
+  assert.deepEqual(again.input, fresh.input);
+  assert.equal((await claimEmployeeRegistration(port, fresh.recovery, old)).status, "mismatch");
 });

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 // listVerticals projects the DSH vertical identities with currently published
@@ -36,6 +38,11 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
+	cursor, err := readPublicCursor(r, "verticals", city)
+	if err != nil {
+		cursorError(w, err)
+		return
+	}
 	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -47,14 +54,14 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	after, err := parseCursor(r.URL.Query().Get("cursor"), "verticals", city, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM stores s
-		JOIN verticals v ON v.id=s.vertical_id
-		JOIN service_cities c ON c.id=s.city_id
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
+		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
 		WHERE s.city_id=$1 AND c.active AND v.active AND s.published
 		  AND s.relation='MARKETPLACE' AND v.id>$2
 		GROUP BY v.id ORDER BY v.id LIMIT $3`, city, after, limit+1)
@@ -142,6 +149,11 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 400, "INVALID_LIMIT")
 		return
 	}
+	cursor, err := readPublicCursor(r, "stores", scope)
+	if err != nil {
+		cursorError(w, err)
+		return
+	}
 	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -153,12 +165,12 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	after, err := parseCursor(r.URL.Query().Get("cursor"), "stores", scope, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return
 	}
-	rows, err := s.queryPublicStores(ctx, tx, publicStoreSelection{
+	rows, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{
 		city: city, after: after, search: search, vertical: vertical, limit: limit + 1,
 	})
 	if err != nil {
@@ -194,8 +206,15 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 	jsonResponse(w, 200, result)
 }
 
-// Search is a literal substring, never a SQL LIKE pattern. Hashing its scope
-// keeps even multi-byte search text within the existing bounded cursor format.
+// PostgreSQL translate maps the first four characters to bare Alef and drops
+// the remaining characters: tatweel, common vowel marks and superscript Alef.
+const (
+	searchArabicVariants     = "أإآٱ\u0640\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0670"
+	searchArabicReplacements = "اااا"
+)
+
+// Keep cursors bound to the trimmed input and matching rules. A cursor from
+// the old matcher may have skipped newly matching results before its anchor.
 func publicSearch(r *http.Request, scope string) (string, string, bool) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(values["q"]) > 1 {
@@ -207,7 +226,7 @@ func publicSearch(r *http.Request, scope string) (string, string, bool) {
 	}
 	search := strings.TrimSpace(raw)
 	if search != "" {
-		scope += fmt.Sprintf(":%x", sha256.Sum256([]byte(search)))
+		scope += fmt.Sprintf(":%x", sha256.Sum256([]byte("arabic-v1\x00"+search)))
 	}
 	return search, scope, true
 }

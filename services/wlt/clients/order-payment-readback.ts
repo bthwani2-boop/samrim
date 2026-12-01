@@ -1,7 +1,7 @@
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { actorValid, amountValid, exactRecord, fundingIdValid } from "./validation.ts";
+import { actorValid, exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 export type OrderPaymentAllocation = {
   storeId: string;
@@ -23,11 +23,11 @@ function allocationFrom(value: unknown): OrderPaymentAllocation {
     exactRecord(value, ["storeId", "method", "totalYer", "walletYer", "cashYer", "currency", "state"]);
   if (typeof storeId !== "string" || !/^[a-z0-9-]{1,64}$/.test(storeId) ||
       currency !== "YER" || (state !== "ALLOCATED" && state !== "RELEASED") ||
-      !amountValid(totalYer, true) || !amountValid(walletYer, false) || !amountValid(cashYer, false)) {
+      !int64YerValid(totalYer, true) || !int64YerValid(walletYer, false) || !int64YerValid(cashYer, false)) {
     throw new WltReadError(502);
   }
   const total = BigInt(totalYer), wallet = BigInt(walletYer), cash = BigInt(cashYer);
-  if (total > 9223372036854775807n || wallet + cash !== total ||
+  if (wallet + cash !== total ||
       !((method === "COD" && wallet === 0n) || (method === "WALLET" && cash === 0n) ||
         (method === "MIXED" && wallet > 0n && cash > 0n))) throw new WltReadError(502);
   return { storeId, method, totalYer, walletYer, cashYer, currency, state };

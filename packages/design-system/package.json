@@ -17,10 +17,44 @@
   "scripts": {
     "test": "pnpm run theme:check && pnpm run theme:verify",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "theme:check": "node --loader ./tools/ts-resolver.mjs tools/generate-theme-css.mjs --check",
-    "theme:verify": "node --loader ./tools/ts-resolver.mjs tools/verify-theme-authority.mjs"
+    "theme:check": "node --import ./tools/ts-resolver.mjs tools/generate-theme-css.mjs --check",
+    "theme:verify": "node --import ./tools/ts-resolver.mjs --test tools/theme-authority.test.mjs"
   },
   "devDependencies": {
     "typescript": "7.0.2"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "cache": false,
+        "inputs": [
+          "default",
+          "^default",
+          "nodeToolchain",
+          "designAuthorityConsumers"
+        ]
+      },
+      "theme:verify": {
+        "inputs": [
+          "default",
+          "^default",
+          "nodeToolchain",
+          "designAuthorityConsumers"
+        ]
+      }
+    },
+    "namedInputs": {
+      "designAuthorityConsumers": [
+        "{workspaceRoot}/apps/control-panel/app/layout.tsx",
+        "{workspaceRoot}/apps/control-panel/app/providers.tsx",
+        "{workspaceRoot}/packages/tamagui-config/src/index.ts",
+        "{workspaceRoot}/packages/tamagui-config/src/appearance.tsx",
+        "{workspaceRoot}/packages/tamagui-config/src/animations.ts",
+        "{workspaceRoot}/packages/tamagui-config/src/animations.native.ts",
+        "{workspaceRoot}/apps/customer/package.json",
+        "{workspaceRoot}/apps/merchant/package.json",
+        "{workspaceRoot}/apps/captain/package.json"
+      ]
+    }
   }
 }

@@ -5,18 +5,34 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
+
+type catalogTestIdentity struct {
+	actor   VerifiedActor
+	denied  bool
+	failure error
+}
+
+func (x catalogTestIdentity) ResolveCurrentSession(context.Context, string) (VerifiedActor, error) {
+	if x.failure != nil {
+		return VerifiedActor{}, x.failure
+	}
+	if x.denied {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	return x.actor, nil
+}
+func (catalogTestIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
+	return ErrForbidden
+}
 
 // Selector validation is independent of a database, and must occur before
 // any attempt to read an owner Store or return draft records.
@@ -31,25 +47,25 @@ func TestMerchantCatalogSelectorsAndAuthentication(t *testing.T) {
 		identity          IdentitySessions
 		expected          int
 	}{
-		{"missing bearer", "/v1/stores/store-one/catalog", "", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 401},
-		{"revoked bearer", "/v1/stores/store-one/catalog", "synthetic", fakeIdentity{denied: true}, 401},
-		{"revoked search", "/v1/stores/store-one/catalog?q=Draft&limit=1&cursor=of-a", "synthetic", fakeIdentity{denied: true}, 401},
-		{"revoked valid status", "/v1/stores/store-one/catalog?status=stockout&limit=1&cursor=of-a", "synthetic", fakeIdentity{denied: true}, 401},
-		{"duplicate status", "/v1/stores/store-one/catalog?status=published&status=stockout", "synthetic", fakeIdentity{denied: true}, 400},
-		{"invalid status", "/v1/stores/store-one/catalog?status=unknown", "synthetic", fakeIdentity{denied: true}, 400},
-		{"empty status", "/v1/stores/store-one/catalog?status=", "synthetic", fakeIdentity{denied: true}, 400},
-		{"duplicate search", "/v1/stores/store-one/catalog?q=a&q=b", "synthetic", fakeIdentity{denied: true}, 400},
-		{"invalid UTF8 search", "/v1/stores/store-one/catalog?q=%FF", "synthetic", fakeIdentity{denied: true}, 400},
-		{"NUL search", "/v1/stores/store-one/catalog?q=%00", "synthetic", fakeIdentity{denied: true}, 400},
-		{"long search", "/v1/stores/store-one/catalog?q=" + strings.Repeat("a", 81), "synthetic", fakeIdentity{denied: true}, 400},
-		{"operator without store access", "/v1/stores/store-one/catalog", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
-		{"identity outage", "/v1/stores/store-one/catalog", "synthetic", unavailableIdentitySessionAdapter{}, 503},
-		{"invalid store id", "/v1/stores/INVALID/catalog", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
-		{"duplicate cursor", "/v1/stores/store-one/catalog?cursor=a&cursor=b", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
-		{"unknown selector", "/v1/stores/store-one/catalog?actorId=merchant-b", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
-		{"bad limit", "/v1/stores/store-one/catalog?limit=51", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
-		{"bad zero-padding", "/v1/stores/store-one/catalog?limit=02", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
-		{"malformed escape", "/v1/stores/store-one/catalog?cursor=%ZZ", "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"missing bearer", "/v1/stores/store-one/catalog", "", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 401},
+		{"revoked bearer", "/v1/stores/store-one/catalog", "synthetic", catalogTestIdentity{denied: true}, 401},
+		{"revoked search", "/v1/stores/store-one/catalog?q=Draft&limit=1&cursor=of-a", "synthetic", catalogTestIdentity{denied: true}, 401},
+		{"revoked valid status", "/v1/stores/store-one/catalog?status=stockout&limit=1&cursor=of-a", "synthetic", catalogTestIdentity{denied: true}, 401},
+		{"duplicate status", "/v1/stores/store-one/catalog?status=published&status=stockout", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"invalid status", "/v1/stores/store-one/catalog?status=unknown", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"empty status", "/v1/stores/store-one/catalog?status=", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"duplicate search", "/v1/stores/store-one/catalog?q=a&q=b", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"invalid UTF8 search", "/v1/stores/store-one/catalog?q=%FF", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"NUL search", "/v1/stores/store-one/catalog?q=%00", "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"long search", "/v1/stores/store-one/catalog?q=" + strings.Repeat("a", 81), "synthetic", catalogTestIdentity{denied: true}, 400},
+		{"operator without store access", "/v1/stores/store-one/catalog", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
+		{"identity outage", "/v1/stores/store-one/catalog", "synthetic", catalogTestIdentity{failure: ErrIdentityUnavailable}, 503},
+		{"invalid store id", "/v1/stores/INVALID/catalog", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"duplicate cursor", "/v1/stores/store-one/catalog?cursor=a&cursor=b", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"unknown selector", "/v1/stores/store-one/catalog?actorId=merchant-b", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"bad limit", "/v1/stores/store-one/catalog?limit=51", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"bad zero-padding", "/v1/stores/store-one/catalog?limit=02", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
+		{"malformed escape", "/v1/stores/store-one/catalog?cursor=%ZZ", "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, 400},
 	}
 	for _, tc := range checks {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,19 +89,70 @@ func TestMerchantCatalogSelectorsAndAuthentication(t *testing.T) {
 	if _, err := NewMerchantCatalogHandler(nil, db, "dsh_test_catalog_http"); err == nil {
 		t.Fatal("nil Identity admitted")
 	}
-	if _, err := NewMerchantCatalogHandler(fakeIdentity{}, nil, "dsh_test_catalog_http"); err == nil {
+	if _, err := NewMerchantCatalogHandler(catalogTestIdentity{}, nil, "dsh_test_catalog_http"); err == nil {
 		t.Fatal("nil database admitted")
 	}
-	if _, err := NewMerchantCatalogHandler(fakeIdentity{}, db, "not-valid!"); err == nil {
+	if _, err := NewMerchantCatalogHandler(catalogTestIdentity{}, db, "not-valid!"); err == nil {
 		t.Fatal("invalid schema admitted")
 	}
-	handler, _ := NewMerchantCatalogHandler(fakeIdentity{}, db, "dsh_test_catalog_http")
+	handler, _ := NewMerchantCatalogHandler(catalogTestIdentity{}, db, "dsh_test_catalog_http")
 	for _, method := range []string{"HEAD", "DELETE", "POST"} {
 		req := httptest.NewRequest(method, "/v1/stores/store-one/catalog", nil)
 		result := httptest.NewRecorder()
 		handler.ServeHTTP(result, req)
 		if result.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("%s returned %d", method, result.Code)
+		}
+	}
+}
+
+func TestMerchantCatalogReadActorAdmission(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, route := range []struct {
+		name      string
+		path      string
+		construct func(IdentitySessions, *sql.DB, string) (http.Handler, error)
+	}{
+		{"catalog", "/v1/stores/{storeID}/catalog", NewMerchantCatalogHandler},
+		{"inventory", "/v1/stores/{storeID}/inventory-summary", NewMerchantInventorySummaryHandler},
+		{"history", "/v1/stores/{storeID}/catalog/{offerID}/draft-history", NewMerchantCatalogDraftHistoryHandler},
+	} {
+		for _, tc := range []struct {
+			name, subject string
+			role          identityaccess.ActorRole
+			want          int
+		}{
+			{"empty", "", MerchantRole, 401},
+			{"leading-space", " merchant", MerchantRole, 401},
+			{"embedded-control", "merchant\u0001", MerchantRole, 401},
+			{"nul", "merchant\x00x", MerchantRole, 401},
+			{"invalid-utf8", "merchant\xff", MerchantRole, 401},
+			{"oversize-ascii", strings.Repeat("a", 129), MerchantRole, 401},
+			{"oversize-utf8", strings.Repeat("ش", 65), MerchantRole, 401},
+			{"exact-byte-boundary", strings.Repeat("ش", 64), MerchantRole, 503},
+			{"valid-ascii", "merchant-a", MerchantRole, 503},
+			{"wrong-role", "operator-a", OperatorRole, 403},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				h, err := route.construct(catalogTestIdentity{actor: VerifiedActor{Subject: tc.subject, Role: tc.role}}, db, "dsh_test_catalog_actor")
+				if err != nil {
+					t.Fatal(err)
+				}
+				mux := http.NewServeMux()
+				mux.Handle("GET "+route.path, h)
+				path := strings.NewReplacer("{storeID}", "store-a", "{offerID}", "offer-a").Replace(route.path)
+				req := httptest.NewRequest("GET", path, nil)
+				req.Header.Set("Authorization", "Bearer synthetic")
+				reply := httptest.NewRecorder()
+				mux.ServeHTTP(reply, req)
+				if reply.Code != tc.want || reply.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("got %d want %d: %s", reply.Code, tc.want, reply.Body.String())
+				}
+			})
 		}
 	}
 }
@@ -106,13 +173,13 @@ func (*changingMerchantIdentity) RequireOperatorPermission(context.Context, stri
 func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		identity fakeIdentity
+		identity catalogTestIdentity
 		want     error
 	}{
-		{"same actor", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, nil},
-		{"changed actor", fakeIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, ErrUnknownResult},
-		{"revoked", fakeIdentity{denied: true}, ErrUnknownResult},
-		{"changed role", fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: "customer"}}, ErrUnknownResult},
+		{"same actor", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, nil},
+		{"changed actor", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, ErrUnknownResult},
+		{"revoked", catalogTestIdentity{denied: true}, ErrUnknownResult},
+		{"changed role", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: "customer"}}, ErrUnknownResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service := &MerchantStoreRegistrar{identity: tc.identity}
@@ -124,35 +191,7 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 }
 
 func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: isolated agent-02 PostgreSQL is not configured")
-	}
-	uri, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowLocal := uri.Host == "127.0.0.1:35322"
-	allowContainer := uri.Host == "127.0.0.1:5432" && os.Getenv("BTHWANI_DSH_TEST_CONTAINER") == "bthwani-session02-orderability-pg"
-	if uri.Scheme != "postgres" || (!allowLocal && !allowContainer) ||
-		uri.Path != "/orderability_agent02" || uri.User.Username() != "bthwani_agent02" {
-		t.Fatal("refusing any database except dedicated synthetic orderability_agent02")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	var dbname, user string
-	if err := db.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&dbname, &user); err != nil ||
-		dbname != "orderability_agent02" || user != "bthwani_agent02" {
-		t.Fatalf("isolated database not verified: %v", err)
-	}
-	schema := fmt.Sprintf("dsh_test_catalog_%d", time.Now().UnixNano())
-	testfixture.Fresh(t, ctx, db, "dsh", schema, filepath.Join("..", "..", "..", "database", "schema"))
-	defer db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	db, ctx, schema, dsn := orderabilityFixture(t, "catalog", 30*time.Second)
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',true)",
@@ -162,11 +201,52 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		"INSERT INTO " + schema + ".offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units) VALUES('of-a','catalog-a','p-a','v-a',false,false,1200,0),('of-b','catalog-a','p-b','v-b',true,true,1500,7),('of-foreign','catalog-b','p-foreign','v-foreign',false,false,99,0)",
 	}
 	for _, q := range statements {
-		if _, err = db.ExecContext(ctx, q); err != nil {
+		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
-	merchant := fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
+	// A missing owner schema must never resolve catalog relations in pg_temp.
+	shadow, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shadow.Close()
+	shadow.SetMaxOpenConns(1)
+	for _, relation := range []string{"stores", "offers", "products", "variants"} {
+		if _, err := shadow.ExecContext(ctx, "CREATE TEMP TABLE "+relation+" AS SELECT * FROM "+schema+"."+relation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := readMerchantCatalog(ctx, shadow, schema+"_missing", "merchant-a", "catalog-a", 20, "", "", ""); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing schema catalog shadow must fail closed: %v", err)
+	}
+	if _, err := readMerchantInventorySummary(ctx, shadow, schema+"_missing", "merchant-a", "catalog-a"); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing schema summary shadow must fail closed: %v", err)
+	}
+
+	merchant := catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
+	// The command boundary must reject an absent owner even when a connection
+	// contains a complete temporary imitation of the catalog.
+	if _, err := shadow.ExecContext(ctx, "CREATE TEMP TABLE catalog_draft_commands AS SELECT * FROM "+schema+".catalog_draft_commands"); err != nil {
+		t.Fatal(err)
+	}
+	shadowRegistrar := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: shadow, schema: schema + "_missing"}}
+	shadowCommand := MerchantCatalogDraftChange{OperationID: "shadow-create-0001", Name: "Shadow draft", PriceYER: "100", StockUnits: 1}
+	if _, err := shadowRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", shadowCommand); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing owner catalog command must fail closed: %v", err)
+	}
+	shadowEdit := MerchantCatalogDraftEditChange{OperationID: "shadow-edit-0001", ExpectedVersion: 1, Name: "Shadow edit", PriceYER: "200", StockUnits: 2}
+	if _, err := shadowRegistrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "of-a", shadowEdit); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing owner catalog edit must fail closed: %v", err)
+	}
+	if _, err := shadowRegistrar.CatalogImport(ctx, "synthetic", "catalog-a", "shadow-import-0001", nil, false, 0); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing owner catalog import must fail closed: %v", err)
+	}
+	var shadowCount int
+	if err := shadow.QueryRowContext(ctx, "SELECT count(*) FROM pg_temp.catalog_draft_commands").Scan(&shadowCount); err != nil || shadowCount != 0 {
+		t.Fatalf("unexpected temporary command write: count=%d error=%v", shadowCount, err)
+	}
+
 	handler, err := NewMerchantCatalogHandler(merchant, db, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +313,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		{merchant, summaryPath, "", 401},
 		{merchant, "/v1/stores/catalog-b/inventory-summary", "synthetic", 403},
 		{merchant, summaryPath + "?limit=1", "synthetic", 400},
-		{fakeIdentity{denied: true}, summaryPath, "synthetic", 401},
+		{catalogTestIdentity{denied: true}, summaryPath, "synthetic", 401},
 		{&changingMerchantIdentity{}, summaryPath, "synthetic", 401},
 	} {
 		if code, _ := getSummary(tc.identity, tc.path, tc.bearer); code != tc.status {
@@ -294,7 +374,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if status, _ = get(handler, "/v1/stores/catalog-b/catalog"); status != 403 {
 		t.Fatalf("foreign Store returned %d", status)
 	}
-	revoked, _ := NewMerchantCatalogHandler(fakeIdentity{denied: true}, db, schema)
+	revoked, _ := NewMerchantCatalogHandler(catalogTestIdentity{denied: true}, db, schema)
 	if status, _ = get(revoked, "/v1/stores/catalog-a/catalog"); status != 401 {
 		t.Fatalf("revoked session read %d", status)
 	}
@@ -367,7 +447,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-b", command); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("another Store created draft: %v", e)
 	}
-	otherRegistrar := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}},
+	otherRegistrar := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}},
 		grants: &PostgresStoreGrants{db: db, schema: schema}}
 	if _, e := otherRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", command); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("another Merchant created draft: %v", e)
@@ -524,6 +604,58 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if e = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_edit_commands WHERE actor_id='merchant-a'").Scan(&records); e != nil || records != 2 {
 		t.Fatalf("edit replay wrote unexpected journal count=%d err=%v", records, e)
 	}
+
+	historyHandler, e := NewMerchantCatalogDraftHistoryHandler(merchant, db, schema)
+	if e != nil {
+		t.Fatal(e)
+	}
+	historyRoute := func(handler http.Handler, store, offer, selectors string) (int, MerchantCatalogDraftHistoryPage) {
+		t.Helper()
+		mux := http.NewServeMux()
+		mux.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", handler)
+		req := httptest.NewRequest("GET", "/v1/stores/"+store+"/catalog/"+offer+"/draft-history"+selectors, nil)
+		req.Header.Set("Authorization", "Bearer synthetic")
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		var page MerchantCatalogDraftHistoryPage
+		if res.Code == 200 && json.Unmarshal(res.Body.Bytes(), &page) != nil {
+			t.Fatal("invalid history response")
+		}
+		return res.Code, page
+	}
+	code, history := historyRoute(historyHandler, "catalog-a", draftOfferID, "?limit=1")
+	if code != 200 || history.ActorID != "merchant-a" || history.StoreID != "catalog-a" ||
+		history.OfferID != draftOfferID || history.NextBeforeVersion != "3" || len(history.Entries) != 1 {
+		t.Fatalf("draft history first page: %d %+v", code, history)
+	}
+	entry := history.Entries[0]
+	if entry.Version != 3 || entry.PreviousPriceYER != winning.PriceYER || entry.PriceYER != next.PriceYER ||
+		entry.PreviousStockUnits != winning.StockUnits || entry.StockUnits != next.StockUnits || entry.CommittedAt.IsZero() {
+		t.Fatalf("draft history must reflect immutable transition: %+v", entry)
+	}
+	code, history = historyRoute(historyHandler, "catalog-a", draftOfferID, "?limit=1&beforeVersion=3")
+	if code != 200 || len(history.Entries) != 1 || history.NextBeforeVersion != "" ||
+		history.Entries[0].Version != 2 || history.Entries[0].PreviousPriceYER != command.PriceYER ||
+		history.Entries[0].PriceYER != winning.PriceYER {
+		t.Fatalf("draft history second page: %d %+v", code, history)
+	}
+	code, history = historyRoute(historyHandler, "catalog-a", "of-b", "")
+	if code != 200 || history.Entries == nil || len(history.Entries) != 0 {
+		t.Fatalf("published offer must not fabricate draft history: %d %+v", code, history)
+	}
+	for _, scope := range [][2]string{{"catalog-b", draftOfferID}, {"catalog-a", "of-foreign"}, {"catalog-a", "missing"}} {
+		code, _ = historyRoute(historyHandler, scope[0], scope[1], "")
+		if code != 403 {
+			t.Fatalf("history scope %v returned %d", scope, code)
+		}
+	}
+	revokedHistory, _ := NewMerchantCatalogDraftHistoryHandler(&changingMerchantIdentity{}, db, schema)
+	if code, _ = historyRoute(revokedHistory, "catalog-a", draftOfferID, ""); code != 401 {
+		t.Fatalf("revoked history returned %d", code)
+	}
+	if _, e := readMerchantCatalogDraftHistory(ctx, shadow, schema+"_missing", "merchant-a", "catalog-a", draftOfferID, 20, 0); !errors.Is(e, ErrStoreOwnerUnavailable) {
+		t.Fatalf("missing owner history scope admitted: %v", e)
+	}
 	// Verify both historical transitions independently, including the old values
 	// from the locked version rather than a later read of the current Offer.
 	for _, entry := range []struct {
@@ -647,6 +779,55 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 			t.Fatalf("filtered count %s=%d, summary=%d", tc.selector, count, tc.want)
 		}
 	}
+	t.Run("ExactActorOwnerDomain", func(t *testing.T) {
+		// This is exclusively the disposable fixture. Even if a historical
+		// Store row contains an inadmissible actor, it confers no permission.
+		for _, tc := range []struct {
+			subject string
+			want    int
+		}{
+			{strings.Repeat("ش", 64), http.StatusOK},
+			{strings.Repeat("ش", 65), http.StatusUnauthorized},
+			{"merchant\u0001", http.StatusUnauthorized},
+		} {
+			if _, err := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id=$1 WHERE id='catalog-a'", tc.subject); err != nil {
+				t.Fatal(err)
+			}
+			identity := catalogTestIdentity{actor: VerifiedActor{Subject: tc.subject, Role: MerchantRole}}
+			catalogHandler, err := NewMerchantCatalogHandler(identity, db, schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			historyHandler, err := NewMerchantCatalogDraftHistoryHandler(identity, db, schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalogStatus, catalog := get(catalogHandler, "/v1/stores/catalog-a/catalog")
+			inventoryStatus, inventory := getSummary(identity, summaryPath, "synthetic")
+			historyStatus, history := historyRoute(historyHandler, "catalog-a", draftOfferID, "")
+			if catalogStatus != tc.want || inventoryStatus != tc.want || historyStatus != tc.want {
+				t.Errorf("actor bytes=%d: catalog=%d inventory=%d history=%d want=%d", len(tc.subject), catalogStatus, inventoryStatus, historyStatus, tc.want)
+			}
+			if tc.want == http.StatusOK {
+				if catalog.ActorID != tc.subject || inventory.ActorID != tc.subject || history.ActorID != tc.subject {
+					t.Error("exact admitted owner identity was not preserved")
+				}
+			} else {
+				if _, err := readMerchantCatalog(ctx, db, schema, tc.subject, "catalog-a", 20, "", "", ""); !errors.Is(err, ErrUnauthorized) {
+					t.Errorf("direct catalog read accepted inadmissible actor: %v", err)
+				}
+				if _, err := readMerchantInventorySummary(ctx, db, schema, tc.subject, "catalog-a"); !errors.Is(err, ErrUnauthorized) {
+					t.Errorf("direct inventory read accepted inadmissible actor: %v", err)
+				}
+				if _, err := readMerchantCatalogDraftHistory(ctx, db, schema, tc.subject, "catalog-a", draftOfferID, 20, 0); !errors.Is(err, ErrUnauthorized) {
+					t.Errorf("direct history read accepted inadmissible actor: %v", err)
+				}
+			}
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+schema+".stores SET owner_actor_id='merchant-a' WHERE id='catalog-a'"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T) {
@@ -655,7 +836,7 @@ func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T)
 		t.Fatal(err)
 	}
 	defer db.Close()
-	merchant := fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
+	merchant := catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
 	const path = "/v1/stores/store-a/inventory-summary"
 	for _, tc := range []struct {
 		path, bearer string
@@ -663,8 +844,8 @@ func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T)
 		status       int
 	}{
 		{path, "", merchant, 401},
-		{path, "synthetic", fakeIdentity{denied: true}, 401},
-		{path, "synthetic", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
+		{path, "synthetic", catalogTestIdentity{denied: true}, 401},
+		{path, "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
 		{path + "?limit=1", "synthetic", merchant, 400},
 		{"/v1/stores/INVALID/inventory-summary", "synthetic", merchant, 400},
 	} {
@@ -682,6 +863,46 @@ func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T)
 		mux.ServeHTTP(reply, req)
 		if reply.Code != tc.status || reply.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected inventory response: %d expected %d", reply.Code, tc.status)
+		}
+	}
+}
+
+func TestMerchantDraftHistoryRejectsInvalidScope(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	merchant := catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
+	const route = "/v1/stores/store-a/catalog/of-a/draft-history"
+	for _, tc := range []struct {
+		path, bearer string
+		identity     IdentitySessions
+		status       int
+	}{
+		{route, "", merchant, 401},
+		{route, "synthetic", catalogTestIdentity{denied: true}, 401},
+		{route, "synthetic", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
+		{route + "?limit=0", "synthetic", merchant, 400},
+		{route + "?beforeVersion=2&beforeVersion=3", "synthetic", merchant, 400},
+		{route + "?q=secret", "synthetic", merchant, 400},
+		{route + "?beforeVersion=9007199254740992", "synthetic", merchant, 400},
+		{"/v1/stores/store-a/catalog/INVALID/draft-history", "synthetic", merchant, 400},
+	} {
+		h, err := NewMerchantCatalogDraftHistoryHandler(tc.identity, db, "dsh_test_history")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		mux.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", h)
+		req := httptest.NewRequest("GET", tc.path, nil)
+		if tc.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != tc.status || res.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: status %d expected %d", tc.path, res.Code, tc.status)
 		}
 	}
 }

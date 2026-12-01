@@ -1,349 +1,300 @@
 #!/usr/bin/env node
-// Static ownership evidence for the current pnpm workspace; not runtime authorization.
-import assert from "node:assert/strict";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+// Source ownership and placement; native package resolution and runtime proof remain separate.
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createScanner, SyntaxKind } from "@typescript/native/unstable/ast";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
+import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
-const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain", "control-panel"];
 const services = ["identity", "dsh", "wlt"];
-const rendererOwners = new Set(["design-system", "tamagui-config"]);
-const groups = ["apps", "packages", "services"];
-const extensions = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
-const ignored = new Set(["node_modules", ".next", ".next-dev", ".expo", "dist", "out", "build", "coverage", ".nx"]);
-const purposeName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const forbiddenFeatures = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features"]);
-const merchantAliases = new Set(["partner", "partners", "partner-onboarding"]);
-const featureLayers = new Set(["screens", "components", "hooks", "queries", "mappers", "state", "tests"]);
-const serverLayers = new Set(["auth", "clients", "transport"]);
-const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|android|ios))?(?:\.(?:test|spec))?\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-const nativeRenderer = /^(?:tamagui(?:\/|$)|@tamagui\/|@bthwani\/tamagui-config(?:\/|$)|react-native(?:[-/]|$)|expo(?:[-/]|$)|@expo\/)/;
-const operatorRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|next(?:\/|$)|@next\/)/;
-const label = (base, target) => relative(base, target).replaceAll("\\", "/");
+const rendererPackages = ["design-system", "tamagui-config"];
+const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
+const appSourceRoots = new Set(["app", "src", "tests"]);
+const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx", "dist", "coverage"]);
+const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
+const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
+const serverTiers = new Set(["auth", "clients", "transport"]);
+const aliases = new Set(["partner", "partners"]);
+const tiers = new Set(["screens", "components", "hooks", "queries", "mappers", "state", "tests"]);
+const kebab = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const decoder = new TextDecoder("utf-8", { fatal: true });
 
-function info(path) {
-  return lstatSync(path, { throwIfNoEntry: false });
-}
-function within(base, target) {
-  const part = relative(base, target);
-  return !isAbsolute(part) && part !== ".." && !part.startsWith("../") && !part.startsWith("..\\");
-}
-function ownerOf(file, base) {
-  for (const group of groups) {
-    const folder = join(base, group);
-    if (!within(folder, file)) continue;
-    const name = label(folder, file).split("/")[0];
-    if (name) return group + "/" + name;
-  }
+function literal(node) {
+  if (node?.type === "StringLiteral") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0].value.cooked;
   return null;
 }
 
-// Reuse the pinned TypeScript 7 lexical scanner: comments are not imports,
-// and computed module references are rejected rather than guessed.
-function moduleReferences(source) {
-  const scanner = createScanner(true, undefined, source);
-  const tokens = [];
+function member(node) {
+  return ["MemberExpression", "OptionalMemberExpression"].includes(node?.type);
+}
+
+function property(node) {
+  return node.computed ? literal(node.property) : node.property?.name;
+}
+
+function loader(node) {
+  if (node?.type === "Identifier" && node.name === "require") return true;
+  if (!member(node)) return false;
+  const obj = node.object;
+  return (obj.type === "Identifier" && (
+    (obj.name === "require" && property(node) === "resolve") ||
+    (obj.name === "module" && property(node) === "require")
+  )) || (obj.type === "MetaProperty" && obj.meta.name === "import" && obj.property.name === "meta" && property(node) === "resolve");
+}
+
+export function moduleReferences(source, filename) {
+  const references = [];
   const issues = [];
-  let previousEnd = -1;
-  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
-    const end = scanner.getTokenEnd();
-    if (end <= previousEnd) {
-      issues.push("Module scanner did not advance; source cannot be verified safely");
-      break;
-    }
-    previousEnd = end;
-    tokens.push({ kind, text: scanner.getTokenText(), value: scanner.getTokenValue() });
-  }
-  const specs = new Set();
-  const record = (index) => {
-    const token = tokens[index];
-    if (token && (token.kind === SyntaxKind.StringLiteral ||
-        token.kind === SyntaxKind.NoSubstitutionTemplateLiteral)) {
-      specs.add(token.value);
-    } else {
-      issues.push("Computed module specifier cannot be checked for owner isolation");
-    }
-  };
-  const recordCall = (index) => {
-    if (tokens[index + 1]?.kind !== SyntaxKind.CloseParenToken) {
-      issues.push("Computed module specifier cannot be checked for owner isolation");
-    } else record(index);
-  };
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    const next = tokens[i + 1];
-    if (token.kind === SyntaxKind.ImportKeyword) {
-      if (next?.kind === SyntaxKind.OpenParenToken) recordCall(i + 2);
-      else if (next?.kind === SyntaxKind.StringLiteral) record(i + 1);
-      else if (next?.kind === SyntaxKind.DotToken &&
-          tokens[i + 2]?.text === "meta" && tokens[i + 3]?.kind === SyntaxKind.DotToken &&
-          tokens[i + 4]?.text === "resolve" && tokens[i + 5]?.kind === SyntaxKind.OpenParenToken) recordCall(i + 6);
-    } else if (token.text === "require") {
-      if (next?.kind === SyntaxKind.OpenParenToken) recordCall(i + 2);
-      else if (next?.kind === SyntaxKind.DotToken && tokens[i + 2]?.text === "resolve" &&
-          tokens[i + 3]?.kind === SyntaxKind.OpenParenToken) recordCall(i + 4);
-    } else if (token.text === "from" && next?.kind === SyntaxKind.StringLiteral) {
-      record(i + 1);
-    }
-  }
-  return { specs: [...specs], issues };
-}
-export function importSpecifiers(source) {
-  return moduleReferences(source).specs;
-}
-
-function exportNames(manifest) {
-  const value = manifest?.exports;
-  if (typeof value === "string" || Array.isArray(value)) return new Set(["."]);
-  if (!value || typeof value !== "object") return new Set();
-  const keys = Object.keys(value);
-  return new Set(keys.some(key => key.startsWith(".")) ? keys : keys.length ? ["."] : []);
-}
-
-function referenceIssues(file, references, base, inventory) {
-  const current = ownerOf(file, base);
-  if (!current) return [];
-  const { specs } = references;
-  const issues = [...references.issues];
-  const shared = current.startsWith("packages/");
-  const mobile = current.startsWith("apps/") && current !== "apps/control-panel" || current === "packages/tamagui-config";
-  for (const spec of specs) {
-    const workspace = /^@bthwani\/([^/]+)(\/.*)?$/.exec(spec);
-    const ownerName = workspace?.[1];
-    if (shared && services.includes(ownerName)) {
-      issues.push("Presentation package cannot depend on a business owner: " + spec);
-    } else if (current === "apps/control-panel" && nativeRenderer.test(spec)) {
-      issues.push("Operator cannot import Expo/Tamagui renderer: " + spec);
-    } else if (mobile && operatorRenderer.test(spec)) {
-      issues.push("Expo renderer cannot import Ant/Next: " + spec);
-    } else if (shared && current !== "packages/tamagui-config" && (nativeRenderer.test(spec) || operatorRenderer.test(spec))) {
-      issues.push("Semantic design source or domain-neutral shared package cannot depend on a renderer: " + spec);
-    } else if (apps.includes(ownerName) && current !== "apps/" + ownerName) {
-      issues.push("Cross-app package import " + current + " -> apps/" + ownerName + ": " + spec);
-    } else if (/^(apps|packages|services)\//.test(spec) || spec.startsWith("@apps/")) {
-      issues.push("Use an owner package export, not a private source path: " + spec);
-    } else if (workspace && /\/(src|clients|backend|database|contracts)(\/|$)/.test(spec)) {
-      issues.push("Private workspace path is not an approved package export: " + spec);
-    } else if (services.includes(ownerName) && workspace?.[2]) {
-      issues.push("Private service package subpath is not a declared export: " + spec);
-    } else if (workspace && !apps.includes(ownerName) && inventory) {
-      const target = inventory.byName.get(ownerName);
-      const exported = workspace[2] ? "." + workspace[2] : ".";
-      if (!target || (target.manifest && !exportNames(target.manifest).has(exported))) {
-        issues.push("Workspace package import is not a declared public export: " + spec);
-      }
-    } else if (spec.startsWith(".")) {
-      const destination = ownerOf(resolve(dirname(file), spec), base);
-      if (destination && destination !== current) {
-        issues.push("Cross-owner source import " + current + " -> " + destination + ": " + spec);
-      }
-    }
-  }
-  return issues;
-}
-
-export function sourceBoundaryIssues(file, source, base = root) {
-  return referenceIssues(file, moduleReferences(source), base, null);
-}
-
-// Inspect directories without following source links or accepting a generated
-// dependency-only directory as a new workspace owner.
-function safeEntries(folder, issues, base, description) {
-  const metadata = info(folder);
-  if (!metadata) return [];
-  if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-    issues.push(label(base, folder) + ": " + description);
-    return [];
-  }
-  return readdirSync(folder, { withFileTypes: true }).filter(entry => !ignored.has(entry.name));
-}
-function manifestOf(folder, issues, base) {
-  const path = join(folder, "package.json");
-  const metadata = info(path);
-  if (!metadata) return null;
-  if (!metadata.isFile() || metadata.isSymbolicLink()) {
-    issues.push(label(base, path) + ": workspace manifest must be a regular file");
-    return null;
-  }
+  const extension = extname(filename).toLowerCase();
+  const ts = [".ts", ".tsx", ".mts", ".cts"].includes(extension);
+  const plugins = ts ? ["typescript"] : [];
+  if (!ts || extension === ".tsx") plugins.push("jsx");
+  let tree;
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    issues.push(label(base, path) + ": invalid workspace manifest");
-    return null;
+    tree = parse(source, { sourceType: "unambiguous", plugins, createImportExpressions: true });
+  } catch (error) {
+    return { references, issues: ["invalid syntax: " + error.message] };
   }
-}
-function sharedPackageIsAdmitted(name, folder, manifest) {
-  if (!purposeName.test(name) || forbiddenFeatures.has(name) ||
-      apps.includes(name) || services.includes(name) ||
-      manifest?.name !== "@bthwani/" + name || manifest.private !== true ||
-      !exportNames(manifest).has(".")) return false;
-  // Additional neutral packages use explicit local source exports. A package
-  // export may have platform/type conditions, but never point outside its owner.
-  const validate = value => {
-    if (typeof value === "string") {
-      if (!value.startsWith("./src/") || value.includes("*")) return false;
-      const target = resolve(folder, value);
-      const src = join(folder, "src");
-      if (!within(src, target) || !info(target)?.isFile()) return false;
-      for (let parent = dirname(target); within(src, parent); parent = dirname(parent)) {
-        const metadata = info(parent);
-        if (!metadata?.isDirectory() || metadata.isSymbolicLink()) return false;
-        if (parent === src) break;
-      }
-      return true;
+  function record(node, at) {
+    const specifier = literal(node);
+    const line = at.loc?.start.line ?? 0;
+    if (typeof specifier !== "string" || !specifier.length) issues.push("line " + line + ": computed or empty module reference");
+    else {
+      references.push({ specifier, line });
+      if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
     }
-    return value && typeof value === "object" && !Array.isArray(value) &&
-      Object.keys(value).length > 0 && Object.entries(value).every(([key, child]) => !key.includes("*") && validate(child));
-  };
-  return validate(manifest.exports);
+  }
+  function visit(node, parent) {
+    if (!node || typeof node.type !== "string" || node.type.startsWith("Comment")) return;
+    if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
+      record(node.source, node);
+    } else if (node.type === "ImportExpression") record(node.source, node);
+    else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
+    else if (node.type === "TSExternalModuleReference") record(node.expression, node);
+    else if (["CallExpression", "OptionalCallExpression"].includes(node.type) && loader(node.callee)) {
+      record(node.arguments[0], node);
+    }
+    if (loader(node)) {
+      const direct = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
+      const base = member(parent) && parent.object === node && loader(parent);
+      const key = parent?.type === "ObjectProperty" && parent.key === node && !parent.computed && !parent.shorthand;
+      if (!direct && !base && !key) issues.push("line " + (node.loc?.start.line ?? 0) + ": indirect module loader");
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (["loc", "extra", "errors", "tokens", "comments", "leadingComments", "trailingComments", "innerComments"].includes(key)) continue;
+      if (Array.isArray(value)) for (const child of value) visit(child, node);
+      else if (value && typeof value === "object") visit(value, node);
+    }
+  }
+  visit(tree, null);
+  return { references, issues };
 }
-function workspaceInventory(base) {
+
+const inside = (base, target) => {
+  const rel = relative(base, target);
+  return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel);
+};
+const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/|@tamagui\/|tamagui(?:\/|$))/;
+const webRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+
+export function verifyApplicationBoundaries(checkout) {
+  const root = resolve(checkout);
   const issues = [];
-  const byName = new Map();
-  const owners = [];
-  for (const group of groups) {
-    const groupRoot = join(base, group);
-    const entries = safeEntries(groupRoot, issues, base, "workspace root symlink or non-directory is not approved");
-    for (const entry of entries) {
-      const folder = join(groupRoot, entry.name);
-      if (entry.isSymbolicLink()) {
-        issues.push(group + "/" + entry.name + ": workspace owner symlink is not approved");
-        continue;
-      }
-      if (!entry.isDirectory()) continue;
-      const name = entry.name;
-      const fixed = group === "apps" ? apps.includes(name) :
-        group === "services" ? services.includes(name) : rendererOwners.has(name);
-      const content = readdirSync(folder, { withFileTypes: true });
-      if (!fixed && content.length > 0 && content.every(item => ignored.has(item.name))) continue;
-      const manifest = manifestOf(folder, issues, base);
-      const additional = group === "packages" && !fixed;
-      if (!fixed && (!additional || !sharedPackageIsAdmitted(name, folder, manifest))) {
-        issues.push(group + "/" + name + ": unapproved workspace owner or invalid public package contract");
-        continue;
-      }
-      if (manifest && manifest.name !== "@bthwani/" + name) {
-        issues.push(group + "/" + name + ": workspace package identity differs from owner");
-      }
-      if (byName.has(name)) {
-        issues.push(group + "/" + name + ": duplicate workspace owner name");
-        continue;
-      }
-      const owner = { name, group, folder, manifest, additional };
-      byName.set(name, owner);
-      owners.push(owner);
-      if (group === "apps" && info(join(folder, "src", "app"))) {
-        issues.push(name + ": src/app is not the approved route root; use app/ only");
-      }
-    }
-  }
-  return { owners, byName, issues };
-}
-
-export function workspaceOwnerIssues(base = root) {
-  return workspaceInventory(base).issues;
-}
-function sourceFiles(folder, issues, base, walk = true) {
-  const files = [];
-  for (const entry of safeEntries(folder, issues, base, "source symlink is not approved")) {
-    const file = join(folder, entry.name);
-    if (entry.isSymbolicLink()) {
-      issues.push(label(base, file) + ": source symlink is not approved");
-    } else if (entry.isDirectory() && walk) {
-      files.push(...sourceFiles(file, issues, base));
-    } else if (entry.isFile() && extensions.has(extname(entry.name))) {
-      files.push(file);
-    }
-  }
-  return files;
-}
-function appPlacementIssues(owner, issues) {
-  for (const segment of ["src", "app"]) {
-    const tree = join(owner.folder, segment);
-    const visit = (folder, ancestors) => {
-      for (const entry of safeEntries(folder, issues, owner.folder, "presentation directory symlink is not approved")) {
-        const file = join(folder, entry.name);
-        const parts = [...ancestors, entry.name];
-        const path = label(owner.folder, file);
-        if (entry.isSymbolicLink()) {
-          issues.push(path + ": presentation directory symlink is not approved");
-          continue;
-        }
-        if (entry.isFile()) {
-          if (segment === "src" && extensions.has(extname(entry.name))) {
-            if (parts.length === 1 || (parts[0] === "features" && parts.length === 2)) {
-              issues.push(path + ": presentation source must belong to a named feature or justified app-local owner");
-            }
-            if (parts[0] === "features" && !featureFile.test(entry.name)) {
-              issues.push(path + ": feature source filename must be lowercase-kebab-case");
-            }
-          }
-          continue;
-        }
-        if (!entry.isDirectory()) continue;
-        const name = entry.name;
-        if (merchantAliases.has(name.toLowerCase())) issues.push(path + ": Use Merchant/merchants naming, not Partner");
-        if (segment === "src") {
-          if (parts.length === 1) {
-            const roots = owner.name === "control-panel" ?
-              ["features", "server", "components", "providers", "app"] : ["features", "components", "providers", "app"];
-            if (!roots.includes(name)) issues.push(path + ": unapproved presentation root under src/");
-          } else if (parts[0] === "features") {
-            if (parts.length === 3 && !featureLayers.has(name)) {
-              issues.push(path + ": unapproved feature layer; use a named screen, component, hook, query, mapper, state or test");
-            } else if (parts.length !== 3 && (!purposeName.test(name) || forbiddenFeatures.has(name) || merchantAliases.has(name))) {
-              issues.push(path + ": feature name must be lowercase-kebab-case and owner-specific");
-            }
-          } else if (parts[0] === "server" && owner.name === "control-panel") {
-            if (parts.length === 2 ? !serverLayers.has(name) : !purposeName.test(name) || forbiddenFeatures.has(name)) {
-              issues.push(path + ": unapproved Operator server adapter category or directory");
-            }
-          }
-        }
-        visit(file, parts);
-      }
-    };
-    visit(tree, []);
-  }
-}
-
-export function scanPresentationBoundaries(base = root) {
-  const inventory = workspaceInventory(base);
-  const issues = [...inventory.issues];
-  const consumers = new Map(inventory.owners.filter(owner => owner.additional).map(owner => [owner.name, new Set()]));
+  const owners = new Map();
+  const consumers = new Map();
   let scanned = 0;
-  for (const owner of inventory.owners) {
-    let candidates;
-    if (owner.group === "apps") {
-      appPlacementIssues(owner, issues);
-      candidates = [
-        ...sourceFiles(join(owner.folder, "app"), issues, base),
-        ...sourceFiles(join(owner.folder, "src"), issues, base),
-        ...sourceFiles(owner.folder, issues, base, false),
-      ];
-    } else {
-      candidates = sourceFiles(join(owner.folder, owner.group === "services" ? "clients" : "src"), issues, base);
+  const label = path => relative(root, path).replaceAll("\\", "/");
+  const report = (path, reason) => issues.push(label(path) + ": " + reason);
+
+  // Git owns authored app membership, including modules in noncanonical
+  // directories. Preserve physical canonical-root inspection for placement
+  // and links even when a directory contains no tracked or unignored files.
+  const git = openRepositoryReader(root);
+  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps")).split("\0");
+  if (names.pop() !== "") throw new Error("Unterminated app source inventory");
+  const appFiles = new Set(names);
+  const appFolders = new Set();
+  for (const name of appFiles) {
+    const parts = name.split("/");
+    for (let length = 3; length < parts.length; length++) {
+      appFolders.add(parts.slice(0, length).join("/"));
     }
-    for (const file of candidates) {
+  }
+  function directory(path) {
+    try {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat?.isDirectory() || stat.isSymbolicLink() || !samePath(realpathSync(path), resolve(path))) throw new Error("unsafe or missing directory");
+      return true;
+    } catch (error) {
+      report(path, error.message);
+      return false;
+    }
+  }
+  function text(path) {
+    try {
+      return decoder.decode(readVerifiedFile(path, 16 * 1024 * 1024).bytes);
+    } catch (error) {
+      report(path, "unsafe or unreadable source: " + error.message);
+      return null;
+    }
+  }
+  function manifest(path) {
+    const raw = text(path);
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (error) {
+      report(path, "invalid manifest: " + error.message);
+      return null;
+    }
+  }
+  function exportsOf(owner, value) {
+    const keys = new Set();
+    const file = join(owner.path, "package.json");
+    function target(value, key) {
+      if (typeof value === "string") {
+        const full = resolve(owner.path, value);
+        const local = value.startsWith("./") && !value.includes("*") && !value.includes("\\") && !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
+        const allowed = owner.kind === "services"
+          ? key === "." && value === "./clients/index.ts"
+          : value.startsWith("./src/") || (owner.name === "design-system" && value === "./theme.css");
+        if (!local || !allowed || text(full) === null) {
+          report(file, "invalid public export " + key + " -> " + value);
+          return false;
+        }
+        return true;
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+      const conditions = Object.entries(value);
+      return conditions.length > 0 && conditions.every(([name, child]) => !name.startsWith(".") && target(child, key));
+    }
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, dest] of Object.entries(value)) {
+        if ((key === "." || /^\.[/][a-z0-9][a-z0-9./-]*$/.test(key)) && !key.includes("..") && target(dest, key)) keys.add(key);
+        else report(file, "invalid explicit public export " + key);
+      }
+    }
+    if (!keys.has(".")) report(file, "missing root public export");
+    return keys;
+  }
+  for (const [kind, required] of [["apps", apps], ["services", services], ["packages", rendererPackages]]) {
+    const base = join(root, kind);
+    if (!directory(base)) continue;
+    const entries = readdirSync(base, { withFileTypes: true });
+    for (const name of required) if (!entries.some(entry => entry.name === name)) report(join(base, name), "missing owner");
+    for (const entry of entries) {
+      const path = join(base, entry.name);
+      if (!directory(path)) continue;
+      const name = entry.name;
+      if (!required.includes(name) && (kind !== "packages" || !kebab.test(name) || generic.has(name) || apps.includes(name) || services.includes(name))) {
+        report(path, "unapproved owner");
+        continue;
+      }
+      const pkg = manifest(join(path, "package.json"));
+      if (!pkg || pkg.name !== "@bthwani/" + name || pkg.private !== true) {
+        report(path, "owner requires matching private manifest");
+        continue;
+      }
+      // Use the same canonical source boundary for both scanning and imports.
+      // Developer tools remain independent consumers, never runtime dependencies.
+      const sourceRoot = kind === "apps" ? path : join(path, kind === "services" ? "clients" : "src");
+      const owner = { kind, name, path, sourceRoot, exports: new Set() };
+      if (kind !== "apps") owner.exports = exportsOf(owner, pkg.exports);
+      owners.set(pkg.name, owner);
+      if (kind === "packages" && !rendererPackages.includes(name)) consumers.set(pkg.name, new Set());
+    }
+  }
+  function checkReference(owner, path, specifier, line, testOnly) {
+    const fail = why => report(path, "line " + line + ": " + why + " [" + specifier + "]");
+    if (specifier.startsWith(".")) {
+      const dest = resolve(dirname(path), specifier);
+      const config = owner.kind === "apps" && owner.name !== "control-panel" &&
+        samePath(path, join(owner.path, "app.config.ts")) &&
+        samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
+      if ((!inside(owner.sourceRoot, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      return;
+    }
+    if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
+      fail("private or absolute module path");
+      return;
+    }
+    if (specifier.startsWith("@bthwani/")) {
+      const [, name, ...sub] = specifier.split("/");
+      const key = "@bthwani/" + name;
+      const target = owners.get(key);
+      const exported = sub.length ? "./" + sub.join("/") : ".";
+      if (!target || target.kind === "apps" || !target.exports.has(exported)) {
+        fail("not a public owner export");
+        return;
+      }
+      if (owner.kind === "packages" && target.kind === "services") fail("shared source cannot consume a business owner");
+      if (name === "tamagui-config" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
+      if (!testOnly && owner.path !== target.path) consumers.get(key)?.add(owner.path);
+    }
+    const native = nativeRenderer.test(specifier);
+    const web = webRenderer.test(specifier);
+    const expo = owner.kind === "apps" && owner.name !== "control-panel";
+    if ((expo && web) || (owner.kind === "apps" && !expo && native) ||
+      (owner.kind === "services" && (native || web)) ||
+      (owner.kind === "packages" && ((native && owner.name !== "tamagui-config") || web))) fail("incompatible renderer");
+  }
+  function scan(owner, folder) {
+    if (!directory(folder)) return;
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name);
+      if (generated.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) { report(path, "linked source entry"); continue; }
+      if (entry.isDirectory()) {
+        const parts = relative(owner.path, path).replaceAll("\\", "/").split("/");
+        if (owner.kind === "apps" && ["app", "src"].includes(parts[0])) {
+          if (aliases.has(entry.name.toLowerCase())) report(path, "use Merchant/merchants naming, not Partner");
+          if (parts[0] === "src") {
+            const [, area, feature, tier] = parts;
+            if (parts.length === 2 && !["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "unapproved presentation root");
+            if (area === "features" && parts.length >= 3 && (!kebab.test(entry.name) || generic.has(entry.name) || aliases.has(entry.name) || (parts.length === 4 && !tiers.has(tier)))) report(path, "invalid feature directory");
+            if (area === "server" && parts.length >= 3 && (parts.length === 3 ? !serverTiers.has(feature) : !kebab.test(entry.name) || generic.has(entry.name))) report(path, "invalid Operator server directory");
+          }
+        }
+        if (owner.kind !== "apps" || appSourceRoots.has(parts[0]) || appFolders.has(label(path))) scan(owner, path);
+        continue;
+      }
+      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || ["next-env.d.ts", "expo-env.d.ts"].includes(entry.name)) continue;
+      const rel = label(path).split("/").slice(2);
+      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !appFiles.has(label(path))) continue;
+      if (owner.kind === "apps" && rel[0] === "src") {
+        const [, area, feature, ...rest] = rel;
+        if (!["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "misplaced app source");
+        else if (area === "features") {
+          if (!featureFile.test(entry.name)) report(path, "feature filename must be lowercase-kebab-case");
+          if (!rest.length || !kebab.test(feature) || generic.has(feature)) report(path, "invalid feature owner");
+          const folders = rest.slice(0, -1);
+          if (folders.some(part => !kebab.test(part) || generic.has(part)) || (folders.length && !tiers.has(folders[0]))) report(path, "invalid feature placement");
+        }
+      }
+      const raw = text(path);
+      if (raw === null) continue;
       scanned++;
-      const references = moduleReferences(readFileSync(file, "utf8"));
-      for (const issue of referenceIssues(file, references, base, inventory)) {
-        issues.push(label(base, file) + ": " + issue);
-      }
-      for (const spec of references.specs) {
-        const name = /^@bthwani\/([^/]+)(?:\/|$)/.exec(spec)?.[1];
-        if (name && name !== owner.name && consumers.has(name)) consumers.get(name).add(owner.group + "/" + owner.name);
-      }
+      const { references, issues: syntaxIssues } = moduleReferences(raw, path);
+      for (const issue of syntaxIssues) report(path, issue);
+      const testOnly = rel.includes("tests") || rel.includes("__tests__") || /\.(?:test|spec)\.[^.]+$/.test(entry.name);
+      for (const { specifier, line } of references) checkReference(owner, path, specifier, line, testOnly);
     }
   }
-  for (const [name, readers] of consumers) {
-    if (readers.size < 2) issues.push("packages/" + name + ": shared package requires actual multi-owner consumers");
+  for (const owner of owners.values()) {
+    if (owner.kind === "apps") {
+      directory(join(owner.path, "app"));
+    }
+    scan(owner, owner.sourceRoot);
   }
-  return { issues: [...new Set(issues)], scanned, packages: inventory.owners.filter(owner => owner.group === "packages").length };
+  for (const [name, set] of consumers) if (set.size < 2) report(owners.get(name).path, "shared package requires two actual source-owner consumers");
+  return { scanned, issues };
 }
 
-const result = scanPresentationBoundaries();
-assert.deepEqual(result.issues, [], "Presentation owner boundary failure:\n" + result.issues.join("\n"));
-console.log("APP_OWNER_BOUNDARIES_PASS files=" + result.scanned + " apps=" + apps.length + " shared_packages=" + result.packages);
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const result = verifyApplicationBoundaries(fileURLToPath(new URL("../..", import.meta.url)));
+  for (const issue of result.issues) console.error(issue);
+  console.log("Application boundaries: " + result.scanned + " source files; " + result.issues.length + " findings");
+  if (result.issues.length) process.exitCode = 1;
+}

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { nativeConfigViolations, sourceViolations, verifyRtl } from "./verify-rtl.mjs";
+import { fileURLToPath } from "node:url";
+import { sourceViolations, verifyRtl } from "./verify-rtl.mjs";
 
 const screen = "apps/customer/app/index.tsx";
 const document = "apps/customer/app/+html.tsx";
 const rootDocument = 'export default function Document(){return <html lang="ar" dir="rtl"><body /></html>;}';
-const nativeConfig = 'plugins.push(["expo-localization",{supportedLocales:{ios:["ar"],android:["ar"]},forcesRTL:true,allowDynamicLocaleChangesAndroid:false}]);';
 
 function rejected(source, file = screen) {
   assert.ok(sourceViolations(source, file).length, "Unexpectedly admitted: " + source);
@@ -85,20 +86,6 @@ test("invalid syntax fails closed, while valid JS, TS and JSX are admitted", () 
   }
 });
 
-test("native configuration has exactly one explicit Arabic RTL declaration", () => {
-  assert.deepEqual(nativeConfigViolations(nativeConfig), []);
-  for (const source of [
-    'const plugins=[];',
-    nativeConfig + nativeConfig,
-    nativeConfig.replace("forcesRTL:true","forcesRTL:false"),
-    nativeConfig.replace('android:["ar"]','android:["en"]'),
-    nativeConfig.replace("forcesRTL:true","forcesRTL:true,supportsRTL:false"),
-    nativeConfig.replace("forcesRTL:true","forcesRTL:true,...other"),
-    nativeConfig.replace("allowDynamicLocaleChangesAndroid:false","allowDynamicLocaleChangesAndroid:true"),
-    nativeConfig.replace("forcesRTL:true","forcesRTL:true,forcesRTL:false"),
-  ]) assert.ok(nativeConfigViolations(source).length, source);
-});
-
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "bthwani-rtl-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -111,7 +98,6 @@ function fixture(t) {
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
   for (const app of ["customer", "merchant"]) put("apps/"+app+"/app/+html.tsx", rootDocument);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
-  put("tools/mobile/define-bthwani-expo-app.cjs", nativeConfig);
   return {root,put};
 }
 
@@ -140,7 +126,7 @@ test("missing canonical documents and linked source entries fail closed", t => {
   mkdirSync(outside);
   writeFileSync(join(outside,"external.tsx"),'I18nManager.forceRTL(true);');
   try { symlinkSync(outside,join(root,"apps/captain/src"),"junction"); }
-  catch(error) { if (["EPERM","EACCES","ENOTSUP"].includes(error.code)) return t.skip("junctions unavailable"); throw error; }
+  catch(error) { throw new Error("Required linked source fixture failed", {cause:error}); }
   const result=verifyRtl(root);
   assert.ok(result.issues.some(issue=>issue.includes("apps/customer/app/+html.tsx")));
   assert.ok(result.issues.some(issue=>issue.includes("hardlink.ts")));
@@ -152,4 +138,145 @@ test("live three Expo hosts and shared presentation source pass the static guard
   const {filesChecked,issues}=verifyRtl();
   assert.ok(filesChecked>=9);
   assert.deepEqual(issues,[]);
+});
+
+test("quoted and computed native direction imports cannot escape ownership", () => {
+  for (const source of [
+    'const {"I18nManager": Direction}=require("react-native"); Direction.allowRTL(true);',
+    'const {"I18nManager": Direction}=require("react-native"); Direction["isRTL"]=false;',
+    'import {"LocaleProvider" as Provider} from "expo-router"; <Provider/>;',
+    'const {"LocaleProvider":Provider}=require("expo-router"); <Provider/>;',
+    'I18nManager.isRTL = false;',
+    'I18nManager.isRTL++;',
+    'delete I18nManager.isRTL;',
+    'I18nManager.isRTL();',
+    'const value=Native["I18n"+"Manager"];',
+    'const provider=Router["Locale"+"Provider"];',
+  ]) rejected(source);
+});
+
+test("known direction expressions and document control flow are checked without execution", () => {
+  for (const source of [
+    'const style={textAlign: center ? "center" : "auto"};',
+    'const style={textAlign: center ? "center" : value};',
+    'const style={textAlign: "cent"+"er"};',
+    'const style={textAlign: "cen"+value};',
+    'const style={textAlign: (("center" as string)!)};',
+    'const style={textAlign: <string>"center"};',
+  ]) {
+    const file = source.includes('<string>') ? 'screen.ts' : screen;
+    if(source.includes('value')) rejected(source,file);
+    else assert.deepEqual(sourceViolations(source,file),[]);
+  }
+  assert.deepEqual(sourceViolations('export default () => <html lang="ar" dir="rtl"/>;',document),[]);
+  assert.deepEqual(sourceViolations('export default function Doc(){const f=()=>{return null};return <html lang="ar" dir="rtl"/>;}',document),[]);
+  for(const source of [
+    'export default 1;',
+    'export default function Doc(){if (x) return null;return <html lang="ar" dir="rtl"/>;}',
+    'export default function Doc(){return <html lang="ar" dir="rtl"/>; x();}',
+    'export default function Doc(){return <html lang="ar" dir="rtl" lang="en"/>;}',
+    'const style={textAlign: null};',
+    '<View textAlign/>;',
+    'const style={textAlign: unknown ? "center" : "auto"}; style["textAlign"]="left";',
+  ]) rejected(source,source.startsWith('export')?document:screen);
+});
+
+test("source inventory rejects wrong roots, generated trees and invalid bytes", t => {
+  const {root,put}=fixture(t);
+  put("apps/customer/src/malformed.ts", Buffer.from([0xff,0xfe]));
+  put("apps/customer/src/.expo/generated.ts", "const x=1;");
+  put("apps/customer/src/__tests__/not-source.ts", 'I18nManager.forceRTL(true);');
+  put("apps/customer/src/notes.txt", 'I18nManager.forceRTL(true);');
+  put("apps/merchant/src", "not a directory");
+  rmSync(join(root,"apps/captain/app"),{recursive:true});
+  rmSync(join(root,"packages/design-system"),{recursive:true});
+  const {issues}=verifyRtl(root);
+  for(const expected of ["malformed.ts", ".expo", "apps/merchant/src", "apps/captain/app", "packages/design-system"]) assert.ok(issues.some(issue=>issue.includes(expected)),expected);
+  assert.equal(issues.length,5);
+  assert.ok(verifyRtl(join(root,"missing")).issues.length);
+  assert.ok(verifyRtl(join(root,"apps/merchant/src")).issues.length);
+});
+
+test("the real source CLI emits source-only success, not runtime acceptance", () => {
+  const output=execFileSync(process.execPath,[fileURLToPath(new URL("./verify-rtl.mjs",import.meta.url))],{encoding:"utf8",timeout:30000});
+  assert.match(output,/EXPO_RTL_SOURCE_GUARD=PASS files=\d+ native_runtime=NOT_RUN/);
+});
+
+test("direction writes are classified by complete assignment targets, not the immediate parent", () => {
+  for (const source of [
+    '({x:I18nManager.isRTL}=input);',
+    '[I18nManager.isRTL]=input;',
+    '({nested:[I18nManager.isRTL=false]}=input);',
+    '[...I18nManager.doLeftAndRightSwapInRTL]=input;',
+    'for (I18nManager.isRTL of input) {}',
+    'for (I18nManager.isRTL in input) {}',
+    'for ({x:I18nManager.isRTL} of input) {}',
+    'import {I18nManager as Direction} from "react-native"; [Direction.isRTL]=input;',
+    '({x:style.textAlign}=input);',
+    '[style.textAlign]=input;',
+    '({nested:[style["textAlign"]="center"]}=input);',
+    '[...style.textAlign]=input;',
+    'for (style.textAlign of input) {}',
+    'for (style.textAlign in input) {}',
+    'for ([style.textAlign] of input) {}',
+    'style.textAlign += "center";',
+    'style.textAlign ||= "center";',
+    'style.textAlign ??= "center";',
+    'style.textAlign &&= "center";',
+    'style.textAlign++;',
+    '++style["textAlign"];',
+    'delete style.textAlign;',
+  ]) rejected(source);
+  for (const source of [
+    'const rtl=I18nManager.isRTL;',
+    'style.textAlign="center";',
+    'style["textAlign"]=condition ? "center" : "auto";',
+    'const align=style.textAlign;',
+    '({x:other.value=I18nManager.isRTL}=input);',
+    '({[I18nManager.isRTL]:other.value}=input);',
+    'for (other.value of [I18nManager.isRTL]) {}',
+    'for (const value of [style.textAlign]) {}',
+    'other.value += "center";',
+    'delete other.value;',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
+
+test("HTTP framing options use the actual lexical owner, never presentation direction", () => {
+  const direct = 'import {readBoundedJSON} from "@bthwani/http-json";';
+  const aliased = 'import {readBoundedJSON as readJSON} from "@bthwani/http-json";';
+  for (const source of [
+    direct + 'readBoundedJSON(message,{direction:"request",signal,maxBytes:512,timeoutMs:2000});',
+    aliased + 'readJSON(reply,{direction:"response",signal,maxBytes:4096,timeoutMs:2000});',
+    aliased + 'readJSON(request,{["direction"]:"request",signal,maxBytes:512,timeoutMs:2000});',
+    direct + 'async function load(){return await readBoundedJSON(message,{direction:incoming?"request":"response",signal,maxBytes:512,timeoutMs:2000});}',
+    aliased + 'function consume(){return readJSON(reply,{direction:"response"});}',
+    aliased + 'function unrelated(readJSON){return readJSON(reply,options);} readJSON(reply,{direction:"response"});',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+  for (const source of [
+    'const style={direction:"request"};',
+    '<View direction="response"/>;',
+    'readJSON(reply,{direction:"response"});',
+    'import {readBoundedJSON as readJSON} from "other";readJSON(reply,{direction:"response"});',
+    aliased + 'function consume(readJSON){return readJSON(reply,{direction:"response"});}',
+    aliased + 'function consume(){const readJSON=other;return readJSON(reply,{direction:"response"});}',
+    aliased + 'readJSON(reply,{direction:"rtl"});',
+    aliased + 'readJSON(reply,{direction:"auto"});',
+    aliased + 'readJSON(reply,{direction:unknown});',
+    aliased + 'readJSON(reply,{direction:"response",...other});',
+    aliased + 'readJSON(reply,{direction:"response",direction:"rtl"});',
+    aliased + 'readJSON(reply,{direction:"response",["direction"]:"request"});',
+    aliased + 'readJSON(reply,{direction:"response",[unknown]:"request"});',
+    aliased + 'readJSON(reply,{direction:"response",direction(){return "rtl";}});',
+    aliased + 'readJSON(...replies,{direction:"response"});',
+    aliased + 'const style={direction:"response"};readJSON(reply,style);',
+    aliased + 'readJSON(reply,{direction:"response",style:{direction:"rtl"}});',
+    aliased + 'readJSON(reply,{direction:"response",textAlign:"right"});',
+    aliased + 'readJSON({direction:"response"},{direction:"request"});',
+    aliased + 'const render=readJSON;render(reply,{direction:"response"});',
+    'import type {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
+    'import {type readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(message,{direction:"request"});',
+  ]) rejected(source);
+  const mixed = aliased +
+    'readJSON(reply,{direction:"response"}); function consume(readJSON){return readJSON(reply,{direction:"response"});}';
+  assert.equal(sourceViolations(mixed, screen).length, 1);
 });

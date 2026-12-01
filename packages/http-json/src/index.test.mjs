@@ -1,0 +1,331 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { discardResponse, readBoundedJSON } from "./index.ts";
+
+const headers = new Headers({"Content-Type":"application/json"});
+const encoder = new TextEncoder();
+const read = (body, signal = new AbortController().signal, metadata = headers, limit = 8192) =>
+  readBoundedJSON({headers:metadata,body},{direction:"response",signal,maxBytes:limit,timeoutMs:2000});
+
+test("reject an already cancelled buffered response without exposing its payload", async () => {
+  const c = new AbortController();
+  c.abort();
+  let cancelled = 0;
+  const stream = new ReadableStream({start(s){s.enqueue(encoder.encode('{"actorId":"old"}'));},cancel(){cancelled++;}});
+  assert.equal(await read(stream,c.signal),null);
+  assert.equal(cancelled,1);
+  assert.equal(stream.locked,false);
+});
+
+test("cancel unadmitted response without consuming it", async () => {
+  for (const metadata of [new Headers({"Content-Type":"text/plain"}),new Headers({"Content-Type":"application/json","Content-Length":""}),new Headers({"Content-Type":"application/json","Content-Length":"99999"}),new Headers({"Content-Type":"application/json","Content-Length":"oops"})]) {
+    let cancelled=0;
+    const stream=new ReadableStream({cancel(){cancelled++;}});
+    assert.equal(await read(stream,undefined,metadata),null);
+    assert.equal(cancelled,1);
+    assert.equal(stream.locked,false);
+  }
+});
+
+test("locked and absent bodies fail closed without stealing the reader",async()=>{
+  assert.equal(await read(null),null);
+  const stream=new ReadableStream({});
+  const reader=stream.getReader();
+  try {assert.equal(await read(stream),null);assert.equal(stream.locked,true);}
+  finally {await reader.cancel();reader.releaseLock();}
+});
+
+test("valid split UTF-8 JSON and exact limit are accepted",async()=>{
+  const bytes=encoder.encode('{"name":"صنعاء"}');
+  const stream=new ReadableStream({start(s){s.enqueue(bytes.subarray(0,10));s.enqueue(bytes.subarray(10));s.close();}});
+  assert.deepEqual(await read(stream,undefined,headers,bytes.length),{name:"صنعاء"});
+  assert.equal(stream.locked,false);
+});
+
+test("invalid JSON, UTF-8 and actual oversized payload are rejected",async()=>{
+  for(const bytes of [encoder.encode("{"),Uint8Array.of(255),encoder.encode('{"long":"12345"}')]){
+    const stream=new ReadableStream({start(s){s.enqueue(bytes);s.close();}});
+    assert.equal(await read(stream,undefined,headers,8),null);
+    assert.equal(stream.locked,false);
+  }
+});
+
+test("abort during pending read settles and releases ownership",async()=>{
+  const c=new AbortController();
+  let cancel=0;
+  const stream=new ReadableStream({pull(){return new Promise(()=>{});},cancel(){cancel++;}});
+  const pending=read(stream,c.signal);
+  c.abort();
+  assert.equal(await pending,null);
+  assert.equal(cancel,1);
+  assert.equal(stream.locked,false);
+});
+
+test("absolute body deadline cancels stalled stream and a subsequent valid read works",async()=>{
+  let cancel=0;
+  const stream=new ReadableStream({pull(){return new Promise(()=>{});},cancel(){cancel++;}});
+  const hold=setTimeout(()=>{},3000);
+  try {assert.equal(await read(stream),null);}
+  finally {clearTimeout(hold);}
+  assert.equal(cancel,1);
+  assert.equal(stream.locked,false);
+  assert.deepEqual(await read(new Response('{"ok":true}').body),{ok:true});
+});
+
+
+test("missing media type and rejected cleanup do not admit a response",async()=>{
+  const stream=new ReadableStream({cancel(){throw new Error("synthetic cancel failure");}});
+  assert.equal(await read(stream,undefined,new Headers()),null);
+  assert.equal(stream.locked,false);
+});
+
+test("stream failure and failed overflow cleanup fail closed",async()=>{
+  const errored=new ReadableStream({start(s){s.error(new Error("synthetic read failure"));}});
+  assert.equal(await read(errored),null);
+  assert.equal(errored.locked,false);
+  const large=new ReadableStream({start(s){s.enqueue(encoder.encode('{"large":true}'));},cancel(){throw new Error("synthetic cleanup failure");}});
+  assert.equal(await read(large,undefined,headers,8),null);
+  assert.equal(large.locked,false);
+});
+
+test("valid advertised length and JSON charset are admitted",async()=>{
+  const stream=new Response('{"ok":true}').body;
+  assert.deepEqual(await read(stream,undefined,new Headers({"Content-Type":"application/json; charset=utf-8","Content-Length":"11"}),11),{ok:true});
+});
+
+test("synchronous adapter cleanup failure preserves rejected body admission", async () => {
+  const body = { locked: false, cancel() { throw new Error("synthetic synchronous cancel failure"); } };
+  assert.equal(await read(body,undefined,new Headers()), null);
+});
+test("unread response disposal never waits, steals a reader or changes a rejection", async () => {
+  let cancelled = 0;
+  const pending = new Response(new ReadableStream({cancel() { cancelled++; return new Promise(() => {}); }}));
+  assert.equal(discardResponse(pending), undefined);
+  assert.equal(cancelled, 1);
+  const locked = new Response(new ReadableStream({cancel() { assert.fail("locked body"); }}));
+  const reader = locked.body.getReader();
+  try { assert.equal(discardResponse(locked), undefined); assert.equal(locked.body.locked, true); }
+  finally { reader.releaseLock(); }
+  for (const reply of [
+    {get body() { throw new Error("adapter accessor"); }},
+    {bodyUsed:false,body:{locked:false,cancel(){throw new Error("sync");}}},
+    {bodyUsed:false,body:{locked:false,cancel(){return Promise.reject(new Error("async"));}}},
+    {bodyUsed:true,body:{locked:false,cancel(){assert.fail("consumed body");}}},
+  ]) assert.equal(discardResponse(reply), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+});
+
+test("unencoded JSON requires exact declared UTF-8 bytes and unambiguous framing", async () => {
+  const payload = '{"name":"صنعاء"}';
+  const bytes = encoder.encode(payload);
+  for (const extra of [
+    {"Content-Length":"0"},
+    {"Content-Length":String(payload.length)},
+    {"Content-Length":String(bytes.length+1)},
+    {"Content-Length":String(bytes.length),"Transfer-Encoding":"chunked"},
+    {"Transfer-Encoding":"gzip, chunked"},
+  ]) {
+    const response = new Response(payload,{headers:{"Content-Type":"application/json",...extra}});
+    assert.equal(await read(response.body,undefined,response.headers),null,JSON.stringify(extra));
+    assert.equal(response.body.locked,false);
+  }
+  for (const extra of [{"Content-Length":String(bytes.length)},{"Transfer-Encoding":"chunked"},{}]) {
+    const response = new Response(payload,{headers:{"Content-Type":"application/json",...extra}});
+    assert.deepEqual(await read(response.body,undefined,response.headers),{name:"صنعاء"});
+  }
+});
+
+test("decoded browser compression retains the decoded byte ceiling without equating wire length", async () => {
+  const payload='{"ok":true}';
+  const metadata=new Headers({"Content-Type":"application/json","Content-Encoding":"gzip","Content-Length":"25"});
+  assert.deepEqual(await read(new Response(payload).body,undefined,metadata,32),{ok:true});
+  assert.equal(await read(new Response('{"long":"'+ "x".repeat(40)+'"}').body,undefined,metadata,32),null);
+  const unknown=new Headers({"Content-Type":"application/json","Content-Encoding":"unknown"});
+  assert.equal(await read(new Response(payload).body,undefined,unknown),null);
+});
+
+test("failed metadata and reader acquisition dispose only the unowned body", async () => {
+  for (const failure of ["headers","acquire"]) {
+    let cancel=0;
+    const stream={
+      locked:false,
+      getReader(){throw new Error("reader acquisition");},
+      cancel(){cancel++;return Promise.resolve();},
+    };
+    const message={body:stream,signal:new AbortController().signal,
+      get headers(){if(failure==="headers")throw new Error("headers");return headers;}};
+    assert.equal(await readBoundedJSON(message,{direction:"response",signal:message.signal,maxBytes:8192,timeoutMs:2000}),null);
+    assert.equal(cancel,1,failure);
+  }
+});
+
+test("invalid bounds and non-byte chunks are rejected without leaving the reader locked", async () => {
+  for (const limit of [0,-1,NaN,1.5,Infinity]) {
+    let cancel=0;
+    const stream=new ReadableStream({cancel(){cancel++;}});
+    assert.equal(await read(stream,undefined,headers,limit),null);
+    assert.equal(cancel,1);
+  }
+  const stream=new ReadableStream({start(s){s.enqueue([123,125]);s.close();}});
+  assert.equal(await read(stream),null);
+  assert.equal(stream.locked,false);
+});
+
+test("inbound Request rejects compressed bodies rather than treating wire bytes as decoded", async () => {
+  const payload='{"ok":true}';
+  const encoded = new Request("http://127.0.0.1/api/customer-auth", {
+    method:"POST", headers:{"Content-Type":"application/json","Content-Encoding":"gzip"}, body:payload,
+  });
+  assert.equal(await readBoundedJSON(encoded,{direction:"request",signal:encoded.signal,maxBytes:8192,timeoutMs:2000}),null);
+  const plain = new Request("http://127.0.0.1/api/customer-auth", {
+    method:"POST", headers:{"Content-Type":"application/json","Content-Length":String(encoder.encode(payload).length)},body:payload,
+  });
+  assert.deepEqual(await readBoundedJSON(plain,{direction:"request",signal:plain.signal,maxBytes:8192,timeoutMs:2000}),{ok:true});
+});
+
+test("actual loopback Fetch decodes gzip and retains wire length without bypassing the body bound", async () => {
+  const {createServer}=await import("node:http");
+  const {gzipSync}=await import("node:zlib");
+  const payload='{"name":"صنعاء"}';
+  const compressed=gzipSync(payload);
+  const server=createServer((_req,res)=>{
+    res.writeHead(200,{"Content-Type":"application/json","Content-Encoding":"gzip","Content-Length":compressed.length});
+    res.end(compressed);
+  });
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  try{
+    const url="http://127.0.0.1:"+server.address().port;
+    const reply=await fetch(url);
+    assert.equal(reply.headers.get("Content-Length"),String(compressed.length));
+    assert.deepEqual(await read(reply.body,undefined,reply.headers,encoder.encode(payload).length),{name:"صنعاء"});
+    const tooSmall=await fetch(url);
+    assert.equal(await read(tooSmall.body,undefined,tooSmall.headers,8),null);
+  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+});
+
+test("encoded response metadata still requires valid framing; identity uses exact bytes", async () => {
+  for (const length of ["0", "1, 1", "9007199254740993", ""]) {
+    const reply = new Response('{"ok":true}', {headers: {"Content-Type":"application/json", "Content-Encoding":"gzip", "Content-Length":length}});
+    assert.equal(await read(reply.body, undefined, reply.headers, 11), null);
+    assert.equal(reply.body.locked, false);
+  }
+  const reply = new Response('{"ok":true}', {headers: {"Content-Type":"Application/JSON; charset=UTF-8", "Content-Encoding":"Identity", "Content-Length":"11"}});
+  assert.deepEqual(await read(reply.body, undefined, reply.headers, 11), {ok:true});
+  const compressed = new Response('{"ok":true}', {headers: {"Content-Type":"application/json", "Content-Encoding":"GZIP"}});
+  assert.deepEqual(await read(compressed.body, undefined, compressed.headers, 11), {ok:true});
+});
+
+test("both HTTP directions reject duplicate decoded member names, including nested and escaped names", async () => {
+  for (const direction of ["request", "response"]) {
+    for (const payload of [
+      '{"actorId":"first","actorId":"second"}',
+      '{"actorId":"first","actor\\u0049d":"second"}',
+      '{"nested":{"x":1,"x":2}}',
+      '{"items":[{"x":1,"\\u0078":2}]}',
+      '{"__proto__":1,"__proto__":2}',
+      '\ufeff{"ok":true}',
+    ]) {
+      const message = direction === "request"
+        ? new Request("http://127.0.0.1/api", { method: "POST", headers, body: payload })
+        : new Response(payload, { headers });
+      assert.equal(await readBoundedJSON(message, { direction, signal: AbortSignal.timeout(1000), maxBytes: 8192, timeoutMs: 1000 }), null, payload);
+      assert.equal(message.body.locked, false);
+    }
+    for (const payload of [
+      '{"items":[{"x":1},{"x":2}]}',
+      '{"latitude":15.3694,"longitude":44.191}',
+      '{"quoted":"{\\"x\\":1,\\"x\\":2}","x":1}',
+      '{"a":1,"nested":{"a":2}}',
+      '["a",{"a":1},true,null]',
+    ]) {
+      const message = direction === "request"
+        ? new Request("http://127.0.0.1/api", { method: "POST", headers, body: payload })
+        : new Response(payload, { headers });
+      assert.deepEqual(await readBoundedJSON(message, { direction, signal: AbortSignal.timeout(1000), maxBytes: 8192, timeoutMs: 1000 }), JSON.parse(payload));
+    }
+  }
+});
+
+test("reject invalid deadlines, ambiguous media metadata and unsupported framing in both directions", async () => {
+  for (const timeoutMs of [0, -1, 1.5, Infinity, NaN, 2147483648]) {
+    const reply = new Response('{"a":1}', { headers });
+    assert.equal(await readBoundedJSON(reply, { direction: "response", signal: AbortSignal.timeout(1000), maxBytes: 64, timeoutMs }), null);
+    assert.equal(reply.body.locked, false);
+  }
+  for (const direction of ["request", "response"]) {
+    for (const metadata of [
+      {"Content-Type":"application/json; charset=latin1"},
+      {"Content-Type":"application/json; charset=utf-8; charset=utf-8"},
+      {"Content-Type":"application/json, application/json"},
+      {"Content-Type":"application/json","Content-Length":"7, 7"},
+      {"Content-Type":"application/json","Content-Length":"9007199254740993"},
+    ]) {
+      const reply = new Response('{"a":1}', { headers: metadata });
+      assert.equal(await readBoundedJSON(reply, { direction, signal: AbortSignal.timeout(1000), maxBytes: 64, timeoutMs: 1000 }), null);
+      assert.equal(reply.body.locked, false);
+    }
+  }
+  const chunked = new Request("http://127.0.0.1/api", { method: "POST", headers: {"Content-Type":"Application/JSON; charset=\"UTF-8\"","Transfer-Encoding":"chunked"}, body: '{"a":1}' });
+  assert.deepEqual(await readBoundedJSON(chunked,{direction:"request",signal:chunked.signal,maxBytes:64,timeoutMs:1000}),{a:1});
+});
+
+test("fixed receipts retain exact wire meaning and reject alternate spellings", async () => {
+  const expectedDocument = '{"error":"UNAUTHORIZED"}';
+  for (const payload of [expectedDocument, ' { "error":"UNAUTHORIZED" } ', '{"error":"FORBIDDEN"}', '\ufeff'+expectedDocument]) {
+    const reply = new Response(payload, {headers});
+    const value = await readBoundedJSON(reply, {direction:"response",signal:AbortSignal.timeout(1000),maxBytes:256,timeoutMs:1000,expectedDocument});
+    assert.deepEqual(value, payload === expectedDocument ? {error:"UNAUTHORIZED"} : null);
+  }
+  const consumed = new Response('{"a":1}');
+  await consumed.text();
+  discardResponse(consumed);
+  discardResponse(new Response(null));
+});
+
+test("a completed read preserves its result when adapter lock release fails", async () => {
+  let reads = 0;
+  let releases = 0;
+  const body = { locked: false, getReader() { return {
+    async read() { return reads++ === 0 ? { done: false, value: encoder.encode('{"ok":true}') } : { done: true }; },
+    async cancel() { assert.fail("completed reader must not be cancelled"); },
+    releaseLock() { releases++; throw new Error("adapter release failure"); },
+  }; } };
+  assert.deepEqual(await read(body), { ok: true });
+  assert.equal(releases, 1);
+});
+
+test("a streamed request respects declared UTF-8 octets and the caller deadline even when cancellation stalls", async () => {
+  const bytes = encoder.encode('{"name":"صنعاء"}');
+  const body = new ReadableStream({ start(c) { c.enqueue(bytes.subarray(0, 10)); c.enqueue(bytes.subarray(10)); c.close(); } });
+  const incoming = new Request("http://127.0.0.1", {
+    method: "POST", duplex: "half", body,
+    headers: { "Content-Type": "Application/JSON; charset=utf-8", "Content-Length": String(bytes.length), "Content-Encoding": "identity" },
+  });
+  assert.deepEqual(await readBoundedJSON(incoming, { direction: "request", signal: incoming.signal, maxBytes: bytes.length, timeoutMs: 1000 }), { name: "صنعاء" });
+  assert.equal(body.locked, false);
+  let cancelled = 0;
+  const stalled = new ReadableStream({ pull() { return new Promise(() => {}); }, cancel() { cancelled++; return new Promise(() => {}); } });
+  const request = new Request("http://127.0.0.1", { method: "POST", duplex: "half", body: stalled, headers });
+  const keepAlive = setTimeout(() => {}, 300);
+  try {
+    assert.equal(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 64, timeoutMs: 25 }), null);
+    assert.equal(cancelled, 1);
+    assert.equal(stalled.locked, false);
+  } finally { clearTimeout(keepAlive); }
+});
+
+test("numeric wire admission rejects unsafe and rounded integral values before any domain validator", async () => {
+  const invalid = ["9007199254740992","9007199254740991.1","1e-9999","-1e-9999","1.00000000000000001","-0.0000000000000000000000000000000000001e-999","1e9999","-1e9999","0.99999999999999999"];
+  const valid = ["0","-0","0e9999","1.0","10e-1","1.20e1","9007199254740991","90071992547409910e-1","-9007199254740991","15.3694","44.191","1e-300","-0.125","5e-324"];
+  for (const direction of ["request", "response"]) {
+    for (const number of [...invalid, ...valid]) {
+      const payload = '{"nested":[{"version":'+number+'}],"text":"1e9999"}';
+      const message = direction === "request"
+        ? new Request("http://127.0.0.1", {method:"POST",headers,body:payload})
+        : new Response(payload,{headers});
+      const result = await readBoundedJSON(message,{direction,signal:AbortSignal.timeout(1000),maxBytes:8192,timeoutMs:1000});
+      assert.deepEqual(result,invalid.includes(number) ? null : JSON.parse(payload),number);
+      assert.equal(message.body.locked,false);
+    }
+  }
+});

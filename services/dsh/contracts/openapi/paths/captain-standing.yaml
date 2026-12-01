@@ -104,7 +104,7 @@ paths:
     get:
       operationId: getOperatorCaptainStanding
       summary: Read current Captain review status and version
-      description: Requires a current Identity Operator and effective operations permission. Actor IDs are opaque valid UTF-8, bounded to 128 bytes, trimmed, without slash, backslash, NUL, CR, LF or tab and cannot be dot path segments. Reading never approves a Captain, creates an Identity role or changes DSH standing.
+      description: Requires a current Identity Operator and effective operations permission. Actor IDs are opaque valid UTF-8, bounded to 128 bytes, without leading or trailing Unicode whitespace or Unicode control characters. Path actors additionally exclude slash, backslash and dot segments. Reading never approves a Captain, creates an Identity role or changes DSH standing.
       security:
         - OpaqueSession: []
       parameters:
@@ -122,13 +122,13 @@ paths:
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
         '404':
-          description: No DSH Captain application for the selected actor
+          description: Invalid actor path or no DSH Captain application for the selected actor
           content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainError' } } }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
     patch:
       operationId: changeCaptainStandingByAuthorizedOperator
       summary: Versioned, audited Operator approval, suspension or revocation
-      description: Requires live Identity Operator session with effective operations permission. The DSH owner locks and versions the Captain standing, records stable operation IDs and immutable review audit, and forbids self-grant, stale updates, or resurrection of revoked standing.
+      description: Requires live Identity Operator session with effective operations permission. The DSH owner locks and versions the Captain standing, records stable operation IDs and immutable review audit, and forbids self-grant, stale updates, or resurrection of revoked standing. The actor path uses the same UTF-8 byte, whitespace, control and path restrictions as GET.
       security:
         - OpaqueSession: []
       parameters:
@@ -151,5 +151,8 @@ paths:
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '404':
+          description: Invalid actor path
+          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainError' } } }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/Conflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }

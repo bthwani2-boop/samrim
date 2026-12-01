@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   parseMerchantRegistrationOptions, parseMerchantRegistrationResult,
-  readMerchantRegistrationOptions, registerMerchantStore, validMerchantStoreRegistration,
+  readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantStoreRegistration,
 } from "./merchant-registration.ts";
 
 const bearer = Buffer.alloc(32, 7).toString("base64url");
@@ -186,4 +186,57 @@ test("an owner read outage and late cancellation do not expose stale data",async
   const abort=new AbortController();
   t.mock.method(globalThis,"fetch",async()=>{abort.abort();return response(opts);});
   await assert.rejects(readMerchantRegistrationOptions(dsh,bearer,abort.signal),{code:"OWNER_RESPONSE_STALE"});
+});
+
+test("receipt is a bounded private GET bound to the exact operation and current owner", async t => {
+  const operationId = request.operationId;
+  let reply = response({ operationId, store: { ...store, published: true } });
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), dsh + "/v1/store-registration-receipts/" + operationId);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer " + bearer);
+    assert.equal(init.body, undefined);
+    return reply;
+  });
+  assert.deepEqual(await readMerchantRegistrationReceipt(dsh, bearer, operationId), { operationId, store: { ...store, published: true } });
+  reply = response({ operationId: "other-operation", store });
+  await assert.rejects(readMerchantRegistrationReceipt(dsh, bearer, operationId), { code: "OWNER_RESPONSE_INVALID" });
+  reply = response({ code: "REGISTRATION_RECEIPT_NOT_FOUND" }, 404);
+  await assert.rejects(readMerchantRegistrationReceipt(dsh, bearer, operationId), { status: 404, code: "REGISTRATION_RECEIPT_NOT_FOUND" });
+  const count = fetch.mock.callCount();
+  await assert.rejects(readMerchantRegistrationReceipt(dsh, bearer, "../other"), { code: "INVALID_STORE_REGISTRATION" });
+  assert.equal(fetch.mock.callCount(), count);
+});
+
+test("registration confirmation is bound to the sent command, not mutable caller state", async t => {
+  const original = { ...request };
+  let sent;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent = JSON.parse(init.body);
+    original.name = "Changed after dispatch";
+    return response({ store: { ...store, name: original.name }, replay: false }, 201);
+  });
+  await assert.rejects(registerMerchantStore(dsh, bearer, original), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(sent.name, request.name);
+  assert.equal(original.name, "Changed after dispatch");
+});
+
+test("registration admits only own enumerable data fields, snapshots once, and confirms the original receipt", async t => {
+  const original = { ...request };
+  const calls = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), request);
+    original.name = "Changed after dispatch";
+    return response({ store, replay: false }, 201);
+  });
+  assert.deepEqual(await registerMerchantStore(dsh, bearer, original), { store, replay: false });
+  const malformed = [
+    Object.defineProperty({ ...request }, "name", { get() { assert.fail("accessor must not execute"); }, enumerable: true }),
+    Object.defineProperty({ ...request }, "name", { value: request.name, enumerable: false }),
+    { ...request, [Symbol("extra")]: true },
+  ];
+  for (const value of malformed) {
+    assert.equal(validMerchantStoreRegistration(value), false);
+    await assert.rejects(registerMerchantStore(dsh, bearer, value), { code: "INVALID_STORE_REGISTRATION" });
+  }
+  assert.equal(calls.mock.callCount(), 1);
 });

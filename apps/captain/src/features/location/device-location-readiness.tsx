@@ -1,110 +1,30 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
-
-type Reading =
-  | { kind: "checking" }
-  | { kind: "unavailable" }
-  | { kind: "ready"; granted: boolean; canAskAgain: boolean; servicesEnabled: boolean };
-type Scope = { active: boolean; revision: number };
-type NativeCommand = "permission" | "settings";
+import { createDeviceLocationController } from "../device/device-readiness";
 
 /** Device readiness only: no position collection, background tracking or dispatch authority. */
 export default function CaptainDeviceLocationReadiness() {
   const { theme } = useMobileAppearance();
-  const [reading, setReading] = useState<Reading>({ kind: "checking" });
-  const latest = useRef(reading);
-  const scope = useRef<Scope | null>(null);
-  const pending = useRef<NativeCommand | null>(null);
-
-  const publish = useCallback((next: Reading) => {
-    latest.current = next;
-    setReading(next);
-  }, []);
-
-  const read = useCallback(async (s: Scope) => {
-    if (scope.current !== s || !s.active || pending.current !== null) return;
-    const revision = ++s.revision;
-    publish({ kind: "checking" });
-    const isCurrent = () => scope.current === s && s.active && s.revision === revision;
-    try {
-      const [permission, servicesEnabled] = await Promise.all([
-        Location.getForegroundPermissionsAsync(),
-        Location.hasServicesEnabledAsync(),
-      ]);
-      if (isCurrent()) {
-        publish({ kind: "ready", granted: permission.granted,
-          canAskAgain: permission.canAskAgain, servicesEnabled });
-      }
-    } catch {
-      if (isCurrent()) publish({ kind: "unavailable" });
-    }
-  }, [publish]);
+  const [owner] = useState(() => createDeviceLocationController({
+    getPermission: Location.getForegroundPermissionsAsync,
+    getServices: Location.hasServicesEnabledAsync,
+    requestPermission: Location.requestForegroundPermissionsAsync,
+    openSettings: () => Linking.openSettings(),
+  }));
+  const reading = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
 
   useFocusEffect(useCallback(() => {
     if (Platform.OS === "web") return;
-    const s: Scope = { active: AppState.currentState === "active", revision: 0 };
-    scope.current = s;
-    publish({ kind: "checking" });
-    if (s.active) void read(s);
-    const subscription = AppState.addEventListener("change", state => {
-      if (scope.current !== s) return;
-      const active = state === "active";
-      if (s.active === active) return;
-      s.active = active;
-      s.revision++;
-      publish({ kind: "checking" });
-      if (active) void read(s);
-    });
+    const focus = owner.focus(AppState.currentState === "active");
+    const subscription = AppState.addEventListener("change", state => focus.setActive(state === "active"));
     return () => {
       subscription.remove();
-      if (scope.current === s) {
-        scope.current = null;
-        s.active = false;
-        s.revision++;
-      }
+      focus.dispose();
     };
-  }, [publish, read]));
-
-  const renderedScope = scope.current;
-  function actionableScope() {
-    return renderedScope && scope.current === renderedScope && renderedScope.active &&
-      pending.current === null && latest.current === reading ? renderedScope : null;
-  }
-
-  function refresh() {
-    const s = actionableScope();
-    if (s) void read(s);
-  }
-
-  async function runNativeCommand() {
-    const s = actionableScope();
-    if (!s || reading.kind !== "ready" || reading.granted) return;
-    const command: NativeCommand = reading.canAskAgain ? "permission" : "settings";
-    pending.current = command;
-    const revision = ++s.revision;
-    publish({ kind: "checking" });
-    let failed = false;
-    try {
-      if (command === "permission") await Location.requestForegroundPermissionsAsync();
-      else await Linking.openSettings();
-    } catch {
-      failed = true;
-    } finally {
-      pending.current = null;
-    }
-    // Dialog results are never permission truth. Only the current active scope
-    // may read the device again; an old failure cannot mark a newer view failed.
-    const active = scope.current;
-    if (!active?.active) return;
-    if (failed && active === s && active.revision === revision) {
-      publish({ kind: "unavailable" });
-    } else {
-      void read(active);
-    }
-  }
+  }, [owner]));
 
   const actionStyle = { borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10,
     minHeight: 48, justifyContent: "center" as const, paddingHorizontal: 14, alignSelf: "flex-start" as const };
@@ -114,9 +34,9 @@ export default function CaptainDeviceLocationReadiness() {
       <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700", fontSize: 18 }}>الموقع على الجهاز</Text>
       {Platform.OS === "web" ? (
         <Text style={{ color: theme.colorSecondary }}>تحقق من إعدادات الموقع في تطبيق الهاتف.</Text>
-      ) : reading.kind === "checking" ? (
+      ) : reading.kind === "checking" || reading.kind === "opening" ? (
         <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من إعدادات الموقع…</Text>
-      ) : reading.kind === "unavailable" ? (
+      ) : reading.kind === "unavailable" || reading.kind === "settings-failed" ? (
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر التحقق من الموقع. أعد المحاولة.</Text>
       ) : (
         <>
@@ -129,7 +49,7 @@ export default function CaptainDeviceLocationReadiness() {
           {!reading.granted ? (
             <Pressable accessibilityRole="button"
               testID={reading.canAskAgain ? "captain-location-request" : "captain-location-settings"}
-              onPress={() => void runNativeCommand()} style={actionStyle}>
+              onPress={() => void owner.command(reading)} style={actionStyle}>
               <Text style={{ color: theme.interactiveText }}>
                 {reading.canAskAgain ? "منح إذن الموقع" : "فتح إعدادات التطبيق لمنح إذن الموقع"}
               </Text>
@@ -138,8 +58,8 @@ export default function CaptainDeviceLocationReadiness() {
           {!reading.servicesEnabled ? <Text style={{ color: theme.colorSecondary }}>فعّل خدمات الموقع من إعدادات الجهاز.</Text> : null}
         </>
       )}
-      {Platform.OS !== "web" && reading.kind !== "checking" ? (
-        <Pressable accessibilityRole="button" testID="captain-location-refresh" onPress={refresh} style={actionStyle}>
+      {Platform.OS !== "web" && reading.kind !== "checking" && reading.kind !== "opening" ? (
+        <Pressable accessibilityRole="button" testID="captain-location-refresh" onPress={() => void owner.refresh(reading)} style={actionStyle}>
           <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
         </Pressable>
       ) : null}

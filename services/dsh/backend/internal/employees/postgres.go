@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 var (
@@ -53,15 +53,12 @@ type directory struct {
 	scope  employerScope
 }
 
-func (d directory) begin(ctx context.Context, options *sql.TxOptions, relations ...string) (*sql.Tx, error) {
-	if d.scope.kind == "MERCHANT" {
-		relations = append(relations, "stores")
-	}
-	tx, err := dbscope.Begin(ctx, d.db, d.schema, options, relations...)
+func (d directory) begin(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error) {
+	tx, err := d.db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	if err = d.requireScope(ctx, tx, options == nil || !options.ReadOnly); err != nil {
+	if err = d.requireScope(ctx, tx.QueryRowContext, options == nil || !options.ReadOnly); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
@@ -69,19 +66,19 @@ func (d directory) begin(ctx context.Context, options *sql.TxOptions, relations 
 }
 
 // Lock the exact proprietor's Store for mutations against ownership changes.
-func (d directory) requireScope(ctx context.Context, tx *sql.Tx, lock bool) error {
+func (d directory) requireScope(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, lock bool) error {
 	if d.scope.kind == "COMPANY" && d.scope.id == "bthwani" && d.scope.storeID == "" {
 		return nil
 	}
 	if d.scope.kind != "MERCHANT" || d.scope.id == "" || d.scope.storeID == "" {
 		return errScope
 	}
-	query := "SELECT owner_actor_id FROM stores WHERE id=$1"
+	query := "SELECT owner_actor_id FROM " + pq.QuoteIdentifier(d.schema) + ".stores WHERE id=$1"
 	if lock {
 		query += " FOR SHARE"
 	}
 	var owner string
-	err := tx.QueryRowContext(ctx, query, d.scope.storeID).Scan(&owner)
+	err := queryRow(ctx, query, d.scope.storeID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != d.scope.id) {
 		return errScope
 	}
@@ -89,15 +86,7 @@ func (d directory) requireScope(ctx context.Context, tx *sql.Tx, lock bool) erro
 }
 
 func (d directory) verifyScope(ctx context.Context) error {
-	if d.scope.kind == "COMPANY" && d.scope.id == "bthwani" && d.scope.storeID == "" {
-		return nil
-	}
-	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	return tx.Commit()
+	return d.requireScope(ctx, d.db.QueryRowContext, false)
 }
 
 type rowScanner interface{ Scan(...any) error }
@@ -119,13 +108,13 @@ func scanEmployee(row rowScanner) (employee, error) {
 }
 
 func (d directory) get(ctx context.Context, id string) (employee, error) {
-	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true}, "employees")
+	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return employee{}, err
 	}
 	defer tx.Rollback()
 	record, err := scanEmployee(tx.QueryRowContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date
-		FROM employees WHERE employer_kind=$2 AND employer_id=$3 AND id=$1`, id, d.scope.kind, d.scope.id))
+		FROM `+pq.QuoteIdentifier(d.schema)+`.employees WHERE employer_kind=$2 AND employer_id=$3 AND id=$1`, id, d.scope.kind, d.scope.id))
 	if err != nil {
 		return employee{}, err
 	}
@@ -142,7 +131,7 @@ type registrationEvent struct {
 }
 
 func (d directory) registrationAudit(ctx context.Context, id string) (registrationEvent, error) {
-	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true}, "employee_registration_audit")
+	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return registrationEvent{}, err
 	}
@@ -150,7 +139,7 @@ func (d directory) registrationAudit(ctx context.Context, id string) (registrati
 	var event registrationEvent
 	var recorded time.Time
 	err = tx.QueryRowContext(ctx, `SELECT employee_id,acting_actor_id,recorded_at
-		FROM employee_registration_audit
+		FROM `+pq.QuoteIdentifier(d.schema)+`.employee_registration_audit
 		WHERE employer_kind=$2 AND employer_id=$3 AND employee_id=$1`, id, d.scope.kind, d.scope.id).
 		Scan(&event.EmployeeID, &event.RegisteredByActorID, &recorded)
 	if err != nil {
@@ -169,13 +158,13 @@ type page struct {
 }
 
 func (d directory) list(ctx context.Context, cursor, endState string) (page, error) {
-	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true}, "employees")
+	tx, err := d.begin(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return page{}, err
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date
-		FROM employees WHERE employer_kind=$3 AND employer_id=$4
+		FROM `+pq.QuoteIdentifier(d.schema)+`.employees WHERE employer_kind=$3 AND employer_id=$4
 		AND ($1='' OR id>NULLIF($1,'')::uuid) AND ($5='' OR ($5='NO_END_DATE' AND end_date IS NULL) OR ($5='HAS_END_DATE' AND end_date IS NOT NULL)) ORDER BY id LIMIT $2`, cursor, pageSize+1, d.scope.kind, d.scope.id, endState)
 	if err != nil {
 		return page{}, err
@@ -214,7 +203,7 @@ func (d directory) register(ctx context.Context, actor string, input registratio
 		return "", err
 	}
 	hash := sha256.Sum256(body)
-	tx, err := d.begin(ctx, nil, "employees", "employee_registration_audit")
+	tx, err := d.begin(ctx, nil)
 	if err != nil {
 		return "", err
 	}
@@ -228,7 +217,7 @@ func (d directory) register(ctx context.Context, actor string, input registratio
 	}
 	var id string
 	var recordedHash []byte
-	err = tx.QueryRowContext(ctx, `SELECT employee_id,request_hash FROM employee_registration_audit
+	err = tx.QueryRowContext(ctx, `SELECT employee_id,request_hash FROM `+pq.QuoteIdentifier(d.schema)+`.employee_registration_audit
 		WHERE employer_kind=$3 AND employer_id=$4 AND acting_actor_id=$1 AND operation_id=$2`,
 		actor, input.OperationID, d.scope.kind, d.scope.id).Scan(&id, &recordedHash)
 	if err == nil {
@@ -244,12 +233,12 @@ func (d directory) register(ctx context.Context, actor string, input registratio
 		return "", err
 	}
 
-	if err = tx.QueryRowContext(ctx, `INSERT INTO employees (employer_kind, employer_id, display_name, department, job_title, start_date)
+	if err = tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(d.schema)+`.employees (employer_kind, employer_id, display_name, department, job_title, start_date)
 		VALUES ($5,$6,$1,$2,$3,$4) RETURNING id`,
 		input.DisplayName, input.Department, input.JobTitle, input.StartDate, d.scope.kind, d.scope.id).Scan(&id); err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO employee_registration_audit
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(d.schema)+`.employee_registration_audit
 		(employer_kind, employer_id, employee_id, acting_actor_id, operation_id, request_hash)
 		VALUES ($5,$6,$1,$2,$3,$4)`, id, actor, input.OperationID, hash[:], d.scope.kind, d.scope.id); err != nil {
 		return "", err

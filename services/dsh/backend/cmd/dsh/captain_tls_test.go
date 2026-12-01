@@ -57,7 +57,29 @@ func TestIsolatedCaptainTLSOnlyAllowsReadOnAdmittedContainer(t *testing.T) {
 			t.Fatalf("%s %s private response may be cached", c.method, c.path)
 		}
 	}
-	for _, k := range []string{"BTHWANI_ISOLATED_TEST_MODE", "BTHWANI_ISOLATED_CONTAINER_MODE", "DSH_ENABLE_ISOLATED_CAPTAIN_STANDING", "DSH_LISTEN_ADDR", "DSH_IDENTITY_VERIFIER_URL", "DSH_ISOLATED_CAPTAIN_TLS_KEY"} {
+	// Use the admitted TLS config on a disposable loopback listener, not the container port.
+	listener := httptest.NewUnstartedServer(server.Handler)
+	listener.TLS = server.TLSConfig.Clone()
+	listener.StartTLS()
+	defer listener.Close()
+	response, err := listener.Client().Get(listener.URL + "/v1/actors/me/captain-eligibility")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized || response.Header.Get("Cache-Control") != "no-store" || response.TLS == nil || response.TLS.Version < tls.VersionTLS12 || len(response.TLS.VerifiedChains) == 0 {
+		t.Fatal("TLS read did not retain authentication, cache or peer verification policy")
+	}
+	legacyTransport := listener.Client().Transport.(*http.Transport).Clone()
+	defer legacyTransport.CloseIdleConnections()
+	legacyTransport.TLSClientConfig.MinVersion = tls.VersionTLS11
+	legacyTransport.TLSClientConfig.MaxVersion = tls.VersionTLS11
+	legacy := &http.Client{Transport: legacyTransport}
+	if rejected, err := legacy.Get(listener.URL + "/v1/actors/me/captain-eligibility"); err == nil {
+		rejected.Body.Close()
+		t.Fatal("obsolete TLS version admitted")
+	}
+	for _, k := range []string{"BTHWANI_ISOLATED_TEST_MODE", "BTHWANI_ISOLATED_CONTAINER_MODE", "DSH_ENABLE_ISOLATED_CAPTAIN_STANDING", "DSH_LISTEN_ADDR", "DSH_IDENTITY_VERIFIER_URL", "DSH_ISOLATED_CAPTAIN_TLS_CERT", "DSH_ISOLATED_CAPTAIN_TLS_KEY"} {
 		previous := env[k]
 		env[k] = ""
 		if _, err := isolatedCaptainTLS("dsh_test_captain", get, owner); err == nil {

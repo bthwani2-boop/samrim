@@ -3,6 +3,7 @@ package storeavailability
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -11,6 +12,7 @@ type fakeIdentity struct {
 	actor            VerifiedActor
 	denied           bool
 	permissionDenied bool
+	permission       string
 }
 
 func (x fakeIdentity) ResolveCurrentSession(_ context.Context, _ string) (VerifiedActor, error) {
@@ -19,8 +21,8 @@ func (x fakeIdentity) ResolveCurrentSession(_ context.Context, _ string) (Verifi
 	}
 	return x.actor, nil
 }
-func (x fakeIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
-	if x.permissionDenied {
+func (x fakeIdentity) RequireOperatorPermission(_ context.Context, _ string, actor, permission string) error {
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != OperatorRole || x.permission != permission || permission == "" {
 		return errors.New("denied")
 	}
 	return nil
@@ -202,5 +204,108 @@ func TestReadForActorPassesVerifiedIdentityIntoOwnerLockedRead(t *testing.T) {
 	svc.identity = fakeIdentity{denied: true}
 	if _, err := svc.ReadForActor(context.Background(), "revoked-session", "store-one"); !errors.Is(err, ErrUnauthorized) || repo.calls != 1 {
 		t.Fatalf("revoked Identity read reached Store database: %v calls=%d", err, repo.calls)
+	}
+}
+
+func TestNewPauseMustBeExactlyRepresentableWithoutBreakingHistoricalReplay(t *testing.T) {
+	writes := 0
+	repo := &historicalReplayRepo{fakeRepo: fakeRepo{&writes}}
+	svc, err := NewService(fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, fakeGrant{}, fakePolicy{}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return moment(t, "2026-11-16T10:00:00+03:00") }
+	change := validChange()
+	pause := svc.now().Add(30*time.Minute + 123456789*time.Nanosecond)
+	change.PausedUntil = &pause
+	if _, _, err := svc.Change(t.Context(), "current", change); !errors.Is(err, ErrInvalidChange) || writes != 0 {
+		t.Fatalf("unrepresentable pause reached persistence: %v writes=%d", err, writes)
+	}
+	repo.found = true
+	if _, replay, err := svc.Change(t.Context(), "current", change); err != nil || !replay || writes != 0 {
+		t.Fatalf("historical replay lost: %v replay=%v writes=%d", err, replay, writes)
+	}
+	repo.found = false
+	pause = pause.Truncate(time.Microsecond)
+	if _, replay, err := svc.Change(t.Context(), "current", change); err != nil || replay || writes != 1 {
+		t.Fatalf("representable pause rejected: %v replay=%v writes=%d", err, replay, writes)
+	}
+}
+
+func TestStoreActorAdmissionUsesIdentityDomain(t *testing.T) {
+	cases := []struct {
+		name, actor string
+		valid       bool
+	}{
+		{"ascii-boundary", strings.Repeat("x", 128), true},
+		{"arabic-boundary", strings.Repeat("\u0639", 64), true},
+		{"astral-boundary", strings.Repeat("\U0001f600", 32), true},
+		{"opaque-bom", "\ufeffactor", true},
+		{"interior-space", "a b", true},
+		{"empty", "", false},
+		{"ascii-over", strings.Repeat("x", 129), false},
+		{"arabic-over", strings.Repeat("\u0639", 65), false},
+		{"astral-over", strings.Repeat("\U0001f600", 33), false},
+		{"edge-space", "actor ", false},
+		{"unicode-space", "\u00a0actor", false},
+		{"control", "a\u0085b", false},
+		{"nul", "a\x00b", false},
+		{"invalid-utf8", "a\xff", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, role := range []ActorRole{MerchantRole, OperatorRole} {
+				reads := &readAuthorizationRecorder{}
+				identity := fakeIdentity{actor: VerifiedActor{Subject: tc.actor, Role: role}, permission: "operations"}
+				svc, err := NewService(identity, fakeGrant{}, fakePolicy{}, reads)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = svc.ReadForActor(t.Context(), "current-token", "store-one")
+				if tc.valid {
+					if err != nil || reads.calls != 1 || reads.actor != tc.actor {
+						t.Errorf("valid %s: err=%v reads=%d", role, err, reads.calls)
+					}
+				} else if !errors.Is(err, ErrUnauthorized) || reads.calls != 0 {
+					t.Errorf("invalid %s: err=%v reads=%d", role, err, reads.calls)
+				}
+				writes := 0
+				svc, err = NewService(identity, fakeGrant{}, fakePolicy{}, fakeRepo{&writes})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _, err = svc.Change(t.Context(), "current-token", validChange())
+				if tc.valid {
+					if err != nil || writes != 1 {
+						t.Errorf("valid %s: err=%v writes=%d", role, err, writes)
+					}
+				} else if !errors.Is(err, ErrUnauthorized) || writes != 0 {
+					t.Errorf("invalid %s: err=%v writes=%d", role, err, writes)
+				}
+			}
+		})
+	}
+}
+
+func TestStorePersistenceRejectsInvalidActorBeforeDatabaseAccess(t *testing.T) {
+	// No database is attached: malformed representation must fail before any query.
+	repo := &PostgresRepository{}
+	grants := &PostgresStoreGrants{}
+	for _, actor := range []string{"", strings.Repeat("x", 129), strings.Repeat("\u0639", 65), strings.Repeat("\U0001f600", 33), "actor ", "\u00a0actor", "a\u0085b", "a\x00b", "a\xff"} {
+		for _, authority := range []string{"MERCHANT_STORE_GRANT", "OPERATOR_OPERATIONS"} {
+			c := AuthorizedChange{Change: validChange(), ActorID: actor, AuthoritySource: authority, PolicyVersion: 1}
+			if _, err := repo.ReadAuthorized(t.Context(), c.StoreID, actor, authority); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("read malformed actor: %v", err)
+			}
+			if _, _, err := repo.ReplayAuthorized(t.Context(), c); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("replay malformed actor: %v", err)
+			}
+			if _, _, err := repo.Apply(t.Context(), c); !errors.Is(err, ErrInvalidChange) {
+				t.Fatalf("write malformed actor: %v", err)
+			}
+			if err := grants.RequireStoreAction(t.Context(), actor, c.StoreID, "store_operations"); !errors.Is(err, ErrForbidden) {
+				t.Fatalf("grant malformed actor: %v", err)
+			}
+		}
 	}
 }

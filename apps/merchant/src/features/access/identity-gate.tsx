@@ -1,3 +1,4 @@
+import { type MerchantDSHStanding, MerchantStandingError } from "@bthwani/dsh";
 import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link } from "expo-router";
@@ -12,7 +13,6 @@ import {
   signOutOfAdmission,
   submitAdmissionCode,
 } from "./admission-transport";
-import { type MerchantDSHStanding, MerchantStandingError } from "./dsh-standing";
 
 function errorMessage(error: unknown) {
   if (error instanceof IdentityClientError) {
@@ -155,7 +155,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
       setStandingLoading(false);
       setStandingError("تعذّر تأكيد صلاحيات المتاجر لدى DSH. حاول مرة أخرى.");
     }, 20000);
-    void readMerchantStanding(controller.signal).then(current => {
+    void readMerchantStanding(controller.signal, session.actorId).then(current => {
       if (controller.signal.aborted) return;
       if (Date.parse(session.sessionExpiresAt) <= Date.now()) {
         setSession(null);

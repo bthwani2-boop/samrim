@@ -3,12 +3,15 @@ package employees
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,11 +22,18 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
+// Deterministic synthetic credentials match Identity's wire format but grant no real authority.
+func employeeTestBearer(actor string) string {
+	digest := sha256.Sum256([]byte("employee-test:" + actor))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
 func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_EMPLOYEES_TEST") != "true" {
 		t.Skip("requires explicitly isolated DSH PostgreSQL")
 	}
-	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" {
+	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires the isolated loopback DSH database")
 	}
 	db, err := discovery.OpenFromEnvironment()
@@ -31,6 +41,17 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	var admitted bool
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_refoundation'
+		AND current_user='bthwani_ci' AND session_user=current_user
+		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
+		AND d.datdba=r.oid AND r.rolcanlogin
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
+		t.Fatal("requires the disposable non-elevated CI database owner")
+	}
 	suffix := make([]byte, 5)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
@@ -48,17 +69,23 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		token := r.Header.Get("Authorization")
-		roles := map[string]string{"Bearer hr-current": "operator", "Bearer no-hr": "operator", "Bearer merchant": "merchant", "Bearer merchant-a": "merchant", "Bearer merchant-b": "merchant"}
-		role := roles[token]
-		if role == "" || (token == "Bearer hr-current" && revoked.Load()) {
+		actors := map[string]struct{ id, role string }{
+			"Bearer " + employeeTestBearer("hr-current"): {"hr-current", "operator"},
+			"Bearer " + employeeTestBearer("no-hr"):      {"no-hr", "operator"},
+			"Bearer " + employeeTestBearer("merchant"):   {"merchant", "merchant"},
+			"Bearer " + employeeTestBearer("merchant-a"): {"merchant-a", "merchant"},
+			"Bearer " + employeeTestBearer("merchant-b"): {"merchant-b", "merchant"},
+		}
+		actor, known := actors[token]
+		if !known || (actor.id == "hr-current" && revoked.Load()) {
 			w.WriteHeader(401)
 			return
 		}
 		switch r.URL.Path {
 		case "/v1/sessions/current":
-			_ = json.NewEncoder(w).Encode(map[string]string{"actorId": token[7:], "role": role, "sessionExpiresAt": "2099-01-01T00:00:00Z"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"actorId": actor.id, "role": actor.role, "sessionExpiresAt": "2099-01-01T00:00:00Z"})
 		case "/v1/operators/me/permissions/hr":
-			if token != "Bearer hr-current" {
+			if actor.id != "hr-current" {
 				w.WriteHeader(403)
 				return
 			}
@@ -81,7 +108,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	request := func(method, path, token, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		if token != "" {
-			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Authorization", "Bearer "+employeeTestBearer(token))
 		}
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -91,7 +118,13 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect := func(method, path, token, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		w := request(method, path, token, body)
-		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+		wantChallenge := ""
+		if status == 401 {
+			wantChallenge = "Bearer realm=\"dsh\""
+		}
+		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" ||
+			w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			w.Header().Get("WWW-Authenticate") != wantChallenge {
 			t.Fatalf("%s %s: got %d, want %d: %s", method, path, w.Code, status, w.Body)
 		}
 		return w
@@ -102,6 +135,10 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("GET", root+"?employerId=merchant-a", "hr-current", "", 400)
 	expect("POST", root, "hr-current", strings.Replace(data, "2026-11-22", "2026-02-30", 1), 400)
 	expect("POST", root, "hr-current", strings.Replace(data, "{", `{"employerId":"merchant-a",`, 1), 400)
+	expect("POST", root, "hr-current", strings.Replace(data, "{", "{\"displayName\":\"Other\",", 1), 400)
+	expect("POST", root, "hr-current", strings.Replace(data, "displayName", "DisplayName", 1), 400)
+	expect("GET", root, "hr-current", "unexpected body", 400)
+	expect("GET", root+"?", "hr-current", "", 400)
 	empty := expect("GET", root, "hr-current", "", 200)
 	if strings.TrimSpace(empty.Body.String()) != `{"items":[],"nextCursor":null}` {
 		t.Fatalf("expected the persisted empty state: %s", empty.Body)
@@ -178,6 +215,8 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("GET", root+"/00000000-0000-0000-0000-000000000003/registration-audit", "hr-current", "", 404)
 	expect("GET", root+"/"+merchantID, "hr-current", "", 404)
 	expect("GET", root+"/00000000-0000-0000-0000-000000000003", "hr-current", "", 404)
+	expect("GET", root+"/"+id, "hr-current", "unexpected body", 400)
+	expect("GET", root+"/"+id+"?", "hr-current", "", 400)
 	detail := expect("GET", root+"/"+id, "hr-current", "", 200)
 	var record employee
 	if json.Unmarshal(detail.Body.Bytes(), &record) != nil || record.ID != id || record.JobTitle != "منسق" {
@@ -210,7 +249,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
-			request.Header.Set("Authorization", "Bearer hr-current")
+			request.Header.Set("Authorization", "Bearer "+employeeTestBearer("hr-current"))
 			response := httptest.NewRecorder()
 			protected.ServeHTTP(response, request)
 			if response.Code != tc.want || transition.calls.Load() != 2 ||
@@ -253,6 +292,11 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 
 	// The same operation ID remains scoped by employer and actor, even when
 	// the proprietor reopens the directory using a second owned Store.
+	expect("POST", aRoot, "merchant-a", strings.Replace(data, "{", "{\"displayName\":\"Other\",", 1), 400)
+	expect("POST", aRoot, "merchant-a", strings.Replace(data, "displayName", "DisplayName", 1), 400)
+	expect("GET", aRoot, "merchant-a", "unexpected body", 400)
+	expect("GET", aRoot+"/"+merchantID, "merchant-a", "unexpected body", 400)
+	expect("GET", aRoot+"/"+merchantID+"/registration-audit", "merchant-a", "unexpected body", 400)
 	merchantPost := strings.Replace(data, "موظف تجريبي", "موظف المتجر", 1)
 	var firstID map[string]string
 	if err = json.Unmarshal(expect("POST", aRoot, "merchant-a", merchantPost, 200).Body.Bytes(), &firstID); err != nil {
@@ -292,7 +336,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	writeReq := httptest.NewRequest(http.MethodPost, aRoot, strings.NewReader(revokedData))
-	writeReq.Header.Set("Authorization", "Bearer synthetic")
+	writeReq.Header.Set("Authorization", "Bearer "+employeeTestBearer("synthetic"))
 	writeReq.Header.Set("Content-Type", "application/json")
 	writeResp := httptest.NewRecorder()
 	revokedHandler.ServeHTTP(writeResp, writeReq)
@@ -318,7 +362,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	req := httptest.NewRequest(http.MethodGet, aRoot+"/"+created, nil)
-	req.Header.Set("Authorization", "Bearer synthetic")
+	req.Header.Set("Authorization", "Bearer "+employeeTestBearer("synthetic"))
 	response := httptest.NewRecorder()
 	transitionHandler.ServeHTTP(response, req)
 	if response.Code != 403 || strings.Contains(response.Body.String(), "موظف المتجر") {

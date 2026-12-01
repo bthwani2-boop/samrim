@@ -2,11 +2,8 @@ package discovery
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -20,47 +17,92 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 	}{
 		{http.MethodGet, http.StatusServiceUnavailable, "{\"error\":\"OWNER_UNAVAILABLE\"}\n"},
 		{http.MethodPost, http.StatusMethodNotAllowed, "{\"error\":\"METHOD_NOT_ALLOWED\"}\n"},
+		{http.MethodHead, http.StatusMethodNotAllowed, "{\"error\":\"METHOD_NOT_ALLOWED\"}\n"},
 	} {
-		w := httptest.NewRecorder()
-		server.ServeHTTP(w, httptest.NewRequest(tc.method, "/health", nil))
-		if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s /health returned %d %s", tc.method, w.Code, w.Body.String())
-		}
+		t.Run(tc.method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			server.ServeHTTP(w, httptest.NewRequest(tc.method, "/health", nil))
+			if w.Code != tc.status || w.Body.String() != tc.body || w.Header().Get("Cache-Control") != "no-store" ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("unexpected health response: %d %s %v", w.Code, w.Body, w.Header())
+			}
+		})
 	}
 }
 
 func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("owner-backed PostgreSQL integration requires explicit isolated test mode")
-	}
-	db, err := OpenFromEnvironment()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	owner := newDiscoveryTestOwner(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("the underlying PostgreSQL connection must be available: %v", err)
+	public := newDiscoveryTestServer(t, owner)
+	scheduled := httptest.NewServer(&Server{Owner: owner, StoreAvailabilityEnabled: true})
+	t.Cleanup(scheduled.Close)
+
+	assertHealth := func(t *testing.T, server *httptest.Server, status int) {
+		t.Helper()
+		var body map[string]any
+		readDiscoveryJSON(t, server, "/health", status, &body)
+		if status == http.StatusOK {
+			if len(body) != 2 || body["service"] != "dsh" || body["status"] != "ok" {
+				t.Fatalf("unexpected ready response: %v", body)
+			}
+		} else if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("unexpected unavailable response: %v", body)
+		}
 	}
-	owner, err := New(db, fmt.Sprintf("dsh_test_health_%x", time.Now().UnixNano()))
-	if err != nil {
+	assertHealth(t, public, http.StatusServiceUnavailable)
+	assertHealth(t, scheduled, http.StatusServiceUnavailable)
+	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{Owner: owner}
-	w, body := request(server, "/health")
-	if w.Code != http.StatusServiceUnavailable || body["error"] != "OWNER_UNAVAILABLE" {
-		t.Fatalf("reachable PostgreSQL without the DSH schema returned %d %s", w.Code, w.Body.String())
+	assertHealth(t, public, http.StatusOK)
+	assertHealth(t, scheduled, http.StatusOK)
+	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err == nil {
+		t.Fatal("existing schema admitted for reapplication")
 	}
-	if err := owner.BootstrapFresh(ctx, filepath.Join("..", "..", "..", "database", "schema")); err != nil {
-		t.Fatal(err)
+	var body map[string]any
+	readDiscoveryJSON(t, public, "/v1/public/stores?city_id=sanaa", http.StatusOK, &body)
+	items, ok := body["items"].([]any)
+	if !ok || len(items) != 0 || body["revision"] != float64(0) {
+		t.Fatalf("fresh empty owner projection changed: %v", body)
 	}
-	w, body = request(server, "/health")
-	if w.Code != http.StatusOK || body["service"] != "dsh" || body["status"] != "ok" {
-		t.Fatalf("fresh initialized DSH schema returned %d %s", w.Code, w.Body.String())
+	for _, relation := range []string{"service_cities", "verticals", "stores", "products", "variants", "offers",
+		"store_operational_availability", "store_operational_weekly_hours"} {
+		t.Run("missing-"+relation, func(t *testing.T) {
+			if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+"."+relation+" RENAME TO health_missing"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if _, err := owner.DB.ExecContext(restore, "ALTER TABLE "+owner.Schema+".health_missing RENAME TO "+relation); err != nil {
+					t.Fatal(err)
+				}
+			})
+			assertHealth(t, scheduled, http.StatusServiceUnavailable)
+			if relation == "store_operational_availability" || relation == "store_operational_weekly_hours" {
+				assertHealth(t, public, http.StatusOK)
+			} else {
+				assertHealth(t, public, http.StatusServiceUnavailable)
+			}
+		})
+		assertHealth(t, public, http.StatusOK)
+		assertHealth(t, scheduled, http.StatusOK)
 	}
-	w, body = request(server, "/v1/public/stores?city_id=sanaa")
-	if w.Code != http.StatusOK || body["revision"] != float64(0) || len(results(t, body)) != 0 {
-		t.Fatalf("initialized DSH schema must serve an unseeded catalog: %d %s", w.Code, w.Body.String())
-	}
+	t.Run("missing-projection-column", func(t *testing.T) {
+		if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN price_yer TO health_missing_price"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := owner.DB.ExecContext(restore, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN health_missing_price TO price_yer"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		assertHealth(t, public, http.StatusServiceUnavailable)
+		assertHealth(t, scheduled, http.StatusServiceUnavailable)
+	})
+	assertHealth(t, public, http.StatusOK)
+	assertHealth(t, scheduled, http.StatusOK)
 }

@@ -1,3 +1,5 @@
-import CustomersWorkspace from "../../../../src/features/customers/customers-workspace";
+import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <CustomersWorkspace title="عملاء التسويق" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="عملاء التسويق" description="البيانات الخاصة بالعملاء تتطلب نطاقًا واضحًا وصلاحيات قائمة على الدور." owner="Identity" />;
+}

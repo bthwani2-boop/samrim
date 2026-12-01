@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 const (
@@ -134,7 +136,7 @@ func (s *InterestService) operator(ctx context.Context, bearer string) (Actor, e
 	if err != nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	if actor.Role != "operator" || !validActorID(actor.ID) {
+	if actor.Role != "operator" || !identityaccess.ValidActorID(actor.ID) {
 		return Actor{}, ErrForbidden
 	}
 	if err = s.identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
@@ -145,11 +147,21 @@ func (s *InterestService) operator(ctx context.Context, bearer string) (Actor, e
 	}
 	return actor, nil
 }
-func (s *InterestService) List(ctx context.Context, bearer string, filter InterestFilter) (InterestPage, error) {
+func (filter InterestFilter) valid() bool {
 	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 ||
-		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) ||
-		(filter.VehicleType != "" && filter.VehicleType != "MOTORCYCLE" &&
-			filter.VehicleType != "ELECTRIC" && filter.VehicleType != "BICYCLE" && filter.VehicleType != "NONE") {
+		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) {
+		return false
+	}
+	switch filter.VehicleType {
+	case "", "MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *InterestService) List(ctx context.Context, bearer string, filter InterestFilter) (InterestPage, error) {
+	if !filter.valid() {
 		return InterestPage{}, ErrInvalidChange
 	}
 	if _, err := s.operator(ctx, bearer); err != nil {

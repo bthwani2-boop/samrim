@@ -73,6 +73,37 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	}
 }
 
+func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
+	owner := &fakeStandingRepository{}
+	identity := &fakeIdentity{actor: Actor{ID: "operator-test", Role: "operator"}, allow: true}
+	handler := &HTTPHandler{service: NewService(identity, owner)}
+	for _, actor := range []string{"%00", "a%01b", "a%C2%85b", "%FF", "%5C", "%2F", ".", ".."} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			r := httptest.NewRequest(method, operatorCaptainPrefix+actor+"/standing", nil)
+			r.Header.Set("Authorization", "Bearer synthetic")
+			if handler.AllowsMethod(r, method) {
+				t.Errorf("preflight admitted %s %q", method, actor)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s %q: status=%d", method, actor, w.Code)
+			}
+		}
+	}
+	if identity.permissions != 0 || owner.changes != 0 {
+		t.Fatal("invalid path reached review authority or mutation")
+	}
+	for _, actor := range []string{"actor-a", "%EF%BB%BFa", "%D8%B9"} {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			r := httptest.NewRequest(method, operatorCaptainPrefix+actor+"/standing", nil)
+			if !handler.AllowsMethod(r, method) {
+				t.Errorf("valid path rejected: %s %q", method, actor)
+			}
+		}
+	}
+}
+
 func TestCaptainOperatorStandingPatchRejectsAmbiguousAndForgedInput(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Pending, Version: 1}}
 	identity := &fakeIdentity{actor: Actor{ID: "operator-1", Role: "operator"}, allow: true}
@@ -127,6 +158,38 @@ func TestInactiveCaptainApplicationHTTPReturnsForbiddenInsteadOfInactiveStanding
 			}
 			if owner.standing.Status != status || owner.standing.Version != 3 {
 				t.Fatalf("inactive standing changed during denied application: %+v", owner.standing)
+			}
+		})
+	}
+}
+
+func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, suffix string
+		auth               []string
+		encoding           string
+		want               int
+	}{
+		{"duplicate authorization", "", "", []string{"Bearer valid-session", "Bearer another-session"}, "", http.StatusUnauthorized},
+		{"embedded whitespace", "", "", []string{"Bearer valid session"}, "", http.StatusUnauthorized},
+		{"unexpected body", "{}", "", []string{"Bearer valid-session"}, "", http.StatusBadRequest},
+		{"unexpected encoding", "", "", []string{"Bearer valid-session"}, "gzip", http.StatusBadRequest},
+		{"unexpected query", "", "?unexpected=1", []string{"Bearer valid-session"}, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
+			h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}, repo))
+			r := httptest.NewRequest(http.MethodGet, "/v1/captains/me/standing"+tc.suffix, strings.NewReader(tc.body))
+			for _, v := range tc.auth {
+				r.Header.Add("Authorization", v)
+			}
+			if tc.encoding != "" {
+				r.Header.Set("Content-Encoding", tc.encoding)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want || strings.Contains(w.Body.String(), "APPROVED") || repo.changes != 0 {
+				t.Fatalf("unexpected admission or disclosure: %d %s", w.Code, w.Body)
 			}
 		})
 	}

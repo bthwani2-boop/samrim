@@ -33,7 +33,7 @@ func TestCustomerAddressStrictBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := NewHandler(db, "dsh_test_addresses", cartSessionAdapter{&testSession{}})
+	h, err := NewHandler(db, "dsh_test_addresses", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

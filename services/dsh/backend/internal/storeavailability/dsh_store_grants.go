@@ -5,6 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
+	"github.com/lib/pq"
 )
 
 // PostgresStoreGrants reads the existing DSH Store and service-city authority.
@@ -23,26 +27,21 @@ func NewPostgresStoreGrants(db *sql.DB, schema string) (*PostgresStoreGrants, er
 }
 
 func (g *PostgresStoreGrants) RequireStoreAction(ctx context.Context, actorID, storeID, action string) error {
-	if strings.TrimSpace(actorID) == "" || strings.TrimSpace(storeID) == "" || action != "store_operations" {
+	if !identityaccess.ValidActorID(actorID) || strings.TrimSpace(storeID) == "" || action != "store_operations" {
 		return ErrForbidden
 	}
-	tx, err := beginScopedStoreTx(ctx, g.db, g.schema, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	var ownerID string
-	err = tx.QueryRowContext(ctx, "SELECT owner_actor_id FROM stores WHERE id=$1", storeID).Scan(&ownerID)
+	err := g.db.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+pq.QuoteIdentifier(g.schema)+".stores WHERE id=$1", storeID).Scan(&ownerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrForbidden
 	}
 	if err != nil {
 		return err
 	}
-	if ownerID != actorID {
+	if !identityaccess.ValidActorID(ownerID) || ownerID != actorID {
 		return ErrForbidden
 	}
-	return tx.Commit()
+	return nil
 }
 
 // StoreTimezone is DSH's current canonical service-city timezone, not a
@@ -51,28 +50,15 @@ func (g *PostgresStoreGrants) StoreTimezone(ctx context.Context, storeID string)
 	if strings.TrimSpace(storeID) == "" {
 		return "", ErrStoreMissing
 	}
-	tx, err := beginScopedStoreTx(ctx, g.db, g.schema, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	timezone, err := readStoreTimezone(ctx, tx, storeID)
-	if err != nil {
-		return "", err
-	}
-	if err = tx.Commit(); err != nil {
-		return "", err
-	}
-	return timezone, nil
+	return readStoreTimezone(ctx, g.db.QueryRowContext, g.schema, storeID)
 }
 
-// Read the canonical city zone in the caller's existing Store transaction.
-func readStoreTimezone(ctx context.Context, tx *sql.Tx, storeID string) (string, error) {
+func readStoreTimezone(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, schema, storeID string) (string, error) {
 	var timezone sql.NullString
 	query := `SELECT c.timezone_name
-		FROM stores AS s JOIN service_cities AS c ON c.id=s.city_id
+		FROM ` + pq.QuoteIdentifier(schema) + `.stores AS s JOIN ` + pq.QuoteIdentifier(schema) + `.service_cities AS c ON c.id=s.city_id
 		WHERE s.id=$1`
-	err := tx.QueryRowContext(ctx, query, storeID).Scan(&timezone)
+	err := queryRow(ctx, query, storeID).Scan(&timezone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrStoreMissing
 	}

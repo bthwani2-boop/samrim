@@ -119,10 +119,10 @@ test("confirmed 409 is a real version conflict, while 503 PATCH is uncertain", a
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => {
     calls++;
-    return json({ code: status === 409 ? "VERSION_CONFLICT" : "OWNER_UNAVAILABLE" }, status);
+    return json({ code: status === 409 ? "STORE_AVAILABILITY_VERSION_CONFLICT" : "OWNER_UNAVAILABLE" }, status);
   });
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "PATCH", change),
-    409, "VERSION_CONFLICT");
+    409, "STORE_AVAILABILITY_VERSION_CONFLICT");
   status = 503;
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "PATCH", change),
     503, "OPERATION_RESULT_UNKNOWN");
@@ -158,4 +158,63 @@ test("malformed successful response remains invalid GET and uncertain PATCH", as
     502, "OWNER_RESPONSE_INVALID");
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "PATCH", change),
     502, "OPERATION_RESULT_UNKNOWN");
+});
+
+test("shared private transport rejects malformed bearer without coercion or dispatch", async t => {
+  const calls = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected dispatch"));
+  for (const token of [null, [], [bearer], "", bearer + " ", "a b", 7, {}, undefined]) {
+    await errorCode(() => privateOwnerRequest(origin, path, token, "GET"), 401, "UNAUTHENTICATED");
+    await errorCode(() => privateOwnerRequest(origin, path, token, "PATCH", change), 401, "UNAUTHENTICATED");
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});
+
+test("private rejection is confirmed only by exact owner evidence", async t => {
+  const cases = [
+    [409, { code: "STORE_AVAILABILITY_VERSION_CONFLICT" }, { "Cache-Control": "no-cache" }],
+    [400, { code: "arbitrary owner detail" }],
+    [403, { code: "STORE_AVAILABILITY_VERSION_CONFLICT" }],
+    [409, { code: "STORE_AVAILABILITY_VERSION_CONFLICT", error: "OTHER" }],
+    [409, { code: "STORE_PROFILE_VERSION_CONFLICT" }],
+    [409, { error: "STORE_AVAILABILITY_VERSION_CONFLICT" }],
+    [409, { code: "STORE_AVAILABILITY_VERSION_CONFLICT", detail: "private" }],
+  ];
+  for (const [status, body, headers] of cases) {
+    const mock = t.mock.method(globalThis, "fetch", async () => json(body, status, headers));
+    await errorCode(() => privateOwnerRequest(origin, path, bearer, "PATCH", change), 502, "OPERATION_RESULT_UNKNOWN");
+    await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+    assert.equal(mock.mock.callCount(), 2);
+    mock.mock.restore();
+  }
+});
+
+test("private rejection evidence is bound to the requested operation and owner family", async t => {
+  const cases = [
+    ["/v1/stores/store-a/availability", "PATCH", 409, { code: "STORE_AVAILABILITY_VERSION_CONFLICT" }],
+    ["/v1/stores/store-a/profile", "PATCH", 409, { code: "STORE_PROFILE_VERSION_CONFLICT" }],
+    ["/v1/operators/employees", "POST", 409, { code: "EMPLOYEE_OPERATION_REUSED" }],
+    ["/v1/operators/captains/actor-a/standing", "PATCH", 409, { error: "CAPTAIN_STANDING_VERSION_CONFLICT" }],
+    ["/v1/customers/me/favorite-stores/store-a", "PUT", 404, { error: "STORE_UNAVAILABLE" }],
+    ["/v1/addresses/address-a", "PUT", 409, { error: "ADDRESS_VERSION_CONFLICT" }],
+  ];
+  for (const [route, method, status, body] of cases) {
+    const mock = t.mock.method(globalThis, "fetch", async () => json(body, status));
+    const code = body.code ?? body.error;
+    await errorCode(() => privateOwnerRequest(origin, route, bearer, method, change), status, code);
+    await errorCode(() => privateOwnerRequest(origin, route, bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+    mock.mock.restore();
+  }
+});
+
+test("unrecognised route and unavailable error body cannot confer definitive rejection", async t => {
+  let response = json({ code: "STORE_NOT_FOUND" }, 404);
+  const mock = t.mock.method(globalThis, "fetch", async () => response);
+  await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 404, "STORE_NOT_FOUND");
+  response = json({ code: "STORE_NOT_FOUND" }, 404);
+  await errorCode(() => privateOwnerRequest(origin, "/v1/operators/cities/sanaa/delivery-policy", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+  response = json({ code: "STORE_NOT_FOUND" }, 404);
+  await errorCode(() => privateOwnerRequest(origin, "/v1/unknown", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+  response = json({ code: "private server detail" }, 500);
+  await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 503, "OWNER_UNAVAILABLE");
+  assert.equal(mock.mock.callCount(), 4);
 });

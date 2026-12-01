@@ -2,12 +2,12 @@ paths:
   /health:
     get:
       operationId: dshHealth
-      summary: Check that the configured DSH discovery schema is readable
-      description: Requires the discovery baseline revision row. A newly migrated schema may have an empty catalog.
+      summary: Check readiness of the configured DSH public discovery projections
+      description: Requires a valid discovery revision and readable Store, city, vertical and Offer projections, including schedule relations when enabled. An empty catalog may be ready. This read-only probe does not certify protected capabilities or cross-owner journeys.
       security: []
       responses:
         '200':
-          description: The DSH public discovery baseline is ready
+          description: The configured DSH public discovery projections are ready
           content:
             application/json:
               schema:

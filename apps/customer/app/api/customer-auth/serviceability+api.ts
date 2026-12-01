@@ -1,3 +1,3 @@
-import { handleCustomerAddresses } from "../../../src/features/addresses/address-bff.ts";
+import { handleCustomerAddressOwner } from "../../../src/features/addresses/address-owner-bff.ts";
 
-export function GET(request: Request) { return handleCustomerAddresses(request,"SERVICEABILITY"); }
+export const GET = (request: Request) => handleCustomerAddressOwner(request, "SERVICEABILITY");

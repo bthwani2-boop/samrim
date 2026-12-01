@@ -4,56 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
-	_ "github.com/lib/pq"
-	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
 func TestPersistentIdentityPostgres(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("NOT_RUN: only an explicitly authorized isolated synthetic database may run this test")
-	}
-	url := os.Getenv("IDENTITY_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("NOT_RUN: no isolated database connection supplied")
-	}
-	db, err := sql.Open("postgres", url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
-	defer cancel()
-	var name string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&name); err != nil || !strings.Contains(strings.ToLower(name), "refoundation") {
-		t.Fatal("refusing non-isolated PostgreSQL database")
-	}
-	b := make([]byte, 8)
-	if _, err = rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	schema := "identity_test_refresh_" + hex.EncodeToString(b)
-	var exists int
-	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM pg_namespace WHERE nspname=$1", schema).Scan(&exists); err != nil || exists != 0 {
-		t.Fatal("namespace not absent")
-	}
-	// Register cleanup before any migration. Defer runs before the earlier
-	// db.Close, unlike t.Cleanup, so the test-owned schema can actually be dropped.
-	defer func() {
-		cleanupCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
-		defer done()
-		if _, e := db.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); e != nil {
-			t.Errorf("cannot clean up disposable Identity test schema: %v", e)
-		}
-	}()
-	initializeFreshIdentityFixture(t, ctx, db, schema)
+	db, ctx, schema, _ := freshIdentityFixture(t, identityRefreshFixture)
 	owner, e := NewPostgresReader(db, schema)
 	if e != nil {
 		t.Fatal(e)
@@ -244,4 +203,222 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if winnerCount != 1 {
 		t.Fatalf("concurrent refresh issued %d credentials, want exactly one", winnerCount)
 	}
+
+	// A database clock correction can make previously issued access credentials
+	// future-dated. A credential that cannot authorize a read must not block
+	// its legitimate owner from retiring it or obtaining a new role session.
+	for _, role := range []string{"merchant", "captain"} {
+		t.Run("reentry-"+role, func(t *testing.T) {
+			actor := "clock-reentry-" + role
+			customer, customerDigest := issue(actor, "customer")
+			exec("UPDATE "+schema+".actors SET verified_at=clock_timestamp()-interval '1 minute' WHERE id=$1", actor)
+			standing := &captainStandingFixture{actor: actor, token: customer, approved: true}
+			captain := NewCaptainAdmission(owner, standing)
+			var admitted MerchantAdmission
+			var err error
+			if role == "merchant" {
+				admitted, err = owner.AdmitMerchant(ctx, customerDigest)
+			} else {
+				admitted, err = captain.Admit(ctx, "Bearer "+customer)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			access, err := bearerDigest("Bearer " + admitted.AccessToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			family, err := owner.StartPersistent(ctx, access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh, err := bearerDigest("Bearer " + family.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec("UPDATE "+schema+".auth_sessions SET issued_at=clock_timestamp()+interval '1 minute' WHERE token_digest=$1", access[:])
+			if _, err = owner.Lookup(ctx, access); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("future access admitted: %v", err)
+			}
+			var replacement MerchantAdmission
+			if role == "merchant" {
+				replacement, err = owner.ResumeMerchant(ctx, customerDigest)
+			} else {
+				replacement, err = captain.Resume(ctx, "Bearer "+customer)
+			}
+			if err != nil {
+				t.Fatalf("role reentry failed to retire future access: %v", err)
+			}
+			if p, err := NewVerifier(owner).Verify(ctx, "Bearer "+replacement.AccessToken); err != nil || p.ActorID != actor || p.Role != role {
+				t.Fatalf("replacement incorrect: %+v %v", p, err)
+			}
+			if _, err = owner.RotatePersistent(ctx, refresh); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("old role family survived: %v", err)
+			}
+			if _, err = owner.Lookup(ctx, customerDigest); err != nil {
+				t.Fatalf("unrelated Customer revoked: %v", err)
+			}
+			var live, liveFamilies int
+			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_sessions WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&live); err != nil || live != 1 {
+				t.Fatalf("live access=%d %v", live, err)
+			}
+			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role).Scan(&liveFamilies); err != nil || liveFamilies != 0 {
+				t.Fatalf("live families=%d %v", liveFamilies, err)
+			}
+		})
+	}
+	for _, action := range []string{"rotate", "end", "replay"} {
+		t.Run("future-access-"+action, func(t *testing.T) {
+			_, access := issue("clock-family-"+action, "customer")
+			family, err := owner.StartPersistent(ctx, access)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refresh, err := bearerDigest("Bearer " + family.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "replay" {
+				first, err := owner.RotatePersistent(ctx, refresh)
+				if err != nil {
+					t.Fatal(err)
+				}
+				access, err = bearerDigest("Bearer " + first.AccessToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				exec("UPDATE "+schema+".auth_refresh_tokens SET issued_at=issued_at-interval '2 minutes',consumed_at=consumed_at-interval '2 minutes' WHERE token_digest=$1", refresh[:])
+			}
+			exec("UPDATE "+schema+".auth_sessions SET issued_at=clock_timestamp()+interval '1 minute' WHERE token_digest=$1", access[:])
+			switch action {
+			case "rotate":
+				next, err := owner.RotatePersistent(ctx, refresh)
+				if err != nil {
+					t.Fatalf("valid refresh cannot retire future access: %v", err)
+				}
+				if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+next.AccessToken); err != nil {
+					t.Fatalf("replacement access denied: %v", err)
+				}
+			case "end":
+				if err = owner.EndPersistent(ctx, refresh); err != nil {
+					t.Fatalf("logout cannot retire future access: %v", err)
+				}
+			case "replay":
+				if _, err = owner.RotatePersistent(ctx, refresh); !errors.Is(err, ErrUnauthorized) {
+					t.Fatalf("confirmed replay cannot retire future access: %v", err)
+				}
+			}
+			var retired bool
+			if err = db.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL AND revoked_at>=issued_at FROM "+schema+".auth_sessions WHERE token_digest=$1", access[:]).Scan(&retired); err != nil || !retired {
+				t.Fatalf("old access not durably retired: %v %v", retired, err)
+			}
+		})
+	}
+
+	t.Run("rotation-reentry-lock-order", func(t *testing.T) {
+		actor := "reentry-refresh-race"
+		_, customer := issue(actor, "customer")
+		exec("UPDATE "+schema+".actors SET verified_at=clock_timestamp()-interval '1 minute' WHERE id=$1", actor)
+		old, err := owner.AdmitMerchant(ctx, customer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		access, err := bearerDigest("Bearer " + old.AccessToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, err := owner.StartPersistent(ctx, access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refresh, err := bearerDigest("Bearer " + grant.RefreshToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Hold the real family row, forcing the competing owner rotation
+		// and reentry to reach their lock-order boundary before releasing it.
+		raceCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		gate, err := db.BeginTx(raceCtx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback()
+		var family string
+		if err = gate.QueryRowContext(raceCtx, "SELECT id::text FROM "+schema+".auth_session_families WHERE first_access_digest=$1 FOR UPDATE", access[:]).Scan(&family); err != nil {
+			t.Fatal(err)
+		}
+		var group sync.WaitGroup
+		defer func() { _ = gate.Rollback(); cancel(); group.Wait() }()
+		type rotationResult struct {
+			value PersistentRotation
+			err   error
+		}
+		type resumeResult struct {
+			value MerchantAdmission
+			err   error
+		}
+		rotations := make(chan rotationResult, 1)
+		resumes := make(chan resumeResult, 1)
+		waitBlocked := func(want int) {
+			t.Helper()
+			for {
+				var blocked int
+				if err := db.QueryRowContext(raceCtx, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND cardinality(pg_blocking_pids(pid))>0").Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				if blocked >= want {
+					return
+				}
+				select {
+				case <-raceCtx.Done():
+					t.Fatal("owner lock wait not observed")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			v, e := owner.RotatePersistent(raceCtx, refresh)
+			rotations <- rotationResult{v, e}
+		}()
+		waitBlocked(1)
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			v, e := owner.ResumeMerchant(raceCtx, customer)
+			resumes <- resumeResult{v, e}
+		}()
+		waitBlocked(2)
+		if err = gate.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		rotation, reentry := <-rotations, <-resumes
+		if rotation.err != nil {
+			t.Errorf("concurrent refresh failed after lock gate: %v", rotation.err)
+		}
+		if reentry.err != nil {
+			t.Fatalf("concurrent reentry failed after lock gate: %v", reentry.err)
+		}
+		if rotation.err == nil {
+			if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+rotation.value.AccessToken); !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("refresh access survived completed reentry: %v", err)
+			}
+			d, err := bearerDigest("Bearer " + rotation.value.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("refresh family survived completed reentry: %v", err)
+			}
+		}
+		if _, err = NewVerifier(owner).Verify(ctx, "Bearer "+reentry.value.AccessToken); err != nil {
+			t.Fatal(err)
+		}
+		var live int
+		if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_sessions WHERE actor_id=$1 AND role='merchant' AND revoked_at IS NULL", actor).Scan(&live); err != nil || live != 1 {
+			t.Fatalf("reentry leaves %d live access rows: %v", live, err)
+		}
+	})
 }

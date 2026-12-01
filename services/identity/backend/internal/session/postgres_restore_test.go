@@ -27,24 +27,29 @@ func verifyIdentityRestore(t *testing.T, ctx context.Context, source, schema, re
 	if source != prefix+sourceDB+suffix || !IsIsolatedTestSchema(schema) {
 		t.Fatal("Identity restore requires the isolated CI source and schema")
 	}
+	db, err := sql.Open("postgres", prefix+targetDB+suffix)
+	if err != nil {
+		t.Fatal("restore target unavailable")
+	}
+	defer db.Close()
+	var admitted bool
+	err = db.QueryRowContext(ctx, "SELECT current_database()='bthwani_refoundation_identity_restore' AND current_user='bthwani_ci' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", schema).Scan(&admitted)
+	if err != nil || !admitted {
+		t.Fatal("restore target is not an empty disposable namespace")
+	}
 	archive := filepath.Join(t.TempDir(), "identity-owner.dump")
 	run := func(binary string, args ...string) {
 		t.Helper()
 		connection := []string{"--host=127.0.0.1", "--port=5432", "--username=bthwani_ci", "--no-password"}
 		command := exec.CommandContext(ctx, binary, append(connection, args...)...)
-		command.Env = append(os.Environ(), "PGPASSWORD="+password)
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("%s failed: %v\n%s", binary, err, output)
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "PGPASSWORD=" + password, "PGSSLMODE=disable", "LC_ALL=C"}
+		if err := command.Run(); err != nil {
+			t.Fatalf("%s failed: %v", binary, err)
 		}
 	}
 	run("pg_dump", "--format=custom", "--no-owner", "--dbname="+sourceDB, "--schema="+schema, "--file="+archive)
 	run("pg_restore", "--no-owner", "--exit-on-error", "--single-transaction", "--dbname="+targetDB, archive)
 
-	db, err := sql.Open("postgres", prefix+targetDB+suffix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	reader, err := NewPostgresReader(db, schema)
 	if err != nil {
 		t.Fatal(err)

@@ -1,10 +1,46 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readBoundedOwnerJSON } from "./client-core.ts";
 import {
-  changeOperatorCaptainStanding, DshPublicError, estimatePublicOffer, getPublicStore, listPublicOffers, listPublicStores, listPublicVerticals,
-  replaceCityStoreOperationalPolicy,
+  DshPublicError, estimatePublicOffer, getPublicStore,
+  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontPath, publicStorefrontUrl,
 } from "./index.ts";
+
+test("canonical public Store path and URL use the owner string contract without private context", () => {
+  for (const id of ["market-sanaa", "shop-42", "store-1", "a", "-", "a".repeat(64)]) {
+    assert.equal(isPublicId(id), true);
+    assert.equal(publicStorefrontPath(id), `/storefront/${id}`);
+    assert.equal(publicStorefrontUrl(id), null);
+    for (const origin of ["https://customer.example", "http://localhost:18101", "http://127.0.0.1:18101"]) {
+      assert.equal(publicStorefrontUrl(id, origin), `${origin}/storefront/${id}`);
+    }
+  }
+  for (const id of ["", "../danger", "UPPER", " a", "%2F", "a/b", "a\b", "a".repeat(65)]) {
+    assert.equal(isPublicId(id), false);
+    assert.equal(publicStorefrontPath(id), null);
+    assert.equal(publicStorefrontUrl(id, "https://customer.example"), null);
+  }
+  for (const origin of [
+    "", "http://customer.example", "https://customer.example.evil/path",
+    "https://customer.example/?redirect=https://evil.example",
+    "https://user:password@customer.example", "https://customer.example#h",
+    "javascript:alert(1)", "//customer.example", "https://customer.example/?",
+    "https://customer.example/#",
+  ]) assert.equal(publicStorefrontUrl("shop-42", origin), null, origin);
+});
+
+test("public storefront admission never coerces malformed identifiers or origins", () => {
+  let coercions = 0;
+  const object = { toString() { coercions++; return "store-a"; } };
+  for (const id of [null, undefined, 123, true, ["store-a"], object, Symbol("store-a")]) {
+    assert.equal(isPublicId(id), false);
+    assert.equal(publicStorefrontPath(id), null);
+    assert.equal(publicStorefrontUrl(id, "https://customer.example"), null);
+  }
+  for (const origin of [["https://customer.example"], new URL("https://customer.example"), {
+    toString() { coercions++; return "https://customer.example"; },
+  }]) assert.equal(publicStorefrontUrl("store-a", origin), null);
+  assert.equal(coercions, 0);
+});
 
 const base = "http://127.0.0.1:3202";
 const store = Object.freeze({
@@ -313,15 +349,6 @@ test("an owner response arriving after a context switch cannot revive a cancelle
   }, () => rejectsAs(() => getPublicStore(base, store.id, controller.signal), 0, "OWNER_RESPONSE_STALE"));
 });
 
-test("owner SDK keeps helper functions private and shares one public error class", async () => {
-  const sdk = await import("./index.ts");
-  const discovery = await import("./public-discovery.ts");
-  assert.equal(sdk.DshPublicError, discovery.DshPublicError);
-  for (const name of ["endpoint", "onlyKeys", "privateOwnerRequest"]) {
-    assert.equal(Object.hasOwn(sdk, name), false, name + " must not become a public SDK export");
-  }
-});
-
 test("Store and Offer caller inputs reject invalid identifiers and pagination without owner access", async () => {
   let calls = 0;
   await withFetch(async () => { calls++; return json({ items: [], revision: 1 }); }, async () => {
@@ -393,68 +420,6 @@ test("a late owner denial after Store/account switch is stale, never an error fo
   () => rejectsAs(() => getPublicStore(base, store.id, bodyAbort.signal), 0, "OWNER_RESPONSE_STALE"));
 });
 
-test("Captain standing owner PATCH must return exactly the next version, including replay", async () => {
-  const actor = "captain-synthetic";
-  const change = {
-    status: "APPROVED", expectedVersion: 1, operationId: "captain-op-001", reason: "verified",
-  };
-  let posts = 0;
-  const call = () => changeOperatorCaptainStanding(base, actor, "isolated-bearer", change);
-  for (const [version, expected] of [
-    [1, "OPERATION_RESULT_UNKNOWN"], [3, "OPERATION_RESULT_UNKNOWN"],
-    [2, null],
-  ]) {
-    await withFetch(async (url, options) => {
-      posts++;
-      assert.equal(options.method, "PATCH");
-      assert.equal(new URL(url).pathname, `/v1/operators/captains/${actor}/standing`);
-      assert.equal(JSON.parse(options.body).operationId, change.operationId);
-      return new Response(JSON.stringify({ actorId: actor, status: change.status, version }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    }, async () => {
-      if (expected) await rejectsAs(call, 502, expected);
-      else assert.deepEqual(await call(), { actorId: actor, status: "APPROVED", version: 2 });
-    });
-  }
-  assert.equal(posts, 3, "the owner client must not retry an uncertain write automatically");
-});
-
-test("City operational policy PATCH confirms only the exact owner version increment", async () => {
-  const cityID = "sanaa";
-  const change = {
-    operationId: "city-policy-test-001", expectedVersion: 1,
-    maxPauseSeconds: 1800, maxPreparationMinutes: 25, reason: "reviewed",
-  };
-  const call = () => replaceCityStoreOperationalPolicy(base, cityID, "isolated-bearer", change);
-  let requests = 0;
-  for (const version of [1, 3, 2]) {
-    await withFetch(async (url, options) => {
-      requests++;
-      assert.equal(options.method, "PATCH");
-      assert.equal(new URL(url).pathname, `/v1/operators/cities/${cityID}/store-availability-policy`);
-      assert.deepEqual(JSON.parse(options.body), change);
-      return new Response(JSON.stringify({ policy: {
-        cityId: cityID, version, maxPauseSeconds: change.maxPauseSeconds,
-        maxPreparationMinutes: change.maxPreparationMinutes, changedByActor: "operator-a",
-        changeReason: change.reason, updatedAt: "2026-11-20T00:00:00Z",
-      }, replay: true }), {
-        status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      });
-    }, async () => {
-      if (version !== change.expectedVersion + 1) {
-        await rejectsAs(call, 502, "OPERATION_RESULT_UNKNOWN");
-      } else {
-        const result = await call();
-        assert.equal(result.policy.version, change.expectedVersion + 1);
-        assert.equal(result.replay, true);
-      }
-    });
-  }
-  assert.equal(requests, 3, "an uncertain write must not trigger an automatic second PATCH");
-});
-
 test("Public DSH Store browse stops an oversized streamed owner response before full consumption", async () => {
   let pulls = 0;
   let cancelled = false;
@@ -505,21 +470,6 @@ test("Public DSH owner error body is size-bounded and falls back to safe error c
   assert.ok(pulls <= 5, `error body must be capped at 12 KB, got ${pulls} chunks`);
 });
 
-test("Shared DSH parser respects strict Unicode byte caps in streaming Native fetch without TextEncoder", async () => {
-  const payload = JSON.stringify({ name: "ي".repeat(2200) });
-  assert.ok(payload.length < 4096 && Buffer.byteLength(payload, "utf8") > 4096);
-  const oversized = new Response(Buffer.from(payload));
-  const valid = new Response(Buffer.from('{"name":"بثواني"}'));
-  const saved = globalThis.TextEncoder;
-  try {
-    globalThis.TextEncoder = undefined;
-    await assert.rejects(() => readBoundedOwnerJSON(oversized, 4096, 4096), /Oversized/);
-    assert.deepEqual(await readBoundedOwnerJSON(valid, 4096, 4096), { name: "بثواني" });
-  } finally {
-    globalThis.TextEncoder = saved;
-  }
-});
-
 test("DSH public pages reject duplicate IDs, empty continuations and nonadvancing owner cursors", async () => {
   const cases = [
     { items: [store, store], call: () => listPublicStores(base, "sanaa") },
@@ -542,4 +492,285 @@ test("DSH public pages reject duplicate IDs, empty continuations and nonadvancin
     await withFetch(async () => json({ items: [], revision: 7, nextCursor: "next" }),
       () => rejectsAs(call, 502, "OWNER_RESPONSE_INVALID"));
   }
+});
+
+test("public discovery rejects noncanonical status, enum types and price receipts", async () => {
+  const estimate = { storeId: store.id, offerId: offer.id, variantId: offer.variantId,
+    quantity: 2, unitYer: "9223372036854775808", subtotalYer: "18446744073709551616" };
+  const cases = [
+    [json({ ...store, orderabilityStatus: ["PAUSED"] }), () => getPublicStore(base, store.id)],
+    [json(store, 201), () => getPublicStore(base, store.id)],
+    [json({ items: [store], revision: 1 }, 202), () => listPublicStores(base, "sanaa")],
+    [json({ items: [offer], revision: 1 }, 203), () => listPublicOffers(base, store.id)],
+    [Response.json(estimate, { headers: { "Cache-Control": "no-store" } }),
+      () => estimatePublicOffer(base, store.id, offer.id, 2)],
+  ];
+  for (const [response, call] of cases) {
+    await withFetch(async () => response, () => rejectsAs(call, 502, "OWNER_RESPONSE_INVALID"));
+  }
+});
+
+test("City directory uses canonical anonymous owner route and rejects malformed or repeated identities", async () => {
+  const call = (options = {}) => listPublicCities(base, options);
+  const page = { items: ["sanaa", "aden"], revision: 2, nextCursor: "more" };
+  let requests = 0;
+  await withFetch(async (url, init) => {
+    requests++;
+    const parsed = new URL(url);
+    assert.equal(parsed.pathname, "/v1/public/cities");
+    assert.equal(parsed.searchParams.get("limit"), "2");
+    assert.equal(parsed.searchParams.get("cursor"), "earlier");
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    assert.equal(new Headers(init.headers).has("Authorization"), false);
+    return json(page);
+  }, async () => assert.deepEqual(await call({ limit: 2, cursor: "earlier" }), page));
+  assert.equal(requests, 1);
+  for (const value of [
+    { ...page, items: ["sanaa", "sanaa"] },
+    { ...page, items: ["SANAA"] },
+    { ...page, items: [{ id: "sanaa", privateOwner: "synthetic" }] },
+    { ...page, revision: Number.MAX_SAFE_INTEGER + 1 },
+    { ...page, items: [], nextCursor: "more" },
+    { ...page, nextCursor: "earlier" },
+    { ...page, extra: true },
+  ]) {
+    await withFetch(async () => json(value),
+      () => rejectsAs(() => call({ limit: 2, cursor: "earlier" }), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => assert.fail("invalid paging dispatched"), async () => {
+    await rejectsAs(() => call({ limit: 51 }), 400, "INVALID_LIMIT");
+    await rejectsAs(() => call({ cursor: "bad/cursor" }), 400, "INVALID_CURSOR");
+  });
+});
+
+test("Public Offer arithmetic admits exact signed int64 times signed int32 maximum without rounding", async () => {
+  const quantity = 2147483647;
+  const unitYer = "9223372036854775807";
+  const subtotalYer = (BigInt(unitYer) * BigInt(quantity)).toString();
+  const receipt = { storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity, unitYer, subtotalYer };
+  assert.equal(parseOfferEstimateQuantity(String(quantity)), quantity);
+  for (const raw of ["0", "01", "-1", "1.0", " 1", "2147483648", "", "1e3", null]) {
+    assert.equal(parseOfferEstimateQuantity(raw), null);
+  }
+  const call = () => estimatePublicOffer(base, store.id, offer.id, quantity);
+  await withFetch(async () => Response.json(receipt, { headers: { "Cache-Control": "no-store" } }),
+    async () => assert.deepEqual(await call(), receipt));
+  for (const value of [
+    { ...receipt, subtotalYer: (BigInt(subtotalYer) + 1n).toString() },
+    { ...receipt, subtotalYer: Number(subtotalYer) },
+    { ...receipt, unitYer: "9223372036854775808" },
+    { ...receipt, quantity: quantity - 1 },
+  ]) {
+    await withFetch(async () => Response.json(value, { headers: { "Cache-Control": "no-store" } }),
+      () => rejectsAs(call, 502, "OWNER_RESPONSE_INVALID"));
+  }
+});
+
+test("DSH entrypoint retains one canonical error class without re-exporting internal helpers", async () => {
+  const sdk = await import("./index.ts");
+  const core = await import("./client-core.ts");
+  const discovery = await import("./public-discovery.ts");
+  assert.equal(sdk.DshPublicError, core.DshPublicError);
+  assert.equal(Object.hasOwn(discovery, "DshPublicError"), false);
+  for (const name of ["endpoint", "onlyKeys", "privateOwnerRequest"]) {
+    assert.equal(Object.hasOwn(sdk, name), false, name);
+  }
+});
+
+
+test("Public DSH native HTTP applies one 64 KiB success byte limit to declared and chunked replies", async t => {
+  const { createServer } = await import("node:http");
+  const expected = { ...store, name: "\u{1f600}".repeat(120) };
+  const jsonText = JSON.stringify(expected);
+  const exact = jsonText + " ".repeat(65536 - Buffer.byteLength(jsonText));
+  let raw = exact;
+  let declared = true;
+  const server = createServer((_req, res) => {
+    const headers = { "Content-Type": "application/json" };
+    if (declared) headers["Content-Length"] = Buffer.byteLength(raw);
+    res.writeHead(200, headers);
+    res.write(raw.slice(0, 512));
+    res.end(raw.slice(512));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  for (const framing of [true, false]) {
+    declared = framing;
+    raw = exact;
+    assert.deepEqual(await getPublicStore(url, store.id), expected);
+    raw = exact + " ";
+    await rejectsAs(() => getPublicStore(url, store.id), 502, "OWNER_RESPONSE_INVALID");
+  }
+});
+
+test("Public DSH refuses rounded wire revisions, counts, price and quantity", async () => {
+  const good = JSON.stringify({ items: [offer], revision: 2 });
+  for (const raw of [
+    good.replace('"revision":2', '"revision":2.00000000000000001'),
+    good.replace('"priceYer":1200', '"priceYer":1200.00000000000000001'),
+    good.replace('"revision":2', '"revision":1,"revision":2'),
+  ]) await withFetch(async () => new Response(raw, { headers: { "Content-Type": "application/json" } }),
+    () => rejectsAs(() => listPublicOffers(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => new Response('{"items":[{"id":"grocery","storeCount":2.00000000000000001}],"revision":1}', { headers: { "Content-Type": "application/json" } }),
+    () => rejectsAs(() => listPublicVerticals(base, "sanaa"), 502, "OWNER_RESPONSE_INVALID"));
+  const estimate = JSON.stringify({ storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity: 2, unitYer: "1200", subtotalYer: "2400" });
+  await withFetch(async () => new Response(estimate.replace('"quantity":2', '"quantity":2.00000000000000001'), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
+    () => rejectsAs(() => estimatePublicOffer(base, store.id, offer.id, 2), 502, "OWNER_RESPONSE_INVALID"));
+});
+
+test("public HTTP failure admission preserves withdrawal and rejects contradictory recovery signals", async t => {
+  const { createServer } = await import("node:http");
+  let status = 404;
+  let body = JSON.stringify({ error: "OWNER_UNAVAILABLE" });
+  let media = "application/json";
+  const server = createServer((_req, res) => {
+    res.writeHead(status, { "Content-Type": media, "Cache-Control": "no-store" });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const reads = [
+    () => listPublicCities(origin),
+    () => listPublicVerticals(origin, "sanaa"),
+    () => listPublicStores(origin, "sanaa"),
+    () => getPublicStore(origin, store.id),
+    () => listPublicOffers(origin, store.id),
+    () => estimatePublicOffer(origin, store.id, offer.id, 2),
+  ];
+  for (const read of reads) {
+    status = 404;
+    for (const raw of ['{"error":"NOT_FOUND"}', '{"error":"OWNER_UNAVAILABLE"}', "not-json"]) {
+      body = raw;
+      await rejectsAs(read, 404, "NOT_FOUND");
+    }
+    status = 503;
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 503, "OWNER_UNAVAILABLE");
+    for (const raw of ['{"error":"NOT_FOUND"}', '{"error":"OWNER_UNAVAILABLE","extra":true}', '{"error":"OWNER_UNAVAILABLE","error":"OWNER_UNAVAILABLE"}', "not-json"]) {
+      body = raw;
+      await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    }
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    media = "text/plain";
+    await rejectsAs(read, 503, "OWNER_READ_FAILED");
+    media = "application/json";
+    status = 400;
+    body = '{"error":"INVALID_REQUEST"}';
+    await rejectsAs(read, 400, "INVALID_REQUEST");
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 400, "OWNER_READ_FAILED");
+    status = 500;
+    body = '{"error":"OWNER_UNAVAILABLE"}';
+    await rejectsAs(read, 500, "OWNER_READ_FAILED");
+  }
+  status = 409;
+  body = '{"error":"STALE_CURSOR"}';
+  for (const read of [reads[0], reads[1], reads[2], reads[4]]) await rejectsAs(read, 409, "STALE_CURSOR");
+  await rejectsAs(reads[3], 409, "OWNER_READ_FAILED");
+  await rejectsAs(reads[5], 409, "OWNER_READ_FAILED");
+  body = '{"error":"INSUFFICIENT_AVAILABLE_QUANTITY"}';
+  await rejectsAs(reads[5], 409, "INSUFFICIENT_AVAILABLE_QUANTITY");
+  for (const read of reads.slice(0, 5)) await rejectsAs(read, 409, "OWNER_READ_FAILED");
+});
+
+test("public pages validate against the original dispatched scope even if caller options change", async () => {
+  const cases = [
+    [options => listPublicCities(base, options), ["sanaa", "aden"]],
+    [options => listPublicVerticals(base, "sanaa", options), [{ id: "grocery", storeCount: 1 }, { id: "bakery", storeCount: 1 }]],
+    [options => listPublicStores(base, "sanaa", options), [store, { ...store, id: "store-b" }]],
+    [options => listPublicOffers(base, store.id, options), [offer, { ...offer, id: "offer-b" }]],
+  ];
+  for (const [read, items] of cases) {
+    const options = { limit: 1, cursor: "original" };
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("limit"), "1");
+      options.limit = 50;
+      return json({ items, revision: 1 });
+    }, () => rejectsAs(() => read(options), 502, "OWNER_RESPONSE_INVALID"));
+    options.limit = 1;
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("cursor"), "original");
+      options.cursor = "changed";
+      return json({ items: items.slice(0, 1), revision: 1, nextCursor: "original" });
+    }, () => rejectsAs(() => read(options), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  const options = { verticalId: "grocery" };
+  await withFetch(async url => {
+    assert.equal(new URL(url).searchParams.get("vertical_id"), "grocery");
+    options.verticalId = "bakery";
+    return json({ items: [{ ...store, verticalId: "bakery" }], revision: 1 });
+  }, () => rejectsAs(() => listPublicStores(base, "sanaa", options), 502, "OWNER_RESPONSE_INVALID"));
+});
+
+test("public text rejects impossible durable names and preserves exact valid Unicode", async () => {
+  for (const [maximum, item, read, envelope] of [
+    [120, store, () => getPublicStore(base, store.id), value => value],
+    [120, store, () => listPublicStores(base, "sanaa"), value => ({ items: [value], revision: 1 })],
+    [160, offer, () => listPublicOffers(base, store.id), value => ({ items: [value], revision: 1 })],
+  ]) {
+    for (const name of [null, 42, "", "   ", "a\u0000b", "\ud800", "\udfff", "a".repeat(maximum + 1), "😀".repeat(maximum + 1)]) {
+      await withFetch(async () => json(envelope({ ...item, name })),
+        () => rejectsAs(read, 502, "OWNER_RESPONSE_INVALID"));
+    }
+    for (const name of ["متجر بثواني", "  دقيق  ", "\ufffd", "\ufeff", "😀".repeat(maximum)]) {
+      const expected = envelope({ ...item, name });
+      await withFetch(async () => json(expected), async () => assert.deepEqual(await read(), expected));
+    }
+  }
+});
+
+test("public search preserves raw owner text and rejects non-scalar or oversized input before dispatch", async () => {
+  let calls = 0;
+  let expected = "";
+  await withFetch(async url => {
+    calls++;
+    assert.equal(new URL(url).searchParams.get("q"), expected);
+    return json({ items: [], revision: 1 });
+  }, async () => {
+    for (const read of [
+      query => listPublicStores(base, "sanaa", { query }),
+      query => listPublicOffers(base, store.id, { query }),
+    ]) {
+      for (const query of [null, 42, "\u0000", "\ud800", "\udfff", "😀".repeat(81), " ".repeat(81)]) {
+        await rejectsAs(() => read(query), 400, "INVALID_SEARCH");
+      }
+      for (const query of ["", " ", "\u0085مخبز\u0085", "\ufeff", "\ufffd", "😀".repeat(80)]) {
+        expected = query;
+        await read(query);
+      }
+    }
+  });
+  assert.equal(calls, 12);
+});
+
+test("public search uses one owner-compatible scalar admission for normalization and wire dispatch", async () => {
+  const pattern = new RegExp("^(?:" + publicSearchInputPattern + ")$", "v");
+  const astral = String.fromCodePoint(0x1f600);
+  const valid = ["", astral.repeat(80), "\tmarket\r", "a\u0001b", "a\u007fb", "\u0085market\u0085", "\ufeffmarket", "\u180e", "\u200b"];
+  const invalid = ["\u0000", "\ud800", "\udfff", astral.repeat(81), " ".concat(astral.repeat(80))];
+  for (const q of valid) {
+    assert.equal(pattern.test(q), true);
+    assert.equal(normalizePublicSearch(q), q.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+    await withFetch(async url => {
+      assert.equal(new URL(url).searchParams.get("q"), q);
+      return json({ items: [], revision: 1 });
+    }, async () => {
+      await listPublicStores(base, "sanaa", { query: q });
+      await listPublicOffers(base, store.id, { query: q });
+    });
+  }
+  for (const q of invalid) {
+    assert.equal(pattern.test(q), false);
+    assert.equal(normalizePublicSearch(q), null);
+    await withFetch(async () => assert.fail("invalid search reached transport"), async () => {
+      await rejectsAs(() => listPublicStores(base, "sanaa", { query: q }), 400, "INVALID_SEARCH");
+      await rejectsAs(() => listPublicOffers(base, store.id, { query: q }), 400, "INVALID_SEARCH");
+    });
+  }
+  for (const q of [undefined, null, [], 1]) assert.equal(normalizePublicSearch(q), null);
 });

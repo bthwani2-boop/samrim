@@ -69,16 +69,14 @@ func (a *CaptainAdmission) enter(ctx context.Context, bearer string, resume bool
 	if resume {
 		err = tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
 			WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'
-			FOR UPDATE`, actorID).Scan(&roleVersion)
+			FOR NO KEY UPDATE`, actorID).Scan(&roleVersion)
 		if errors.Is(err, sql.ErrNoRows) {
 			return MerchantAdmission{}, ErrCaptainRoleNotActive
 		}
 		if err != nil {
 			return MerchantAdmission{}, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-			WHERE actor_id=$1 AND role='captain' AND revoked_at IS NULL`, actorID)
-		if err != nil {
+		if err = retireRoleSessionsTx(ctx, tx, actorID, "captain"); err != nil {
 			return MerchantAdmission{}, err
 		}
 	} else {

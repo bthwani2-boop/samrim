@@ -1,6 +1,6 @@
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, validOwnerActorId } from "./client-core.ts";
 import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
-import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
+import { type CustomerCartMerchandiseEstimate, isCustomerCartStoreId, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -13,13 +13,22 @@ export type CustomerCheckoutReviewInput = Readonly<{
 }>;
 export type CustomerCheckoutBlocker = "FULFILLMENT_MODE_NOT_ADMITTED" | "PAYABLE_QUOTE_NOT_AVAILABLE" |
   "PAYMENT_ALLOCATION_NOT_AVAILABLE" | "ADDRESS_UNSERVICEABLE";
+type CityFulfillmentPolicy = Readonly<{storeRelation: "DIRECT" | "MARKETPLACE"} & (
+  {status: "UNCONFIGURED"} |
+  {status: "ALLOWED_BY_CITY_POLICY" | "DENIED_BY_CITY_POLICY"; version: number}
+)>;
 export type CustomerCheckoutReview = Readonly<{
   actorId: string; storeId: string; cartVersion: number; salesChannel: CheckoutSalesChannel;
   recipientPurpose: CheckoutRecipientPurpose; fulfillmentMode: CheckoutFulfillmentMode;
   merchandise: CustomerCartMerchandiseEstimate; delivery?: DeliveryServiceability;
   distanceFeeEstimate?: Readonly<{policyVersion: number; distanceMetres: number; feeYer: string}>;
   checkoutReady: false; blockers: CustomerCheckoutBlocker[];
-  storeSchedule: Readonly<{status: "UNAVAILABLE" | "OPEN_BY_SCHEDULE" | "CLOSED_BY_SCHEDULE" | "PAUSED"; version?: number}>;
+  storeSchedule: Readonly<
+    {status: "UNAVAILABLE"} |
+    {status: "OPEN_BY_SCHEDULE" | "CLOSED_BY_SCHEDULE"; version: number} |
+    {status: "PAUSED"; version: number; pausedUntil?: string}
+  >;
+  cityFulfillmentPolicy?: CityFulfillmentPolicy;
 }>;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -30,9 +39,6 @@ function exact(value: Record<string, unknown>, keys: readonly string[]): boolean
 }
 function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-function storeValid(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
 function recipientText(value: unknown, max: number): value is string {
   return typeof value === "string" && value === value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") &&
@@ -77,10 +83,36 @@ export function validCustomerCheckoutReviewInput(value: unknown): value is Custo
 
 function scheduleFrom(value: unknown): CustomerCheckoutReview["storeSchedule"] {
   if (!record(value)) invalid();
-  const { status } = value;
+  const { status, version: scheduleVersion } = value;
   if (status === "UNAVAILABLE" && exact(value, ["status"])) return { status };
+  if (!version(scheduleVersion)) invalid();
   if ((status === "OPEN_BY_SCHEDULE" || status === "CLOSED_BY_SCHEDULE" || status === "PAUSED") &&
-    exact(value, ["status", "version"]) && version(value.version)) return { status, version: value.version };
+    exact(value, ["status", "version"])) return { status, version: scheduleVersion };
+  if (status === "PAUSED" && exact(value, ["status", "version", "pausedUntil"])) {
+    const { pausedUntil } = value;
+    if (typeof pausedUntil === "string" && !pausedUntil.startsWith("0000-") &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(pausedUntil)) {
+      // Keep owner precision on the wire. Validate the calendar using standard millisecond ISO syntax.
+      const wholeSecond = `${pausedUntil.slice(0, 19)}.000Z`;
+      const expiry = new Date(wholeSecond);
+      if (Number.isFinite(expiry.getTime()) && expiry.toISOString() === wholeSecond) {
+        return { status, version: scheduleVersion, pausedUntil };
+      }
+    }
+  }
+  return invalid();
+}
+
+function cityFulfillmentFrom(value: unknown, channel: CheckoutSalesChannel): CityFulfillmentPolicy {
+  if (!record(value)) invalid();
+  const { storeRelation, status } = value;
+  if ((storeRelation !== "DIRECT" && storeRelation !== "MARKETPLACE") ||
+    (channel === "MARKETPLACE" && storeRelation !== "MARKETPLACE")) invalid();
+  if (status === "UNCONFIGURED" && exact(value, ["storeRelation", "status"])) return { storeRelation, status };
+  if ((status === "ALLOWED_BY_CITY_POLICY" || status === "DENIED_BY_CITY_POLICY") &&
+    exact(value, ["storeRelation", "status", "version"]) && version(value.version)) {
+    return { storeRelation, status, version: value.version };
+  }
   return invalid();
 }
 
@@ -102,10 +134,13 @@ function reviewFrom(raw: unknown, storeId: string, actorId: string, input: Custo
     "merchandise", "checkoutReady", "blockers", "storeSchedule"];
   if (input.addressId !== undefined) keys.push("delivery");
   if (Object.hasOwn(raw, "distanceFeeEstimate")) keys.push("distanceFeeEstimate");
+  if (Object.hasOwn(raw, "cityFulfillmentPolicy")) keys.push("cityFulfillmentPolicy");
   if (!exact(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
     raw.salesChannel !== input.salesChannel || raw.recipientPurpose !== input.recipientPurpose ||
     raw.fulfillmentMode !== input.fulfillmentMode || raw.checkoutReady !== false) invalid();
   const storeSchedule = scheduleFrom(raw.storeSchedule);
+  const cityFulfillmentPolicy = Object.hasOwn(raw, "cityFulfillmentPolicy") ?
+    cityFulfillmentFrom(raw.cityFulfillmentPolicy, input.salesChannel) : undefined;
   let merchandise: CustomerCartMerchandiseEstimate;
   let delivery: DeliveryServiceability | undefined;
   try {
@@ -124,20 +159,20 @@ function reviewFrom(raw: unknown, storeId: string, actorId: string, input: Custo
   return { actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,
     recipientPurpose: input.recipientPurpose, fulfillmentMode: input.fulfillmentMode, merchandise,
     ...(delivery ? { delivery } : {}), ...(distanceFeeEstimate ? { distanceFeeEstimate } : {}),
-    checkoutReady: false, blockers, storeSchedule };
+    checkoutReady: false, blockers, storeSchedule, ...(cityFulfillmentPolicy ? { cityFulfillmentPolicy } : {}) };
 }
 
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
   input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   const submitted = submission(input);
-  if (!submitted || !storeValid(storeId)) invalid();
+  if (!submitted || !isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId)) invalid();
   return reviewFrom(raw, storeId, actorId, submitted);
 }
 
 export async function reviewCurrentCustomerCheckout(origin: string, bearer: string, actorId: string,
   storeId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutReview> {
   const submitted = submission(input);
-  if (!storeValid(storeId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.reviewCurrentCustomerCheckout;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");

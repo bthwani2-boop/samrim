@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useLayoutEffect, useRef } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import { useMobileAppearance } from "./appearance";
+import { createRadioGroup, type RadioKeyboardSelection } from "./radio-group";
 
 const choices = [
   ["system", "حسب النظام"],
@@ -8,29 +9,36 @@ const choices = [
   ["dark", "داكن"],
 ] as const;
 
-// Native Pressable preserves explicit Web and Android radio semantics.
+// Render the shared owner's lifecycle; navigation must not reset a pending save.
 export default function AppearancePreferences() {
-  const { preference, setPreference, theme, ready } = useMobileAppearance();
-  const saving = useRef(false);
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const { preference, setPreference, canSelectPreference, theme, ready, saveState } = useMobileAppearance();
+  const pending = saveState === "saving";
+  const disabled = !ready || pending;
 
-  async function change(next: typeof preference) {
-    if (!ready || saving.current) return;
-    saving.current = true;
-    setPending(true);
-    setFailed(false);
+  const keyboardIntent = useRef<RadioKeyboardSelection | undefined>(undefined);
+
+  async function change(next: typeof preference, keyboard?: RadioKeyboardSelection) {
+    if (!canSelectPreference()) return;
+    keyboardIntent.current = keyboard;
     try {
+      // Only the storage owner knows whether an equal-looking choice is durable.
       await setPreference(next);
+      if (keyboardIntent.current === keyboard) keyboardIntent.current = undefined;
     } catch {
-      setFailed(true);
-    } finally {
-      saving.current = false;
-      setPending(false);
+      // The owner's failed snapshot drives the alert and committed focus recovery.
     }
   }
 
-  const disabled = !ready || pending;
+  const radio = createRadioGroup({ values: choices.map(([value]) => value), selected: preference, disabled,
+    web: Platform.OS === "web", canSelect: canSelectPreference, onSelect: change });
+
+  useLayoutEffect(() => {
+    if (pending) return;
+    const keyboard = keyboardIntent.current;
+    keyboardIntent.current = undefined;
+    if (saveState === "failed" && keyboard) radio.restoreFocus(keyboard.target);
+  }, [pending, radio, saveState]);
+
   return (
     <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor,
       borderRadius: 12, padding: 16, gap: 10 }}>
@@ -41,9 +49,7 @@ export default function AppearancePreferences() {
         {choices.map(([value, label]) => {
           const selected = value === preference;
           return (
-            <Pressable key={value} accessibilityRole="radio" accessibilityLabel={label}
-              aria-checked={selected} accessibilityState={{ checked: selected, disabled }}
-              disabled={disabled} onPress={() => change(value)} style={{
+            <Pressable key={value} {...radio(value)} accessibilityLabel={label} style={{
                 backgroundColor: selected ? theme.actionSoft : theme.surface,
                 borderWidth: 1, borderColor: selected ? theme.interactiveText : theme.borderColor,
                 borderRadius: 10, minHeight: 48, paddingHorizontal: 14, justifyContent: "center",
@@ -55,7 +61,7 @@ export default function AppearancePreferences() {
         })}
       </View>
       {pending ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ حفظ المظهر…</Text> : null}
-      {failed ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر حفظ المظهر. حاول مجددًا.</Text> : null}
+      {saveState === "failed" ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر حفظ المظهر. حاول مجددًا.</Text> : null}
     </View>
   );
 }

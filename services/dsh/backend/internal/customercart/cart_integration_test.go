@@ -5,18 +5,21 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 )
 
 // Simulate a response that disappears only after the transaction committed.
@@ -42,18 +45,19 @@ type testSession struct {
 func (s *testSession) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.revoked || token == "revoked" {
+	if s.revoked {
 		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
 	switch token {
-	case "customer-a":
-		return identityaccess.VerifiedActor{Subject: "customer-a", Role: "CUSTOMER"}, nil
-	case "customer-b":
-		return identityaccess.VerifiedActor{Subject: "customer-b", Role: "CUSTOMER"}, nil
-	case "merchant-a":
-		return identityaccess.VerifiedActor{Subject: "merchant-a", Role: "MERCHANT"}, nil
+	case cartTestBearer("customer-a"):
+		return identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.CustomerRole}, nil
+	case cartTestBearer("customer-b"):
+		return identityaccess.VerifiedActor{Subject: "customer-b", Role: identityaccess.CustomerRole}, nil
+	case cartTestBearer("merchant-a"):
+		return identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, nil
+	default:
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
-	return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 }
 func jsonCartRequest(t *testing.T, method, store, token string, body any) *http.Request {
 	t.Helper()
@@ -85,26 +89,8 @@ func cartTestBearer(key string) string {
 	case "merchant-a":
 		return "AwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISI"
 	default:
-		return "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+		return ""
 	}
-}
-func (s *testSession) ResolveSessionByBearer(token string) (identityaccess.VerifiedActor, error) {
-	switch token {
-	case cartTestBearer("customer-a"):
-		return s.ResolveCurrentSession(context.Background(), "customer-a")
-	case cartTestBearer("customer-b"):
-		return s.ResolveCurrentSession(context.Background(), "customer-b")
-	case cartTestBearer("merchant-a"):
-		return s.ResolveCurrentSession(context.Background(), "merchant-a")
-	default:
-		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
-	}
-}
-
-type cartSessionAdapter struct{ s *testSession }
-
-func (a cartSessionAdapter) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
-	return a.s.ResolveSessionByBearer(token)
 }
 func runCart(t *testing.T, h http.Handler, method, store, token string, body any) (int, []byte) {
 	t.Helper()
@@ -134,18 +120,28 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	dsn := "postgres://bthwani_ci:synthetic-only@127.0.0.1:5432/bthwani_refoundation?sslmode=disable"
+	password := os.Getenv("BTHWANI_CI_DISPOSABLE_PASSWORD")
+	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(password) {
+		t.Fatal("Customer Cart requires an ephemeral CI credential")
+	}
+	prefix := "postgres://bthwani_ci:" + password + "@127.0.0.1:5432/"
+	const suffix = "?sslmode=disable"
+	dsn := prefix + "bthwani_refoundation" + suffix
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var dbname, role string
-	if err = db.QueryRowContext(ctx, "SELECT current_database(), current_user").Scan(&dbname, &role); err != nil {
-		t.Fatal(err)
-	}
-	if dbname != "bthwani_refoundation" || role != "bthwani_ci" {
-		t.Fatal("Customer Cart fixture attempted a non-isolated database")
+	var admitted bool
+	if err = db.QueryRowContext(ctx, `SELECT current_database()='bthwani_refoundation'
+		AND current_user='bthwani_ci' AND session_user=current_user
+		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
+		AND d.datdba=r.oid AND r.rolcanlogin
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
+		t.Fatal("Customer Cart fixture requires its disposable non-elevated owner")
 	}
 	const schema = "dsh_test_cart_ci"
 	root := "/agent02/services/dsh/database/schema"
@@ -171,7 +167,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
 	sessions := &testSession{}
-	handler, err := NewHandler(db, schema, cartSessionAdapter{sessions})
+	handler, err := NewHandler(db, schema, sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,19 +182,25 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	})
 	// The CI runner creates this separate disposable boundary fixture.
 	// A DSH-looking schema name must not authorize Cart access there.
-	boundaryDSN := "postgres://bthwani_ci:synthetic-only@127.0.0.1:5432/bthwani_dsh_boundary_fixture?sslmode=disable"
+	boundaryDSN := prefix + "bthwani_dsh_boundary_fixture" + suffix
 	boundaryDB, boundaryErr := sql.Open("postgres", boundaryDSN)
 	if boundaryErr != nil {
 		t.Fatal(boundaryErr)
 	}
 	defer boundaryDB.Close()
-	boundaryHandler, boundaryErr := NewHandler(boundaryDB, schema, cartSessionAdapter{sessions})
+	var boundaryReady bool
+	if err := boundaryDB.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_boundary_fixture'
+		AND current_user='bthwani_ci' AND session_user=current_user
+		AND pg_catalog.to_regclass('dsh_test_seed_boundary.customer_carts') IS NOT NULL`).Scan(&boundaryReady); err != nil || !boundaryReady {
+		t.Fatal("Customer Cart requires a real alternate database fixture")
+	}
+	boundaryHandler, boundaryErr := NewHandler(boundaryDB, "dsh_test_seed_boundary", sessions)
 	if boundaryErr != nil {
 		t.Fatal(boundaryErr)
 	}
 	boundaryStatus, boundaryBody := runCart(t, boundaryHandler, "GET", "store-a", "customer-a", nil)
 	assertCartStatus(t, boundaryStatus, 503, boundaryBody)
-	if _, err = NewHandler(db, "public", cartSessionAdapter{sessions}); err == nil {
+	if _, err = NewHandler(db, "public", sessions); err == nil {
 		t.Fatal("cart admitted unisolated schema")
 	}
 	for _, c := range []struct {
@@ -439,6 +441,108 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		}
 		t.Log("BULK_CLEANUP_OWNER_PASS retained=offer-b quantity=3 version=2 commands=2 single_rejected=true stale_rejected=true replay=true")
 	})
+	t.Run("ExactRevisionDomain", func(t *testing.T) {
+		const maximum int64 = 9007199254740991
+		const key = " WHERE actor_id='customer-a' AND store_id='store-b'"
+		carts := schema + ".customer_carts"
+		commands := schema + ".customer_cart_commands"
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum-1); err != nil {
+			t.Fatal(err)
+		}
+		input := map[string]any{"operationId": "cart-terminal-01", "expectedVersion": maximum - 1,
+			"lines": []map[string]any{{"offerId": "offer-b", "quantity": 3}}}
+		for _, wantReplay := range []bool{false, true} {
+			status, body := runCart(t, handler, "PUT", "store-b", "customer-a", input)
+			assertCartStatus(t, status, 200, body)
+			var result ChangeResult
+			if err := json.Unmarshal(body, &result); err != nil || result.Cart.Version != maximum || result.Replay != wantReplay {
+				t.Fatalf("terminal receipt mismatch: %s %v", body, err)
+			}
+		}
+		status, body := runCart(t, handler, "GET", "store-b", "customer-a", nil)
+		assertCartStatus(t, status, 200, body)
+		var snapshot Snapshot
+		if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Version != maximum {
+			t.Fatalf("terminal read mismatch: %s %v", body, err)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", map[string]any{
+			"operationId": "cart-terminal-02", "expectedVersion": maximum, "lines": []any{},
+		})
+		assertCartStatus(t, status, 400, body)
+		for _, table := range []string{carts, commands} {
+			where := key
+			if table == commands {
+				where += " AND operation_id='cart-terminal-01'"
+			}
+			for _, invalid := range []int64{-1, maximum + 1} {
+				_, err := db.ExecContext(ctx, "UPDATE "+table+" SET version=$1"+where, invalid)
+				var rejected *pq.Error
+				if !errors.As(err, &rejected) || rejected.Code != "23514" {
+					t.Errorf("revision %d in %s not rejected by CHECK: %v", invalid, table, err)
+					if err == nil {
+						if _, resetErr := db.ExecContext(ctx, "UPDATE "+table+" SET version=$1"+where, maximum); resetErr != nil {
+							t.Fatal(resetErr)
+						}
+					}
+				}
+			}
+		}
+		var current, receipts int64
+		if err := db.QueryRowContext(ctx, "SELECT version,(SELECT count(*) FROM "+commands+key+" AND operation_id IN ('cart-terminal-01','cart-terminal-02')) FROM "+carts+key).Scan(&current, &receipts); err != nil || current != maximum || receipts != 1 {
+			t.Fatalf("terminal durable state mismatch: %d/%d %v", current, receipts, err)
+		}
+		// Deliberately recreate only the historical permissive checks in this
+		// disposable fixture. Test legacy invalid data without changing retained
+		// databases or the source baseline; restore the admitted state afterward.
+		for _, table := range []string{carts, commands} {
+			name := strings.Split(table, ".")[1] + "_version_check"
+			minimum := 0
+			if table == commands {
+				minimum = 1
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT "+name+
+				", ADD CONSTRAINT "+name+" CHECK (version >= "+strconv.Itoa(minimum)+")"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum+1); err != nil {
+			t.Fatal(err)
+		}
+		status, body = runCart(t, handler, "GET", "store-b", "customer-a", nil)
+		if status != 503 {
+			t.Errorf("invalid stored revision escaped owner read: %d %s", status, body)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		if status != 503 {
+			t.Errorf("invalid stored revision escaped command admission: %d %s", status, body)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+carts+" SET version=$1"+key, maximum); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+commands+" SET version=$1"+key+" AND operation_id='cart-terminal-01'", maximum+1); err != nil {
+			t.Fatal(err)
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		if status != 503 {
+			t.Errorf("invalid stored receipt escaped command admission: %d %s", status, body)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE "+commands+" SET version=$1"+key+" AND operation_id='cart-terminal-01'", maximum); err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{carts, commands} {
+			name := strings.Split(table, ".")[1] + "_version_check"
+			minimum := 0
+			if table == commands {
+				minimum = 1
+			}
+			if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT "+name+
+				", ADD CONSTRAINT "+name+" CHECK (version BETWEEN "+strconv.Itoa(minimum)+" AND 9007199254740991)"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		status, body = runCart(t, handler, "PUT", "store-b", "customer-a", input)
+		assertCartStatus(t, status, 200, body)
+	})
 	sessions.mu.Lock()
 	sessions.revoked = true
 	sessions.mu.Unlock()
@@ -485,7 +589,7 @@ func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
 }
 
 func TestCustomerCartRequiresCurrentVerifiedCustomer(t *testing.T) {
-	if _, err := NewHandler(nil, "dsh_test_cart_ci", cartSessionAdapter{&testSession{}}); err == nil {
+	if _, err := NewHandler(nil, "dsh_test_cart_ci", &testSession{}); err == nil {
 		t.Fatal("nil Cart owner database accepted")
 	}
 	if _, err := NewHandler(&sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
@@ -534,7 +638,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 	if _, err = db.Exec("INSERT INTO pg_temp.service_cities(id,active) VALUES ('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(db, schema, cartSessionAdapter{&testSession{}})
+	h, err := NewHandler(db, schema, &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

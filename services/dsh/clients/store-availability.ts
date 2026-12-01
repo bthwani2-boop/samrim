@@ -1,6 +1,7 @@
-import { DshPublicError, isDateTime, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isDateTime, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId } from "./public-discovery.ts";
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
 export interface StoreWeeklyWindow {
@@ -31,58 +32,139 @@ export interface StoreOperationalResult {
   replay: boolean;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
+/** Capture JSON data only, without executing getters or accepting inherited fields. */
+function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  try {
+    const fields = Object.getOwnPropertyDescriptors(value);
+    const copy: Record<string, unknown> = Object.create(null);
+    for (const key of Reflect.ownKeys(fields)) {
+      if (typeof key !== "string" || (!required.includes(key) && !optional.includes(key))) return null;
+      const field = fields[key];
+      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
+      copy[key] = field.value;
+    }
+    return required.every(key => Object.hasOwn(copy, key)) ? copy : null;
+  } catch {
+    return null;
+  }
 }
-function isStoreWeeklyWindow(value: unknown): value is StoreWeeklyWindow {
-  const item = record(value);
-  return item !== null && onlyKeys(item, ["weekday", "opens", "closes"]) &&
-    Number.isSafeInteger(item.weekday) && Number(item.weekday) >= 0 && Number(item.weekday) <= 6 &&
-    Number.isSafeInteger(item.opens) && Number(item.opens) >= 0 && Number(item.opens) < 1440 &&
-    Number.isSafeInteger(item.closes) && Number(item.closes) >= 0 && Number(item.closes) <= 1440;
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
-function isStoreAvailability(value: unknown, storeId: string): value is StoreOperationalAvailability {
-  const item = record(value);
-  return item !== null && onlyKeys(item, ["storeId", "timezone", "weekly", "pausedUntil", "preparationMinutes",
-    "version", "actingActorId", "reason"]) && item.storeId === storeId && typeof item.timezone === "string" &&
-    item.timezone.length >= 3 && item.timezone.length <= 64 && item.timezone !== "Local" &&
-    (item.weekly === null || (Array.isArray(item.weekly) && item.weekly.every(isStoreWeeklyWindow))) &&
-    (item.pausedUntil === undefined || isDateTime(item.pausedUntil)) &&
-    Number.isSafeInteger(item.preparationMinutes) && Number(item.preparationMinutes) >= 0 &&
-    Number.isSafeInteger(item.version) && Number(item.version) >= 1 &&
-    typeof item.actingActorId === "string" && Array.from(item.actingActorId).length <= 128 &&
-    typeof item.reason === "string" && Array.from(item.reason).length <= 300;
+function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
+  if (!Array.isArray(value) || value.length > 10080) return null;
+  try {
+    const fields = Object.getOwnPropertyDescriptors(value);
+    if (Reflect.ownKeys(fields).length !== value.length + 1) return null;
+    const weekly: StoreWeeklyWindow[] = [];
+    for (let index = 0; index < value.length; index++) {
+      const field = fields[String(index)];
+      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
+      const item = record(field.value, ["weekday", "opens", "closes"]);
+      if (!item || !integer(item.weekday, 0, 6) || !integer(item.opens, 0, 1439) || !integer(item.closes, 0, 1440)) return null;
+      weekly.push(Object.freeze({ weekday: item.weekday, opens: item.opens, closes: item.closes }));
+    }
+    Object.freeze(weekly);
+    return weekly;
+  } catch {
+    return null;
+  }
+}
+function ownerTrim(value: string): string {
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+function commandSnapshot(value: unknown): StoreOperationalChange | null {
+  const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
+  if (!item || typeof item.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(item.operationId) ||
+    !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0) ||
+    typeof item.reason !== "string" || ownerTrim(item.reason).length === 0 ||
+    /\p{Cs}/u.test(item.reason) || Array.from(item.reason).length > 300 ||
+    (item.pausedUntil !== undefined && item.pausedUntil !== null && !isDateTime(item.pausedUntil))) return null;
+  const weekly = weeklySnapshot(item.weekly);
+  if (!weekly) return null;
+  return Object.freeze({
+    operationId: item.operationId, expectedVersion: item.expectedVersion, weekly,
+    preparationMinutes: item.preparationMinutes, reason: item.reason,
+    ...(item.pausedUntil !== undefined ? { pausedUntil: item.pausedUntil } : {}),
+  });
+}
+function availabilitySnapshot(value: unknown, storeId: string): StoreOperationalAvailability | null {
+  const item = record(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
+  if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
+    item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
+    (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
+    !integer(item.preparationMinutes, 0) || !integer(item.version, 1) ||
+    typeof item.actingActorId !== "string" ||
+    (item.weekly === null ? item.actingActorId !== "" : !validOwnerActorId(item.actingActorId)) ||
+    typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;
+  const weekly = item.weekly === null ? null : weeklySnapshot(item.weekly);
+  if (weekly === null && item.weekly !== null) return null;
+  return {
+    storeId, timezone: item.timezone, weekly, preparationMinutes: item.preparationMinutes,
+    version: item.version, actingActorId: item.actingActorId, reason: item.reason,
+    ...(item.pausedUntil !== undefined ? { pausedUntil: item.pausedUntil } : {}),
+  };
 }
 export function validStoreOperationalChange(value: unknown): value is StoreOperationalChange {
-  const change = record(value);
-  return change !== null && onlyKeys(change, ["operationId", "expectedVersion",
-    "weekly", "pausedUntil", "preparationMinutes", "reason"]) &&
-    typeof change.operationId === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(change.operationId) &&
-    Number.isSafeInteger(change.expectedVersion) && Number(change.expectedVersion) >= 1 &&
-    Number.isSafeInteger(change.preparationMinutes) && Number(change.preparationMinutes) >= 0 &&
-    typeof change.reason === "string" && change.reason.trim().length >= 1 &&
-    Array.from(change.reason).length <= 300 &&
-    (change.pausedUntil === undefined || change.pausedUntil === null || isDateTime(change.pausedUntil)) &&
-    Array.isArray(change.weekly) && change.weekly.every(isStoreWeeklyWindow);
+  return commandSnapshot(value) !== null;
+}
+/** Prepare once before asynchronous authentication, locking, or dispatch. */
+export function prepareStoreOperationalChange(value: unknown): StoreOperationalChange {
+  const command = commandSnapshot(value);
+  if (!command) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
+  return command;
+}
+export function parseStoreOperationalAvailability(value: unknown, storeId: string): StoreOperationalAvailability {
+  const availability = availabilitySnapshot(value, storeId);
+  if (!availability || !fitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  return availability;
 }
 
-export function parseStoreOperationalAvailability(value: unknown, storeId: string): StoreOperationalAvailability {
-  if (!isStoreAvailability(value, storeId)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  return value;
+/** PostgreSQL preserves microseconds; historical receipts may contain the
+ * original Go nanosecond timestamp, so do not narrow historical replay. */
+function fitsStorage(stamp: string | null | undefined): boolean {
+  return !stamp || ((stamp.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, "").length <= 6);
 }
-export function confirmStoreOperationalResult(value: unknown, storeId: string, change: StoreOperationalChange): StoreOperationalResult {
-  const result = record(value);
-  if (!result || !onlyKeys(result, ["availability", "replay"]) || typeof result.replay !== "boolean" ||
-    !isStoreAvailability(result.availability, storeId) ||
-    result.availability.version !== change.expectedVersion + 1) {
+function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
+  if (actual.length !== expected.length) return false;
+  const order = (a: StoreWeeklyWindow, b: StoreWeeklyWindow) =>
+    a.weekday - b.weekday || a.opens - b.opens || a.closes - b.closes;
+  const sorted = [...expected].sort(order);
+  return [...actual].sort(order).every((window, index) => {
+    const wanted = sorted[index];
+    return wanted !== undefined && order(window, wanted) === 0;
+  });
+}
+/** Compare Go's original historical instant even when the offset differs. */
+function samePause(actual: string | undefined, expected: string | null | undefined): boolean {
+  if (!actual || !expected) return actual === undefined && expected == null;
+  const fraction = (stamp: string) => (stamp.match(/\.(\d+)/)?.[1] ?? "").slice(0, 9).padEnd(9, "0");
+  return Date.parse(actual.replace(/\.\d+/, "")) === Date.parse(expected.replace(/\.\d+/, "")) &&
+    fraction(actual) === fraction(expected);
+}
+export function confirmStoreOperationalResult(
+  value: unknown, storeId: string, change: StoreOperationalChange, actorId?: string,
+): StoreOperationalResult {
+  const command = commandSnapshot(change);
+  const result = record(value, ["availability", "replay"]);
+  const availability = result && availabilitySnapshot(result.availability, storeId);
+  const weekly = availability?.weekly;
+  if (!command || !result || typeof result.replay !== "boolean" || !availability || !weekly ||
+    availability.version !== command.expectedVersion + 1 ||
+    availability.preparationMinutes !== command.preparationMinutes ||
+    availability.reason !== ownerTrim(command.reason) ||
+    (actorId !== undefined && (!validOwnerActorId(actorId) || availability.actingActorId !== actorId)) ||
+    (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
+    !samePause(availability.pausedUntil, command.pausedUntil) ||
+    !sameWeekly(weekly, command.weekly)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return { availability: result.availability, replay: result.replay };
+  return { availability, replay: result.replay };
 }
 
 function assertStoreId(storeId: string) {
-  if (!/^[a-z0-9-]{1,64}$/.test(storeId)) throw new DshPublicError(0, "STORE_ID_INVALID");
+  if (!isPublicId(storeId)) throw new DshPublicError(0, "STORE_ID_INVALID");
 }
 
 export async function getStoreOperationalAvailability(
@@ -96,12 +178,13 @@ export async function getStoreOperationalAvailability(
 }
 
 export async function updateStoreOperationalAvailability(
-  baseUrl: string, storeId: string, bearer: string, change: StoreOperationalChange, signal?: AbortSignal,
+  baseUrl: string, storeId: string, bearer: string, change: StoreOperationalChange, signal?: AbortSignal, actorId?: string,
 ): Promise<StoreOperationalResult> {
-  if (!validStoreOperationalChange(change)) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
+  const command = prepareStoreOperationalChange(change);
   assertStoreId(storeId);
-  const body = await privateOwnerRequest(baseUrl, dshOperations.updateStoreOperationalAvailability.path.replace("{storeID}", encodeURIComponent(storeId)), bearer, "PATCH", change, signal);
-  const result = confirmStoreOperationalResult(body, storeId, change);
+  if (actorId !== undefined && !validOwnerActorId(actorId)) throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE");
+  const body = await privateOwnerRequest(baseUrl, dshOperations.updateStoreOperationalAvailability.path.replace("{storeID}", encodeURIComponent(storeId)), bearer, "PATCH", command, signal);
+  const result = confirmStoreOperationalResult(body, storeId, command, actorId);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   return result;
 }

@@ -2,9 +2,11 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
+
 	"net/http"
 	"strconv"
+
+	"github.com/lib/pq"
 )
 
 // History is the existing DSH immutable audit, including inactive cities;
@@ -20,19 +22,14 @@ type CityPolicyHistoryReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, city string, limit int, before int64) (CityPolicyHistoryPage, error) {
-	if !cityPolicyIDRule.MatchString(city) || limit < 1 || limit > 50 || before < 0 {
+	if !cityPolicyIDRule.MatchString(city) || limit < 1 || limit > 50 || before < 0 || before > maxCityPolicyVersion {
 		return CityPolicyHistoryPage{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
 		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 	}
-	tx, err := beginScopedStoreTx(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
- acting_actor_id,reason,changed_at FROM store_operational_limits_audit
+	rows, err := source.db.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
+ acting_actor_id,reason,changed_at FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits_audit
  WHERE city_id=$1 AND ($2::bigint=0 OR version<$2)
  ORDER BY version DESC LIMIT $3`, city, before, limit+1)
 	if err != nil {
@@ -40,25 +37,45 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 	}
 	defer rows.Close()
 	page := CityPolicyHistoryPage{CityID: city, Entries: make([]CityPolicy, 0, limit)}
+	previous := cityPolicyHistoryUpperBound(before)
 	for rows.Next() {
-		var entry CityPolicy
-		if err = rows.Scan(&entry.CityID, &entry.Version, &entry.MaxPauseSeconds, &entry.MaxPreparationMinutes, &entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
+		entry, err := scanCityPolicyRow(rows)
+		if err != nil || entry.CityID != city || entry.Version >= previous {
 			return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 		}
 		if len(page.Entries) == limit {
 			page.NextBeforeVersion = strconv.FormatInt(page.Entries[len(page.Entries)-1].Version, 10)
 			break
 		}
-		entry.UpdatedAt = entry.UpdatedAt.UTC()
+		previous = entry.Version
 		page.Entries = append(page.Entries, entry)
 	}
 	if rows.Err() != nil || rows.Close() != nil {
 		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
 	}
-	if err = tx.Commit(); err != nil {
-		return CityPolicyHistoryPage{}, ErrPolicyUnavailable
-	}
 	return page, nil
+}
+
+func cityPolicyHistoryUpperBound(before int64) int64 {
+	if before == 0 {
+		return maxCityPolicyVersion + 1
+	}
+	return before
+}
+
+func validCityPolicyHistoryPage(page CityPolicyHistoryPage, city string, limit int, before int64) bool {
+	if page.CityID != city || page.Entries == nil || len(page.Entries) > limit {
+		return false
+	}
+	previous := cityPolicyHistoryUpperBound(before)
+	for _, entry := range page.Entries {
+		if !validCityPolicyProjection(entry, city) || entry.Version >= previous {
+			return false
+		}
+		previous = entry.Version
+	}
+	return page.NextBeforeVersion == "" ||
+		(len(page.Entries) == limit && page.NextBeforeVersion == strconv.FormatInt(previous, 10))
 }
 
 func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistoryReader) http.HandlerFunc {
@@ -70,7 +87,7 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok {
+		if !ok || before > maxCityPolicyVersion || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
@@ -89,6 +106,10 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 		}
 		if actor != current {
 			writeFailure(w, ErrForbidden)
+			return
+		}
+		if !validCityPolicyHistoryPage(page, r.PathValue("cityID"), limit, before) {
+			writeFailure(w, ErrPolicyUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, page)

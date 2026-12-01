@@ -3,7 +3,7 @@ paths:
     get:
       operationId: listCompanyEmployees
       summary: List BThwani company employment records through the current hr grant
-      description: Employer is fixed by DSH to the company. Returns up to 30 records, ordered by ID. Merchant personnel are excluded.
+      description: Employer is fixed by DSH to the company. Returns up to 30 records, ordered by ID. Merchant personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -34,30 +34,21 @@ paths:
                     anyOf:
                       - { $ref: '#/components/schemas/EmployeeId' }
                       - { type: 'null' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
     post:
       operationId: registerCompanyEmployee
       summary: Register a company employee and audit the author in one transaction
-      description: Current company hr authority is required. The same actor and operation ID replay the same employee for an identical normalized request, or conflict for a changed request. An uncertain result must be retried with the same operation ID and fields. Creates no Identity account or grant.
+      description: Current company hr authority is required. The same actor and operation ID replay the same employee for an identical normalized request, or conflict for a changed request. An uncertain result must be retried with the same operation ID and fields. Creates no Identity account or grant. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [operationId, displayName, department, jobTitle, startDate]
-              properties:
-                operationId: { $ref: '#/components/schemas/EmployeeId' }
-                displayName: { type: string, minLength: 1, maxLength: 120 }
-                department: { type: string, minLength: 1, maxLength: 80 }
-                jobTitle: { type: string, minLength: 1, maxLength: 80 }
-                startDate: { type: string, format: date }
+            schema: { $ref: '#/components/schemas/EmployeeRegistration' }
       responses:
         '200':
           description: Durable employee registration or confirmed replay
@@ -71,16 +62,16 @@ paths:
                 required: [id]
                 properties:
                   id: { $ref: '#/components/schemas/EmployeeId' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '409': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeRegistrationInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '409': { $ref: '#/components/responses/EmployeeConflict' }
+        '503': { $ref: '#/components/responses/EmployeeWriteUnavailable' }
   /v1/operators/employees/{id}:
     get:
       operationId: getCompanyEmployee
       summary: Read one BThwani company employment record
-      description: Absent employees and IDs from other employers return the same not-found response.
+      description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -96,16 +87,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Employee' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/operators/employees/{id}/registration-audit:
     get:
       operationId: getCompanyEmployeeRegistrationAudit
       summary: Read the immutable registration event for a company employee
-      description: Current company hr authority is checked again before disclosure. Only the attributable registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response.
+      description: Current company hr authority is checked again before disclosure. Only the attributable registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -126,18 +117,18 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128 }
+                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/stores/{storeID}/employees:
     get:
       operationId: listMerchantEmployees
       summary: List employment records of the authenticated individual Merchant proprietor
-      description: Current Merchant role and direct ownership of the selected Store are required. The Store identifies the proprietor, not a separate employer. Returns only that proprietor's employment records, up to 30 by ID. Company, other Merchant, and delegated personnel are excluded.
+      description: Current Merchant role and direct ownership of the selected Store are required. The Store identifies the proprietor, not a separate employer. Returns only that proprietor's employment records, up to 30 by ID. Company, other Merchant, and delegated personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
       parameters:
@@ -172,14 +163,14 @@ paths:
                     anyOf:
                       - { $ref: '#/components/schemas/EmployeeId' }
                       - { type: 'null' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
     post:
       operationId: registerMerchantEmployee
       summary: Register an individual Merchant employee and audit the author in one transaction
-      description: Current Merchant role and direct Store ownership are required. The same proprietor, actor and operation ID replay the same employee for an identical normalized request even through another directly owned Store. Changed input conflicts. No Identity account or Store grant is created.
+      description: Current Merchant role and direct Store ownership are required. The same proprietor, actor and operation ID replay the same employee for an identical normalized request even through another directly owned Store. Changed input conflicts. No Identity account or Store grant is created. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
       parameters:
@@ -191,16 +182,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [operationId, displayName, department, jobTitle, startDate]
-              properties:
-                operationId: { $ref: '#/components/schemas/EmployeeId' }
-                displayName: { type: string, minLength: 1, maxLength: 120 }
-                department: { type: string, minLength: 1, maxLength: 80 }
-                jobTitle: { type: string, minLength: 1, maxLength: 80 }
-                startDate: { type: string, format: date }
+            schema: { $ref: '#/components/schemas/EmployeeRegistration' }
       responses:
         '200':
           description: Durable employee registration or confirmed replay
@@ -214,16 +196,16 @@ paths:
                 required: [id]
                 properties:
                   id: { $ref: '#/components/schemas/EmployeeId' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '409': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeMerchantRegistrationInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '409': { $ref: '#/components/responses/EmployeeConflict' }
+        '503': { $ref: '#/components/responses/EmployeeWriteUnavailable' }
   /v1/stores/{storeID}/employees/{id}:
     get:
       operationId: getMerchantEmployee
       summary: Read one current proprietor employment record
-      description: Absent employees and IDs from other employers return the same not-found response.
+      description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -243,16 +225,16 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Employee' }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/stores/{storeID}/employees/{id}/registration-audit:
     get:
       operationId: getMerchantEmployeeRegistrationAudit
       summary: Read the immutable registration event for a Merchant employee
-      description: Current Merchant role and direct Store ownership are rechecked before disclosure. Only the registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response.
+      description: Current Merchant role and direct Store ownership are rechecked before disclosure. Only the registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
       parameters:
@@ -277,23 +259,35 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128 }
+                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
                   recordedAt: { type: string, format: date-time }
-        '400': { $ref: '#/components/responses/EmployeeError' }
-        '401': { $ref: '#/components/responses/EmployeeError' }
-        '403': { $ref: '#/components/responses/EmployeeError' }
-        '404': { $ref: '#/components/responses/EmployeeError' }
-        '503': { $ref: '#/components/responses/EmployeeError' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
 components:
   schemas:
     EmployeeId:
       type: string
       format: uuid
       pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+    EmployeeRegistration:
+      type: object
+      additionalProperties: false
+      required: [operationId, displayName, department, jobTitle, startDate]
+      description: Both employer routes use the same normalization. Trim Unicode White_Space from both ends of employment text (not U+FEFF). After trimming, require Unicode scalar values, no control characters or U+FFFD, and the field-specific scalar length. The entire raw UTF-8 JSON body is limited to 4096 bytes. The normalized fields, not padding, define replay identity.
+      properties:
+        operationId: { $ref: '#/components/schemas/EmployeeId' }
+        displayName: { type: string, minLength: 1, maxLength: 4096, description: "1 to 120 Unicode scalar values after trimming." }
+        department: { type: string, minLength: 1, maxLength: 4096, description: "1 to 80 Unicode scalar values after trimming." }
+        jobTitle: { type: string, minLength: 1, maxLength: 4096, description: "1 to 80 Unicode scalar values after trimming." }
+        startDate: { type: string, format: date, description: "Exact YYYY-MM-DD, year 0001 to 9999." }
     Employee:
       type: object
       additionalProperties: false
       required: [id, displayName, department, jobTitle, startDate, endDate]
+      description: Employment text is returned in canonical owner form, without surrounding Unicode White_Space, control characters, or U+FFFD.
       properties:
         id: { $ref: '#/components/schemas/EmployeeId' }
         displayName: { type: string, minLength: 1, maxLength: 120 }
@@ -304,8 +298,11 @@ components:
           type: [string, 'null']
           format: date
   responses:
-    EmployeeError:
-      description: Invalid request, access denied, employee not found, conflicting registration, or unconfirmed owner result
+    EmployeeQueryInvalid:
+      description: Invalid read selector or Store path
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
       content:
         application/json:
           schema:
@@ -313,4 +310,109 @@ components:
             additionalProperties: false
             required: [code]
             properties:
-              code: { type: string }
+              code: { type: string, enum: [EMPLOYEE_QUERY_INVALID] }
+    EmployeeRegistrationInvalid:
+      description: Invalid company registration command
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_REGISTRATION_INVALID] }
+    EmployeeMerchantRegistrationInvalid:
+      description: Invalid registration command or Store selector
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_REGISTRATION_INVALID, EMPLOYEE_QUERY_INVALID] }
+    EmployeeUnauthorized:
+      description: Missing, invalid, expired or revoked Identity bearer
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+        WWW-Authenticate: { required: true, schema: { type: string, const: 'Bearer realm="dsh"' } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [UNAUTHENTICATED] }
+    EmployeeForbidden:
+      description: No current employer authority
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_SCOPE_FORBIDDEN] }
+    EmployeeNotFound:
+      description: Record or event absent in the current scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_NOT_FOUND] }
+    EmployeeConflict:
+      description: Operation identity reused for different input
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_OPERATION_REUSED] }
+    EmployeeReadUnavailable:
+      description: Identity or DSH cannot confirm the read
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [IDENTITY_OWNER_UNAVAILABLE, EMPLOYEE_OWNER_UNAVAILABLE] }
+    EmployeeWriteUnavailable:
+      description: Registration result unconfirmed; retry the original operation
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [IDENTITY_OWNER_UNAVAILABLE, EMPLOYEE_REGISTRATION_UNCONFIRMED, EMPLOYEE_OWNER_UNAVAILABLE] }

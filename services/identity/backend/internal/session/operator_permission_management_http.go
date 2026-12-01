@@ -2,7 +2,7 @@ package session
 
 import (
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"mime"
@@ -27,67 +27,25 @@ func NewOperatorPermissionManagementHandler(owner OperatorPermissionManager) htt
 	return &OperatorPermissionManagementHandler{owner: owner}
 }
 
-// Reject ambiguous JSON keys and unknown fields in privileged mutations.
-// encoding/json's ordinary struct decoder silently accepts duplicate keys.
+// Native strict JSON rejects duplicate names, invalid UTF-8 and invalid
+// Unicode escapes without normalizing distinct permission commands.
 func decodeOperatorPermissionPayload(body io.Reader, target, permission string) (OperatorPermissionCommand, error) {
-	command := OperatorPermissionCommand{TargetActorID: target, Permission: permission}
-	decoder := json.NewDecoder(body)
-	start, err := decoder.Token()
-	if err != nil || start != json.Delim('{') {
+	var wire struct {
+		State           *string `json:"state"`
+		ExpectedVersion *int64  `json:"expectedVersion"`
+		OperationID     *string `json:"operationId"`
+		Reason          *string `json:"reason"`
+	}
+	if err := jsonv2.UnmarshalRead(body, &wire, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		wire.State == nil || wire.ExpectedVersion == nil || wire.OperationID == nil || wire.Reason == nil {
 		return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
 	}
-	seen := make(map[string]bool, 4)
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-		}
-		key, ok := keyToken.(string)
-		if !ok || seen[key] {
-			return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-		}
-		seen[key] = true
-		switch key {
-		case "state":
-			err = decoder.Decode(&command.State)
-		case "operationId":
-			err = decoder.Decode(&command.OperationID)
-		case "reason":
-			err = decoder.Decode(&command.Reason)
-		case "expectedVersion":
-			var raw json.RawMessage
-			if err = decoder.Decode(&raw); err == nil {
-				if string(raw) == "null" {
-					return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-				}
-				err = json.Unmarshal(raw, &command.ExpectedVersion)
-			}
-		default:
-			return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-		}
-		if err != nil {
-			return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-		}
-	}
-	closeToken, err := decoder.Token()
-	if err != nil || closeToken != json.Delim('}') {
-		return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-	}
-	var extra any
-	if err = decoder.Decode(&extra); err != io.EOF {
-		return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-	}
-	for _, required := range []string{"state", "expectedVersion", "operationId", "reason"} {
-		if !seen[required] {
-			return OperatorPermissionCommand{}, ErrOperatorAdminInvalid
-		}
-	}
-	if err = validateOperatorPermissionCommand(command); err != nil {
+	command := OperatorPermissionCommand{TargetActorID: target, Permission: permission, State: *wire.State, ExpectedVersion: *wire.ExpectedVersion, OperationID: *wire.OperationID, Reason: *wire.Reason}
+	if err := validateOperatorPermissionCommand(command); err != nil {
 		return OperatorPermissionCommand{}, err
 	}
 	return command, nil
 }
-
 func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
 	// A valid 500-character Unicode reason can be JSON-escaped as 12 bytes

@@ -15,7 +15,10 @@ func TestPostgresPolicySourceRejectsMissingDBAndUntrustedSchema(t *testing.T) {
 	if _, err := NewPostgresPolicySource(db, "dsh; DROP TABLE stores"); !errors.Is(err, ErrInvalidChange) {
 		t.Fatalf("untrusted policy schema: %v", err)
 	}
-	if _, err := NewPostgresPolicySource(db, "dsh_availability"); err != nil {
+	if _, err := NewPostgresPolicySource(db, "dsh_availability"); !errors.Is(err, ErrInvalidChange) {
+		t.Fatalf("non-owner policy schema admitted: %v", err)
+	}
+	if _, err := NewPostgresPolicySource(db, "dsh_test_availability"); err != nil {
 		t.Fatalf("valid policy schema: %v", err)
 	}
 }

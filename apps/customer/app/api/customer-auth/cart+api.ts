@@ -1,9 +1,4 @@
-import { handleCustomerCart } from "../../../src/features/cart/cart-bff.ts";
+import { handleCartOwner } from "../../../src/features/cart/cart-owner-read-write.ts";
 
-export function GET(request: Request): Promise<Response> {
-  return handleCustomerCart(request, "GET");
-}
-
-export function PUT(request: Request): Promise<Response> {
-  return handleCustomerCart(request, "PUT");
-}
+export function GET(request: Request) { return handleCartOwner(request, "GET"); }
+export function PUT(request: Request) { return handleCartOwner(request, "PUT"); }

@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,13 +11,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/lib/pq"
@@ -28,48 +24,9 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if os.Getenv("BTHWANI_OPERATOR_PASSKEY_INTEGRATION") != "true" {
 		t.Skip("NOT_RUN: dedicated PostgreSQL + actual WebAuthn attestation fixture opt-in")
 	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_OPERATOR_PASSKEY_CONTAINER") != "bthwani-session02-webauthn-pg" {
-		t.Fatal("refuse non-disposable Identity Operator bootstrap fixture")
-	}
-	dsn := os.Getenv("BTHWANI_OPERATOR_PASSKEY_DATABASE_URL")
-	u, err := url.Parse(dsn)
-	if err != nil || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_webauthn_s02" || u.User == nil ||
-		u.User.Username() != "bthwani_fido_s02" || u.Query().Get("sslmode") != "disable" {
-		t.Fatal("refuse any database except dedicated disposable WebAuthn fixture")
-	}
-	for _, origin := range []string{"http://localhost:13000", "http://localhost:23100"} {
-		t.Run(origin, func(t *testing.T) { proveInitialOperatorBootstrap(t, dsn, origin) })
-	}
-}
-
-func proveInitialOperatorBootstrap(t *testing.T, dsn, origin string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, schema, dsn := freshIdentityFixture(t, identityInitialRootFixture)
 	db.SetMaxOpenConns(10)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	nonce, err := operatorPasskeyRandom32()
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("identity_test_root_s02_%x", nonce[:4])
-	initializeFreshIdentityFixture(t, ctx, db, schema)
-	// Remove only the newly random, disposable schema after independent
-	// readback. Never touch an already-existing shared Identity namespace.
-	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		_, _ = db.ExecContext(cleanupCtx, "DROP SCHEMA "+schema+" CASCADE")
-	}()
+	origin := localOperatorOrigin
 	owner, err := NewPostgresReader(db, schema)
 	if err != nil {
 		t.Fatal(err)

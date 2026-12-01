@@ -56,6 +56,9 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 		return PersistentGrant{}, err
 	}
 	defer tx.Rollback()
+	if err = lockAccessActorTx(ctx, tx, digest); err != nil {
+		return PersistentGrant{}, err
+	}
 	var actor, role, status, roleStatus string
 	var actorVersion, roleVersion int64
 	var issued, expires, now time.Time
@@ -64,7 +67,7 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
       JOIN actors a ON a.id=s.actor_id JOIN actor_roles ar ON ar.actor_id=s.actor_id AND ar.role=s.role
       WHERE s.token_digest=$1 AND s.revoked_at IS NULL AND
         s.actor_version=a.auth_version AND s.role_version=ar.version
-      FOR UPDATE OF s,a,ar`, digest[:]).Scan(&actor, &role, &actorVersion, &roleVersion, &issued, &expires, &status, &roleStatus)
+      FOR UPDATE OF s FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&actor, &role, &actorVersion, &roleVersion, &issued, &expires, &status, &roleStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PersistentGrant{}, ErrUnauthorized
 	}
@@ -119,7 +122,10 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 		return PersistentRotation{}, err
 	}
 	defer tx.Rollback()
-	// Lock the access session before the family. Canonical logout and permission
+	if err = lockRefreshActorTx(ctx, tx, digest); err != nil {
+		return PersistentRotation{}, err
+	}
+	// After the actor fence, lock the current access before the family. Canonical logout and permission
 	// revocation lock auth_sessions first and the revoke trigger locks families
 	// second; reversing that order here would deadlock.
 	var observedAccess []byte
@@ -162,8 +168,8 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return PersistentRotation{}, err
 	}
-	// Family could have been rotated while the old access lock was contested.
-	// The consumed-token path below revokes that family upon confirmed replay.
+	// Defensively reject an unexpected family change; the actor fence serializes
+	// issuance and rotation, while current-session logout can retire the family.
 	if !bytes.Equal(currentAccess, observedAccess) && !consumed.Valid {
 		return PersistentRotation{}, ErrUnauthorized
 	}
@@ -177,8 +183,7 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
         WHERE id=$1::uuid AND revoked_at IS NULL`, familyID); err != nil {
 			return PersistentRotation{}, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-        WHERE token_digest=$1 AND revoked_at IS NULL`, currentAccess); err != nil {
+		if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
 			return PersistentRotation{}, err
 		}
 		if err = tx.Commit(); err != nil {
@@ -239,10 +244,9 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
       VALUES($1,$2::uuid)`, refreshDigest[:], familyID); err != nil {
 		return PersistentRotation{}, err
 	}
-	// Trigger in migration 010 will NOT revoke the family: it already points at
+	// The baseline revoke trigger will not retire this family: it points at
 	// the newly issued access digest in this same atomic transaction.
-	if _, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-      WHERE token_digest=$1 AND revoked_at IS NULL`, currentAccess); err != nil {
+	if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
 		return PersistentRotation{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -257,7 +261,10 @@ func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte) err
 		return err
 	}
 	defer tx.Rollback()
-	// Consistent lock order with canonical Revoke: access then family.
+	if err = lockRefreshActorTx(ctx, tx, digest); err != nil {
+		return err
+	}
+	// After the actor fence, use canonical Revoke order: access then family.
 	var observedAccess []byte
 	err = tx.QueryRowContext(ctx, `SELECT f.current_access_digest
       FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
@@ -307,8 +314,7 @@ func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte) err
       WHERE id=$1::uuid AND revoked_at IS NULL`, familyID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET revoked_at=clock_timestamp()
-      WHERE token_digest=$1 AND revoked_at IS NULL`, currentAccess); err != nil {
+	if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
 		return err
 	}
 	return tx.Commit()

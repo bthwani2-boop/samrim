@@ -4,8 +4,10 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
-import { readVerifiedFile, samePath } from "../dev/source-snapshot.mjs";
+import babelTraverse from "@babel/traverse";
+import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
+const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
 const documents = new Set(["apps/customer/app/+html.tsx", "apps/merchant/app/+html.tsx"]);
@@ -30,19 +32,6 @@ function ast(source, filename) {
   if (typescript) plugins.push("typescript");
   if (!typescript || extension === ".tsx") plugins.push("jsx");
   return parse(source, { sourceType: "unambiguous", plugins });
-}
-
-// Babel owns syntax. Walk only AST nodes; comments and metadata never become
-// presentation decisions. Returning false prunes a nested lexical body.
-function walk(node, visit, parent = null) {
-  if (!node || typeof node.type !== "string" || node.type.startsWith("Comment")) return;
-  if (visit(node, parent) === false) return;
-  for (const [key, value] of Object.entries(node)) {
-    if (["loc", "extra", "errors", "tokens", "comments", "leadingComments", "trailingComments", "innerComments"].includes(key)) continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walk(child, visit, node);
-    } else if (value && typeof value === "object") walk(value, visit, node);
-  }
 }
 
 function unwrap(node) {
@@ -82,9 +71,12 @@ function documentRoot(program) {
   let body = unwrap(fn.body);
   if (body?.type === "BlockStatement") {
     const returns = [];
-    walk(body, node => {
-      if (functions.has(node.type)) return false;
-      if (node.type === "ReturnStatement") returns.push(node);
+    traverse(body, {
+      noScope: true,
+      enter(path) {
+        if (functions.has(path.node.type)) path.skip();
+        else if (path.isReturnStatement()) returns.push(path.node);
+      },
     });
     if (returns.length !== 1 || body.body.at(-1) !== returns[0]) return null;
     body = unwrap(returns[0].argument);
@@ -104,27 +96,101 @@ function rootAttributesValid(opening) {
   return true;
 }
 
-function nativeAuthorityIssue(node, parent, managers) {
-  if (memberTypes.has(node.type)) {
-    const property = propertyName(node.property, node.computed);
-    const object = unwrap(node.object);
-    const directManager = object?.type === "Identifier" && managers.has(object.name);
-    if (directManager) {
-      const writes = (parent?.type === "AssignmentExpression" && parent.left === node) ||
-        parent?.type === "UpdateExpression" ||
-        (parent?.type === "UnaryExpression" && parent.operator === "delete") ||
-        (["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node);
-      return !readonlyNames.has(property) || writes;
-    }
-    return property === "I18nManager" || mutationNames.has(property);
+function authorityName(node, parent) {
+  if (memberTypes.has(node.type)) return propertyName(node.property, node.computed);
+  if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
+    return propertyName(node.key, node.computed);
   }
-  if (node.type !== "Identifier" || !managers.has(node.name)) return false;
-  // One decision per direct member access. Bare manager references, aliases,
-  // destructuring and passing the mutable manager elsewhere are not admitted.
-  if (parent?.type === "ImportSpecifier") return false;
-  if (memberTypes.has(parent?.type) && parent.object === node) return false;
-  return true;
+  if (node.type === "ImportSpecifier") return propertyName(node.imported);
+  if (node.type === "Identifier" || node.type === "JSXIdentifier") return node.name;
+  return null;
 }
+
+// Classify assignment targets using their grammar, never their immediate parent.
+// A known RHS belongs only to a simple "=" write; destructuring, iteration,
+// compound writes and removal cannot prove the resulting directional value.
+function writeTargets(tree) {
+  const targets = new Map();
+  function mark(value, directValue = null) {
+    const node = unwrap(value);
+    if (!node) return;
+    if (memberTypes.has(node.type)) {
+      targets.set(node, directValue);
+    } else if (node.type === "ObjectPattern") {
+      for (const property of node.properties) {
+        mark(property.type === "RestElement" ? property.argument : property.value);
+      }
+    } else if (node.type === "ArrayPattern") {
+      for (const element of node.elements) mark(element);
+    } else if (node.type === "RestElement") {
+      mark(node.argument);
+    } else if (node.type === "AssignmentPattern") {
+      mark(node.left);
+    }
+  }
+  traverse(tree, {
+    noScope: true,
+    AssignmentExpression({ node }) {
+      mark(node.left, node.operator === "=" ? node.right : null);
+    },
+    "ForInStatement|ForOfStatement"({ node }) {
+      mark(node.left);
+    },
+    UpdateExpression({ node }) {
+      mark(node.argument);
+    },
+    UnaryExpression({ node }) {
+      if (node.operator === "delete") mark(node.argument);
+    },
+  });
+  return targets;
+}
+
+function nativeAuthorityIssue(node, parent, managers, writes) {
+  const name = authorityName(node, parent);
+  if (node.type === "ImportSpecifier") {
+    // A named manager import is admitted solely for readonly property access.
+    return mutationNames.has(name);
+  }
+  if (memberTypes.has(node.type)) {
+    const object = unwrap(node.object);
+    if (object?.type === "Identifier" && managers.has(object.name)) {
+      const invoked = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
+      return !readonlyNames.has(name) || writes.has(node) || invoked;
+    }
+    return name === "I18nManager" || mutationNames.has(name);
+  }
+  if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
+    return name === "I18nManager" || mutationNames.has(name);
+  }
+  if (node.type !== "Identifier" || !managers.has(name)) return false;
+  // Bare manager references, aliases, destructuring and passing the mutable
+  // manager elsewhere are not admitted.
+  if (parent?.type === "ImportSpecifier") return false;
+  return !(memberTypes.has(parent?.type) && parent.object === node);
+}
+
+// The HTTP owner uses direction for message framing, not presentation.
+// Prove its actual lexical binding and immediate literal options argument;
+// ambiguous options or a different binding remain subject to the guard.
+function httpMessageOptions(path) {
+  const object = path.parentPath;
+  const call = object.parentPath;
+  if (!call?.isCallExpression() || call.node.arguments[1] !== object.node ||
+      call.node.arguments.length !== 2 || call.node.arguments[0].type === "SpreadElement" ||
+      call.node.callee.type !== "Identifier") return false;
+  const binding = call.scope.getBinding(call.node.callee.name);
+  if (!binding?.constant || !binding.path.isImportSpecifier() ||
+      binding.path.node.importKind === "type" ||
+      propertyName(binding.path.node.imported) !== "readBoundedJSON") return false;
+  const declaration = binding.path.parentPath.node;
+  if (declaration.source.value !== "@bthwani/http-json" || declaration.importKind === "type") return false;
+  const names = object.node.properties.map(property =>
+    property.type === "ObjectProperty" ? propertyName(property.key, property.computed) : null);
+  return !names.includes(null) && names.filter(name => name === "direction").length === 1;
+}
+
+const httpDirectionValues = new Set(["request", "response"]);
 
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
@@ -139,74 +205,47 @@ export function sourceViolations(source, filename) {
   const root = canonical ? documentRoot(tree.program) : null;
   if (canonical && (!root || !rootAttributesValid(root))) issue(root, "canonical Arabic document must return one explicit html lang=ar dir=rtl root");
   const managers = new Set(["I18nManager"]);
-  walk(tree, node => {
-    if (node.type === "ImportSpecifier" && propertyName(node.imported) === "I18nManager") managers.add(node.local.name);
+  traverse(tree, {
+    noScope: true,
+    ImportSpecifier({ node }) {
+      if (propertyName(node.imported) === "I18nManager") managers.add(node.local.name);
+    },
   });
-  function checkValue(name, value, node) {
-    if (!allowedValues.has(name)) return;
+  function checkValue(name, value, node, messageDirection = false) {
+    const permitted = messageDirection ? httpDirectionValues : allowedValues.get(name);
+    if (!permitted) return;
     const values = strings(value);
-    if (!values?.length || values.some(value => !allowedValues.get(name).has(value))) issue(node, "physical or unverified layout direction: " + name);
-  }
-  walk(tree, (node, parent) => {
-    if (nativeAuthorityIssue(node, parent, managers)) issue(node, "runtime native RTL override or unverified native manager access");
-    if ((["Identifier", "JSXIdentifier"].includes(node.type) && node.name === "LocaleProvider") ||
-        (memberTypes.has(node.type) && node.computed && propertyName(node.property, true) === "LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
-    if (node.type === "JSXOpeningElement") {
-      if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
-      for (const attr of node.attributes) {
-        if (attr.type !== "JSXAttribute") continue;
-        const name = propertyName(attr.name);
-        if (node === root && name === "dir") continue;
-        checkValue(name, attr.value, attr);
-      }
+    if (!values?.length || values.some(literal => !permitted.has(literal))) {
+      issue(node, messageDirection ? "unverified HTTP message direction" : "physical or unverified layout direction: " + name);
     }
-    if (node.type === "ObjectProperty" && parent?.type === "ObjectExpression") checkValue(propertyName(node.key, node.computed), node.value, node);
-    if (node.type === "AssignmentExpression" && memberTypes.has(node.left.type)) checkValue(propertyName(node.left.property, node.left.computed), node.right, node);
-  });
+  }
+  const writes = writeTargets(tree);
+  try {
+    traverse(tree, {
+      enter(path) {
+        const { node, parent } = path;
+        if (nativeAuthorityIssue(node, parent, managers, writes)) issue(node, "runtime native RTL override or unverified native manager access");
+        if (authorityName(node, parent) === "LocaleProvider") issue(node, "Expo Router manual LocaleProvider");
+        if (path.isJSXOpeningElement()) {
+          if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
+          for (const attr of node.attributes) {
+            if (attr.type !== "JSXAttribute") continue;
+            const name = propertyName(attr.name);
+            if (node === root && name === "dir") continue;
+            checkValue(name, attr.value, attr);
+          }
+        }
+        if (path.isObjectProperty() && path.parentPath.isObjectExpression()) {
+          const name = propertyName(node.key, node.computed);
+          checkValue(name, node.value, node, name === "direction" && httpMessageOptions(path));
+        }
+        if (writes.has(node)) checkValue(propertyName(node.property, node.computed), writes.get(node), node);
+      },
+    });
+  } catch (error) {
+    issue(error.node, "authored source lexical analysis failed");
+  }
   return [...new Set(issues)];
-}
-
-function propertyMap(node) {
-  if (node?.type !== "ObjectExpression") return null;
-  const values = new Map();
-  for (const property of node.properties) {
-    if (property.type !== "ObjectProperty") return null;
-    const name = propertyName(property.key, property.computed);
-    if (!name || values.has(name)) return null;
-    values.set(name, unwrap(property.value));
-  }
-  return values;
-}
-
-function literalBoolean(node, expected) {
-  return node?.type === "BooleanLiteral" && node.value === expected;
-}
-function arabicArray(node) {
-  return node?.type === "ArrayExpression" && node.elements.length === 1 && node.elements[0]?.type === "StringLiteral" && node.elements[0].value === "ar";
-}
-
-export function nativeConfigViolations(source) {
-  const file = "tools/mobile/define-bthwani-expo-app.cjs";
-  let tree;
-  try { tree = ast(source, file); }
-  catch { return [file + ": invalid native configuration syntax"]; }
-  const declarations = [];
-  walk(tree, (node, parent) => {
-    if (node.type === "StringLiteral" && node.value === "expo-localization") declarations.push({ node, parent });
-  });
-  if (declarations.length !== 1) return [file + ": exactly one explicit native localization plugin required"];
-  const { node, parent } = declarations[0];
-  if (parent?.type !== "ArrayExpression" || parent.elements.length !== 2 || parent.elements[0] !== node) return [file + ": native localization plugin must use an explicit settings tuple"];
-  const settings = propertyMap(parent.elements[1]);
-  const locales = propertyMap(settings?.get("supportedLocales"));
-  if (!settings || !locales || locales.size !== 2 ||
-      !arabicArray(locales.get("ios")) || !arabicArray(locales.get("android")) ||
-      !literalBoolean(settings.get("forcesRTL"), true) ||
-      !literalBoolean(settings.get("allowDynamicLocaleChangesAndroid"), false) ||
-      (settings.has("supportsRTL") && !literalBoolean(settings.get("supportsRTL"), true))) {
-    return [file + ": native Arabic RTL settings must be explicit, unique and centrally owned"];
-  }
-  return [];
 }
 
 export function verifyRtl(checkout = checkoutRoot) {
@@ -285,12 +324,6 @@ export function verifyRtl(checkout = checkoutRoot) {
       const owner = join(root, "packages", pkg);
       if (directory(owner) && directory(join(owner, "src"))) scan(join(owner, "src"));
     }
-  }
-  const config = join(root, "tools", "mobile", "define-bthwani-expo-app.cjs");
-  if (directory(join(root, "tools")) && directory(join(root, "tools", "mobile"))) {
-    const info = inspect(config);
-    if (info?.isFile()) read(config, nativeConfigViolations);
-    else if (info) issues.push(name(config) + ": expected native configuration file");
   }
   return { filesChecked, issues: [...new Set(issues)] };
 }

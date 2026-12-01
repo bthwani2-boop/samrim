@@ -3,9 +3,9 @@
 import { type CityDeliveryPolicyState, isCityDeliveryPolicyState } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space, Typography } from "antd";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  type CityPolicy, type CityPolicyChange, parseCityPolicy, reconcileCityPolicy,
+  type CityPolicy, type CityPolicyChange, clearPendingCityPolicy, type PendingCityPolicy, parseCityPolicy, readPendingCityPolicy, reconcileCityPolicy, savePendingCityPolicy,
 } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
@@ -35,22 +35,44 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
 
-  const endpoint = validCity.test(city) ? `/api/policies/cities/${city}` : null;
-  const readyForChange = !requiresRead && endpoint && (policy !== null || provision) &&
+  const [recoveryReady, setRecoveryReady] = useState(false);
+  const active = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {
+      const restored = readPendingCityPolicy(window.sessionStorage, actorId);
+      if (restored) {
+        setCity(restored.cityId);
+        setPending(restored.change);
+        setUncertain(true);
+        setMaxPause(restored.change.maxPauseSeconds);
+        setMaxPreparation(restored.change.maxPreparationMinutes);
+        setReason(restored.change.reason);
+        setMessage("تم استرداد أمر سابق؛ أعد إرسال نفس العملية للمصالحة.");
+      }
+      setRecoveryReady(true);
+    } catch {
+      setRecoveryReady(false);
+      setErrorMessage("تعذر التحقق من أمر السياسة المحفوظ. لا يمكن إرسال أمر جديد.");
+    }
+    return () => { active.current?.abort(); active.current = null; };
+  }, [actorId]);
+
+  const endpoint = validCity.test(city) ? "/api/policies/cities/" + city : null;
+  const readyForChange = recoveryReady && !requiresRead && endpoint && (policy !== null || provision) &&
     maxPause !== null && Number.isSafeInteger(maxPause) && maxPause >= 0 && maxPause <= 31536000 &&
     maxPreparation !== null && Number.isSafeInteger(maxPreparation) &&
     maxPreparation >= 0 && maxPreparation <= 1440 &&
     reason.trim().length >= 1 && [...reason].length <= 300;
+  const draftLocked = !recoveryReady || busy || uncertain || !!pending || deliveryLocked;
 
   function resetCommand() {
-    setPending(null);
-    setUncertain(false);
     setMessage("");
     setErrorMessage("");
   }
 
   function selectCity(value: string) {
-    if (busy || uncertain || pending || deliveryLocked) return;
+    if (draftLocked || active.current) return;
     setCity(value);
     setPolicy(null);
     setAdmission(null);
@@ -64,57 +86,60 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }
 
   async function readCurrent() {
-    if (!endpoint || busy || deliveryLocked) return;
+    if (!recoveryReady || !endpoint || busy || deliveryLocked || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const isCurrent = () => active.current === controller && !controller.signal.aborted;
     setBusy(true);
-    setMessage("");
-    setErrorMessage("");
+    resetCommand();
     setAdmission(null);
     setDelivery(null);
     try {
-      // Independent owner reads: a failed relation or availability policy must
-      // never become an implicit admission, closure or default configuration.
       const [response, overview, radius] = await Promise.allSettled([
-        requestPolicyOwner(endpoint, actorId),
-        readRegistrationOverview(city, actorId),
-        requestPolicyOwner(endpoint + "?delivery=1", actorId).then(result => {
+        requestPolicyOwner(endpoint, actorId, "GET", undefined, controller.signal),
+        pending ? Promise.resolve(null) : readRegistrationOverview(city, actorId),
+        pending ? Promise.resolve(null) : requestPolicyOwner(endpoint + "?delivery=1", actorId, "GET", undefined, controller.signal).then(result => {
           if (result.status === 401 || result.status === 403) return "denied" as const;
           return result.status === 200 && isCityDeliveryPolicyState(result.document, city)
             ? result.document : "unavailable" as const;
         }),
       ]);
+      if (!isCurrent()) return;
       if ((response.status === "fulfilled" && (response.value.status === 401 || response.value.status === 403)) ||
           (radius.status === "fulfilled" && radius.value === "denied")) {
         setRequiresRead(true);
         throw new Error("Identity لا يثبت صلاحية إدارة السياسات الحالية.");
       }
-      if (overview.status === "fulfilled") setAdmission(overview.value);
-      setDelivery(radius.status === "fulfilled" && radius.value !== "denied" ? radius.value : "unavailable");
+      if (!pending) {
+        if (overview.status === "fulfilled") setAdmission(overview.value);
+        setDelivery(radius.status === "fulfilled" && radius.value !== "denied" ? radius.value : "unavailable");
+      }
       if (response.status === "rejected") throw response.reason;
-      const responseValue = response.value;
-      if (responseValue.status !== 200) {
+      if (response.value.status !== 200) {
         throw new Error("تعذر قراءة سياسة إتاحة المتاجر من DSH. لا توجد قيم افتراضية مفترضة؛ لا تعتبر 503 دليلًا على غياب السياسة.");
       }
-      const current = parseCityPolicy(responseValue.document, city);
+      const current = parseCityPolicy(response.value.document, city);
       if (!current) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
       setPolicy(current);
       setRequiresRead(false);
       setProvision(false);
-      if (!uncertain) {
+      if (!pending) {
         setMaxPause(current.maxPauseSeconds);
         setMaxPreparation(current.maxPreparationMinutes);
       }
       setMessage("تمت قراءة السياسة الحالية.");
     } catch (error) {
+      if (!isCurrent()) return;
       setPolicy(null);
       setProvision(false);
       setErrorMessage(error instanceof Error ? error.message : "تعذر قراءة السياسة.");
     } finally {
-      setBusy(false);
+      if (isCurrent()) { active.current = null; setBusy(false); }
     }
   }
 
   function draftHistoricalLimits(entry: CityPolicy) {
-    if (!policy || busy || uncertain || pending || requiresRead ||
+    if (!policy || draftLocked || active.current || requiresRead ||
         entry.cityId !== city || policy.cityId !== city || entry.version >= policy.version) return;
     setMaxPause(entry.maxPauseSeconds);
     setMaxPreparation(entry.maxPreparationMinutes);
@@ -124,8 +149,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }
 
   async function apply() {
-    if (!endpoint || busy || deliveryLocked) return;
+    if (!recoveryReady || !endpoint || busy || deliveryLocked || active.current) return;
     let change = pending;
+    const recovering = change !== null;
     if (!change) {
       if (!readyForChange || maxPause === null || maxPreparation === null) return;
       change = {
@@ -136,60 +162,70 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         reason,
       };
     }
-    setPending(change);
+    let attempt: PendingCityPolicy;
+    try {
+      attempt = savePendingCityPolicy(window.sessionStorage, actorId, { cityId: city, change });
+    } catch {
+      setErrorMessage("تعذر حفظ أمر السياسة الأصلي أو التحقق منه؛ لم يُرسل الطلب.");
+      return;
+    }
+    const controller = new AbortController();
+    active.current = controller;
+    const isCurrent = () => active.current === controller && !controller.signal.aborted;
+    setPending(attempt.change);
+    setUncertain(true);
     setBusy(true);
-    setMessage("");
-    setErrorMessage("");
-    const result = await reconcileCityPolicy(endpoint, city, actorId, change);
-    setBusy(false);
-
-    if (result.status === "confirmed") {
-      setPolicy(result.current);
-      setMaxPause(result.current.maxPauseSeconds);
-      setMaxPreparation(result.current.maxPreparationMinutes);
-      setReason("");
-      setPending(null);
-      setUncertain(false);
-      setProvision(false);
-      setRequiresRead(false);
-      setMessage(result.superseded
-        ? "تم تأكيد العملية. يعرض النموذج إصدارًا أحدث قرأه من DSH."
-        : result.replay ? "تم تأكيد العملية السابقة دون تكرار التعديل."
-          : "تم اعتماد السياسة والتحقق من الإصدار والقيم الحالية.");
-      return;
-    }
-    if (result.status === "conflict" && !uncertain) {
-      setPending(null);
-      setUncertain(false);
-      setPolicy(null);
-      setProvision(false);
-      setRequiresRead(true);
-      setErrorMessage("تعارض إصدار السياسة أو معرّف العملية. اقرأ السياسة الحالية قبل التعديل.");
-      return;
-    }
-    if (result.status === "unknown" || uncertain) {
+    resetCommand();
+    try {
+      const result = await reconcileCityPolicy(endpoint, city, actorId, attempt.change, controller.signal);
+      if (!isCurrent()) return;
+      if (result.status === "confirmed") {
+        clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
+        setPolicy(result.current);
+        setMaxPause(result.current.maxPauseSeconds);
+        setMaxPreparation(result.current.maxPreparationMinutes);
+        setReason("");
+        setPending(null);
+        setUncertain(false);
+        setProvision(false);
+        setRequiresRead(false);
+        setMessage(result.superseded
+          ? "تم تأكيد العملية. يعرض النموذج إصدارًا أحدث قرأه من DSH."
+          : result.replay ? "تم تأكيد العملية السابقة دون تكرار التعديل."
+            : "تم اعتماد السياسة والتحقق من الإصدار والقيم الحالية.");
+        return;
+      }
       if (result.status === "denied") {
         setDelivery(null);
         setAdmission(null);
         setPolicy(null);
+        setProvision(false);
+        setRequiresRead(true);
       }
-      setUncertain(true);
-      setErrorMessage(result.status === "denied"
-        ? "تعذّر التحقق من الصلاحية لاسترداد العملية. احتفظ بمعرّفها حتى استعادة الصلاحية."
-        : "نتيجة التعديل غير مؤكدة. أعد إرسال الأمر بنفس المعرّف للتحقق منه.");
-      return;
+      if (result.status === "unknown" || recovering) {
+        setErrorMessage(result.status === "denied"
+          ? "تعذّر التحقق من الصلاحية لاسترداد العملية. احتفظ بمعرّفها حتى استعادة الصلاحية."
+          : "نتيجة التعديل غير مؤكدة. أعد إرسال الأمر بنفس المعرّف للتحقق منه.");
+        return;
+      }
+      clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
+      setPending(null);
+      setUncertain(false);
+      if (result.status === "conflict") {
+        setPolicy(null);
+        setProvision(false);
+        setRequiresRead(true);
+        setErrorMessage("تعارض إصدار السياسة أو معرّف العملية. اقرأ السياسة الحالية قبل التعديل.");
+      } else {
+        setErrorMessage(result.status === "denied"
+          ? "لم تؤكد Identity صلاحية تعديل السياسة."
+          : "رفض DSH أمر السياسة. راجع المدخلات قبل المحاولة.");
+      }
+    } catch {
+      if (isCurrent()) setErrorMessage("تعذرت المصالحة أو إزالة الأمر المحفوظ. لا تُنشئ أمرًا بديلًا.");
+    } finally {
+      if (isCurrent()) { active.current = null; setBusy(false); }
     }
-    setPending(null);
-    if (result.status === "denied") {
-      setDelivery(null);
-      setAdmission(null);
-      setPolicy(null);
-      setProvision(false);
-      setRequiresRead(true);
-    }
-    setErrorMessage(result.status === "denied"
-      ? "لم تؤكد Identity صلاحية تعديل السياسة."
-      : "رفض DSH أمر السياسة. راجع المدخلات قبل المحاولة.");
   }
 
   return (
@@ -251,7 +287,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           <Form.Item label="المدينة">
             <Select aria-label="اختيار المدينة" showSearch optionFilterProp="label"
               value={city || null} options={[...directory.cities]}
-              disabled={busy || uncertain || !!pending || deliveryLocked || directory.cities.length === 0}
+              disabled={draftLocked || directory.cities.length === 0}
               placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
           </Form.Item>
           {directory.status === "unavailable" && <Alert type="warning" showIcon
@@ -261,9 +297,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           <details style={{ marginBlockEnd: 12 }}>
             <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
             <Input aria-label="معرّف المدينة" value={city} maxLength={64}
-              disabled={busy || uncertain || !!pending || deliveryLocked} onChange={event => selectCity(event.target.value)} />
+              disabled={draftLocked} onChange={event => selectCity(event.target.value)} />
           </details>
-          <Button htmlType="submit" disabled={!endpoint || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
+          <Button htmlType="submit" disabled={!recoveryReady || !endpoint || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
         </Form>
         {delivery && (
           <section aria-label="نطاق التوصيل الحالي" style={{ marginBlockStart: 16 }}>
@@ -307,7 +343,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           </section>
         )}
       </Card>
-      {endpoint && !busy && !uncertain && <CityPolicyHistory key={actorId + ":" + city + ":" + (policy?.version ?? 0)}
+      {recoveryReady && endpoint && !draftLocked && <CityPolicyHistory key={actorId + ":" + city + ":" + (policy?.version ?? 0)}
         actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
         onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
       <Card title="تغيير سياسة إتاحة المتاجر" style={{ marginBlockEnd: 16 }}>
@@ -318,7 +354,8 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           <Typography.Paragraph>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</Typography.Paragraph>
         </section>}
         {!policy && (
-          <Checkbox checked={provision} disabled={busy || uncertain || requiresRead} onChange={event => {
+          <Checkbox checked={provision} disabled={draftLocked || requiresRead} onChange={event => {
+            if (draftLocked || active.current) return;
             setProvision(event.target.checked);
             resetCommand();
           }}>
@@ -329,26 +366,26 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
           <Form.Item label="الحد الأعلى لإيقاف المتجر بالثواني">
             <InputNumber aria-label="حد الإيقاف بالثواني" style={{ width: "100%" }}
               min={0} max={31536000} precision={0} value={maxPause}
-              disabled={busy || uncertain || (!policy && !provision)}
-              onChange={value => { setMaxPause(value); resetCommand(); }} />
+              disabled={draftLocked || (!policy && !provision)}
+              onChange={value => { if (draftLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
           </Form.Item>
           <Form.Item label="الحد الأعلى لوقت التحضير بالدقائق">
             <InputNumber aria-label="حد التحضير بالدقائق" style={{ width: "100%" }}
               min={0} max={1440} precision={0} value={maxPreparation}
-              disabled={busy || uncertain || (!policy && !provision)}
-              onChange={value => { setMaxPreparation(value); resetCommand(); }} />
+              disabled={draftLocked || (!policy && !provision)}
+              onChange={value => { if (draftLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
           </Form.Item>
           <Form.Item label="سبب التغيير (يُسجّل عند المالك)">
             <Input.TextArea aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
-              disabled={busy || uncertain || (!policy && !provision)} rows={3}
-              onChange={event => { setReason(event.target.value); resetCommand(); }} />
+              disabled={draftLocked || (!policy && !provision)} rows={3}
+              onChange={event => { if (draftLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
           </Form.Item>
           <Space wrap>
             <Button type="primary" htmlType="submit" loading={busy}
-              disabled={busy || deliveryLocked || (!pending && !readyForChange)}>
+              disabled={!recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
               {uncertain ? "إعادة إرسال نفس العملية" : "اعتماد سياسة المدينة في DSH"}
             </Button>
-            {uncertain && <Button type="default" disabled={busy} onClick={() => void readCurrent()}>
+            {uncertain && <Button type="default" disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
               قراءة الحالة لدى المالك
             </Button>}
           </Space>

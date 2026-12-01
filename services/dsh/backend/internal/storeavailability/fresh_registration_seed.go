@@ -7,7 +7,7 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/lib/pq"
 )
 
 // SeedFreshSyntheticRegistration is called only inside the explicit fresh DSH
@@ -20,28 +20,25 @@ func SeedFreshSyntheticRegistration(ctx context.Context, tx *sql.Tx, schema stri
 		return errors.New("synthetic registration bootstrap scope denied")
 	}
 	var database string
-	if err := tx.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || !dbscope.IsDevelopmentDatabase(database) {
+	if err := tx.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || (database != DevelopmentDatabase && database != "bthwani_refoundation") {
 		return errors.New("synthetic registration bootstrap database denied")
-	}
-	if err := dbscope.Bind(ctx, tx, schema, "service_cities", "verticals", "stores", "store_registration_terms", "store_registration_policies", "store_registration_policy_commands", "store_registration_commands"); err != nil {
-		return err
 	}
 	var empty bool
 	if err := tx.QueryRowContext(ctx, `SELECT NOT (
-		EXISTS(SELECT 1 FROM service_cities) OR EXISTS(SELECT 1 FROM verticals) OR
-		EXISTS(SELECT 1 FROM stores) OR EXISTS(SELECT 1 FROM store_registration_terms) OR
-		EXISTS(SELECT 1 FROM store_registration_policies) OR EXISTS(SELECT 1 FROM store_registration_policy_commands) OR
-		EXISTS(SELECT 1 FROM store_registration_commands))`).Scan(&empty); err != nil || !empty {
+		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.service_cities) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.verticals) OR
+		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.stores) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_terms) OR
+		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policies) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands) OR
+		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_commands))`).Scan(&empty); err != nil || !empty {
 		return errors.New("synthetic registration bootstrap requires empty owner registries")
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')"); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(schema)+".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO verticals(id,active) VALUES('grocery',true)"); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(schema)+".verticals(id,active) VALUES('grocery',true)"); err != nil {
 		return err
 	}
 	for _, relation := range []string{"MARKETPLACE", "DIRECT"} {
-		_, err := applyRegistrationPolicyTx(ctx, tx, syntheticRegistrationActor, syntheticRegistrationChange(relation))
+		_, err := applyRegistrationPolicyTx(ctx, tx, schema, syntheticRegistrationActor, syntheticRegistrationChange(relation))
 		if err != nil {
 			return err
 		}
@@ -68,18 +65,17 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 		return errors.New("development registration seed requires isolated mode")
 	}
-	if err := dbscope.VerifyDevelopmentRuntime(ctx, db, schema); err != nil {
+	if err := VerifyDevelopmentRuntime(ctx, db, schema); err != nil {
 		return err
 	}
-	tx, err := dbscope.Begin(ctx, db, schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted},
-		"service_cities", "verticals", "store_registration_terms", "store_registration_policies", "store_registration_policy_commands")
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var admitted bool
 	if err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND session_user=$2",
-		dbscope.DevelopmentDatabase, dbscope.DevelopmentRuntimeRole).Scan(&admitted); err != nil || !admitted {
+		DevelopmentDatabase, DevelopmentRuntimeRole).Scan(&admitted); err != nil || !admitted {
 		return errors.New("development registration seed principal denied")
 	}
 	// Use the same per-policy transaction lock as ordinary operator commands.
@@ -91,17 +87,17 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 		}
 	}
 	var activeCity, activeVertical bool
-	if err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id='sanaa' FOR SHARE").Scan(&activeCity); err != nil || !activeCity {
+	if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".service_cities WHERE id='sanaa' FOR SHARE").Scan(&activeCity); err != nil || !activeCity {
 		return errors.New("development registration requires active Sanaa reference data")
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT active FROM verticals WHERE id='grocery' FOR SHARE").Scan(&activeVertical); err != nil || !activeVertical {
+	if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".verticals WHERE id='grocery' FOR SHARE").Scan(&activeVertical); err != nil || !activeVertical {
 		return errors.New("development registration requires active grocery reference data")
 	}
 	for _, relation := range relations {
 		var exists, history bool
 		if err = tx.QueryRowContext(ctx, `SELECT
-			EXISTS(SELECT 1 FROM store_registration_policies WHERE city_id='sanaa' AND relation=$1),
-			EXISTS(SELECT 1 FROM store_registration_policy_commands WHERE city_id='sanaa' AND relation=$1)`,
+			EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policies WHERE city_id='sanaa' AND relation=$1),
+			EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands WHERE city_id='sanaa' AND relation=$1)`,
 			relation).Scan(&exists, &history); err != nil {
 			return err
 		}
@@ -111,9 +107,48 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 		if history {
 			return errors.New("missing registration policy has retained command history")
 		}
-		if _, err = applyRegistrationPolicyTx(ctx, tx, syntheticRegistrationActor, syntheticRegistrationChange(relation)); err != nil {
+		if _, err = applyRegistrationPolicyTx(ctx, tx, schema, syntheticRegistrationActor, syntheticRegistrationChange(relation)); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+const (
+	DevelopmentDatabase    = "bthwani_dsh_dev"
+	DevelopmentRuntimeRole = "bthwani_dsh_runtime"
+)
+
+// VerifyDevelopmentRuntime admits only the dedicated, non-owning serving
+// principal. Object ownership confers DDL authority even without CREATE or
+// ordinary ACL grants. PostgreSQL records ownership cluster-wide in pg_shdepend;
+// namespace CREATE must also be absent across the connected database.
+func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) error {
+	if db == nil || schema == "dsh" || !postgresSchemaRule.MatchString(schema) {
+		return errors.New("DSH development database scope invalid")
+	}
+	var admitted bool
+	err := db.QueryRowContext(ctx, `SELECT current_database()=$1
+		AND session_user=current_user AND current_user=$2 AND r.rolcanlogin
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_shdepend d
+			WHERE d.refclassid=pg_catalog.to_regclass('pg_catalog.pg_authid')
+				AND d.refobjid=r.oid AND d.deptype='o'
+		)
+		AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP')
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_namespace n
+			WHERE pg_catalog.has_schema_privilege(n.oid,'CREATE')
+		)
+		AND EXISTS (
+			SELECT 1 FROM pg_catalog.pg_namespace n
+			WHERE n.nspname=$3 AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+		)
+		FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, DevelopmentDatabase, DevelopmentRuntimeRole, schema).Scan(&admitted)
+	if err != nil || !admitted {
+		return errors.New("DSH development runtime requires its dedicated database and limited role")
+	}
+	return nil
 }

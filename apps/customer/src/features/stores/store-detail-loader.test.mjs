@@ -1,139 +1,73 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
 import { recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader.ts";
 
-const store = Object.freeze({
-  id: "store-1", name: "متجر", cityId: "sanaa", verticalId: "grocery",
-  orderabilityStatus: "OPERATIONALLY_UNAVAILABLE", orderingAvailable: false,
-});
-const offer = Object.freeze({
-  id: "offer-1", storeId: "store-1", name: "منتج", variantId: "variant-1",
-  priceYer: 1500, available: true,
-});
-const page = Object.freeze({ items: [offer], nextCursor: "opaque-cursor", revision: 3 });
+const store = Object.freeze({ id: "store-1", name: "متجر", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "OPERATIONALLY_UNAVAILABLE", orderingAvailable: false });
+const offer = Object.freeze({ id: "offer-1", storeId: store.id, name: "منتج", variantId: "variant-1", priceYer: "1500", available: true });
+const page = Object.freeze({ items: Object.freeze([offer]), nextCursor: "opaque-cursor", revision: 3 });
+const cached = Object.freeze({ scope: store.id, loading: false, store, offers: page.items, cursor: "page-2", offersRevision: 3, more: true });
 
-test("a later publication denial removes the cached Store, Offers and pagination cursor", () => {
-  const cached = { scope: store.id, loading: false, store, offers: [offer], cursor: "page-2", more: true };
-  const recovered = recoverPublicStoreDetail(cached, new Error("NOT_FOUND"));
-  assert.deepEqual(recovered, { scope: store.id, loading: false, offers: [], error: "NOT_FOUND" });
-  assert.equal(cached.store, store, "recovery must not mutate a previous render snapshot");
+test("publication denial withdraws Store and entire cached Offer snapshot without mutation", () => {
+  assert.deepEqual(recoverPublicStoreDetail(cached, new DshPublicError(404, "NOT_FOUND")), {
+    scope: store.id, loading: false, offers: [], error: "NOT_FOUND",
+  });
+  assert.equal(cached.store, store);
+  assert.equal(cached.offers, page.items);
+  assert.equal(cached.cursor, "page-2");
 });
 
-test("stale or invalid pagination discards old prices and restarts at the first page", () => {
-  for (const code of ["STALE_CURSOR", "INVALID_CURSOR"]) {
-    const recovered = recoverPublicStoreDetail({ scope: store.id, loading: false, store, offers: [offer], cursor: "page-2", more: true }, new Error(code));
-    assert.equal(recovered.store, store);
-    assert.deepEqual(recovered.offers, []);
-    assert.equal(recovered.cursor, undefined);
-    assert.equal(recovered.more, false);
-    assert.equal(recovered.offersError, code);
+test("only explicit temporary owner outages retain the verified continuation", () => {
+  for (const code of ["OWNER_NETWORK_UNAVAILABLE", "OWNER_UNAVAILABLE"]) {
+    const recovered = recoverPublicStoreDetail(cached, new DshPublicError(code === "OWNER_UNAVAILABLE" ? 503 : 0, code));
+    assert.deepEqual(recovered, { ...cached, more: false, offersError: code });
+    assert.equal(recovered.offers, cached.offers);
   }
 });
 
-test("a transient pagination outage retains verified Store and Offers for retrying the same cursor", () => {
-  const offers = [offer];
-  const recovered = recoverPublicStoreDetail({ scope: store.id, loading: false, store, offers, cursor: "page-2", more: true }, new Error("OWNER_NETWORK_UNAVAILABLE"));
-  assert.equal(recovered.store, store);
-  assert.equal(recovered.offers, offers);
-  assert.equal(recovered.cursor, "page-2");
-  assert.equal(recovered.more, false);
-  assert.equal(recovered.offersError, "OWNER_NETWORK_UNAVAILABLE");
-});
-
-test("a verified Store and its Offers are both shown when owner reads succeed", async () => {
-  const result = await resolvePublicStoreDetail(Promise.resolve(store), Promise.resolve(page));
-  assert.equal(result.store.id, store.id);
-  assert.deepEqual(result.offers, [offer]);
-  assert.equal(result.nextCursor, "opaque-cursor");
-  assert.equal(result.offersError, undefined);
-});
-
-test("an Offers outage does not hide a separately verified public Store", async () => {
-  const result = await resolvePublicStoreDetail(
-    Promise.resolve(store), Promise.reject(new Error("OWNER_NETWORK_UNAVAILABLE")),
-  );
-  assert.equal(result.store.id, store.id);
-  assert.deepEqual(result.offers, []);
-  assert.equal(result.nextCursor, undefined);
-  assert.equal(result.offersError, "OWNER_NETWORK_UNAVAILABLE");
-});
-
-test("a hidden or unavailable Store fails closed even if an Offers page was returned", async () => {
-  const denied = new Error("NOT_FOUND");
-  await assert.rejects(
-    resolvePublicStoreDetail(Promise.reject(denied), Promise.resolve(page)),
-    (error) => error === denied,
-  );
-});
-
-test("missing or unknown Offers failure details do not generate a successful empty-catalogue state", async () => {
-  const result = await resolvePublicStoreDetail(Promise.resolve(store), Promise.reject(null));
-  assert.equal(result.offersError, "UNKNOWN");
-  assert.deepEqual(result.offers, []);
-});
-
-test("a hidden Store is rejected immediately even if its Offers request never responds", async () => {
-  const denied = new Error("NOT_FOUND");
-  let timer;
-  try {
-    await assert.rejects(
-      Promise.race([
-        resolvePublicStoreDetail(Promise.reject(denied), new Promise(() => {})),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("waited for Offers")), 100); }),
-      ]),
-      (error) => error === denied,
-    );
-  } finally {
-    clearTimeout(timer);
+test("all other continuation errors clear prices, revision and cursor", () => {
+  for (const reason of [new DshPublicError(409, "STALE_CURSOR"), new DshPublicError(400, "INVALID_CURSOR"), new DshPublicError(502, "OWNER_RESPONSE_INVALID"), new DshPublicError(400, "INVALID_REQUEST"), new DshPublicError(0, "OWNER_RESPONSE_STALE"), new Error(""), new Error("OWNER_UNAVAILABLE"), new Error("OWNER_NETWORK_UNAVAILABLE"), null]) {
+    assert.deepEqual(recoverPublicStoreDetail(cached, reason), {
+      scope: store.id, loading: false, store, offers: [], more: false, offersError: reason instanceof DshPublicError ? reason.code : "UNKNOWN",
+    });
   }
 });
 
-test("publication revoked between Store and Offers reads invalidates the previously verified Store", async () => {
-  const denied = new Error("NOT_FOUND");
-  await assert.rejects(
-    resolvePublicStoreDetail(Promise.resolve(store), Promise.reject(denied)),
-    error => error === denied,
-  );
+test("verified Store and Offer reads preserve the current revision and cursor", async () => {
+  assert.deepEqual(await resolvePublicStoreDetail(Promise.resolve(store), Promise.resolve(page)), {
+    store, offers: page.items, nextCursor: page.nextCursor, offersRevision: page.revision,
+  });
 });
 
-test("an Offers publication denial fails immediately even when the Store read never responds", async () => {
-  const denied = new Error("NOT_FOUND");
-  let timer;
-  try {
-    await assert.rejects(Promise.race([
-      resolvePublicStoreDetail(new Promise(() => {}), Promise.reject(denied)),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("waited for Store")), 100); }),
-    ]), error => error === denied);
-  } finally {
-    clearTimeout(timer);
+test("Offer failures retain only the separately verified Store, never a successful empty snapshot", async () => {
+  for (const reason of [new DshPublicError(0, "OWNER_NETWORK_UNAVAILABLE"), new DshPublicError(502, "OWNER_RESPONSE_INVALID"), null]) {
+    assert.deepEqual(await resolvePublicStoreDetail(Promise.resolve(store), Promise.reject(reason)), {
+      store, offers: [], offersError: reason instanceof DshPublicError ? reason.code : "UNKNOWN",
+    });
   }
 });
 
-test("invalid or unknown continuation responses discard the entire Offer snapshot", () => {
-  for (const reason of [new Error("OWNER_RESPONSE_INVALID"), new Error("INVALID_REQUEST"), new Error("OWNER_RESPONSE_STALE"), null]) {
-    const cached = { scope: store.id, loading: false, store, offers: [offer], cursor: "page-2", offersRevision: 3, more: true };
-    const recovered = recoverPublicStoreDetail(cached, reason);
-    assert.equal(recovered.store, store);
-    assert.deepEqual(recovered.offers, []);
-    assert.equal(recovered.cursor, undefined);
-    assert.equal(recovered.offersRevision, undefined);
-    assert.equal(recovered.more, false);
-    assert.equal(recovered.offersError, reason?.message ?? "UNKNOWN");
-  }
+test("publication denial from either owner read invalidates the other verified result", async () => {
+  const denied = new DshPublicError(404, "NOT_FOUND");
+  await assert.rejects(resolvePublicStoreDetail(Promise.reject(denied), Promise.resolve(page)), (error) => error === denied);
+  await assert.rejects(resolvePublicStoreDetail(Promise.resolve(store), Promise.reject(denied)), (error) => error === denied);
 });
 
-test("stale and invalid cursors erase the prior revision as well as prices", () => {
-  for (const code of ["STALE_CURSOR", "INVALID_CURSOR"]) {
-    const recovered = recoverPublicStoreDetail({ scope: store.id, loading: false, store, offers: [offer], cursor: "page-2", offersRevision: 3, more: true }, new Error(code));
-    assert.equal(recovered.offersRevision, undefined);
+test("publication denial from either read does not await an unresolved sibling", async () => {
+  const denied = new DshPublicError(404, "NOT_FOUND");
+  for (const denyStore of [true, false]) {
+    const pending = Promise.withResolvers();
+    const result = denyStore
+      ? resolvePublicStoreDetail(Promise.reject(denied), pending.promise)
+      : resolvePublicStoreDetail(pending.promise, Promise.reject(denied));
+    let timer;
+    try {
+      await assert.rejects(Promise.race([result, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("waited for unresolved owner read")), 1000);
+      })]), (error) => error === denied);
+    } finally {
+      clearTimeout(timer);
+      pending.resolve(denyStore ? page : store);
+    }
   }
-});
-
-test("explicit owner unavailability keeps the verified continuation for retry", () => {
-  const cached = { scope: store.id, loading: false, store, offers: [offer], cursor: "page-2", offersRevision: 3, more: true };
-  const recovered = recoverPublicStoreDetail(cached, new Error("OWNER_UNAVAILABLE"));
-  assert.equal(recovered.offers, cached.offers);
-  assert.equal(recovered.cursor, cached.cursor);
-  assert.equal(recovered.offersRevision, 3);
-  assert.equal(recovered.more, false);
 });

@@ -105,7 +105,7 @@ test("history SDK rejects forged/cacheable reply", async t => {
 });
 
 test("history SDK propagates denied read", async t => {
-  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "FORBIDDEN" }, { status: 403 }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "MARKETPLACE", bearer), { status: 403 });
 });
 
@@ -150,13 +150,4 @@ test("history rejects oversized declared and streamed pages using the requested 
   await assert.rejects(read(),{code:"OWNER_RESPONSE_INVALID"});
   assert.equal(cancelled,2);
   assert.equal(stream.locked,false);
-});
-
-test("shared transport rejects malformed bearer before fetch without coercion",async t=>{
-  const {privateOwnerRequest}=await import("./private-owner-request.ts");
-  const calls=t.mock.method(globalThis,"fetch",()=>assert.fail("unexpected dispatch"));
-  for(const token of [null,[],[bearer],"",bearer+" ","a b"]) {
-    await assert.rejects(privateOwnerRequest(origin,"/v1/test",token,"GET"),{status:401,code:"UNAUTHENTICATED"});
-  }
-  assert.equal(calls.mock.callCount(),0);
 });

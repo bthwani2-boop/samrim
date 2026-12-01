@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"mime"
+
 	"net/http"
+	"slices"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // CityDeliveryPolicy carries the effective radius/version used by checkout.
@@ -29,41 +32,77 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 	if source == nil || source.db == nil {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
-	tx, err := beginScopedStoreTx(ctx, source.db, source.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return CityDeliveryPolicy{}, ErrPolicyUnavailable
-	}
-	defer tx.Rollback()
 	var p CityDeliveryPolicy
+	var version, radius sql.NullInt64
+	var updated sql.NullTime
 	var raw []byte
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM service_city_delivery_policies WHERE city_id=c.id) FROM service_cities c WHERE c.id=$1 AND c.active", city).Scan(&exists); err != nil {
+	err := source.db.QueryRowContext(ctx, `SELECT c.id,p.version,p.radius_metres,p.updated_at,p.distance_bands
+		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities c
+		LEFT JOIN `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policies p ON p.city_id=c.id
+		WHERE c.id=$1 AND c.active`, city).Scan(&p.CityID, &version, &radius, &updated, &raw)
+	if err != nil || p.CityID != city {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
-	if !exists {
-		if tx.Commit() != nil {
+	if !version.Valid {
+		if radius.Valid || updated.Valid || raw != nil {
 			return CityDeliveryPolicy{}, ErrPolicyUnavailable
 		}
 		return CityDeliveryPolicy{CityID: city}, nil
 	}
-	err = tx.QueryRowContext(ctx, `SELECT p.city_id,p.version,p.radius_metres,p.updated_at,p.distance_bands
- FROM service_city_delivery_policies p JOIN service_cities c ON c.id=p.city_id
- WHERE c.id=$1 AND c.active`, city).Scan(&p.CityID, &p.Version, &p.RadiusMetres, &p.UpdatedAt, &raw)
-	if err != nil || p.CityID != city || p.Version < 1 || p.Version > 9007199254740991 || p.RadiusMetres <= 0 || p.UpdatedAt.IsZero() {
+	if !radius.Valid || !updated.Valid {
 		return CityDeliveryPolicy{}, ErrPolicyUnavailable
 	}
-	if len(raw) != 0 {
-		var ok bool
-		p.DistanceBands, ok = DecodeDistanceBands(raw)
-		if !ok {
-			return CityDeliveryPolicy{}, ErrPolicyUnavailable
+	p.Version, p.RadiusMetres, p.UpdatedAt = version.Int64, radius.Int64, updated.Time.UTC()
+	if !decodeDeliveryProjection(&p, raw, city) {
+		return CityDeliveryPolicy{}, ErrPolicyUnavailable
+	}
+	return p, nil
+}
+
+// A verified active city may lack a policy, or have a radius with no
+// approved tariff. Neither state invents an approved tariff or payable quote.
+func validDeliveryProjection(p CityDeliveryPolicy, city string) bool {
+	if !cityPolicyIDRule.MatchString(city) || p.CityID != city {
+		return false
+	}
+	if p.Version == 0 {
+		return p.RadiusMetres == 0 && p.UpdatedAt.IsZero() && p.DistanceBands == nil
+	}
+	if p.Version < 1 || p.Version > maxCityPolicyVersion ||
+		p.RadiusMetres < 1 || p.RadiusMetres > 2147483647 || p.UpdatedAt.IsZero() {
+		return false
+	}
+	if _, err := p.UpdatedAt.MarshalJSON(); err != nil {
+		return false
+	}
+	if p.DistanceBands == nil {
+		return true
+	}
+	raw, err := json.Marshal(p.DistanceBands)
+	_, valid := DecodeDistanceBands(raw)
+	return err == nil && valid
+}
+
+func decodeDeliveryProjection(p *CityDeliveryPolicy, raw []byte, city string) bool {
+	if raw != nil {
+		var valid bool
+		p.DistanceBands, valid = DecodeDistanceBands(raw)
+		if !valid {
+			return false
 		}
 	}
-	if tx.Commit() != nil {
-		return CityDeliveryPolicy{}, ErrPolicyUnavailable
-	}
 	p.UpdatedAt = p.UpdatedAt.UTC()
-	return p, nil
+	return validDeliveryProjection(*p, city)
+}
+
+func matchesDeliveryChange(p CityDeliveryPolicy, city string, expected, radius int64, bands []DistanceBand) bool {
+	return expected >= 0 && expected < maxCityPolicyVersion &&
+		validDeliveryProjection(p, city) && p.Version == expected+1 && p.RadiusMetres == radius &&
+		p.DistanceBands != nil && slices.EqualFunc(p.DistanceBands, bands, func(a, b DistanceBand) bool {
+		return a.RatePerKmMinor == b.RatePerKmMinor &&
+			((a.UpToMeters == nil && b.UpToMeters == nil) ||
+				(a.UpToMeters != nil && b.UpToMeters != nil && *a.UpToMeters == *b.UpToMeters))
+	})
 }
 func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPolicyReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -96,15 +135,11 @@ func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPol
 			writeFailure(w, ErrForbidden)
 			return
 		}
-		if p.CityID != r.PathValue("cityID") {
+		if !validDeliveryProjection(p, r.PathValue("cityID")) {
 			writeFailure(w, ErrPolicyUnavailable)
 			return
 		}
 		if p.Version == 0 {
-			if p.RadiusMetres != 0 || !p.UpdatedAt.IsZero() || p.DistanceBands != nil {
-				writeFailure(w, ErrPolicyUnavailable)
-				return
-			}
 			writeJSON(w, http.StatusOK, struct {
 				CityID  string `json:"cityId"`
 				Version int64  `json:"version"`
@@ -122,18 +157,13 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		if !ok {
 			return
 		}
-		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || media != "application/json" {
-			writeFailure(w, ErrInvalidChange)
-			return
-		}
 		var input struct {
 			ExpectedVersion *int64          `json:"expectedVersion"`
 			RadiusMetres    *int64          `json:"radiusMetres"`
 			DistanceMetres  *int64          `json:"distanceMetres"`
 			DistanceBands   json.RawMessage `json:"distanceBands"`
 		}
-		if decodeUniqueJSON(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || *input.ExpectedVersion < 0 || *input.ExpectedVersion > 9007199254740991 ||
+		if decodeUniqueJSON(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || *input.ExpectedVersion < 0 || *input.ExpectedVersion > maxCityPolicyVersion ||
 			input.RadiusMetres == nil || *input.RadiusMetres < 1 || *input.RadiusMetres > 2147483647 ||
 			input.DistanceMetres == nil || *input.DistanceMetres < 0 || *input.DistanceMetres > *input.RadiusMetres {
 			writeFailure(w, ErrInvalidChange)
@@ -152,7 +182,7 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 			writeFailure(w, err)
 			return
 		}
-		if current.CityID != city {
+		if !validDeliveryProjection(current, city) {
 			writeFailure(w, ErrPolicyUnavailable)
 			return
 		}

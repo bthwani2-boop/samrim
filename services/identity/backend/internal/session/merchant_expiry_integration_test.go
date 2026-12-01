@@ -54,7 +54,8 @@ func verifyMerchantExpiredCustomerLockWait(
 			}
 			defer lockTx.Rollback()
 			var locked string
-			err = lockTx.QueryRowContext(ctx, "SELECT id FROM "+actors+" WHERE id=$1 FOR UPDATE", tc.id).Scan(&locked)
+			var blockingPID int
+			err = lockTx.QueryRowContext(ctx, "SELECT id,pg_backend_pid() FROM "+actors+" WHERE id=$1 FOR UPDATE", tc.id).Scan(&locked, &blockingPID)
 			if err != nil || locked != tc.id {
 				t.Fatalf("actor lock unavailable: %v", err)
 			}
@@ -96,7 +97,7 @@ func verifyMerchantExpiredCustomerLockWait(
 				var waiting int
 				err = db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
 WHERE datname=current_database() AND wait_event_type='Lock'
-  AND query LIKE '%FROM auth_sessions AS s%'`).Scan(&waiting)
+  AND $1=ANY(pg_blocking_pids(pid))`, blockingPID).Scan(&waiting)
 				if err != nil {
 					t.Fatalf("cannot observe isolated DB lock wait: %v", err)
 				}

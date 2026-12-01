@@ -10,9 +10,6 @@ import { readCheckoutFunding } from "./checkout-funding";
 import type { CheckoutFundingState } from "./checkout-funding-state";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
-import FulfillmentChoice from "./fulfillment-choice";
-import PaymentSelection from "./payment-selection";
-import RecipientForm from "./recipient-form";
 
 const storeRule = /^[a-z0-9-]{1,64}$/;
 
@@ -217,7 +214,7 @@ export default function CheckoutScreen() {
                 <Text style={{ color: theme.color, fontWeight: "700" }}>{line.name}</Text>
                 <Text style={{ color: theme.colorSecondary }}>
                   الكمية: {line.quantity} — السعر المعروض للوحدة:
-                  {" "}{formatExactYer(BigInt(line.previewUnitYer))} ريال يمني
+                  {" "}{formatExactYer(line.previewUnitYer)} ريال يمني
                 </Text>
                 <Text style={{ color: theme.colorSecondary }}>
                   إجمالي البند المعروض:
@@ -237,7 +234,7 @@ export default function CheckoutScreen() {
               <Text style={{ color: theme.color, fontWeight: "700" }}>رصيد المحفظة للمراجعة فقط</Text>
               <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
                 {currentFunding?.kind === "ready"
-                  ? `الرصيد التجريبي المتاح بعد الحجوزات: ${formatExactYer(BigInt(currentFunding.balance.availableYer))} ريال يمني.`
+                  ? `الرصيد التجريبي المتاح بعد الحجوزات: ${formatExactYer(currentFunding.balance.availableYer)} ريال يمني.`
                   : currentFunding?.kind === "unavailable"
                     ? "تعذّر التحقق من رصيد المحفظة؛ لا يمكن الاعتماد عليه."
                     : "جارٍ التحقق من رصيد هذا الحساب لدى WLT."}
@@ -272,7 +269,7 @@ export default function CheckoutScreen() {
               {ownerMerchandise ? (
                 <Text testID="checkout-owner-merchandise-subtotal" style={{ color: theme.color }}>
                   مجموع البضائع المتحقق من DSH:{" "}
-                  {formatExactYer(BigInt(ownerMerchandise.merchandiseSubtotalYer))} ريال يمني
+                  {formatExactYer(ownerMerchandise.merchandiseSubtotalYer)} ريال يمني
                 </Text>
               ) : (
                 <Text accessibilityRole={currentMerchandise?.kind === "unavailable" ||
@@ -320,11 +317,11 @@ export default function CheckoutScreen() {
             ) : (
               <>
                 {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
-                <RecipientForm label="المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم." />
-                <FulfillmentChoice label="طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب." />
+                <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
+                <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>
               </>
             )}
-            <PaymentSelection label="الدفع: لم يصدر تخصيص مالي معتمد من WLT لهذا الطلب." />
+            <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>الدفع: لم يصدر تخصيص مالي معتمد من WLT لهذا الطلب.</Text>
           </View>
           <Text style={{ color: theme.color, lineHeight: 26 }}>
             يلزم تسعير ومدة صلاحية عرض موثقان من DSH، والتحقق من العنوان وطريقة

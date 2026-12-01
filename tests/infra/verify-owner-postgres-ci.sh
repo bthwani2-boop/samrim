@@ -1,80 +1,44 @@
 #!/usr/bin/env bash
 # Disposable owner-backed PostgreSQL acceptance on an isolated CI runner only.
 # No host ports, Docker networks, named volumes, retained schemas or real accounts.
-set -euo pipefail
+# Sourcing defines the same native gates without initiating Docker, SQL or Go.
+# The discovery stage runs every native top-level test in the package. The
+# reviewed inventory is reconciled with an independent unfiltered Go listing
+# by the existing CI gate, and the runtime requires every name to pass.
+readonly discovery_pattern='^Test'
+readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
 
-if [[ "$(printenv GITHUB_ACTIONS 2>/dev/null || true)" != "true" ]] ||
-   [[ "$(printenv RUNNER_ENVIRONMENT 2>/dev/null || true)" != "github-hosted" ]] ||
-   [[ "$(uname -s)" != "Linux" ]] ||
-   [[ ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]] ||
-   [[ -n "$(printenv DOCKER_HOST 2>/dev/null || true)" ]]; then
-  echo "Refusing owner SQL integration outside a local-Docker GitHub-hosted Linux runner" >&2
-  exit 2
-fi
-if [[ "$(docker context show)" != "default" ]]; then
-  echo "Refusing a nondefault or remote Docker context in CI" >&2
-  exit 2
-fi
-cd "$(dirname "$0")/../.."
-coverage_enabled=no
-cover_flags=()
-coverage_sequence=0
-if [[ $# -eq 1 && "$1" == --coverage ]]; then
-  coverage_enabled=yes
-  cover_flags=(-covermode=atomic -coverpkg=./...)
-  [[ ! -e coverage/owner-postgres && ! -L coverage/owner-postgres ]] || {
-    echo 'Refusing existing owner PostgreSQL coverage output' >&2; exit 2;
-  }
-elif [[ $# -ne 0 ]]; then
-  echo 'Usage: verify-owner-postgres-ci.sh [--coverage]' >&2
-  exit 2
-fi
-image="$(awk '$1 == "image:" && $2 ~ /^postgis\/postgis:18-3\.6@sha256:/ {print $2}' infra/compose.yaml)"
-if [[ ! "$image" =~ ^postgis/postgis:18-3\.6@sha256:[a-f0-9]{64}$ ]]; then
-  echo "Refusing an unpinned or unexpected PostgreSQL image" >&2
-  exit 2
-fi
-for program in go docker; do
-  command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
-done
-scratch="$(mktemp -d)"
-current=""
-cleanup() {
-  if [[ -n "$current" ]]; then
-    label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$current" 2>/dev/null || true)"
-    if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
-      docker rm -f "$current" >/dev/null 2>&1 || true
-    fi
-  fi
-  rm -rf -- "$scratch"
+
+
+# Reconcile the reviewed set with the complete native test listing.
+# Accept the optional go test package summary, not arbitrary output.
+accept_owner_inventory() {
+  LC_ALL=C awk -v expected="$1" '
+    BEGIN {
+      total=split(expected,names,",")
+      if (total<1) bad=1
+      for (i=1; i<=total; i++) {
+        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        wanted[names[i]]=1
+      }
+    }
+    {sub(/\r$/, "")}
+    /^Test[^[:space:],\/]+$/ {
+      if (summary || !($0 in wanted) || $0 in seen) bad=1
+      seen[$0]=1
+      next
+    }
+    /^ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+(\.[0-9]+)?s|\(cached\))$/ {
+      if (summary) bad=1
+      summary=1
+      next
+    }
+    {bad=1}
+    END {
+      for (name in wanted) if (!(name in seen)) bad=1
+      exit bad ? 1 : 0
+    }'
 }
-trap cleanup EXIT
-if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
-
-# An ephemeral credential prevents a checked-in reusable role password. Each
-# stage exists only inside this network-disabled, volume-free CI runner.
-ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
-[[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
-
-# Static Go test executables run inside each isolated PostgreSQL container;
-# no host DB connection or external test-network grant is necessary.
-(cd services/identity/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/identity-session.test" ./internal/session && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
-(cd services/dsh/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-discovery.test" ./internal/discovery && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-storeavailability.test" ./internal/storeavailability && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-captainstanding.test" ./internal/captainstanding && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-customercart.test" ./internal/customercart && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-employees.test" ./internal/employees && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -cover "${cover_flags[@]}" -o "$scratch/dsh-employee-mount.test" ./cmd/dsh && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
-(cd services/wlt/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/wlt-wallet.test" ./cmd/wlt)
-[[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-storeavailability.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
-  [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
-done
 
 start_stage() {
   local name="$1" role="$2" db="$3"
@@ -93,14 +57,16 @@ start_stage() {
   fi
   local ready=no
   for attempt in $(seq 1 45); do
-    if docker exec "$name" pg_isready -q -U postgres -d postgres; then ready=yes; break; fi
+    if [[ "$(docker exec "$name" psql -X -qAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT extversion FROM pg_extension WHERE extname='postgis'" 2>/dev/null || true)" =~ ^3[.]7[.] ]]; then
+      ready=yes; break
+    fi
     sleep 1
   done
   [[ "$ready" == yes ]] || { echo "Disposable PostgreSQL not ready" >&2; exit 1; }
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c "CREATE ROLE $role LOGIN PASSWORD '$ci_password';"
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE $db OWNER $role;"
+    -c "CREATE DATABASE $db OWNER $role TEMPLATE template0;"
   # The image's temporary init server accepts local Unix sockets before the
   # final TCP listener is ready. Prove the *target database and test role* over
   # the same loopback protocol that real owner binaries use; pg_isready alone
@@ -140,6 +106,109 @@ finish_stage() {
   docker rm -f "$current" >/dev/null
   current=""
 }
+# Admit the complete native Go verbose test lifecycle, not isolated PASS lines.
+# Top-level selection is exact; each started subtest must also finish successfully.
+accept_owner_output() {
+  local expected="$1"
+  LC_ALL=C awk -v expected="$expected" '
+    function root_of(name) {
+      sub(/\/.*/, "", name)
+      return name
+    }
+    function selected(name) {
+      return root_of(name) in wanted
+    }
+    function complete( name) {
+      for (name in wanted) if (state[name] != "passed") return 0
+      for (name in state) if (state[name] != "passed") return 0
+      return 1
+    }
+    BEGIN {
+      total=split(expected,names,",")
+      if (total<1) bad=1
+      for (i=1; i<=total; i++) {
+        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        wanted[names[i]]=1
+      }
+    }
+    {sub(/\r$/, "")}
+    /--- (FAIL|SKIP):/ || /^FAIL$/ {bad=1}
+    /^=== (RUN|PAUSE|CONT)[[:space:]]/ {
+      name=$3
+      if (terminal || NF!=3 || !selected(name)) {bad=1; next}
+      if ($2=="RUN") {
+        if (name in state) {bad=1; next}
+        # Go subtest names may themselves contain slashes; only the root
+        # necessarily has an independent RUN event.
+        if (index(name,"/") && state[root_of(name)]!="running") {bad=1; next}
+        state[name]="running"
+      } else if ($2=="PAUSE" && state[name]=="running") {
+        state[name]="paused"
+      } else if ($2=="CONT" && state[name]=="paused") {
+        state[name]="running"
+      } else bad=1
+      next
+    }
+    /^[[:space:]]*--- PASS: / {
+      name=$3
+      if (terminal || NF!=4 || $4 !~ /^\([0-9]+(\.[0-9]+)?s\)$/ ||
+          !selected(name) || state[name]!="running") bad=1
+      else state[name]="passed"
+      next
+    }
+    /^PASS$/ {
+      if (terminal || !complete()) bad=1
+      terminal=1
+    }
+    END {exit !(terminal && !bad && complete())}'
+}
+# Native Go coverprofile grammar: source coordinates followed by statement
+# and hit counts. Require atomic mode and at least one measured statement.
+accept_owner_profile() {
+  LC_ALL=C awk '
+    NR==1 {if ($0!="mode: atomic") bad=1; next}
+    {
+      if (NF!=3 ||
+          $1 !~ /\.go:[1-9][0-9]*\.[1-9][0-9]*,[1-9][0-9]*\.[1-9][0-9]*$/ ||
+          $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/) {bad=1; next}
+      location=$1
+      sub(/^.*:/,"",location)
+      split(location,points,/[.,]/)
+      if (points[3]+0 < points[1]+0 ||
+          (points[3]+0 == points[1]+0 && points[4]+0 < points[2]+0)) bad=1
+      if ($2>0 && $3>0) hit=1
+    }
+    END {exit !(NR>1 && hit && !bad)}' "$1"
+}
+
+# The native producer records each validated report when it is collected.
+# Seal the exact inventory without recreating the receipt from surviving files.
+seal_owner_profiles() (
+  local folder="$1" expected="$2"
+  shift 2
+  [[ "$expected" =~ ^[1-9][0-9]*$ && "$#" -eq "$expected" ]] || exit 1
+  cd "$folder" || exit 1
+  shopt -s nullglob dotglob
+  local -a entries=(*)
+  [[ "${#entries[@]}" -eq "$expected" ]] || exit 1
+  local entry receipt name
+  local -A recorded=()
+  for receipt in "$@"; do
+    [[ "$receipt" =~ ^[a-f0-9]{64}\ \*[A-Za-z0-9][A-Za-z0-9._-]*\.out$ ]] || exit 1
+    name="${receipt:66}"
+    [[ -z "${recorded[$name]+present}" ]] || exit 1
+    recorded["$name"]=1
+  done
+  for entry in "${entries[@]}"; do
+    [[ -f "$entry" && ! -L "$entry" && -n "${recorded[$entry]+present}" ]] || exit 1
+  done
+  local manifest
+  manifest="$(printf '%s\n' "$@" | LC_ALL=C sort -k2,2)" || exit 1
+  printf '%s\n' "$manifest" | sha256sum --check --strict --status - || exit 1
+  set -o noclobber
+  printf '%s\n' "$manifest" > reports.sha256
+)
+
 run_test() {
   local name="$1" dir="$2" binary="$3" pattern="$4" expected="$5" output
   shift 5
@@ -156,35 +225,29 @@ run_test() {
     echo "Owner-backed integration failed; do not claim PASS" >&2
     return 1
   fi
-  local -a expected_names=() passed_names=()
-  IFS=',' read -r -a expected_names <<< "$expected"
-  mapfile -t passed_names < <(printf '%s\n' "$output" | awk '/^--- PASS: Test[^ ]+ \(/ {print $3}')
-  # A single PASS must not satisfy a pattern selecting multiple tests.
-  # Reject missing, repeated, extra, skipped or renamed owner-backed tests.
-  if [[ "$output" == *"--- SKIP:"* || "$output" == *"--- FAIL:"* ]] ||
-     ! grep -Fxq 'PASS' <<< "$output" ||
-     (( ${#expected_names[@]} == 0 || ${#passed_names[@]} != ${#expected_names[@]} )); then
+  if ! accept_owner_output "$expected" <<< "$output"; then
     printf '%s\n' "$output"
     echo "Selected owner-backed tests missing, skipped or unexpectedly changed" >&2
     return 1
   fi
-  local test_name
-  for test_name in "${expected_names[@]}"; do
-    if ! printf '%s\n' "${passed_names[@]}" | grep -Fxq -- "$test_name"; then
-      printf '%s\n' "$output"
-      echo "Selected owner-backed test absent: $test_name" >&2
-      return 1
-    fi
-  done
   if [[ -n "$profile" ]]; then
-    local destination="$scratch/profiles/$profile"
-    if ! docker cp "$name:/tmp/$profile" "$destination" || [[ ! -s "$destination" ]] ||
-       ! awk 'NR==1 {if ($0!="mode: atomic") bad=1; next}
-         NF!=3 || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ {bad=1}
-         $3>0 {hit=1} END {exit !(NR>1 && hit && !bad)}' "$destination"; then
+    local destination="$scratch/profiles/$profile" candidate receipt
+    candidate="$destination.partial"
+    [[ ! -e "$destination" && ! -L "$destination" &&
+       ! -e "$candidate" && ! -L "$candidate" ]] || {
+      echo "Existing owner coverage destination: $profile" >&2
+      return 1
+    }
+    if ! docker cp "$name:/tmp/$profile" "$candidate" ||
+       [[ ! -f "$candidate" || -L "$candidate" || ! -s "$candidate" ]] ||
+       ! accept_owner_profile "$candidate"; then
+      rm -f -- "$candidate"
       echo "Missing or invalid measured coverage for $binary" >&2
       return 1
     fi
+    mv -- "$candidate" "$destination" || return 1
+    receipt="$(cd "$scratch/profiles" && sha256sum --binary -- "$profile")" || return 1
+    coverage_receipts+=("$receipt")
     echo "OWNER_POSTGRES_COVERAGE_PROFILE=$profile"
   fi
   printf '%s\n' "$output" | grep -E '^--- (PASS|FAIL|SKIP):|^PASS$|^FAIL$' || true
@@ -262,18 +325,18 @@ wlt_expect_denied() {
 verify_wlt_restoration() {
   local db
   local original="$scratch/wlt-before.jsonl" restored="$scratch/wlt-after.jsonl" unchanged="$scratch/wlt-source-after.jsonl"
-  capture_wlt_snapshot bthwani_wlt_test "$original"
+  capture_wlt_snapshot bthwani_wlt_dev "$original"
   docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner;"
+    -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner TEMPLATE template0;"
   docker exec "$current" pg_dump --format=custom --schema=wlt --no-owner \
-    -U bthwani_wlt_owner -d bthwani_wlt_test --file=/tmp/wlt-owner.dump
+    -U bthwani_wlt_owner -d bthwani_wlt_dev --file=/tmp/wlt-owner.dump
   docker exec "$current" pg_restore --no-owner --exit-on-error --single-transaction \
     -U bthwani_wlt_owner -d bthwani_wlt_restore /tmp/wlt-owner.dump
   capture_wlt_snapshot bthwani_wlt_restore "$restored"
-  capture_wlt_snapshot bthwani_wlt_test "$unchanged"
+  capture_wlt_snapshot bthwani_wlt_dev "$unchanged"
   assert_wlt_snapshot_equal "$original" "$unchanged" source-unchanged
   assert_wlt_snapshot_equal "$original" "$restored" complete-restore
-  for db in bthwani_wlt_test bthwani_wlt_restore; do
+  for db in bthwani_wlt_dev bthwani_wlt_restore; do
     # Independent semantic sentinels. Base fixtures are explicitly scoped;
     # the complete owner-generated matrix and every other row are compared above.
     wlt_expect bthwani_wlt_owner "$db" base-proposal-history \
@@ -287,11 +350,11 @@ verify_wlt_restoration() {
        FROM wlt.commercial_agreement_review_states WHERE store_id IN ('store-a','store-b');"
     wlt_expect bthwani_wlt_owner "$db" base-decision-history '3' \
       "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id IN ('store-a','store-b');"
-    wlt_expect bthwani_wlt_reader "$db" proposal-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" proposal-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_proposals','SELECT')
        AND NOT has_table_privilege('wlt.store_commercial_agreement_proposals','INSERT,UPDATE,DELETE,TRUNCATE')
        AND NOT has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE');"
-    wlt_expect bthwani_wlt_reader "$db" decision-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" decision-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT')
        AND NOT has_table_privilege('wlt.commercial_agreement_review_states','SELECT')
        AND NOT has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE');"
@@ -305,7 +368,7 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
-    wlt_expect bthwani_wlt_reader "$db" reservation-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" reservation-reader-scope t \
       "SELECT NOT has_any_column_privilege('wlt.order_payment_allocations','SELECT')
        AND NOT has_any_column_privilege('wlt.order_payment_releases','SELECT')
        AND NOT has_function_privilege('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE')
@@ -314,20 +377,20 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" available-balance 'wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || wlt.available_order_wallet_yer(actor_id), ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_balances;"
-    wlt_expect bthwani_wlt_reader "$db" available-projection \
+    wlt_expect bthwani_wlt_runtime "$db" available-projection \
       'wallet-one:9007199254741062:9007199254741062,wallet-two:58:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer || ':' || available_yer, ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_availability;"
-    wlt_expect bthwani_wlt_reader "$db" availability-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" availability-reader-scope t \
       "SELECT has_table_privilege('wlt.customer_wallet_availability','SELECT')
        AND NOT has_any_column_privilege('wlt.customer_wallet_availability','UPDATE,INSERT')
        AND NOT has_any_column_privilege('wlt.order_payment_allocations','SELECT');"
-    wlt_expect bthwani_wlt_reader "$db" balances 'wallet-one:9007199254741062,wallet-two:58' \
+    wlt_expect bthwani_wlt_runtime "$db" balances 'wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.customer_wallet_balances;"
-    wlt_expect bthwani_wlt_reader "$db" exact-funding-history 'funding-0001:9007199254740993,funding-0003:57' \
+    wlt_expect bthwani_wlt_runtime "$db" exact-funding-history 'funding-0001:9007199254740993,funding-0003:57' \
       "SELECT string_agg(funding_id || ':' || amount_yer, ',' ORDER BY funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-one' AND funding_id IN ('funding-0001','funding-0003');"
-    wlt_expect bthwani_wlt_reader "$db" paging-journal '14' \
+    wlt_expect bthwani_wlt_runtime "$db" paging-journal '14' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE actor_id='wallet-one';"
     wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17' \
       "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) FROM wlt.customer_funding_journal
@@ -336,12 +399,12 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" provider-journal '2:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.customer_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect_denied bthwani_wlt_reader "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.customer_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
        'sandbox_reversal-concurrent-credit','sandbox_reversal-interrupted-credit');"
-    wlt_expect bthwani_wlt_reader "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
+    wlt_expect bthwani_wlt_runtime "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
       "SELECT string_agg(reverses_funding_id || ':' || amount_yer, ',' ORDER BY reverses_funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
@@ -354,11 +417,93 @@ verify_wlt_restoration() {
   echo 'WLT_DISPOSABLE_RESTORE_PASS real_postgresql=true complete_owner_snapshot=true restored_balance=true reader_scope=true'
 }
 
+
+main() (
+set -euo pipefail
+
+if [[ "$(printenv GITHUB_ACTIONS 2>/dev/null || true)" != "true" ]] ||
+   [[ "$(printenv RUNNER_ENVIRONMENT 2>/dev/null || true)" != "github-hosted" ]] ||
+   [[ "$(uname -s)" != "Linux" ]] ||
+   [[ ! "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]] ||
+   [[ -n "$(printenv DOCKER_HOST 2>/dev/null || true)" ]]; then
+  echo "Refusing owner SQL integration outside a local-Docker GitHub-hosted Linux runner" >&2
+  exit 2
+fi
+if [[ "$(docker context show)" != "default" ]]; then
+  echo "Refusing a nondefault or remote Docker context in CI" >&2
+  exit 2
+fi
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+coverage_enabled=no
+cover_flags=()
+coverage_sequence=0
+coverage_receipts=()
+if [[ $# -eq 1 && "$1" == --coverage ]]; then
+  coverage_enabled=yes
+  cover_flags=(-covermode=atomic -coverpkg=./...)
+  [[ ! -e coverage/owner-postgres && ! -L coverage/owner-postgres ]] || {
+    echo 'Refusing existing owner PostgreSQL coverage output' >&2; exit 2;
+  }
+elif [[ $# -ne 0 ]]; then
+  echo 'Usage: verify-owner-postgres-ci.sh [--coverage]' >&2
+  exit 2
+fi
+for program in go docker jq git; do
+  command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
+done
+image="${BTHWANI_CI_POSTGRES_IMAGE:-}"
+if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$ ]]; then
+  echo "Owner PostgreSQL integration requires its pinned PostgreSQL 18 / PostGIS 3.7 image" >&2
+  exit 2
+fi
+scratch="$(mktemp -d)"
+current=""
+cleanup() {
+  if [[ -n "$current" ]]; then
+    label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$current" 2>/dev/null || true)"
+    if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
+      docker rm -f "$current" >/dev/null 2>&1 || true
+    fi
+  fi
+  rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
+
+# An ephemeral credential prevents a checked-in reusable role password. Each
+# stage exists only inside this network-disabled, volume-free CI runner.
+ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+[[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
+
+# Static Go test executables run inside each isolated PostgreSQL container;
+# no host DB connection or external test-network grant is necessary.
+(cd services/identity/backend && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/identity-session.test" ./internal/session && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
+(cd services/dsh/backend && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-discovery.test" ./internal/discovery && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-storeavailability.test" ./internal/storeavailability && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-captainstanding.test" ./internal/captainstanding && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-customercart.test" ./internal/customercart && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-employees.test" ./internal/employees && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -cover "${cover_flags[@]}" -o "$scratch/dsh-employee-mount.test" ./cmd/dsh && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
+(cd services/wlt/backend && \
+  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/wlt-wallet.test" ./cmd/wlt)
+[[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
+for executable in identity-session.test identity dsh-discovery.test dsh-storeavailability.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
+  [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
+done
+
 start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation
+# The DSH cart and checkout proof uses the native spatial owner in this
+# disposable regression database, not an extension in an Identity/WLT owner DB.
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
+  -c 'CREATE EXTENSION postgis;'
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci;" \
-  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci;" \
-  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci;" \
+  -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci TEMPLATE template0;" \
+  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_ci TEMPLATE template0;" \
+  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci TEMPLATE template0;" \
   -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "REVOKE ALL ON DATABASE bthwani_dsh_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime;"
@@ -381,14 +526,15 @@ restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bt
 [[ "$restored_identity" == '1' ]] || { echo "Identity restore must produce one isolated schema" >&2; exit 1; }
 echo 'IDENTITY_DISPOSABLE_RESTORE_PASS real_postgresql=true active_and_revoked_authorizations=true'
 run_test "$current" /agent02/services/dsh/backend/internal/discovery \
-  /agent02/bin/dsh-discovery.test '^(TestOwnerBacked|TestOwnerScoped|TestOwnerBootstrapFresh)' 'TestOwnerBackedMarketplaceVisibility,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerScopedTransactionSearchPathResetsOnPooledConnection,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBackedActiveCityDirectory,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedVerticalFilter,TestOwnerBackedStoreSearch,TestOwnerBackedOfferSearch,TestOwnerBackedOfferEstimate,TestOwnerBackedPersistentSyntheticRegistrationSeed' \
+  /agent02/bin/dsh-discovery.test "$discovery_pattern" "$discovery_expected" \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
   -e REF_POSTGRES_USER=bthwani_ci -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_refoundation \
   -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
 run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test \
   '^TestRealCustomerCartPostgres$' 'TestRealCustomerCartPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_CART_CI_TEST=true
+  -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_CART_CI_TEST=true \
+  -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password"
 run_test "$current" /agent02/services/dsh/backend/internal/employees \
   /agent02/bin/dsh-employees.test '^TestCompanyEmployeeDirectoryPostgres$' 'TestCompanyEmployeeDirectoryPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
@@ -452,20 +598,20 @@ run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_session01:${ci_password}@127.0.0.1:5432/merchant_agent01?sslmode=disable"
 finish_stage
 
-start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_test
+start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture;"
+  -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture TEMPLATE template0;"
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
   -c "REVOKE ALL ON DATABASE bthwani_refoundation FROM PUBLIC;"
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_test \
-  -c "CREATE ROLE bthwani_wlt_reader LOGIN NOINHERIT PASSWORD '$ci_password';" \
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
+  -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_command LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "REVOKE ALL ON DATABASE bthwani_wlt_test FROM PUBLIC;" \
-  -c "GRANT CONNECT ON DATABASE bthwani_wlt_test TO bthwani_wlt_reader,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
-  -c "GRANT CREATE ON DATABASE bthwani_wlt_test TO bthwani_identity_fixture;"
+  -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
+  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
+  -c "GRANT CREATE ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture;"
 docker exec "$current" mkdir -p /agent02/services/wlt/database
 docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"
 docker cp services/wlt/database/sandbox "$current:/agent02/services/wlt/database/sandbox"
@@ -477,9 +623,8 @@ verify_wlt_restoration
 finish_stage
 
 if [[ "$coverage_enabled" == yes ]]; then
-  profiles=("$scratch"/profiles/*.out)
-  [[ "$coverage_sequence" -gt 0 && "${#profiles[@]}" -eq "$coverage_sequence" ]] || {
-    echo 'Incomplete isolated owner coverage inventory' >&2; exit 1;
+  seal_owner_profiles "$scratch/profiles" "$coverage_sequence" "${coverage_receipts[@]}" || {
+    echo 'Incomplete or altered isolated owner coverage inventory' >&2; exit 1;
   }
   mkdir -p coverage
   [[ ! -e coverage/owner-postgres && ! -L coverage/owner-postgres ]] || exit 1
@@ -487,3 +632,8 @@ if [[ "$coverage_enabled" == yes ]]; then
   echo "OWNER_POSTGRES_COVERAGE_PASS profiles=$coverage_sequence"
 fi
 echo 'OWNER_POSTGRES_INTEGRATION_PASS network=none ephemeral_tmpfs=true durable_owner_readback=verified no_production_data=true'
+)
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

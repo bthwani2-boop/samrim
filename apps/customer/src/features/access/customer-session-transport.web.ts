@@ -1,0 +1,93 @@
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
+import {
+  IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
+} from "@bthwani/identity";
+
+type State = { enabled: boolean; session: VerifiedIdentitySession | null };
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return value as Record<string, unknown>;
+}
+function customer(value: unknown): VerifiedIdentitySession {
+  const result = parseVerifiedIdentitySession(value);
+  if (result.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return result;
+}
+async function webRequest(method: "GET" | "POST" | "DELETE", status: number, signal: AbortSignal, data?: object) {
+  const mutation = method !== "GET";
+  const invalid = () => new IdentityClientError(502, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
+  signal.throwIfAborted();
+  // Once dispatched, credential mutations settle under the browser lock even
+  // if a view disappears; the next read must resolve the actual cookie state.
+  const lifetime = mutation ? AbortSignal.timeout(15000) : AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  let reply: Response;
+  try {
+    reply = await fetch("/api/customer-auth", {
+      method, signal: lifetime, credentials: "same-origin", redirect: "error", cache: "no-store",
+      ...(data === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+    });
+  } catch { throw new IdentityClientError(0, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE"); }
+  try {
+    if (!mutation) signal.throwIfAborted();
+    if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
+      (reply.ok && reply.status !== status)) throw invalid();
+    if (reply.status === 204) {
+      if (status !== 204 || reply.body !== null || ![null, "0"].includes(reply.headers.get("Content-Length")) ||
+        reply.headers.has("Transfer-Encoding")) throw invalid();
+      return undefined;
+    }
+    if (mutation && reply.status >= 500) throw invalid();
+    const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 16384, timeoutMs: 2000 });
+    if (body === null || lifetime.aborted) throw invalid();
+    if (!reply.ok) {
+      const value = record(body);
+      if (Object.keys(value).length !== 1 || typeof value.code !== "string" || !/^[A-Z0-9_]{1,64}$/.test(value.code)) throw invalid();
+      throw new IdentityClientError(reply.status, value.code);
+    }
+    return body;
+  } finally { discardResponse(reply); }
+}
+function parseState(value: unknown): State & { renewalRequired: boolean } {
+  const body = record(value);
+  if (Object.keys(body).length !== 3 || typeof body.enabled !== "boolean" ||
+    typeof body.renewalRequired !== "boolean" || !Object.hasOwn(body, "session") ||
+    (!body.enabled && (body.session !== null || body.renewalRequired))) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return { enabled: body.enabled, session: body.session === null ? null : customer(body.session), renewalRequired: body.renewalRequired };
+}
+
+// Browser Web Locks serialize credential-changing calls across same-origin tabs.
+// An unsupported browser must not silently perform overlapping credential rotations.
+async function webSerial<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  if (typeof navigator === "undefined" || !navigator.locks) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+  return navigator.locks.request("bthwani.customer.session", { mode: "exclusive", signal }, async () => {
+    signal.throwIfAborted();
+    const result = await run();
+    signal.throwIfAborted();
+    return result;
+  });
+}
+
+export async function readCustomerAdmission(signal: AbortSignal): Promise<State> {
+  return webSerial(signal, async () => {
+    let state = parseState(await webRequest("GET", 200, signal));
+    if (state.renewalRequired) state = parseState(await webRequest("POST", 200, signal, { refresh: true }));
+    if (state.renewalRequired) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    return { enabled: state.enabled, session: state.session };
+  });
+}
+export async function requestCustomerCode(phone: string, signal: AbortSignal): Promise<string> {
+  return webSerial(signal, async () => parseCustomerPhoneChallenge(await webRequest("POST", 201, signal, { phone })));
+}
+export async function verifyCustomerCode(ticket: string, code: string, signal: AbortSignal): Promise<VerifiedIdentitySession> {
+  return webSerial(signal, async () => {
+    const value = await webRequest("POST", 200, signal, { ticket, code });
+    try {
+      const result = record(value);
+      if (Object.keys(result).length !== 1 || !Object.hasOwn(result, "session")) throw new Error();
+      return customer(result.session);
+    } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
+  });
+}
+export async function signOutCustomer(signal: AbortSignal): Promise<void> {
+  await webSerial(signal, () => webRequest("DELETE", 204, signal));
+}

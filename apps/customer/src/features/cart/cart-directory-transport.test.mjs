@@ -1,166 +1,434 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import * as dsh from "@bthwani/dsh";
-import { loadMappedRenderFixture } from "../../../../../tools/dev/mapped-render-fixture.mjs";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { IdentityClientError, identityOperations, readVerifiedIdentitySession } from "@bthwani/identity";
+import { GET } from "../../../app/api/customer-auth/carts+api.ts";
+import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
+import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
-const root = path.resolve(import.meta.dirname, "../../../../..");
-const source = path.join(import.meta.dirname, "cart-directory-transport.ts");
-const temp = mkdtempSync(path.join(tmpdir(), "bthwani-cart-directory-transport-"));
-let compiled;
-try {
-  const result = spawnSync(process.execPath, [path.join(root, "node_modules/@typescript/native/bin/tsc"), source,
-    "--ignoreConfig", "--noResolve", "--noCheck", "--target", "es2022", "--module", "commonjs",
-    "--inlineSourceMap", "--inlineSources", "--outDir", temp],
-    { cwd: root, encoding: "utf8", timeout: 20000, windowsHide: true });
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  compiled = readFileSync(path.join(temp, "cart-directory-transport.js"), "utf8");
-} finally { rmSync(temp, { recursive: true, force: true }); }
-
-const actor = "synthetic-customer-a";
-const origin = "http://127.0.0.1:3202";
-const bearer = Buffer.alloc(32, 14).toString("base64url");
-const page = { actorId: actor, carts: [{ storeId: "store-b", storeName: "Synthetic store", version: 1, lineCount: 1 }] };
-const failure = (status, code) => error => error instanceof dsh.DshPublicError && error.status === status && error.code === code;
-const signal = () => new AbortController().signal;
-const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
-
-function harness(t, os = "web", configured = true) {
-  const expiresAt = Date.now() + 120000;
-  const state = (actorId = actor, expiry = expiresAt, role = "customer") =>
-    ({ enabled: true, session: { actorId, role, sessionExpiresAt: new Date(expiry).toISOString() } });
-  const admissions = [], replies = [], requests = [], nativeCalls = [];
-  let nativeOutcome = "ready";
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    requests.push({ url: String(url), ...init });
-    assert.ok(replies.length, "unexpected owner request");
-    const next = replies.shift();
-    if (next instanceof Error) throw next;
-    return next;
-  });
-  const key = "EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN";
-  const previous = process.env[key];
-  let api;
-  try {
-    if (configured) process.env[key] = origin;
-    else delete process.env[key];
-    api = loadMappedRenderFixture(compiled, source, {
-      "@bthwani/dsh": dsh,
-      "react-native": { Platform: { OS: os } },
-      "../access/bounded-customer-json": { discardCustomerResponse, readBoundedCustomerJSON },
-      "../access/customer-session-transport": {
-        async readCustomerAdmission() { return admissions.length ? admissions.shift() : state(); },
-        async withVerifiedNativeCustomerRead(s, read, expectedActor) {
-          nativeCalls.push({ signal: s, actor: expectedActor });
-          if (nativeOutcome !== "ready") return { kind: nativeOutcome };
-          return { kind: "ready", value: await read(bearer), expiresAt: expiresAt - 1000 };
-        },
-      },
-    }).exports;
-  } finally {
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
+const actorId = "synthetic-customer";
+const token = Buffer.alloc(32, 14).toString("base64url");
+const browser = "http://localhost:18101";
+const path = "/api/customer-auth/carts";
+const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
+const cart = { storeId: "store-b", storeName: "Synthetic Store", version: 1, lineCount: 1 };
+const page = { actorId, carts: [cart] };
+const signal = () => AbortSignal.timeout(5000);
+function json(value, status = 200) {
+  return Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+}
+function request(query = "", extra = {}) {
+  return new Request(browser + path + query, { headers: {
+    Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
+    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId, ...extra,
+  } });
+}
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function owners(t, activeActor = actorId) {
+  let current = { ...session(), actorId: activeActor };
+  let value = { ...page, actorId: activeActor };
+  let revoked = false;
+  let nextActor;
+  let identityStatus = 200;
+  let revokeAfter = false;
+  let status = 200;
+  const calls = [];
+  const identityCalls = [];
+  function send(res, code, data) {
+    res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(data));
   }
-  return { api, expiresAt, state, admissions, replies, requests, nativeCalls, native(kind) { nativeOutcome = kind; } };
+  const identity = await listen(t, (req, res) => {
+    identityCalls.push(req.url);
+    assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, identityStatus, identityStatus === 200 ? current : { error: "OWNER_UNAVAILABLE" });
+  });
+  const owner = await listen(t, (req, res) => {
+    calls.push([req.method, req.url]);
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    if (revokeAfter) revoked = true;
+    if (nextActor !== undefined) current = { ...current, actorId: nextActor };
+    return send(res, status, value);
+  });
+  const config = {
+    BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identity, BTHWANI_ISOLATED_DSH_ORIGIN: owner,
+  };
+  const previous = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [key, val] of Object.entries(previous)) { if (val === undefined) delete process.env[key]; else process.env[key] = val; } });
+  return { calls, identityCalls, identity, owner, setValue: v => { value = v; },
+    switchAfter: actor => { nextActor = actor; }, setIdentityStatus: code => { identityStatus = code; },
+    setRole: role => { current = { ...session(), role }; },
+    setStatus: code => { status = code; }, revokeAfter: () => { revokeAfter = true; } };
 }
 
-test("directory rejects malformed cursor, disabled admission, wrong role/actor, expired or aborted sessions without dispatch", async t => {
-  const h = harness(t);
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), "../store"), failure(400, "INVALID_REQUEST"));
-  h.admissions.push({ enabled: false, session: null });
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(503, "OWNER_UNAVAILABLE"));
-  for (const state of [
-    { enabled: true, session: null },
-    h.state(actor, h.expiresAt, "merchant"),
-    h.state("other-customer"),
-    h.state(actor, Date.now() - 1000),
-    { enabled: true, session: { actorId: actor, role: "customer", sessionExpiresAt: "invalid-date" } },
+test("directory route uses exact real SDK HTTP read and preserves owner page", async t => {
+  const f = await owners(t);
+  const reply = await GET(request("?after=store-a"));
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("Cache-Control"), "no-store");
+  assert.equal(reply.headers.get("Set-Cookie"), null);
+  assert.deepEqual(await reply.json(), page);
+  f.setValue({ actorId, carts: [] });
+  assert.deepEqual(await (await GET(request())).json(), { actorId, carts: [] });
+  assert.deepEqual(f.calls, [["GET", "/v1/carts?after=store-a"], ["GET", "/v1/carts"]]);
+  assert.equal(f.identityCalls.length, 4);
+});
+
+test("directory denies invalid selectors, destination, credentials and role before owner dispatch", async t => {
+  const f = await owners(t);
+  for (const query of ["?after=", "?after=UPPER", "?after=../store", "?after=a&after=b", "?actorId=other"]) {
+    assert.equal((await GET(request(query))).status, 400);
+  }
+  for (const extra of [{ Host: "foreign.invalid" }, { Origin: "http://foreign.invalid" },
+    { "Sec-Fetch-Site": "cross-site" }, { Authorization: "Bearer caller" }, { "X-Actor-Id": "other" }]) {
+    assert.equal((await GET(request("", extra))).status, 403);
+  }
+  assert.equal((await GET(request("", { Cookie: "" }))).status, 401);
+  assert.equal((await GET(request("", { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request("", { "X-Customer-Context": "other" }))).status, 403);
+  f.setRole("merchant");
+  assert.equal((await GET(request())).status, 403);
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.identity;
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(f.calls.length, 0);
+});
+
+test("directory rejects wrong actor, stale cursor, owner outage and post-read revocation", async t => {
+  const f = await owners(t);
+  f.setValue({ ...page, actorId: "other" });
+  assert.equal((await GET(request())).status, 503);
+  f.setValue(page);
+  assert.equal((await GET(request("?after=store-b"))).status, 503);
+  f.setStatus(503);
+  assert.equal((await GET(request())).status, 503);
+  f.setStatus(200);
+  f.revokeAfter();
+  const reply = await GET(request());
+  assert.equal(reply.status, 401);
+  assert.deepEqual(await reply.json(), { error: "UNAUTHORIZED" });
+});
+
+function browserSession(t, initial = session()) {
+  let current = initial;
+  let enabled = true;
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_key, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  return { state: () => json({ enabled, session: current, renewalRequired: false }),
+    setSession: next => { current = next; }, disable: () => { enabled = false; current = null; } };
+}
+
+test("browser binds same actor, earliest expiry and exact request with no bearer", async t => {
+  const f = await owners(t);
+  const first = session();
+  const shorter = { ...first, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  const state = browserSession(t, first);
+  const original = globalThis.fetch;
+  let changeActor = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return state.state();
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(init.method, "GET");
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.cache, "no-store");
+      assert.deepEqual(init.headers, { "X-Customer-Context": actorId });
+      const result = await GET(request(url.slice(path.length), init.headers));
+      state.setSession(changeActor ? { ...shorter, actorId: "other" } : shorter);
+      return result;
+    }
+    return original(url, init);
+  });
+  assert.deepEqual(await readVerifiedCartDirectory(signal(), "store-a", actorId),
+    { value: page, expiresAt: Date.parse(shorter.sessionExpiresAt) });
+  assert.equal((await verifyCartDirectorySession(signal(), actorId)).actorId, actorId);
+  changeActor = true;
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 2);
+});
+
+test("browser denies invalid cursor, disabled or absent admission and malformed or cacheable response", async t => {
+  const state = browserSession(t);
+  let reply = json(page);
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return state.state();
+    reads++;
+    return reply;
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal(), "../store"), { code: "INVALID_REQUEST" });
+  state.setSession(null);
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "UNAUTHORIZED" });
+  state.setSession(session());
+  assert.equal(reads, 0);
+  for (const bad of [
+    new Response(null, { status: 401 }), new Response(null, { status: 503 }),
+    Response.json(page), json({ ...page, actorId: "foreign" }),
+    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } }),
+    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "32769" } }),
   ]) {
-    h.admissions.push(state);
-    await assert.rejects(h.api.readVerifiedCartDirectory(signal(), undefined, actor), failure(401, "UNAUTHORIZED"));
+    reply = bad;
+    await assert.rejects(readVerifiedCartDirectory(signal()));
   }
-  const controller = new AbortController();
-  controller.abort();
-  await assert.rejects(h.api.readVerifiedCartDirectory(controller.signal), { name: "AbortError" });
-  assert.equal(h.requests.length, 0);
+  state.disable();
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
 });
 
-test("Web directory verifies both sides, sends only bounded cursor and customer context, and uses earliest expiry", async t => {
-  const h = harness(t);
-  const s = signal();
-  const shorter = h.expiresAt - 30000;
-  h.admissions.push(h.state(), h.state(actor, shorter));
-  h.replies.push(json(page), json({ actorId: actor, carts: [] }));
-  assert.deepEqual(await h.api.readVerifiedCartDirectory(s, "store-a", actor), { value: page, expiresAt: shorter });
-  assert.deepEqual(await h.api.readVerifiedCartDirectory(s), { value: { actorId: actor, carts: [] }, expiresAt: h.expiresAt });
-  assert.deepEqual(h.requests.map(r => r.url), ["/api/customer-auth/carts?after=store-a", "/api/customer-auth/carts"]);
-  for (const r of h.requests) {
-    assert.equal(r.method, "GET");
-    assert.equal(r.credentials, "same-origin");
-    assert.equal(r.redirect, "error");
-    assert.equal(r.cache, "no-store");
-    assert.equal(r.headers["X-Customer-Context"], actor);
-    assert.equal(r.signal, s);
-  }
-});
-
-test("Web directory rejects denied, unavailable, cacheable and invalid bounded responses", async t => {
-  const h = harness(t);
+test("browser abort settles stalled admission and late owner response cannot publish", async t => {
+  const state = browserSession(t);
+  let release;
+  let ownerReads = 0;
+  let stallAdmission = true;
+  let late;
+  let dispatched;
+  const sent = new Promise(resolve => { dispatched = resolve; });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return stallAdmission ? new Promise(resolve => { release = resolve; }) : state.state();
+    ownerReads++;
+    dispatched();
+    return new Promise(resolve => { late = resolve; });
+  });
+  const first = new AbortController();
+  const pending = readVerifiedCartDirectory(first.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  first.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  release(state.state());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ownerReads, 0);
+  stallAdmission = false;
+  const second = new AbortController();
+  const requestPending = readVerifiedCartDirectory(second.signal);
+  await sent;
+  second.abort();
+  await assert.rejects(requestPending, { name: "AbortError" });
   let cancelled = false;
-  h.replies.push(new Response(new ReadableStream({ cancel() { cancelled = true; } }), { status: 401 }));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(401, "DIRECTORY_REQUEST_REJECTED"));
+  late(new Response(new ReadableStream({ cancel() { cancelled = true; } }), {
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
+  }));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(cancelled, true);
-  h.replies.push(new Response(new ReadableStream({ cancel() { throw new Error("cancel failed"); } }), { status: 503 }));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(503, "DIRECTORY_REQUEST_REJECTED"));
-  h.replies.push(json({}, 403), new Response(null, { status: 503 }), json(page, 200, "public"), Response.json(page));
-  for (const status of [401, 503, 503, 503]) {
-    await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(status, "DIRECTORY_REQUEST_REJECTED"));
+});
+
+test("browser deadline settles noncooperative admission and admits subsequent independent reads", async t => {
+  const state = browserSession(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release;
+  let stall = true;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return stall ? new Promise(resolve => { release = resolve; }) : state.state();
+    calls++;
+    return json(page);
+  });
+  const operation = readVerifiedCartDirectory(new AbortController().signal);
+  const rejection = assert.rejects(operation, { code: "OWNER_UNAVAILABLE" });
+  t.mock.timers.tick(12000);
+  await rejection;
+  release(state.state());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 0);
+  stall = false;
+  assert.deepEqual((await readVerifiedCartDirectory(new AbortController().signal)).value, page);
+  assert.equal(calls, 1);
+});
+
+test("browser refuses an expired initial proof even after a fresh same-actor session", async t => {
+  const start = Date.now();
+  const state = browserSession(t, { ...session(), sessionExpiresAt: new Date(start + 1000).toISOString() });
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return state.state();
+    now = start + 1001;
+    state.setSession({ ...session(), sessionExpiresAt: new Date(start + 60000).toISOString() });
+    return json(page);
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "UNAUTHORIZED" });
+});
+
+
+test("directory Web context round-trips a verified Unicode actor without accepting alternate wire spellings", async t => {
+  const unicode = "عميل😀%";
+  const f = await owners(t, unicode);
+  const state = browserSession(t, { ...session(), actorId: unicode });
+  const encoded = encodeURIComponent(unicode);
+  for (const invalid of ["%", "%FF", "%73ynthetic-customer", encoded.toLowerCase(), encoded + ",foreign"]) {
+    const result = await GET(request("", { "X-Customer-Context": invalid }));
+    assert.equal(result.status, 400);
   }
-  h.replies.push(json({ ...page, actorId: "other-customer" }), json(page), new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } }),
-    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "32769" } }));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(502, "OWNER_RESPONSE_INVALID"));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), "store-b"), failure(502, "OWNER_RESPONSE_INVALID"));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(502, "OWNER_RESPONSE_INVALID"));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(502, "OWNER_RESPONSE_INVALID"));
+  assert.equal(f.identityCalls.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await GET(request("", { "X-Customer-Context": encodeURIComponent("foreign") }))).status, 403);
+  const original = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return state.state();
+    if (typeof url === "string" && url.startsWith(path)) {
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
+      return GET(request(url.slice(path.length), init.headers));
+    }
+    return original(url, init);
+  });
+  const result = await readVerifiedCartDirectory(signal(), undefined, unicode);
+  assert.deepEqual(result.value, { ...page, actorId: unicode });
+  assert.equal(f.calls.length, 1);
 });
 
-test("Web directory discards an otherwise valid reply after actor replacement or expiry", async t => {
-  const h = harness(t);
-  h.replies.push(json(page), json(page));
-  h.admissions.push(h.state(), h.state("other-customer"), h.state(), h.state(actor, Date.now() - 1000));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), undefined, actor), failure(401, "UNAUTHORIZED"));
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), undefined, actor), failure(401, "UNAUTHORIZED"));
+test("directory never derives sign-out from a commerce denial while Identity remains current", async t => {
+  const f = await owners(t);
+  f.setStatus(401);
+  f.setValue({error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
+  const reply = await GET(request());
+  assert.equal(reply.status, 503);
+  assert.deepEqual(await reply.json(), {error: "OWNER_UNAVAILABLE"});
+  f.setStatus(403);
+  assert.equal((await GET(request())).status, 503);
+  f.revokeAfter();
+  assert.equal((await GET(request())).status, 401);
 });
 
-test("Android directory uses real DSH client inside native verification and bounds returned expiry", async t => {
-  const h = harness(t, "android");
-  const s = signal();
-  h.replies.push(json(page));
-  assert.deepEqual(await h.api.readVerifiedCartDirectory(s, "store-a", actor), { value: page, expiresAt: h.expiresAt - 1000 });
-  assert.deepEqual(h.nativeCalls, [{ actor, signal: s }]);
-  assert.equal(h.requests[0].url, `${origin}/v1/carts?after=store-a`);
-  assert.equal(h.requests[0].headers.Authorization, `Bearer ${bearer}`);
-  assert.equal(h.requests[0].credentials, "omit");
-  assert.ok(h.requests[0].signal instanceof AbortSignal);
-  assert.equal(h.requests[0].signal.aborted, false);
+test("browser refuses malformed or contradictory denial without manufacturing signed-out", async t => {
+  const state = browserSession(t);
+  let reply;
+  let revokeAfter = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") return state.state();
+    if (revokeAfter) state.setSession(null);
+    return reply;
+  });
+  for (const bad of [
+    new Response("unauthorized", {status: 401}),
+    json({error: "FORBIDDEN"}, 401),
+    json({error: "UNAUTHORIZED", extra: true}, 401),
+    json({error: "UNAUTHORIZED"}, 401),
+    json({error: "FORBIDDEN"}, 403),
+    new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401,headers:{"Content-Type":"application/json","Cache-Control":"public"}}),
+  ]) {
+    reply = bad;
+    await assert.rejects(readVerifiedCartDirectory(signal()), {code:"OWNER_UNAVAILABLE"});
+  }
+  reply = json({error:"UNAUTHORIZED"}, 401);
+  revokeAfter = true;
+  await assert.rejects(readVerifiedCartDirectory(signal()), {code:"UNAUTHORIZED"});
 });
 
-test("Android directory rejects missing owner and denied native scope without dispatch", async t => {
-  const h = harness(t, "android", false);
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal()), failure(503, "OWNER_UNAVAILABLE"));
-  assert.equal(h.nativeCalls.length, 0);
-  assert.equal(h.requests.length, 0);
+test("directory shared admission distinguishes exact owner denial, stale proof and unavailable transport", async () => {
+  let state = {enabled:true, session:session()};
+  let failure;
+  let result = {value:page, expiresAt:Date.parse(state.session.sessionExpiresAt)};
+  const transport = createCartDirectoryTransport(async () => {
+    if(failure) throw failure;
+    return state;
+  }, async () => result);
+  for (const [status, code, expected] of [
+    [401,"UNAUTHORIZED","UNAUTHORIZED"], [403,"FORBIDDEN","UNAUTHORIZED"],
+    [401,"OTHER","OWNER_UNAVAILABLE"], [403,"OTHER","OWNER_UNAVAILABLE"],
+    [503,"OWNER_UNAVAILABLE","OWNER_UNAVAILABLE"],
+  ]) {
+    failure = new IdentityClientError(status,code);
+    await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:expected});
+  }
+  failure = null;
+  state = {enabled:true,session:{...session(),role:"merchant"}};
+  await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:"UNAUTHORIZED"});
+  state = {enabled:true,session:{...session(),sessionExpiresAt:"invalid"}};
+  await assert.rejects(transport.verifyCartDirectorySession(signal()), {code:"UNAUTHORIZED"});
+  state = {enabled:true,session:session()};
+  for (const bad of [
+    {value:{...page,actorId:"another"},expiresAt:Date.now()+10000},
+    {value:page,expiresAt:NaN},
+    {value:page,expiresAt:Date.now()-1},
+  ]) {
+    result=bad;
+    await assert.rejects(transport.readVerifiedCartDirectory(signal()), {code:"UNAUTHORIZED"});
+  }
+  const stopped = new AbortController();
+  stopped.abort();
+  await assert.rejects(transport.readVerifiedCartDirectory(stopped.signal), {name:"AbortError"});
 });
 
-test("Android directory does not expose owner rows when native verification denies or fails", async t => {
-  const h = harness(t, "android");
-  h.native("signed-out");
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), undefined, actor), failure(401, "DIRECTORY_REQUEST_REJECTED"));
-  h.native("unavailable");
-  await assert.rejects(h.api.readVerifiedCartDirectory(signal(), undefined, actor), failure(503, "DIRECTORY_REQUEST_REJECTED"));
-  assert.equal(h.requests.length, 0);
+test("native directory binding reuses actual SDK HTTP and preserves Identity readback for DSH failures", async t => {
+  const f = await owners(t);
+  const original = globalThis.fetch;
+  const nativeOrigin = "http://10.0.2.2:3202";
+  t.mock.method(globalThis, "fetch", async (url, init) =>
+    original(typeof url === "string" && url.startsWith(nativeOrigin) ? f.owner + url.slice(nativeOrigin.length) : url, init));
+  let mode = "ready";
+  let readbacks = 0;
+  const binding = {
+    platform:"android",physicalDevice:false,identity:"http://10.0.2.2:3201",owner:nativeOrigin,
+    readAdmission:async current => ({enabled:true,session:await readVerifiedIdentitySession(f.identity,token,current)}),
+    withRead:async (current, read, expected) => {
+      if(mode === "unavailable") return {kind:"unavailable"};
+      const before = await readVerifiedIdentitySession(f.identity,token,current);
+      assert.equal(before.actorId,expected);
+      const value = await read(token);
+      const after = await readVerifiedIdentitySession(f.identity,token,current);
+      readbacks++;
+      assert.equal(after.actorId,value.actorId);
+      if(mode === "signed-out") return {kind:"signed-out"};
+      return {kind:"ready", value, expiresAt:Date.parse(after.sessionExpiresAt)};
+    },
+  };
+  const transport = createNativeCartDirectoryTransport(binding);
+  assert.deepEqual((await transport.readVerifiedCartDirectory(signal(),"store-a",actorId)).value,page);
+  f.setStatus(401);
+  f.setValue({error:"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  assert.equal(readbacks,2);
+  mode="signed-out";
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
+  mode="unavailable";
+  await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  for(const override of [
+    {platform:"ios"}, {physicalDevice:true}, {identity:undefined}, {owner:undefined},
+    {identity:"http://localhost:3201"}, {owner:"https://10.0.2.2:3202"},
+    {owner:"http://10.0.2.2:3201"}, {owner:"http://10.0.2.2:99999"},
+  ]) {
+    await assert.rejects(createNativeCartDirectoryTransport({...binding,...override}).readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+  }
+  assert.equal(f.calls.length,3);
+});
+
+test("directory route rejects malformed isolated configuration and body framing before traffic", async t => {
+  const f = await owners(t);
+  for(const config of [undefined,"http://127.0.0.1:80","https://127.0.0.1:3202","http://127.0.0.1:99999","http://127.0.0.1:18101",f.identity]){
+    if(config === undefined) delete process.env.BTHWANI_ISOLATED_DSH_ORIGIN;
+    else process.env.BTHWANI_ISOLATED_DSH_ORIGIN=config;
+    assert.equal((await GET(request())).status,503);
+  }
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN=f.owner;
+  for(const headers of [{"Content-Length":"1"},{"Transfer-Encoding":"chunked"}]){
+    assert.equal((await GET(request("",headers))).status,400);
+  }
+  assert.equal(f.identityCalls.length,0);
+  assert.equal(f.calls.length,0);
+  delete process.env.BTHWANI_ISOLATED_TEST_MODE;
+  assert.equal((await GET(request())).status,503);
+  process.env.BTHWANI_ISOLATED_TEST_MODE="true";
+  const cancelled=new AbortController();
+  cancelled.abort();
+  assert.equal((await GET(new Request(request(),{signal:cancelled.signal}))).status,503);
+});
+
+test("directory rejects an Identity outage and a changed principal on owner readback", async t => {
+  const f = await owners(t);
+  f.setIdentityStatus(503);
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(f.calls.length, 0);
+  f.setIdentityStatus(200);
+  f.switchAfter("different-customer");
+  const reply = await GET(request());
+  assert.equal(reply.status, 401);
+  assert.deepEqual(await reply.json(), { error: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 1);
 });

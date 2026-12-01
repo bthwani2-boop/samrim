@@ -63,6 +63,13 @@ func TestOperatorPermissionManagementHTTPRejectsUnsafeRequestsBeforeOwnerRead(t 
 		{"unknown extra field", nil, path, `{"state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"Sample explicit grant reason","actorId":"forged"}`, 400},
 		{"duplicate field", nil, path, `{"state":"REVOKED","state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"Sample explicit grant reason"}`, 400},
 		{"two JSON objects", nil, path, validOperatorAdminBody() + " {}", 400},
+		{"escaped duplicate field", nil, path, "{\"state\":\"ACTIVE\",\"st\\u0061te\":\"ACTIVE\",\"expectedVersion\":0,\"operationId\":\"synthetic-op-001\",\"reason\":\"Sample explicit grant reason\"}", 400},
+		{"case alias", nil, path, strings.Replace(validOperatorAdminBody(), "\"state\"", "\"State\"", 1), 400},
+		{"null reason", nil, path, strings.Replace(validOperatorAdminBody(), "\"Explicit isolated Operator permission grant\"", "null", 1), 400},
+		{"null version", nil, path, strings.Replace(validOperatorAdminBody(), "\"expectedVersion\":0", "\"expectedVersion\":null", 1), 400},
+		{"null document", nil, path, "null", 400},
+		{"array document", nil, path, "[" + validOperatorAdminBody() + "]", 400},
+		{"unknown-length body exceeds 8192", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"chunked"} }, path, validOperatorAdminBody() + strings.Repeat(" ", 8192), 400},
 		{"insufficient reason", nil, path, `{"state":"ACTIVE","expectedVersion":0,"operationId":"synthetic-op-001","reason":"ok"}`, 400},
 		{"missing JSON content-type", func(r *http.Request) { r.Header.Del("Content-Type") }, path, validOperatorAdminBody(), 400},
 		{"body exceeds 8192", nil, path, validOperatorAdminBody() + strings.Repeat(" ", 9000), 400},
@@ -177,5 +184,77 @@ func TestOperatorPermissionManagementHTTPAcceptsEscapedUnicodeReasonAtMaximum(t 
 	NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, request)
 	if rr.Code != http.StatusOK || spy.called != 1 || utf8.RuneCountInString(spy.last.Reason) != 500 {
 		t.Fatalf("valid escaped Unicode reason rejected: status=%d calls=%d runes=%d", rr.Code, spy.called, utf8.RuneCountInString(spy.last.Reason))
+	}
+}
+
+func TestOperatorPermissionStrictUnicodeWire(t *testing.T) {
+	path := "/v1/operators/synthetic-operator-b/permissions/operations"
+	for _, tc := range []struct {
+		name, reason string
+		status       int
+	}{
+		{"invalid UTF-8", "Valid synthetic reason " + string([]byte{0xff}), 400},
+		{"unpaired high surrogate", `Valid synthetic reason \ud800`, 400},
+		{"unpaired low surrogate", `Valid synthetic reason \udc00`, 400},
+		{"literal replacement character", "Valid synthetic reason " + string(rune(0xFFFD)), 200},
+		{"escaped replacement character", `Valid synthetic reason \ufffd`, 200},
+		{"valid surrogate pair", `Valid synthetic reason \ud83d\ude00`, 200},
+		{"literal supplementary scalar", "Valid synthetic reason " + string(rune(0x1F600)), 200},
+		{"Arabic reason", "سبب اصطناعي صالح للتدقيق", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			body := strings.Replace(validOperatorAdminBody(), "Explicit isolated Operator permission grant", tc.reason, 1)
+			rr := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, path, body))
+			if rr.Code != tc.status || (tc.status == 400 && spy.called != 0) || (tc.status == 200 && spy.called != 1) {
+				t.Errorf("strict wire status=%d expected=%d calls=%d", rr.Code, tc.status, spy.called)
+			}
+		})
+	}
+}
+
+func TestOperatorPermissionVersionDomainBeforeOwner(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{
+		{"0", 200}, {"9007199254740989", 200}, {"9007199254740990", 400}, {"9007199254740991", 400},
+		{"9007199254740992", 400}, {"9223372036854775807", 400},
+		{"-1", 400}, {"1.5", 400}, {"1.00000000000000001", 400}, {"9223372036854775808", 400},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			body := strings.Replace(validOperatorAdminBody(), `"expectedVersion":0`, `"expectedVersion":`+tc.version, 1)
+			rr := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, "/v1/operators/synthetic-operator-b/permissions/operations", body))
+			if rr.Code != tc.want || (tc.want == 400 && spy.called != 0) || (tc.want == 200 && spy.called != 1) {
+				t.Errorf("status=%d want=%d owner calls=%d", rr.Code, tc.want, spy.called)
+			}
+		})
+	}
+}
+
+func TestOperatorPermissionTerminalRevisionReservedForRevoke(t *testing.T) {
+	for _, tc := range []struct {
+		state   string
+		version string
+		want    int
+	}{
+		{"ACTIVE", "9007199254740989", 200},
+		{"ACTIVE", "9007199254740990", 400},
+		{"REVOKED", "9007199254740990", 200},
+		{"REVOKED", "9007199254740991", 400},
+	} {
+		t.Run(tc.state+"/"+tc.version, func(t *testing.T) {
+			spy := &operatorPermissionManagerSpy{}
+			body := strings.Replace(validOperatorAdminBody(), "\"state\":\"ACTIVE\"", "\"state\":\""+tc.state+"\"", 1)
+			body = strings.Replace(body, "\"expectedVersion\":0", "\"expectedVersion\":"+tc.version, 1)
+			rr := httptest.NewRecorder()
+			NewOperatorPermissionManagementHandler(spy).ServeHTTP(rr, operatorAdminTestRequest(t, "/v1/operators/synthetic-operator-b/permissions/operations", body))
+			if rr.Code != tc.want || (tc.want == 400 && spy.called != 0) || (tc.want == 200 && spy.called != 1) {
+				t.Fatalf("status=%d want=%d calls=%d", rr.Code, tc.want, spy.called)
+			}
+		})
 	}
 }

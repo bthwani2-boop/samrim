@@ -1,2 +1,5 @@
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
-export { default } from "../../src/features/catalog/product-editor";
+import MerchantCapabilityScreen from "../../src/components/merchant-capability-screen";
+
+export default function ProductEditor() {
+  return <MerchantCapabilityScreen title="تحرير المنتج" message="إنشاء المنتجات وتعديلها يتطلبان عقد DSH وصلاحيات المتجر." />;
+}

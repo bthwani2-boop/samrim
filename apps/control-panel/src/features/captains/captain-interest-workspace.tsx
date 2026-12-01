@@ -1,10 +1,13 @@
 "use client";
 
-import { isOperatorCaptainInterest, type OperatorCaptainInterest } from "@bthwani/dsh";
+import type { OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
 import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { captainInterestSearch, captainInterestHref as href } from "./captain-interest-query";
 
-type CandidatePage = { items: OperatorCaptainInterest[]; nextCursor?: string };
+type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";
+
 const vehicleLabels: Record<string, string> = {
   MOTORCYCLE: "دراجة نارية", ELECTRIC: "دراجة كهربائية",
   BICYCLE: "دراجة هوائية", NONE: "بدون دراجة",
@@ -13,112 +16,98 @@ const phoneLabels: Record<string, string> = {
   SMART: "هاتف ذكي", BASIC: "هاتف عادي", NONE: "بدون هاتف",
 };
 const vehicleOptions = Object.entries(vehicleLabels).map(([value, label]) => ({ value, label }));
-const validPage = (value: unknown): value is CandidatePage => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).every(key => key === "items" || key === "nextCursor") &&
-    Array.isArray(v.items) && v.items.length <= 20 &&
-    v.items.every(isOperatorCaptainInterest) &&
-    new Set(v.items.map(item => item.id)).size === v.items.length &&
-    (v.nextCursor === undefined || typeof v.nextCursor === "string" && /^[1-9][0-9]*$/.test(v.nextCursor));
-};
 
-export default function CaptainInterestWorkspace() {
-  const [city, setCity] = useState("");
-  const [chosenCity, setChosenCity] = useState("");
-  const [vehicle, setVehicle] = useState("");
-  const [contacted, setContacted] = useState("");
-  const [cursors, setCursors] = useState<string[]>([]);
-  const cursor = cursors.at(-1) ?? "";
-  const [page, setPage] = useState<CandidatePage | null>(null);
-  const [binding, setBinding] = useState("");
-  const [revision, setRevision] = useState(0);
-  const [loading, setLoading] = useState(true);
+export default function CaptainInterestWorkspace({ filter, page, contact, error }: Readonly<{
+  filter: OperatorCaptainInterestFilter;
+  page: OperatorCaptainInterestPage | null;
+  contact: (id: number) => Promise<ContactResult>;
+  error?: string;
+}>) {
+  const router = useRouter();
+  const [city, setCity] = useState(filter.city ?? "");
+  const [vehicle, setVehicle] = useState<string>(filter.vehicle ?? "");
+  const [contacted, setContacted] = useState(filter.contacted === undefined ? "" : String(filter.contacted));
+  const [history, setHistory] = useState<number[]>([]);
+  const [pending, startTransition] = useTransition();
   const [updating, setUpdating] = useState<number | null>(null);
-  const [error, setError] = useState("");
-  const mutationController = useRef<AbortController | null>(null);
-  const refresh = useCallback(() => {
-    setCursors([]);
-    setPage(null);
-    setBinding("");
-    setRevision(value => value + 1);
-  }, []);
-  useEffect(() => {
-    const onReturn = () => {
-      if (document.visibilityState === "visible" && mutationController.current === null) refresh();
-    };
-    document.addEventListener("visibilitychange", onReturn);
-    window.addEventListener("focus", onReturn);
-    return () => {
-      document.removeEventListener("visibilitychange", onReturn);
-      window.removeEventListener("focus", onReturn);
-    };
-  }, [refresh]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: revision explicitly refetches the current page.
-  useEffect(() => {
-    const controller = new AbortController();
-    setError("");
-    setLoading(true);
-    setPage(null);
-    setBinding("");
-    const params = new URLSearchParams({ limit: "20" });
-    if (chosenCity.trim()) params.set("city", chosenCity.trim());
-    if (vehicle) params.set("vehicle", vehicle);
-    if (contacted) params.set("contacted", contacted);
-    if (cursor) params.set("before", cursor);
-    void fetch(`/api/captains/interest?${params}`, {
-      method: "GET", credentials: "same-origin", cache: "no-store", signal: controller.signal,
-    }).then(async response => {
-      if (!response.ok) {
-        if (response.status === 401 || response.status === 403)
-          throw new Error("لا تملك جلسة تشغيل وصلاحية العمليات المطلوبة.");
-        throw new Error("تعذّر تحميل التسجيلات من خدمة بثواني.");
-      }
-      const operator = response.headers.get("X-BThwani-Operator");
-      const value: unknown = await response.json();
-      if (!validPage(value) || !operator || !/^[A-Za-z0-9_-]{1,256}$/.test(operator)) {
-        throw new Error("استجابة تسجيلات غير صالحة.");
-      }
-      if (!controller.signal.aborted) {
-        setPage(value);
-        setBinding(operator);
-      }
-    }).catch((cause: unknown) => {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "تعذّرت القراءة.");
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return () => { controller.abort(); mutationController.current?.abort(); };
-  }, [chosenCity, vehicle, contacted, cursor, revision]);
+  const [message, setMessage] = useState("");
+  const [concealed, setConcealed] = useState(false);
+  const busy = useRef(false);
+  const first = href(filter);
+  const current = href(filter, filter.before);
+  const unavailable = !first || !current || pending || concealed || updating !== null;
 
-  async function contactCandidate(id: number) {
-    if (!binding || updating !== null) return;
-    const controller = new AbortController();
-    mutationController.current?.abort();
-    mutationController.current = controller;
+  // Full document on return avoids restored RSC/browser caches carrying
+  // candidate data or pagination from a previous verified actor.
+  useEffect(() => {
+    if (!first) return;
+    let returned = false;
+    const refresh = () => {
+      if (returned || document.visibilityState !== "visible") return;
+      returned = true;
+      setConcealed(true);
+      if (!busy.current) window.location.replace(first);
+    };
+    const visibility = () => {
+      if (document.visibilityState === "hidden") setConcealed(true);
+      else refresh();
+    };
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", restored);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", restored);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [first]);
+
+  function navigate(target: string | null, nextHistory: number[]) {
+    if (unavailable || busy.current) return;
+    if (!target) {
+      setMessage("معاملات البحث تتجاوز حدود الطلب. اختصر اسم المدينة.");
+      return;
+    }
+    setHistory(nextHistory);
+    setMessage("");
+    startTransition(() => {
+      if (target === current) router.refresh();
+      else router.replace(target, { scroll: false });
+    });
+  }
+
+  function search(nextCity: string, nextVehicle: string, nextContacted: string) {
+    const target = captainInterestSearch(nextCity, nextVehicle, nextContacted);
+    if (!target) {
+      setMessage("معاملات البحث غير صالحة. استخدم اسم مدينة صالحًا ضمن حدود الطلب.");
+      return;
+    }
+    navigate(target, []);
+  }
+
+  async function markContacted(id: number) {
+    if (!first || unavailable || busy.current || !page?.items.some(item => item.id === id && !item.contacted)) return;
+    busy.current = true;
     setUpdating(id);
-    setError("");
+    setMessage("");
     try {
-      const response = await fetch(`/api/captains/interest/${id}/contact`, {
-        method: "PATCH", credentials: "same-origin", cache: "no-store", signal: controller.signal,
-        headers: { "Content-Type": "application/json", "X-BThwani-Operator": binding },
-        body: JSON.stringify({ contacted: true }),
-      });
-      if (!response.ok) throw new Error(response.status === 403
-        ? "انتهت صلاحية وصول المشغّل لهذه البيانات." : "تعذّر تأكيد وضع علامة تم الاتصال.");
-      const updated: unknown = await response.json();
-      if (response.headers.get("X-BThwani-Operator") !== binding ||
-        !isOperatorCaptainInterest(updated) || updated.id !== id || !updated.contacted) {
-        throw new Error("لم يتم تأكيد تحديث التسجيل من مالك البيانات.");
+      const result = await contact(id);
+      if (result === "confirmed") {
+        setConcealed(true);
+        window.location.replace(first);
+        return;
       }
-      if (!controller.signal.aborted) refresh();
-    } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "تعذّر الحفظ.");
+      setConcealed(true);
+      setMessage(result === "denied" ? "انتهت صلاحية وصول المشغّل لهذه البيانات."
+        : result === "rejected" ? "رفضت الخدمة تحديث التسجيل. أعد قراءة القائمة."
+        : "لم يتم تأكيد تحديث التسجيل. أعد قراءة القائمة قبل المحاولة مرة أخرى.");
+    } catch {
+      setConcealed(true);
+      setMessage("لم يتم تأكيد تحديث التسجيل. أعد قراءة القائمة قبل المحاولة مرة أخرى.");
     } finally {
-      if (mutationController.current === controller) {
-        mutationController.current = null;
-        setUpdating(null);
-      }
+      busy.current = false;
+      setUpdating(null);
     }
   }
 
@@ -130,27 +119,26 @@ export default function CaptainInterestWorkspace() {
         اختر من تريد التواصل معه هاتفيًا.
       </Typography.Paragraph>
       <Space wrap style={{ marginBottom: 16 }}>
-        <Input aria-label="المدينة" placeholder="ابحث بالمدينة" value={city}
-          onChange={event => setCity(event.target.value)} maxLength={80} style={{ width: 175 }}
-          onPressEnter={() => { setChosenCity(city.trim()); setCursors([]); }} />
-        <Select aria-label="نوع الدراجة" style={{ minWidth: 170 }} value={vehicle}
+        <Input aria-label="المدينة" placeholder="ابحث بالمدينة" value={city} disabled={unavailable}
+          onChange={event => setCity(event.target.value)} style={{ width: 175 }}
+          onPressEnter={() => search(city, vehicle, contacted)} />
+        <Select aria-label="نوع الدراجة" style={{ minWidth: 170 }} value={vehicle} disabled={unavailable}
           options={[{ value: "", label: "كل الدراجات" }, ...vehicleOptions]}
-          onChange={value => { setVehicle(value); setCursors([]); }} />
-        <Select aria-label="حالة الاتصال" style={{ minWidth: 160 }} value={contacted}
-          options={[{ value: "", label: "كل التسجيلات" },
-            { value: "false", label: "لم يتم الاتصال" },
+          onChange={value => { setVehicle(value); search(city, value, contacted); }} />
+        <Select aria-label="حالة الاتصال" style={{ minWidth: 160 }} value={contacted} disabled={unavailable}
+          options={[{ value: "", label: "كل التسجيلات" }, { value: "false", label: "لم يتم الاتصال" },
             { value: "true", label: "تم الاتصال" }]}
-          onChange={value => { setContacted(value); setCursors([]); }} />
-        <Button onClick={() => { setChosenCity(city.trim()); setCursors([]); }}>بحث</Button>
+          onChange={value => { setContacted(value); search(city, vehicle, value); }} />
+        <Button disabled={unavailable} onClick={() => search(city, vehicle, contacted)}>بحث</Button>
         <a href="/captains">الكباتن المعتمدون</a>
       </Space>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
-        action={<Button onClick={refresh} disabled={loading || updating !== null}>إعادة المحاولة</Button>} />}
-      {(loading || (page !== null && !error)) && <Card title="استمارات التسجيل">
-        <Table<OperatorCaptainInterest> rowKey="id" loading={loading}
-          dataSource={page?.items ?? []} pagination={false} size="middle"
-          locale={{ emptyText: "لا توجد تسجيلات مطابقة." }}
-          scroll={{ x: 960 }}
+      {(error || message) && <Alert type="error" showIcon message={message || error} style={{ marginBottom: 16 }}
+        action={<Button disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</Button>} />}
+      {pending && <p role="status">جارٍ تحميل التسجيلات…</p>}
+      {updating !== null && <p role="status">جارٍ تأكيد تحديث التسجيل…</p>}
+      {!unavailable && page && <Card title="استمارات التسجيل">
+        <Table<OperatorCaptainInterest> rowKey="id" dataSource={page.items} pagination={false} size="middle"
+          locale={{ emptyText: "لا توجد تسجيلات مطابقة." }} scroll={{ x: 960 }}
           columns={[
             { title: "الاسم", dataIndex: "name", key: "name" },
             { title: "الهاتف", dataIndex: "phone", key: "phone",
@@ -160,8 +148,7 @@ export default function CaptainInterestWorkspace() {
             { title: "الدراجة", dataIndex: "vehicleType", key: "vehicleType",
               render: (value: string) => vehicleLabels[value] ?? value },
             { title: "ترقيم", key: "plateRegistered",
-              render: (_, row) => row.plateRegistered === undefined ? "لا ينطبق" :
-                row.plateRegistered ? "نعم" : "لا" },
+              render: (_, row) => row.plateRegistered === undefined ? "لا ينطبق" : row.plateRegistered ? "نعم" : "لا" },
             { title: "الهاتف المستخدم", dataIndex: "phoneType", key: "phoneType",
               render: (value: string) => phoneLabels[value] ?? value },
             { title: "خبرة", key: "experienced",
@@ -169,16 +156,17 @@ export default function CaptainInterestWorkspace() {
                 ? <Typography.Text title={row.experienceDetails ?? ""}>نعم</Typography.Text> : "لا" },
             { title: "الاتصال", key: "contacted",
               render: (_, row) => row.contacted ? <Tag color="default">تم الاتصال</Tag> :
-                <Button disabled={loading || !binding || updating !== null}
-                  loading={updating === row.id}
-                  onClick={() => { void contactCandidate(row.id); }}>تم الاتصال</Button> },
+                <Button onClick={() => { void markContacted(row.id); }}>تم الاتصال</Button> },
           ]} />
-        {(cursor || page?.nextCursor) && <Space wrap style={{ marginTop: 16 }}>
-          {cursor && <Button disabled={loading || updating !== null}
-            onClick={() => setCursors(previous => previous.slice(0, -1))}>الصفحة السابقة</Button>}
-          {page?.nextCursor && <Button disabled={loading || updating !== null} onClick={() => {
-            const nextCursor = page.nextCursor;
-            if (nextCursor) setCursors(previous => [...previous, nextCursor]);
+        {(filter.before !== undefined || page.nextCursor) && <Space wrap style={{ marginTop: 16 }}>
+          {filter.before !== undefined && <Button onClick={() => {
+            const previous = history.slice(0, -1);
+            navigate(href(filter, previous.at(-1)), previous);
+          }}>الصفحة السابقة</Button>}
+          {page.nextCursor && <Button onClick={() => {
+            const next = Number(page.nextCursor);
+            const previous = filter.before === undefined ? [] : history.at(-1) === filter.before ? history : [filter.before];
+            navigate(href(filter, next), [...previous, next]);
           }}>الصفحة التالية</Button>}
         </Space>}
       </Card>}

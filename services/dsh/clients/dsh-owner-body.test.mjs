@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readBoundedOwnerJSON } from "./client-core.ts";
+import { CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication } from "./index.ts";
 
 test("non-streaming owner response is refused before unbounded text consumption", async () => {
   let read = false;
@@ -18,7 +19,7 @@ test("abandoned pending body read cancels and releases the reader", async () => 
   const stream = new ReadableStream({
     cancel() { cancelled = true; },
   });
-  const result = readBoundedOwnerJSON(new Response(stream), 128, 256, abort.signal);
+  const result = readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256, abort.signal);
   abort.abort();
   let timer;
   try {
@@ -39,9 +40,41 @@ test("stream byte bounds are enforced before consuming the remaining data", asyn
     start(controller) { controller.enqueue(new Uint8Array(257)); },
     cancel() { cancelled = true; },
   });
-  await assert.rejects(() => readBoundedOwnerJSON(new Response(stream), 128, 256), /Oversized/);
+  await assert.rejects(() => readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256), /Oversized/);
   assert.equal(cancelled, true);
   assert.equal(stream.locked, false);
+});
+
+test("shared owner decoder preserves UTF-8 and enforces independent byte and text limits without TextEncoder", async () => {
+  const value = { name: "\u064a".repeat(2200) + "\u{1f600}" };
+  const payload = JSON.stringify(value);
+  const bytes = Buffer.from(payload, "utf8");
+  assert.ok(payload.length < 4096 && bytes.byteLength > 4096);
+
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  for (const representation of ["json", "private-json"]) {
+    const response = (data) => new Response(new ReadableStream({
+      start(controller) {
+        for (const byte of data) controller.enqueue(Uint8Array.of(byte));
+        controller.close();
+      },
+    }), { headers });
+    const oversized = response(bytes);
+    const exact = response(bytes);
+    const textOversized = response(bytes);
+    const malformed = response(Buffer.from([0x22, 0xf0, 0x9f, 0x22]));
+    const saved = globalThis.TextEncoder;
+    try {
+      globalThis.TextEncoder = undefined;
+      await assert.rejects(readBoundedOwnerJSON(oversized, 4096, 4096, undefined, representation), /Oversized/);
+      assert.deepEqual(await readBoundedOwnerJSON(exact, payload.length, bytes.byteLength, undefined, representation), value);
+      await assert.rejects(readBoundedOwnerJSON(textOversized, payload.length - 1, bytes.byteLength, undefined, representation), /Oversized/);
+      await assert.rejects(readBoundedOwnerJSON(malformed, 128, 256, undefined, representation));
+    } finally {
+      globalThis.TextEncoder = saved;
+    }
+    for (const reply of [oversized, exact, textOversized, malformed]) assert.equal(reply.body.locked, false);
+  }
 });
 
 test("a stalled body has an absolute deadline and releases its reader", { timeout: 7000 }, async () => {
@@ -52,7 +85,7 @@ test("a stalled body has an absolute deadline and releases its reader", { timeou
   let timer;
   try {
     await assert.rejects(Promise.race([
-      readBoundedOwnerJSON(new Response(stream), 128, 256),
+      readBoundedOwnerJSON(new Response(stream, { headers: { "Content-Type": "application/json" } }), 128, 256),
       new Promise(resolve => { timer = setTimeout(() => resolve("no deadline"), 5500); }),
     ]), /deadline/i);
     assert.equal(cancelled, true);
@@ -195,11 +228,11 @@ test("private DSH representations reject every noncanonical no-store value befor
 
 test("private owner rejection metadata cannot assert a forged conflict code", async t => {
   const { privateOwnerRequest } = await import("./private-owner-request.ts");
-  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "VERSION_CONFLICT" }, {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ code: "STORE_AVAILABILITY_VERSION_CONFLICT" }, {
     status: 409, headers: { "Cache-Control": 'extension="before,no-store,after"' },
   }));
   await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-1/availability", bearer, "PATCH", {}),
-    { status: 409, code: "STORE_OPERATION_FAILED" });
+    { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
 });
 
 test("direct status-only owner rejections discard the unread body without waiting", async t => {
@@ -274,7 +307,7 @@ test("reader cancellation sync exceptions and asynchronous rejections retain the
       cancel() { cancelled++; return cancel(); },
       releaseLock() { released = true; },
     };
-    const response = { headers: new Headers(), body: { getReader: () => reader } };
+    const response = { headers: new Headers({ "Content-Type": "application/json" }), body: { getReader: () => reader } };
     await assert.rejects(readBoundedOwnerJSON(response, 128, 256), /Oversized DSH owner reply/);
     assert.equal(cancelled, 1);
     assert.equal(released, true);
@@ -307,7 +340,7 @@ test("pre-aborted and unadmitted response bodies are discarded without reader ac
     async cancel() { cancelled++; },
   };
   await assert.rejects(readBoundedOwnerJSON({ headers: new Headers(), body }, 128, 256, caller.signal), /cancelled/);
-  await assert.rejects(readBoundedOwnerJSON({ headers: new Headers({ "Content-Length": "invalid" }), body }, 128, 256), /invalid/);
+  await assert.rejects(readBoundedOwnerJSON({ headers: new Headers({ "Content-Type": "application/json", "Content-Length": "invalid" }), body }, 128, 256), /invalid/);
   assert.equal(acquired, 0);
   assert.equal(cancelled, 2);
 });
@@ -317,7 +350,7 @@ test("abort during native reader acquisition still releases ownership", async ()
   let cancelled = 0;
   let released = false;
   const response = {
-    headers: new Headers(),
+    headers: new Headers({ "Content-Type": "application/json" }),
     body: {
       getReader() {
         caller.abort();
@@ -465,4 +498,497 @@ test("real loopback HTTP header cancellation closes the request and allows recov
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("Captain standing accepts only DSH-approved owner record for exact actor", () => {
+  const owner = { actorId: "captain-17", status: "APPROVED", version: 2 };
+  assert.equal(captainStandingFrom(owner, "captain-17").status, "APPROVED");
+  for (const forged of [
+    { ...owner, actorId: "someone-else" },
+    { ...owner, status: "PENDING" },
+    { ...owner, status: "SUSPENDED" },
+    { ...owner, version: 0 },
+    { ...owner, anotherField: true },
+    { ...owner, actorId: "captain-17\n" },
+    null,
+  ]) assert.throws(() => captainStandingFrom(forged, "captain-17"));
+});
+
+const actor = "captain-synthetic";
+const standing = { actorId: actor, status: "PENDING", version: 1 };
+function ownerResponse(body = standing, status = 200, headers = {}) {
+  return Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
+}
+async function expectCode(call, code, status) {
+  await assert.rejects(call, error => error instanceof CaptainStandingError &&
+    error.code === code && error.status === status);
+}
+
+test("Captain POST network loss after owner commit is unknown, never a definite denial", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    calls++;
+    assert.equal(options.method, "POST");
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    throw new Error("connection lost after DSH commit");
+  });
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 0);
+  assert.equal(calls, 1, "no automatic second POST after uncertainty");
+});
+
+test("Captain POST 503/500 and lost owner response are unknown, GET failure stays unavailable", async t => {
+  let failStatus = 503;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return ownerResponse({ error: "OWNER_UNAVAILABLE" }, failStatus);
+  });
+  for (failStatus of [500, 503, 504]) {
+    await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", failStatus);
+  }
+  await expectCode(() => readApprovedCaptainStanding(origin, bearer, "customer", actor),
+    "OWNER_UNAVAILABLE", 504);
+  assert.equal(calls, 4, "reads and writes never retry automatically");
+});
+
+test("Captain POST cannot call a malformed or stale successful reply an uncommitted failure", async t => {
+  let response = ownerResponse();
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const payload of [
+    { ...standing, actorId: "another-captain" },
+    { ...standing, status: "SUSPENDED" },
+    { ...standing, version: 0 },
+    { ...standing, privateField: true },
+    null,
+  ]) {
+    response = ownerResponse(payload);
+    await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+  }
+  response = ownerResponse(standing, 200, { "Cache-Control": "public" });
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+  response = new Response("not-json", { status: 200,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+});
+
+test("Captain POST response body failure and cancellation after dispatch are unknown", async t => {
+  let bodyError = false;
+  let transportCancelled = false;
+  let controller;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    if (bodyError) {
+      return new Response(new ReadableStream({
+        pull(stream) { stream.error(new Error("connection closed during reply")); },
+      }, { highWaterMark: 0 }), { status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
+    controller.abort();
+    transportCancelled = options.signal.aborted;
+    return ownerResponse();
+  });
+  controller = new AbortController();
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor, controller.signal),
+    "OPERATION_RESULT_UNKNOWN", 0);
+  assert.equal(transportCancelled, true);
+  bodyError = true;
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor),
+    "OPERATION_RESULT_UNKNOWN", 502);
+});
+
+test("DSH confirmed rejection stays a rejection, confirmed PENDING/APPROVED stays a valid application", async t => {
+  let response = ownerResponse();
+  t.mock.method(globalThis, "fetch", async () => response);
+  response = ownerResponse({ error: "UNAUTHORIZED" }, 401);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "UNAUTHORIZED", 401);
+  response = ownerResponse({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "CAPTAIN_NOT_ELIGIBLE", 403);
+  response = ownerResponse();
+  assert.equal(await requestCaptainApplication(origin, bearer, actor), "PENDING");
+  response = ownerResponse({ ...standing, status: "APPROVED", version: 2 });
+  assert.equal(await requestCaptainApplication(origin, bearer, actor), "APPROVED");
+});
+
+test("a failing GET does not inherit POST unknown-outcome classification", async t => {
+  t.mock.method(globalThis, "fetch", async () => ownerResponse({ ...standing, status: "PENDING" }));
+  await expectCode(() => readApprovedCaptainStanding(origin, bearer, "customer", actor),
+    "OWNER_RESPONSE_INVALID", 502);
+});
+
+test("Customer readback is a no-write, actor-scoped GET and never self-grants Captain", async t => {
+  let response = ownerResponse();
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url: new URL(url), options });
+    return response;
+  });
+  assert.equal(await readCaptainApplication(origin, bearer, actor), "PENDING");
+  response = ownerResponse({ ...standing, status: "APPROVED", version: 3 });
+  assert.equal(await readCaptainApplication(origin, bearer, actor), "APPROVED");
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.url.pathname === "/v1/actors/me/captain-application" &&
+    call.options.method === "GET" && call.options.credentials === "omit"));
+  response = ownerResponse({ ...standing, actorId: "different-customer" });
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
+  response = ownerResponse({ ...standing, status: "SUSPENDED" });
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
+  response = ownerResponse({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403);
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "CAPTAIN_NOT_ELIGIBLE", 403);
+});
+
+
+
+test("Captain cancellation during response body never turns an uncertain POST into success", async t => {
+  const controller = new AbortController();
+  abortingReply(t, controller);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor, controller.signal),
+    "OPERATION_RESULT_UNKNOWN", 0);
+  assert.equal(globalThis.fetch.mock.callCount(), 1, "a stale response must not trigger a second POST");
+});
+
+test("Captain cancellation during GET body yields a stale read, never approved access", async t => {
+  const controller = new AbortController();
+  abortingReply(t, controller);
+  await expectCode(() => readApprovedCaptainStanding(origin, bearer, "captain", actor, controller.signal),
+    "OWNER_RESPONSE_STALE", 0);
+});
+
+test("Captain POST rejects a streamed oversized owner reply without consuming the entire body", async t => {
+  let pulls = 0;
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    pull(controller) {
+      pulls++;
+      if (pulls <= 30) controller.enqueue(new Uint8Array(2048).fill(65));
+      else controller.close();
+    },
+    cancel() { cancelled = true; },
+  }), { status: 200,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }));
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor),
+    "OPERATION_RESULT_UNKNOWN", 502);
+  assert.ok(pulls <= 5, `owner body must stop near 4096 bytes rather than consuming ${pulls} chunks`);
+  assert.equal(cancelled, true, "oversized owner reply must cancel its stream");
+});
+
+test("Captain GET refuses advertised oversized owner response before reading private data", async t => {
+  let textCalled = false;
+  t.mock.method(globalThis, "fetch", async () => ({
+    status: 200, ok: true,
+    headers: new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
+      "Content-Length": "999999" }),
+    body: { cancel: async () => {} },
+    text: async () => { textCalled = true; return JSON.stringify(standing); },
+  }));
+  await expectCode(() => readCaptainApplication(origin, bearer, actor),
+    "OWNER_RESPONSE_INVALID", 502);
+  assert.equal(textCalled, false, "declared oversize must be rejected before body read");
+});
+
+test("Captain Native streaming transport remains available without a global TextEncoder", async t => {
+  const valid = ownerResponse();
+  t.mock.method(globalThis, "fetch", async () => valid);
+  const saved = globalThis.TextEncoder;
+  try {
+    globalThis.TextEncoder = undefined;
+    assert.equal(await requestCaptainApplication(origin, bearer, actor), "PENDING");
+  } finally {
+    globalThis.TextEncoder = saved;
+  }
+});
+
+test("Captain refuses a text-only bridge without consuming a private body", async t => {
+  let consumed = false;
+  t.mock.method(globalThis, "fetch", async () => ({
+    status: 200, ok: true,
+    headers: new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" }),
+    text: async () => { consumed = true; return JSON.stringify(standing); },
+  }));
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor),
+    "OPERATION_RESULT_UNKNOWN", 502);
+  assert.equal(consumed, false);
+});
+
+test("Captain POST treats invalid streamed UTF-8 as unknown while GET refuses the read", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array([0xff, 0xfe]), {
+    status: 200,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }));
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor),
+    "OPERATION_RESULT_UNKNOWN", 502);
+  await expectCode(() => readCaptainApplication(origin, bearer, actor),
+    "OWNER_RESPONSE_INVALID", 502);
+});
+
+test("Captain refuses unrecognized runtime roles before dispatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => ownerResponse({ ...standing, status: "APPROVED" }));
+  for (const role of ["operator", undefined, null, { toString: () => "captain" }]) {
+    await expectCode(() => readApprovedCaptainStanding(origin, bearer, role, actor), "INVALID_REQUEST", 400);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Captain never coerces credentials or dispatches without primitive actor context", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => ownerResponse());
+  let coercions = 0;
+  const credential = { toString() { coercions++; return bearer; } };
+  const operations = [
+    (token, expected) => readApprovedCaptainStanding(origin, token, "captain", expected),
+    (token, expected) => readApprovedCaptainStanding(origin, token, "customer", expected),
+    (token, expected) => readCaptainApplication(origin, token, expected),
+    (token, expected) => requestCaptainApplication(origin, token, expected),
+  ];
+  for (const call of operations) {
+    for (const token of [credential, [bearer], null, undefined, "invalid"]) {
+      await expectCode(() => call(token, actor), "UNAUTHORIZED", 401);
+    }
+    for (const expected of [undefined, null, "", 123, { toString: () => actor }]) {
+      await expectCode(() => call(bearer, expected), "INVALID_REQUEST", 400);
+    }
+  }
+  assert.equal(coercions, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("UTF-8 wire bounds equal native byte length across Unicode encoding boundaries", async () => {
+  const { utf8Within } = await import("./client-core.ts");
+  for (const value of ["", "\u0000", "\u007f", "\u0080", "\u07ff", "\u0800", "\ufffd", "\u{10000}", "\u{10ffff}", "a\u0639\u0800\u{1f600}".repeat(128)]) {
+    const bytes = Buffer.byteLength(value, "utf8");
+    assert.equal(utf8Within(value, bytes), true);
+    if (bytes > 0) assert.equal(utf8Within(value, bytes - 1), false);
+  }
+  for (const value of ["\ud800", "\udfff", "a\ud800b"]) assert.equal(utf8Within(value, 128), false);
+});
+
+test("Captain actor representations match the DSH owner without TextEncoder", async t => {
+  const { validOwnerActorId } = await import("./client-core.ts");
+  const { isCaptainStandingActorId } = await import("./operator-captains.ts");
+  const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
+  const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
+  let dispatched = 0;
+  t.mock.method(globalThis, "fetch", async () => { dispatched++; return ownerResponse(); });
+  const saved = globalThis.TextEncoder;
+  try {
+    globalThis.TextEncoder = undefined;
+    for (const id of rejected) {
+      assert.equal(validOwnerActorId(id), false, "shared actor");
+      assert.equal(isCaptainStandingActorId(id), false, "operator actor");
+      assert.throws(() => captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id), CaptainStandingError);
+      for (const call of [
+        () => readApprovedCaptainStanding(origin,bearer,"captain",id),
+        () => readApprovedCaptainStanding(origin,bearer,"customer",id),
+        () => readCaptainApplication(origin,bearer,id),
+        () => requestCaptainApplication(origin,bearer,id),
+      ]) await expectCode(call,"INVALID_REQUEST",400);
+    }
+    for (const id of admitted) {
+      assert.equal(validOwnerActorId(id), true, "shared actor");
+      assert.equal(isCaptainStandingActorId(id), true, "operator actor");
+      assert.equal(captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id).actorId,id);
+    }
+    for (const id of [".","..","a/b","a\\b"]) assert.equal(isCaptainStandingActorId(id),false);
+    assert.equal(dispatched,0);
+  } finally {
+    globalThis.TextEncoder = saved;
+  }
+});
+
+test("Operator Captain reads honor caller cancellation before dispatch and preserve a live scoped read", async t => {
+  const { getOperatorCaptainStanding, listOperatorCaptainStandings } = await import("./operator-captains.ts");
+  const item = { actorId: actor, status: "PENDING", version: 1 };
+  const fetch = t.mock.method(globalThis, "fetch", async url => ownerResponse(
+    new URL(url).pathname.endsWith("/standing") ? item : { items: [item] },
+  ));
+  const cancelled = AbortSignal.abort();
+  await assert.rejects(listOperatorCaptainStandings(origin, bearer, { signal: cancelled }), { status: 0, code: "OWNER_RESPONSE_STALE" });
+  await assert.rejects(getOperatorCaptainStanding(origin, actor, bearer, cancelled), { status: 0, code: "OWNER_RESPONSE_STALE" });
+  assert.equal(fetch.mock.callCount(), 0);
+  const live = new AbortController().signal;
+  assert.deepEqual(await getOperatorCaptainStanding(origin, actor, bearer, live), item);
+  assert.deepEqual(await listOperatorCaptainStandings(origin, bearer, { signal: live }), { items: [item] });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("Captain selects exact generated owner operations for valid primitive context", async t => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push([new URL(url).pathname, options.method, options.headers.Authorization, options.body]);
+    return ownerResponse({ ...standing, status: "APPROVED" });
+  });
+  for (const role of ["customer", "captain"]) {
+    assert.deepEqual(await readApprovedCaptainStanding(origin, bearer, role, actor), { ...standing, status: "APPROVED" });
+  }
+  assert.equal(await readCaptainApplication(origin, bearer, actor), "APPROVED");
+  assert.equal(await requestCaptainApplication(origin, bearer, actor), "APPROVED");
+  assert.deepEqual(calls, [
+    ["/v1/actors/me/captain-eligibility", "GET", "Bearer " + bearer, undefined],
+    ["/v1/captains/me/standing", "GET", "Bearer " + bearer, undefined],
+    ["/v1/actors/me/captain-application", "GET", "Bearer " + bearer, undefined],
+    ["/v1/actors/me/captain-application", "POST", "Bearer " + bearer, undefined],
+  ]);
+});
+
+test("Captain exact projection never accepts an empty actor or inherited owner fields", () => {
+  assert.throws(() => captainStandingFrom({ actorId: "", status: "APPROVED", version: 1 }, ""), CaptainStandingError);
+  const inherited = Object.assign(Object.create({ actorId: actor }), { status: "APPROVED", version: 1, extra: true });
+  assert.throws(() => captainStandingFrom(inherited, actor), CaptainStandingError);
+});
+
+test("Captain distinguishes nonstandard owner statuses and network failure for reads and mutations", async t => {
+  let response;
+  let offline = false;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (offline) throw new Error("disconnected");
+    return response;
+  });
+  for (const [status, code] of [[400, "OWNER_REQUEST_FAILED"], [404, "OWNER_REQUEST_FAILED"], [401, "UNAUTHORIZED"], [403, "CAPTAIN_NOT_ELIGIBLE"]]) {
+    response = ownerResponse({}, status);
+    await expectCode(() => readCaptainApplication(origin, bearer, actor), code, status);
+    response = ownerResponse({}, status);
+    await expectCode(() => requestCaptainApplication(origin, bearer, actor), code, status);
+  }
+  response = ownerResponse(standing, 201);
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_RESPONSE_INVALID", 502);
+  response = ownerResponse(standing, 201);
+  await expectCode(() => requestCaptainApplication(origin, bearer, actor), "OPERATION_RESULT_UNKNOWN", 502);
+  offline = true;
+  await expectCode(() => readCaptainApplication(origin, bearer, actor), "OWNER_NETWORK_UNAVAILABLE", 0);
+});
+
+test("Captain projection rejects nonrecords and every malformed version representation", () => {
+  for (const value of [null, 1, [], { ...standing, status: "APPROVED", version: "1" },
+    { ...standing, status: "APPROVED", version: 1.5 },
+    { ...standing, status: "APPROVED", version: Number.MAX_SAFE_INTEGER + 1 },
+    { ...standing, status: "APPROVED", version: 0 }]) {
+    assert.throws(() => captainStandingFrom(value, actor), CaptainStandingError);
+  }
+});
+
+
+test("DSH bounded JSON preserves exact integer wire values and rejects duplicate members without losing legitimate decimal evidence", async () => {
+  const read = raw => readBoundedOwnerJSON(new Response(raw, { headers: { "Content-Type": "application/json" } }), 4096, 4096);
+  for (const [raw, expected] of [
+    ['{"version":2}', { version: 2 }],
+    ['{"version":2.00e0,"priceYer":9.007199254740991e15}', { version: 2, priceYer: Number.MAX_SAFE_INTEGER }],
+    ['{"version":200e-2,"items":[{"version":3}],"text":"\\"version\\":2.00000000000000001"}', { version: 2, items: [{ version: 3 }], text: '"version":2.00000000000000001' }],
+    ['{"latitude":15.3694,"longitude":44.191,"version":2,"evidence":{"distanceMetres":125.625},"distanceFeeEstimate":{"distanceMetres":126}}', { latitude: 15.3694, longitude: 44.191, version: 2, evidence: { distanceMetres: 125.625 }, distanceFeeEstimate: { distanceMetres: 126 } }],
+    ['{"version":0e-999999,"other":-0}', { version: 0, other: -0 }],
+  ]) assert.deepEqual(await read(raw), expected, raw);
+  for (const raw of [
+    '{"version":2.00000000000000001}',
+    '{"version":1e-999999}',
+    '{"version":9007199254740992}',
+    '{"version":1.5}',
+    '{"version":1e999999}',
+    '{"distanceFeeEstimate":{"distanceMetres":126.00000000000000001}}',
+    '{"distanceMetres":126.00000000000000001}',
+    '{"evidence":{"distanceMetres":1e999999}}',
+    '{"version":1,"version":2}',
+    '{"version":1,"\\u0076ersion":2}',
+    '{"items":[{"version":1,"version":2}]}',
+  ]) await assert.rejects(read(raw), undefined, raw);
+});
+
+test("DSH actual private HTTP wire admission preserves read rejection and unknown mutation outcomes", async t => {
+  const { createServer } = await import("node:http");
+  const { privateOwnerRequest } = await import("./private-owner-request.ts");
+  let raw = '{"version":2.00000000000000001}';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(raw);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  raw = '{"version":200e-2,"evidence":{"distanceMetres":125.625}}';
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
+});
+
+test("bounded owner decoder checks unencoded declared octets without confusing decoded content encoding", async () => {
+  const payload = '{"name":"\u064a"}';
+  const exact = String(Buffer.byteLength(payload));
+  const read = (headers) => readBoundedOwnerJSON(new Response(payload, { headers: { "Content-Type": "application/json", ...headers } }), 128, 256);
+  assert.deepEqual(await read({ "Content-Length": exact }), { name: "\u064a" });
+  assert.deepEqual(await read({ "Content-Length": exact, "Content-Encoding": "identity" }), { name: "\u064a" });
+  await assert.rejects(read({ "Content-Length": String(payload.length) }), /length/i);
+  await assert.rejects(read({ "Content-Length": String(Number(exact) + 1) }), /length/i);
+  await assert.rejects(read({ "Content-Length": exact, "Transfer-Encoding": "chunked" }), /length|framing/i);
+  assert.deepEqual(await read({ "Content-Length": "40", "Content-Encoding": "gzip" }), { name: "\u064a" });
+  assert.deepEqual(await read({ "Transfer-Encoding": "chunked" }), { name: "\u064a" });
+});
+
+test("DSH JSON admission rejects incompatible representation metadata and leading BOM", async () => {
+  for (const representation of ["json", "private-json"]) {
+    for (const [raw, extra] of [
+      ['\ufeff{"ok":true}', {}],
+      ['{"ok":true}', {"Content-Type":"application/json; charset=latin1"}],
+      ['{"ok":true}', {"Content-Type":"application/json; charset=utf-8; charset=utf-8"}],
+      ['{"ok":true}', {"Content-Type":"text/plain"}],
+      ['{"ok":true}', {"Transfer-Encoding":"gzip, chunked"}],
+      ['{"ok":true}', {"Content-Encoding":"unknown"}],
+      ['{"ok":true}', {"Content-Length":"0"}],
+    ]) {
+      const reply = new Response(raw, {headers: {"Cache-Control":"no-store","Content-Type":"application/json", ...extra}});
+      await assert.rejects(readBoundedOwnerJSON(reply, 128, 256, undefined, representation), undefined, JSON.stringify(extra)+raw);
+      assert.equal(reply.body.locked, false);
+    }
+    for (const extra of [{}, {"Content-Type":"Application/JSON; charset=\"UTF-8\""}, {"Transfer-Encoding":"chunked"}, {"Content-Encoding":"gzip","Content-Length":"40"}]) {
+      const reply = new Response('{"ok":true}', {headers: {"Cache-Control":"no-store","Content-Type":"application/json", ...extra}});
+      assert.deepEqual(await readBoundedOwnerJSON(reply, 128, 256, undefined, representation), {ok:true});
+    }
+  }
+});
+
+test("DSH decoder rejects non-byte streams and retains established outcome if release fails", async () => {
+  const headers = new Headers({"Content-Type":"application/json"});
+  const malformed = new Response(new ReadableStream({start(c) { c.enqueue([123,125]); c.close(); }}), {headers});
+  await assert.rejects(readBoundedOwnerJSON(malformed, 128, 256));
+  assert.equal(malformed.body.locked, false);
+  let reads = 0;
+  let releases = 0;
+  const body = {getReader() {return {
+    async read() {return reads++ ? {done:true} : {done:false,value:Buffer.from('{"ok":true}')};},
+    async cancel() {assert.fail("completed body must not be cancelled");},
+    releaseLock() {releases++; throw new Error("adapter cleanup failure");},
+  };}};
+  assert.deepEqual(await readBoundedOwnerJSON({headers,body},128,256), {ok:true});
+  assert.equal(releases,1);
+});
+
+test("DSH owner document admits only valid Unicode scalar strings and names", async () => {
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  for (const representation of ["json", "private-json"]) {
+    const read = raw => readBoundedOwnerJSON(new Response(raw, { headers }), 4096, 4096, undefined, representation);
+    for (const raw of [
+      '"\\ud800"', '{"\\udfff":true}', '{"name":"x\\udfff"}',
+      '{"items":[{"name":"\\udc00\\ud800"}]}', '{"name":"\\ud800x"}',
+      '["\\ud800"]', '{"\\ud800":{"nested":"valid"}}',
+    ]) await assert.rejects(read(raw), undefined, raw);
+    for (const raw of [
+      '"\\ud83d\\ude00"', '{"\\ud83d\\ude00":"\\udbff\\udfff"}',
+      '{"name":"\\u0635\\u0646\\u0639\\u0627\\u0621"}',
+      '{"name":"\\\\ud800"}', '{"name":"\\ufffd","latitude":15.3694,"version":2}',
+      '["", "\\u0000", "\\u007f", "a"]',
+    ]) assert.deepEqual(await read(raw), JSON.parse(raw), raw);
+  }
+});
+
+test("DSH actual HTTP wire rejects malformed Unicode without misclassifying a command", async t => {
+  const { createServer } = await import("node:http");
+  const { privateOwnerRequest } = await import("./private-owner-request.ts");
+  let raw = '{"name":"\\ud800"}';
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(raw);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = "http://127.0.0.1:" + server.address().port;
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  raw = '{"name":"\\ud83d\\ude00"}';
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { name: "\u{1f600}" });
 });

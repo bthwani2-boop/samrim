@@ -1,6 +1,6 @@
 -- Fresh, disposable DSH schema. Owner: availability and versioned city policies.
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_availability (
+CREATE TABLE __SCHEMA__.store_operational_availability (
     store_id text PRIMARY KEY REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
     store_timezone text NOT NULL CHECK (char_length(store_timezone) BETWEEN 3 AND 64),
     paused_until timestamptz,
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_availability (
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_weekly_hours (
+CREATE TABLE __SCHEMA__.store_operational_weekly_hours (
     store_id text NOT NULL REFERENCES __SCHEMA__.store_operational_availability(store_id) ON DELETE RESTRICT,
     weekday smallint NOT NULL CHECK (weekday BETWEEN 0 AND 6),
     opens_minute integer NOT NULL CHECK (opens_minute BETWEEN 0 AND 1439),
@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_weekly_hours (
     PRIMARY KEY (store_id, weekday, opens_minute),
     CHECK (opens_minute <> closes_minute)
 );
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_commands (
+CREATE TABLE __SCHEMA__.store_operational_commands (
     store_id text NOT NULL REFERENCES __SCHEMA__.store_operational_availability(store_id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (char_length(operation_id) BETWEEN 8 AND 128),
     request_hash text NOT NULL CHECK (char_length(request_hash)=64),
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_commands (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (store_id, operation_id)
 );
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_audit (
+CREATE TABLE __SCHEMA__.store_operational_audit (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     store_id text NOT NULL REFERENCES __SCHEMA__.store_operational_availability(store_id) ON DELETE RESTRICT,
     operation_id text NOT NULL,
@@ -42,18 +42,17 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_audit (
     FOREIGN KEY (store_id, operation_id) REFERENCES __SCHEMA__.store_operational_commands(store_id, operation_id)
 );
 -- Audits cannot be altered through DSH runtime SQL operations.
-CREATE OR REPLACE FUNCTION __SCHEMA__.reject_operational_audit_rewrite()
+CREATE FUNCTION __SCHEMA__.reject_operational_audit_rewrite()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'operational audit records are immutable';
 END;
 $$;
-DROP TRIGGER IF EXISTS trg_operational_audit_immutable ON __SCHEMA__.store_operational_audit;
 CREATE TRIGGER trg_operational_audit_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.store_operational_audit
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_limits (
+CREATE TABLE __SCHEMA__.store_operational_limits (
     city_id text PRIMARY KEY REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
     max_preparation_minutes integer NOT NULL CHECK (max_preparation_minutes BETWEEN 0 AND 1440),
@@ -65,7 +64,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_limits (
 
 -- Historical operational audits predate this policy version: keep them NULL,
 -- never fabricate a version for an action that was recorded before the policy.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_limits_audit (
+CREATE TABLE __SCHEMA__.store_operational_limits_audit (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     version bigint NOT NULL CHECK (version >= 1),
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
@@ -78,7 +77,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_limits_audit (
 
 -- Enforce monotonically versioned policy changes even if a future writer
 -- accidentally omits its expected-version check. Never erase the sole policy.
-CREATE OR REPLACE FUNCTION __SCHEMA__.guard_store_operational_limits_version()
+CREATE FUNCTION __SCHEMA__.guard_store_operational_limits_version()
 RETURNS trigger LANGUAGE plpgsql AS $policy$
 BEGIN
     IF TG_OP = 'DELETE' THEN
@@ -96,12 +95,11 @@ BEGIN
 END;
 $policy$;
 
-DROP TRIGGER IF EXISTS trg_store_operational_limits_version ON __SCHEMA__.store_operational_limits;
 CREATE TRIGGER trg_store_operational_limits_version
 BEFORE INSERT OR UPDATE OR DELETE ON __SCHEMA__.store_operational_limits
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_store_operational_limits_version();
 
-CREATE OR REPLACE FUNCTION __SCHEMA__.audit_store_operational_limits()
+CREATE FUNCTION __SCHEMA__.audit_store_operational_limits()
 RETURNS trigger LANGUAGE plpgsql AS $policy$
 BEGIN
     INSERT INTO __SCHEMA__.store_operational_limits_audit
@@ -112,17 +110,15 @@ BEGIN
 END;
 $policy$;
 
-DROP TRIGGER IF EXISTS trg_store_operational_limits_audit ON __SCHEMA__.store_operational_limits;
 CREATE TRIGGER trg_store_operational_limits_audit
 AFTER INSERT OR UPDATE ON __SCHEMA__.store_operational_limits
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.audit_store_operational_limits();
 
-DROP TRIGGER IF EXISTS trg_store_operational_limits_audit_immutable ON __SCHEMA__.store_operational_limits_audit;
 CREATE TRIGGER trg_store_operational_limits_audit_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.store_operational_limits_audit
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
-CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_policy_commands (
+CREATE TABLE __SCHEMA__.store_operational_policy_commands (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
@@ -135,14 +131,13 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.store_operational_policy_commands (
         ON DELETE RESTRICT
 );
 -- Commands cannot be removed or rewritten to mask a prior policy outcome.
-DROP TRIGGER IF EXISTS trg_store_operational_policy_commands_immutable ON __SCHEMA__.store_operational_policy_commands;
 CREATE TRIGGER trg_store_operational_policy_commands_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.store_operational_policy_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
 -- One append-only version stream per City/Store relation. This policy is
 -- a permissible-mode ceiling, never per-Store admission or payment authority.
-CREATE TABLE IF NOT EXISTS __SCHEMA__.city_fulfillment_policy_versions (
+CREATE TABLE __SCHEMA__.city_fulfillment_policy_versions (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     relation text NOT NULL CHECK (relation IN ('DIRECT','MARKETPLACE')),
     version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
@@ -161,7 +156,7 @@ CREATE TABLE IF NOT EXISTS __SCHEMA__.city_fulfillment_policy_versions (
     UNIQUE (city_id,relation,operation_id)
 );
 
-CREATE OR REPLACE FUNCTION __SCHEMA__.guard_city_fulfillment_policy_version()
+CREATE FUNCTION __SCHEMA__.guard_city_fulfillment_policy_version()
 RETURNS trigger LANGUAGE plpgsql AS $policy$
 DECLARE
     city_active boolean;
@@ -181,11 +176,9 @@ BEGIN
     RETURN NEW;
 END;
 $policy$;
-DROP TRIGGER IF EXISTS trg_city_fulfillment_policy_version ON __SCHEMA__.city_fulfillment_policy_versions;
 CREATE TRIGGER trg_city_fulfillment_policy_version
 BEFORE INSERT ON __SCHEMA__.city_fulfillment_policy_versions
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_city_fulfillment_policy_version();
-DROP TRIGGER IF EXISTS trg_city_fulfillment_policy_immutable ON __SCHEMA__.city_fulfillment_policy_versions;
 CREATE TRIGGER trg_city_fulfillment_policy_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.city_fulfillment_policy_versions
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();

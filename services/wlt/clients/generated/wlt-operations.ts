@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: c210622f1e76893865516c0295d8994ab0e0e4c0b4729d9946ca7393b78a65ef
+// Normalized OpenAPI SHA-256: db90926ab906cf871ecd3e3711e275a6944001b11567b7c444072af8dc802998
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCustomerOrderPaymentAllocation: { method: "GET", path: "/v1/wallets/me/order-payment-allocations/{checkoutID}" },
@@ -9,4 +9,7 @@ export const wltOperations = {
   getOwnedMerchantCommercialAgreementReview: { method: "GET", path: "/v1/merchants/stores/{storeID}/commercial-agreement" },
   getWltDevelopmentHealth: { method: "GET", path: "/health" },
   listCurrentCustomerWalletTransactions: { method: "GET", path: "/v1/wallets/me/transactions" },
+  recordIsolatedFinanceAgreementDecision: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/decisions" },
+  recordIsolatedFinanceAgreementProposal: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/proposals" },
+  recordIsolatedMerchantAgreementDecision: { method: "POST", path: "/v1/merchants/stores/{storeID}/commercial-agreement/decisions" },
 } as const;

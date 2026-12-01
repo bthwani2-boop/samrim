@@ -1,0 +1,3 @@
+#!/bin/sh
+# Native Git supplies outgoing ref identities; the security owner verifies them once.
+exec node tools/security/verify-secrets.mjs --pre-push

@@ -1,11 +1,9 @@
 package identityaccess
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,298 +12,316 @@ import (
 	"time"
 )
 
-func testOpaqueIdentityToken() string {
-	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x25}, 32))
+func fixtureBearer() string { return base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }
+
+func TestOriginAdmission(t *testing.T) {
+	for _, origin := range []string{"https://identity:3343", "https://identity.example", "http://localhost:3302", "http://127.0.0.1:3302/"} {
+		t.Run(origin, func(t *testing.T) {
+			if _, err := NewIdentitySessionHTTP(origin); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, origin := range []string{"", "https://:443", "http://localhost:0", "http://localhost:65536", "https://identity:3343#", "https://identity:", "http://elsewhere:3302", "https://u:p@identity", "https://identity/path", "https://identity?", "https://identity/#x", "https://identity/%2f"} {
+		t.Run(origin, func(t *testing.T) {
+			if _, err := NewIdentitySessionHTTP(origin); err != ErrInvalidOrigin {
+				t.Fatalf("invalid origin admitted: %v", err)
+			}
+		})
+	}
 }
 
-func TestIdentityHTTPVerifiesCurrentSessionOnEveryUse(t *testing.T) {
-	token := testOpaqueIdentityToken()
-	var reads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+token ||
-			r.Header.Get("Accept") != "application/json" {
-			t.Errorf("unexpected Identity verification request")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if r.URL.Path == "/v1/operators/me/permissions/operations" {
-			// This test only provisions current sessions, not an effective grant.
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		if r.URL.Path != "/v1/sessions/current" {
-			t.Errorf("unexpected Identity path: %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		reads.Add(1)
+func TestCanonicalBearerBoundary(t *testing.T) {
+	var calls atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"actorId":          "merchant-one",
-			"role":             "merchant",
-			"sessionExpiresAt": time.Now().Add(30 * time.Minute).UTC().Format(time.RFC3339),
-		})
-	}))
-	defer server.Close()
-	client, err := NewIdentitySessionHTTP(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		actor, err := client.ResolveCurrentSession(context.Background(), token)
-		if err != nil || actor.Subject != "merchant-one" || actor.Role != MerchantRole {
-			t.Fatalf("wrong identity %+v err=%v", actor, err)
+		if strings.Contains(r.URL.Path, "permissions") {
+			fmt.Fprint(w, "{\"actorId\":\"actor-1\",\"permission\":\"operations\"}")
+		} else {
+			fmt.Fprint(w, "{\"actorId\":\"actor-1\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}")
 		}
-	}
-	if reads.Load() != 2 {
-		t.Fatalf("cached Identity session despite revocation risk: calls=%d", reads.Load())
-	}
-	if err := client.RequireOperatorPermission(context.Background(), token, "merchant-one", "operations"); !errors.Is(err, ErrIdentityUnavailable) {
-		t.Fatalf("unavailable effective grant accepted: %v", err)
-	}
-}
-
-func TestIdentityHTTPRejectsUnverifiedAndMalformedOwnerResponses(t *testing.T) {
-	token := testOpaqueIdentityToken()
-	tests := []struct {
-		name   string
-		status int
-		body   string
-		want   error
-	}{
-		{"revoked", 401, `{"error":"UNAUTHORIZED"}`, ErrUnauthorized},
-		{"owner unavailable", 503, `{"error":"OWNER_UNAVAILABLE"}`, ErrIdentityUnavailable},
-		{"unknown role", 200, `{"actorId":"someone","role":"root","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"expired", 200, `{"actorId":"merchant-one","role":"merchant","sessionExpiresAt":"2020-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"duplicate actor", 200, `{"actorId":"other","actorId":"merchant-one","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrIdentityUnavailable},
-		{"case variant role", 200, `{"actorId":"merchant-one","Role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrIdentityUnavailable},
-		{"duplicate role", 200, `{"actorId":"merchant-one","role":"customer","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrIdentityUnavailable},
-		{"null actor", 200, `{"actorId":null,"role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrIdentityUnavailable},
-		{"missing actor", 200, `{"role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrIdentityUnavailable},
-		{"unknown field", 200, `{"actorId":"merchant-one","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z","admin":true}`, ErrIdentityUnavailable},
-		{"empty actor", 200, `{"actorId":"","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"NUL actor", 200, `{"actorId":"merchant-\u0000","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"DEL actor", 200, `{"actorId":"merchant-\u007f","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"Unicode control actor", 200, `{"actorId":"merchant-\u0085other","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, ErrUnauthorized},
-		{"invalid UTF-8 owner bytes", 200, "{\"actorId\":\"merchant-\xff\",\"role\":\"merchant\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}", ErrIdentityUnavailable},
-		{"bad JSON", 200, `{"actorId":`, ErrIdentityUnavailable},
-		{"oversized", 200, strings.Repeat("x", 4097), ErrIdentityUnavailable},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer server.Close()
-			client, err := NewIdentitySessionHTTP(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			actor, err := client.ResolveCurrentSession(context.Background(), token)
-			if !errors.Is(err, tc.want) || actor.Subject != "" {
-				t.Fatalf("untrusted owner response accepted: actor=%+v err=%v", actor, err)
-			}
-		})
-	}
-}
-
-func TestIdentityHTTPRequiresUncachedOwnerEvidence(t *testing.T) {
-	for _, cache := range [][]string{nil, {"max-age=60"}, {"no-store", "public"}} {
-		t.Run(strings.Join(cache, ","), func(t *testing.T) {
-			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				for _, value := range cache {
-					w.Header().Add("Cache-Control", value)
-				}
-				if r.URL.Path == "/v1/sessions/current" {
-					_, _ = w.Write([]byte(`{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"actorId":"operator-a","permission":"operations"}`))
-			}))
-			defer owner.Close()
-			client, err := NewIdentitySessionHTTP(owner.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			token := testOpaqueIdentityToken()
-			actor, err := client.ResolveCurrentSession(t.Context(), token)
-			if !errors.Is(err, ErrIdentityUnavailable) || actor.Subject != "" {
-				t.Errorf("unverified cache policy identified an actor: actor=%+v err=%v", actor, err)
-			}
-			if err = client.RequireOperatorPermission(t.Context(), token, "operator-a", "operations"); !errors.Is(err, ErrIdentityUnavailable) {
-				t.Errorf("unverified cache policy granted an operation: %v", err)
-			}
-		})
-	}
-}
-
-func TestIdentityHTTPRejectsRedirectAndUntrustedEndpoint(t *testing.T) {
-	token := testOpaqueIdentityToken()
-	var leaked atomic.Bool
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		leaked.Store(r.Header.Get("Authorization") != "")
-		w.WriteHeader(200)
 	}))
-	defer destination.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, destination.URL+"/v1/sessions/current", http.StatusTemporaryRedirect)
-	}))
-	defer redirect.Close()
-	client, err := NewIdentitySessionHTTP(redirect.URL)
+	defer s.Close()
+	c, err := NewIdentitySessionHTTP(s.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = client.ResolveCurrentSession(context.Background(), token); !errors.Is(err, ErrIdentityUnavailable) {
-		t.Fatalf("followed untrusted Identity redirect: %v", err)
+	for _, token := range []string{"", "short", fixtureBearer() + "=", fixtureBearer()[:42] + "B", " " + fixtureBearer(), fixtureBearer() + "\n", strings.Repeat("!", 43)} {
+		t.Run(fmt.Sprintf("%q", token), func(t *testing.T) {
+			before := calls.Load()
+			if a, e := c.ResolveCurrentSession(context.Background(), token); e != ErrUnauthorized || a != (VerifiedActor{}) {
+				t.Errorf("malformed session credential admitted: %v", e)
+			}
+			if e := c.RequireOperatorPermission(context.Background(), token, "actor-1", "operations"); e != ErrUnauthorized {
+				t.Errorf("malformed grant credential admitted: %v", e)
+			}
+			if calls.Load() != before {
+				t.Error("malformed credential crossed owner boundary")
+			}
+		})
 	}
-	if leaked.Load() {
-		t.Fatal("opaque Identity token leaked across redirect")
+	if _, e := c.ResolveCurrentSession(context.Background(), fixtureBearer()); e != nil {
+		t.Fatal(e)
 	}
-	for _, url := range []string{
-		"http://example.org",
-		"http://user:pass@127.0.0.1:3302",
-		"http://127.0.0.1:3302/unexpected",
-		"http://127.0.0.1:3302?",
-		"http://127.0.0.1:3302/%2F",
-		"https://identity.example.org/extra",
-		"ftp://localhost:3302",
-	} {
-		if _, err := NewIdentitySessionHTTP(url); err == nil {
-			t.Fatalf("unsafe Identity endpoint allowed: %s", url)
+	if e := c.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", "operations"); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestOwnerWireAdmission(t *testing.T) {
+	type reply struct {
+		name                    string
+		status                  int
+		cache, media            []string
+		encoding, body, trailer string
+		want                    error
+	}
+	for _, grant := range []bool{false, true} {
+		good := "{\"actorId\":\"actor-1\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}"
+		if grant {
+			good = "{\"actorId\":\"actor-1\",\"permission\":\"operations\"}"
+		}
+		cases := []reply{
+			{"valid", 200, []string{"no-store"}, []string{"application/json; charset=UTF-8"}, "", good, "", nil},
+			{"401", 401, nil, nil, "", "", "", ErrUnauthorized},
+			{"503", 503, nil, nil, "", "", "", ErrIdentityUnavailable},
+			{"redirect", 302, nil, nil, "", "", "", ErrIdentityUnavailable},
+			{"missing cache", 200, nil, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"duplicate cache", 200, []string{"no-store", "no-store"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"wrong cache", 200, []string{"public"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"duplicate media", 200, []string{"no-store"}, []string{"application/json", "application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"wrong media", 200, []string{"no-store"}, []string{"text/plain"}, "", good, "", ErrIdentityUnavailable},
+			{"wrong charset", 200, []string{"no-store"}, []string{"application/json; charset=latin1"}, "", good, "", ErrIdentityUnavailable},
+			{"encoded", 200, []string{"no-store"}, []string{"application/json"}, "gzip", good, "", ErrIdentityUnavailable},
+			{"empty", 200, []string{"no-store"}, []string{"application/json"}, "", "", "", ErrIdentityUnavailable},
+			{"oversize", 200, []string{"no-store"}, []string{"application/json"}, "", good + strings.Repeat(" ", 4096), "", ErrIdentityUnavailable},
+			{"duplicate field", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "{", "{\"actorId\":\"other\",", 1), "", ErrIdentityUnavailable},
+			{"unknown field", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "{", "{\"extra\":1,", 1), "", ErrIdentityUnavailable},
+			{"case mismatch", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actorId", "ActorId", 1), "", ErrIdentityUnavailable},
+			{"null actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "\"actor-1\"", "null", 1), "", ErrIdentityUnavailable},
+			{"trailing value", 200, []string{"no-store"}, []string{"application/json"}, "", good + "{}", "", ErrIdentityUnavailable},
+			{"late cache", 200, []string{"no-store"}, []string{"application/json"}, "", good, "Cache-Control", ErrIdentityUnavailable},
+			{"late media", 200, []string{"no-store"}, []string{"application/json"}, "", good, "Content-Type", ErrIdentityUnavailable},
+			{"late encoding", 200, []string{"no-store"}, []string{"application/json"}, "", good, "Content-Encoding", ErrIdentityUnavailable},
+		}
+		denied := ErrIdentityUnavailable
+		if grant {
+			denied = ErrForbidden
+		}
+		cases = append(cases, reply{"403", 403, nil, nil, "", "", "", denied})
+		if grant {
+			cases = append(cases, reply{"wrong actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", "actor-2", 1), "", ErrForbidden}, reply{"wrong permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "finance", 1), "", ErrForbidden})
+		} else {
+			cases = append(cases, reply{"expired", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "2099", "2000", 1), "", ErrUnauthorized}, reply{"unknown role", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operator", "administrator", 1), "", ErrUnauthorized}, reply{"bad actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrUnauthorized})
+		}
+		for _, tc := range cases {
+			t.Run(fmt.Sprintf("grant=%t/%s", grant, tc.name), func(t *testing.T) {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					path := "/v1/sessions/current"
+					if grant {
+						path = "/v1/operators/me/permissions/operations"
+					}
+					if r.Method != "GET" || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+fixtureBearer() || r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("Cache-Control") != "no-store" || r.Header.Get("Accept") != "application/json" {
+						t.Error("owner wire contract mismatch")
+					}
+					for _, v := range tc.cache {
+						w.Header().Add("Cache-Control", v)
+					}
+					for _, v := range tc.media {
+						w.Header().Add("Content-Type", v)
+					}
+					if tc.encoding != "" {
+						w.Header().Set("Content-Encoding", tc.encoding)
+					}
+					if tc.trailer != "" {
+						w.Header().Set("Trailer", tc.trailer)
+					}
+					if tc.status == 302 {
+						w.Header().Set("Location", "/unexpected")
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprint(w, tc.body)
+					if tc.trailer != "" {
+						w.Header().Set(tc.trailer, "late")
+					}
+				}))
+				defer s.Close()
+				c, e := NewIdentitySessionHTTP(s.URL)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if grant {
+					e = c.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", "operations")
+				} else {
+					var a VerifiedActor
+					a, e = c.ResolveCurrentSession(context.Background(), fixtureBearer())
+					if e == nil && a != (VerifiedActor{Subject: "actor-1", Role: OperatorRole}) {
+						t.Errorf("unexpected actor %+v", a)
+					}
+					if e != nil && a != (VerifiedActor{}) {
+						t.Error("actor returned on rejection")
+					}
+				}
+				if e != tc.want {
+					t.Fatalf("got %v want %v", e, tc.want)
+				}
+			})
 		}
 	}
 }
 
-func TestIdentityHTTPRevocationAndUnavailableNeverReusePreviousActor(t *testing.T) {
-	token := testOpaqueIdentityToken()
-	var reads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attempt := reads.Add(1)
+func TestOwnerLiveDecisions(t *testing.T) {
+	var revoked atomic.Bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if revoked.Load() {
+			w.WriteHeader(401)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		if attempt == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"actorId":          "merchant-one",
-				"role":             "merchant",
-				"sessionExpiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-			})
-		} else {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"UNAUTHORIZED"}`))
-		}
+		fmt.Fprint(w, "{\"actorId\":\"actor-1\",\"role\":\"captain\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}")
 	}))
-	defer server.Close()
-	client, err := NewIdentitySessionHTTP(server.URL)
-	if err != nil {
-		t.Fatal(err)
+	c, e := NewIdentitySessionHTTP(s.URL)
+	if e != nil {
+		t.Fatal(e)
 	}
-	if actor, err := client.ResolveCurrentSession(context.Background(), token); err != nil || actor.Subject != "merchant-one" {
-		t.Fatalf("initial Identity principal: %+v err=%v", actor, err)
+	a, e := c.ResolveCurrentSession(context.Background(), fixtureBearer())
+	if e != nil || a.Role != CaptainRole {
+		t.Fatalf("%+v %v", a, e)
 	}
-	if actor, err := client.ResolveCurrentSession(context.Background(), token); !errors.Is(err, ErrUnauthorized) || actor.Subject != "" {
-		t.Fatalf("revoked session remained usable: %+v err=%v", actor, err)
+	revoked.Store(true)
+	if _, e = c.ResolveCurrentSession(context.Background(), fixtureBearer()); e != ErrUnauthorized {
+		t.Fatal(e)
 	}
-	server.Close()
-	if actor, err := client.ResolveCurrentSession(context.Background(), token); !errors.Is(err, ErrIdentityUnavailable) || actor.Subject != "" {
-		t.Fatalf("Identity network failure reused previous actor: %+v err=%v", actor, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, e = c.ResolveCurrentSession(ctx, fixtureBearer()); e != ErrIdentityUnavailable {
+		t.Fatal(e)
+	}
+	s.Close()
+	if _, e = c.ResolveCurrentSession(context.Background(), fixtureBearer()); e != ErrIdentityUnavailable {
+		t.Fatal(e)
+	}
+	var nilClient *IdentitySessionHTTP
+	if _, e = nilClient.ResolveCurrentSession(context.Background(), fixtureBearer()); e != ErrUnauthorized {
+		t.Fatal(e)
+	}
+	if e = nilClient.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", "operations"); e != ErrIdentityUnavailable {
+		t.Fatal(e)
+	}
+	if e = c.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", "marketing"); e != ErrForbidden {
+		t.Fatal(e)
+	}
+	if e = c.RequireOperatorPermission(context.Background(), fixtureBearer(), " actor-1", "operations"); e != ErrForbidden {
+		t.Fatal(e)
 	}
 }
 
-func TestIdentityHTTPMapsEveryCanonicalRole(t *testing.T) {
-	for _, tc := range []struct {
-		wire string
-		want ActorRole
-	}{
-		{"merchant", MerchantRole},
-		{"operator", OperatorRole},
-		{"customer", CustomerRole},
-		{"captain", CaptainRole},
-	} {
-		t.Run(tc.wire, func(t *testing.T) {
-			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Cache-Control", "no-store")
+func TestCanonicalActorIDs(t *testing.T) {
+	for _, id := range []string{"actor-1", "عربي", strings.Repeat("a", 128)} {
+		if !ValidActorID(id) {
+			t.Errorf("rejected %q", id)
+		}
+	}
+	for _, id := range []string{"", " actor", "actor ", "a\n", string([]byte{255}), strings.Repeat("a", 129)} {
+		if ValidActorID(id) {
+			t.Errorf("admitted %q", id)
+		}
+	}
+}
+
+func TestAllOwnerRoles(t *testing.T) {
+	for role, want := range map[string]ActorRole{"merchant": MerchantRole, "operator": OperatorRole, "customer": CustomerRole, "captain": CaptainRole} {
+		t.Run(role, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"actorId":          "actor-one",
-					"role":             tc.wire,
-					"sessionExpiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
-				})
+				w.Header().Set("Cache-Control", "no-store")
+				fmt.Fprintf(w, "{\"actorId\":\"actor-1\",\"role\":%q,\"sessionExpiresAt\":%q}", role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 			}))
-			defer owner.Close()
-			consumer, err := NewIdentitySessionHTTP(owner.URL)
-			if err != nil {
-				t.Fatal(err)
+			defer s.Close()
+			c, e := NewIdentitySessionHTTP(s.URL)
+			if e != nil {
+				t.Fatal(e)
 			}
-			actor, err := consumer.ResolveCurrentSession(t.Context(), testOpaqueIdentityToken())
-			if err != nil || actor.Subject != "actor-one" || actor.Role != tc.want {
-				t.Fatalf("role mapping failed: got %+v, err %v; wanted %s", actor, err, tc.want)
+			a, e := c.ResolveCurrentSession(context.Background(), fixtureBearer())
+			if e != nil || a.Role != want {
+				t.Fatalf("%+v %v", a, e)
 			}
 		})
 	}
 }
 
-func TestIdentityHTTPRejectsInvalidBearerAndUnavailableClient(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-	client, err := NewIdentitySessionHTTP(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, token := range []string{"", " leading", "a b", "a\tb", "a\rb", "a\nb"} {
-		if actor, err := client.ResolveCurrentSession(t.Context(), token); actor.Subject != "" || !errors.Is(err, ErrUnauthorized) {
-			t.Fatalf("invalid session bearer admitted: %v", err)
-		}
-		if err := client.RequireOperatorPermission(t.Context(), token, "operator-a", "operations"); !errors.Is(err, ErrUnauthorized) {
-			t.Fatalf("invalid permission bearer admitted: %v", err)
-		}
-	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid bearer reached the owner")
-	}
-	var unavailable *IdentitySessionHTTP
-	if _, err := unavailable.ResolveCurrentSession(t.Context(), testOpaqueIdentityToken()); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("nil client session: %v", err)
-	}
-	if err := unavailable.RequireOperatorPermission(t.Context(), testOpaqueIdentityToken(), "operator-a", "operations"); !errors.Is(err, ErrIdentityUnavailable) {
-		t.Fatalf("nil client permission: %v", err)
+func TestOwnerFramingAndTransport(t *testing.T) {
+	for _, mode := range []string{"chunked", "truncated", "untrusted-tls", "redirect"} {
+		t.Run(mode, func(t *testing.T) {
+			var destinationCalls atomic.Int64
+			destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { destinationCalls.Add(1); w.WriteHeader(200) }))
+			defer destination.Close()
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				body := "{\"actorId\":\"actor-1\",\"role\":\"operator\",\"sessionExpiresAt\":\"2099-01-01T00:00:00Z\"}"
+				switch mode {
+				case "redirect":
+					http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+					return
+				case "truncated":
+					w.Header().Set("Content-Length", "300")
+				case "chunked":
+					w.(http.Flusher).Flush()
+				}
+				fmt.Fprint(w, body)
+			})
+			var s *httptest.Server
+			if mode == "untrusted-tls" {
+				s = httptest.NewTLSServer(handler)
+			} else {
+				s = httptest.NewServer(handler)
+			}
+			defer s.Close()
+			c, e := NewIdentitySessionHTTP(s.URL)
+			if e != nil {
+				t.Fatal(e)
+			}
+			transport := c.client.Transport.(*http.Transport)
+			if transport.Proxy != nil || !transport.DisableCompression || transport.TLSClientConfig.InsecureSkipVerify {
+				t.Fatal("unsafe transport")
+			}
+			_, e = c.ResolveCurrentSession(context.Background(), fixtureBearer())
+			if mode == "chunked" {
+				if e != nil {
+					t.Fatal(e)
+				}
+			} else if e != ErrIdentityUnavailable {
+				t.Fatal(e)
+			}
+			if destinationCalls.Load() != 0 {
+				t.Fatal("redirect followed")
+			}
+		})
 	}
 }
 
-func TestIdentityHTTPRejectsNoncanonicalOwnerWire(t *testing.T) {
-	for _, tc := range []struct {
-		name, media, body string
-		status            int
-	}{
-		{"wrong media", "text/plain", `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200},
-		{"forbidden session", "application/json", `{"error":"FORBIDDEN"}`, 403},
-		{"unpaired surrogate", "application/json", `{"actorId":"operator-\ud800","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200},
-		{"escaped duplicate", "application/json", `{"actorId":"other","actor\u0049d":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`, 200},
-		{"trailing value", "application/json", `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}{}`, 200},
-		{"null principal", "application/json", "null", 200},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", tc.media)
+func TestAllDSHGrantScopes(t *testing.T) {
+	for _, scope := range []string{"operations", "platform_policies", "hr", "merchant", "finance"} {
+		t.Run(scope, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/operators/me/permissions/"+scope {
+					t.Error("wrong scope path")
+				}
 				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, "{\"actorId\":\"actor-1\",\"permission\":%q}", scope)
 			}))
-			defer owner.Close()
-			client, err := NewIdentitySessionHTTP(owner.URL)
-			if err != nil {
-				t.Fatal(err)
+			defer s.Close()
+			c, e := NewIdentitySessionHTTP(s.URL)
+			if e != nil {
+				t.Fatal(e)
 			}
-			if actor, err := client.ResolveCurrentSession(t.Context(), testOpaqueIdentityToken()); actor.Subject != "" || !errors.Is(err, ErrIdentityUnavailable) {
-				t.Fatalf("noncanonical wire admitted: %+v %v", actor, err)
+			if e = c.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", scope); e != nil {
+				t.Fatal(e)
 			}
 		})
 	}

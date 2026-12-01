@@ -107,13 +107,13 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, snapshotRelations()...)
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	cart, err := snapshot(ctx, tx, actor, r.PathValue("storeID"))
+	cart, err := h.snapshot(ctx, tx, actor, r.PathValue("storeID"))
 	if err != nil {
 		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return

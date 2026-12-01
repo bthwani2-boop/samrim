@@ -7,16 +7,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime"
 	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 // A Customer cart is a DSH-owned draft. It is neither an Order nor a price,
@@ -82,18 +82,31 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 	return mux, nil
 }
 func fail(w http.ResponseWriter, status int, code string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	writeResponse(w, status, map[string]string{"error": code})
 }
+
 func reply(w http.ResponseWriter, value any) {
+	writeResponse(w, http.StatusOK, value)
+}
+
+// Every private Customer representation is fully encoded before committing
+// its HTTP status. An encoding failure never becomes an empty success.
+func writeResponse(w http.ResponseWriter, status int, value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		status = http.StatusServiceUnavailable
+		data = []byte("{\"error\":\"OWNER_UNAVAILABLE\"}")
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_ = json.NewEncoder(w).Encode(value)
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(append(data, '\n'))
 }
+
 func tokenOf(r *http.Request) string {
 	values := r.Header.Values("Authorization")
 	if len(values) != 1 {
@@ -117,7 +130,7 @@ func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 		return "", http.StatusUnauthorized
 	case subject.Role != identityaccess.CustomerRole:
 		return "", http.StatusForbidden
-	case subject.Subject == "" || len(subject.Subject) > 128 || strings.TrimSpace(subject.Subject) != subject.Subject:
+	case !identityaccess.ValidActorID(subject.Subject):
 		return "", http.StatusUnauthorized
 	default:
 		return subject.Subject, http.StatusOK
@@ -133,10 +146,7 @@ func (h *Handler) stillCurrent(ctx context.Context, token, actor string) int {
 	}
 	return http.StatusOK
 }
-func (h *Handler) begin(ctx context.Context, write bool, requiredRelations ...string) (*sql.Tx, error) {
-	if len(requiredRelations) == 0 {
-		return nil, errors.New("Customer transaction requires owner relations")
-	}
+func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
 	level := sql.LevelReadCommitted
 	if !write {
 		level = sql.LevelRepeatableRead
@@ -149,44 +159,43 @@ func (h *Handler) begin(ctx context.Context, write bool, requiredRelations ...st
 	// Never run Customer draft reads/writes against a protected or donor DB.
 	var databaseName, currentRole string
 	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database(), current_user").Scan(&databaseName, &currentRole); err != nil ||
-		!dbscope.IsCartPrincipal(databaseName, currentRole) {
+		!storeavailability.IsolatedCheckoutPrincipal(databaseName, currentRole) {
 		_ = tx.Rollback()
 		return nil, errors.New("Customer Cart requires an isolated DSH database and role")
-	}
-	if err = dbscope.Bind(ctx, tx, h.schema, requiredRelations...); err != nil {
-		_ = tx.Rollback()
-		return nil, err
 	}
 	return tx, nil
 }
 
-func snapshotRelations() []string {
-	return []string{"customer_carts", "customer_cart_lines", "offers", "products", "variants", "stores", "service_cities", "verticals"}
-}
-
-const getLinesSQL = `SELECT l.offer_id,o.variant_id,p.name,l.quantity,o.price_yer::text,
+func (h *Handler) cartLinesSQL() string {
+	return `SELECT l.offer_id,o.variant_id,p.name,l.quantity,o.price_yer::text,
     (s.published AND c.active AND vt.active AND p.active AND v.sellable AND
        v.required_attributes_valid AND o.published AND o.available AND
        o.price_yer > 0 AND o.stock_units >= l.quantity)
-    FROM customer_cart_lines l
-    JOIN offers o ON o.id=l.offer_id AND o.store_id=l.store_id
-    JOIN products p ON p.id=o.product_id
-    JOIN variants v ON v.id=o.variant_id
-    JOIN stores s ON s.id=l.store_id
-    JOIN service_cities c ON c.id=s.city_id
-    JOIN verticals vt ON vt.id=s.vertical_id
+    FROM ` + pq.QuoteIdentifier(h.schema) + `.customer_cart_lines l
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.offers o ON o.id=l.offer_id AND o.store_id=l.store_id
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.products p ON p.id=o.product_id
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.variants v ON v.id=o.variant_id
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.stores s ON s.id=l.store_id
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.service_cities c ON c.id=s.city_id
+    JOIN ` + pq.QuoteIdentifier(h.schema) + `.verticals vt ON vt.id=s.vertical_id
     WHERE l.actor_id=$1 AND l.store_id=$2 ORDER BY l.offer_id`
+}
 
-func snapshot(ctx context.Context, tx *sql.Tx, actor, store string) (Snapshot, error) {
+func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string) (Snapshot, error) {
 	result := Snapshot{ActorID: actor, StoreID: store, Lines: []Line{}}
-	err := tx.QueryRowContext(ctx, `SELECT version FROM customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
+	err := tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
 	if err != nil {
 		return result, err
 	}
-	rows, err := tx.QueryContext(ctx, getLinesSQL, actor, store)
+	// The owner must not publish an out-of-domain revision, including
+	// historical rows from a baseline that did not enforce the upper bound.
+	if result.Version < 0 || result.Version > maxJSONSafeInteger {
+		return Snapshot{}, errors.New("invalid stored Customer Cart revision")
+	}
+	rows, err := tx.QueryContext(ctx, h.cartLinesSQL(), actor, store)
 	if err != nil {
 		return result, err
 	}
@@ -214,13 +223,13 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, snapshotRelations()...)
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	value, err := snapshot(ctx, tx, actor, r.PathValue("storeID"))
+	value, err := h.snapshot(ctx, tx, actor, r.PathValue("storeID"))
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -236,7 +245,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	reply(w, value)
 }
 func validChange(change Change) bool {
-	if !operationRule.MatchString(change.OperationID) || change.ExpectedVersion == nil || *change.ExpectedVersion < 0 ||
+	if !operationRule.MatchString(change.OperationID) || change.ExpectedVersion == nil || *change.ExpectedVersion < 0 || *change.ExpectedVersion >= maxJSONSafeInteger ||
 		change.Lines == nil || len(change.Lines) > 20 {
 		return false
 	}
@@ -251,17 +260,8 @@ func validChange(change Change) bool {
 }
 func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
-	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if !resourceRule.MatchString(store) || media != "application/json" || err != nil ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery {
-		fail(w, 400, "INVALID_REQUEST")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var change Change
-	if decoder.Decode(&change) != nil || decoder.Decode(new(any)) != io.EOF || !validChange(change) {
+	if !resourceRule.MatchString(store) || !decodeCustomerCommand(w, r, 8192, &change) || !validChange(change) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -296,34 +296,42 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	reply(w, result)
 }
 func (h *Handler) change(ctx context.Context, actor, store, token string, change Change, digest []byte) (ChangeResult, int) {
-	tx, err := h.begin(ctx, true, append(snapshotRelations(), "customer_cart_commands")...)
+	tx, err := h.begin(ctx, true)
 	if err != nil {
 		return ChangeResult{}, 503
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO customer_carts(actor_id,store_id,version)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_carts(actor_id,store_id,version)
         VALUES ($1,$2,0) ON CONFLICT DO NOTHING`, actor, store)
 	if err != nil {
 		return ChangeResult{}, 503
 	}
 	var current int64
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM customer_carts
+	if err = tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts
         WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current); err != nil {
 		return ChangeResult{}, 503
 	}
+	// The locked stored revision is authoritative. Corruption is an owner
+	// failure, never an optimistic conflict or permission to retry a write.
+	if current < 0 || current > maxJSONSafeInteger {
+		return ChangeResult{}, http.StatusServiceUnavailable
+	}
 	var previousDigest []byte
 	var previousVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM customer_cart_commands
+	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands
         WHERE actor_id=$1 AND store_id=$2 AND operation_id=$3`, actor, store, change.OperationID).
 		Scan(&previousDigest, &previousVersion)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ChangeResult{}, 503
 	}
 	if err == nil {
+		if previousVersion < 1 || previousVersion > maxJSONSafeInteger || previousVersion > current {
+			return ChangeResult{}, http.StatusServiceUnavailable
+		}
 		if !bytes.Equal(previousDigest, digest) || current != previousVersion {
 			return ChangeResult{}, 409
 		}
-		result, readErr := snapshot(ctx, tx, actor, store)
+		result, readErr := h.snapshot(ctx, tx, actor, store)
 		if readErr != nil {
 			return ChangeResult{}, 503
 		}
@@ -335,17 +343,18 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		}
 		return ChangeResult{Cart: result, Replay: true}, 200
 	}
-	if current != *change.ExpectedVersion {
-		return ChangeResult{}, 409
+	if current != *change.ExpectedVersion || current == maxJSONSafeInteger {
+		return ChangeResult{}, http.StatusConflict
 	}
+	nextVersion := current + 1
 	// Replays of an already committed draft must be possible after a Store
 	// closes, loses publication, or runs out of stock. Only a *new* mutation
 	// checks current eligibility; the original operation remains readbackable.
 	if len(change.Lines) > 0 {
 		var allowed bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-            SELECT 1 FROM stores s JOIN service_cities c ON c.id=s.city_id
-            JOIN verticals v ON v.id=s.vertical_id
+            SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
+            JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
             WHERE s.id=$1 AND s.published AND c.active AND v.active)`, store).Scan(&allowed)
 		if err != nil {
 			return ChangeResult{}, 503
@@ -359,8 +368,8 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	for _, line := range change.Lines {
 		var allowed bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-            SELECT 1 FROM offers o JOIN products p ON p.id=o.product_id
-            JOIN variants v ON v.id=o.variant_id
+            SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.offers o JOIN `+pq.QuoteIdentifier(h.schema)+`.products p ON p.id=o.product_id
+            JOIN `+pq.QuoteIdentifier(h.schema)+`.variants v ON v.id=o.variant_id
             WHERE o.id=$1 AND o.store_id=$2 AND o.published AND o.available
                 AND o.price_yer>0 AND o.stock_units >= $3
                 AND p.active AND v.sellable AND v.required_attributes_valid)`,
@@ -372,24 +381,24 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 			return ChangeResult{}, 404
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
 		return ChangeResult{}, 503
 	}
 	for _, line := range change.Lines {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO customer_cart_lines(actor_id,store_id,offer_id,quantity)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines(actor_id,store_id,offer_id,quantity)
             VALUES ($1,$2,$3,$4)`, actor, store, line.OfferID, line.Quantity); err != nil {
 			return ChangeResult{}, 503
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE customer_carts SET version=version+1,updated_at=transaction_timestamp()
-        WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.schema)+`.customer_carts SET version=$3,updated_at=transaction_timestamp()
+        WHERE actor_id=$1 AND store_id=$2`, actor, store, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
-        VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, current+1); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
+        VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
-	value, err := snapshot(ctx, tx, actor, store)
+	value, err := h.snapshot(ctx, tx, actor, store)
 	if err != nil {
 		return ChangeResult{}, 503
 	}

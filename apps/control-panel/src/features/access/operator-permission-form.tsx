@@ -1,6 +1,6 @@
 "use client";
 
-import type { OperatorPermissionChange, OperatorPermissionRevision } from "@bthwani/identity";
+import { canChangeOperatorPermissionRevision, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { type OperatorPermission, operatorPermissionLabels, operatorPermissions } from "../session/operator-permissions";
@@ -27,19 +27,20 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
 
   const revision = permissions.find(item => item.permission === permission);
   const nextState = revision?.state === "ACTIVE" ? "REVOKED" : "ACTIVE";
-  const cleanReason = reason.trim();
-  const reasonLength = Array.from(cleanReason).length;
-  const canSave = !busy && !reviewRequired && Boolean(pending || (reasonLength >= 10 && reasonLength <= 500));
+  const cleanReason = normalizeOperatorPermissionReason(reason);
+  const revisionAvailable = canChangeOperatorPermissionRevision(nextState, revision?.version ?? 0);
+  const canSave = !busy && !reviewRequired && Boolean(pending || (revisionAvailable && cleanReason !== undefined));
 
   async function save() {
     if (!canSave || request.current) return;
-    const command = pending ?? {
+    const command = pending ?? (cleanReason === undefined ? null : {
       permission,
       state: nextState,
       expectedVersion: revision?.version ?? 0,
       operationId: crypto.randomUUID(),
       reason: cleanReason,
-    };
+    });
+    if (!command) return;
     const controller = new AbortController();
     request.current = controller;
     setPending(command);
@@ -96,12 +97,13 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
       <h2 id="operator-permission-change-heading">تغيير صلاحية</h2>
       <p>بعد اعتماد التغيير، يحتاج المشغّل المستهدف إلى تسجيل الدخول مجددًا.</p>
       {notice && <Alert type="warning" showIcon message={notice} />}
+      {!revisionAvailable && !pending && <Alert type="warning" showIcon message="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
       <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
         <Form.Item label="الصلاحية" htmlFor="operator-permission-change-scope">
           <Select id="operator-permission-change-scope" options={choices} value={permission}
             onChange={setPermission} disabled={Boolean(pending || reviewRequired)} />
         </Form.Item>
-        <Form.Item label="سبب التغيير" htmlFor="operator-permission-change-reason" extra="من 10 إلى 500 حرف.">
+        <Form.Item label="سبب التغيير" htmlFor="operator-permission-change-reason" extra="من 10 إلى 500 حرف، دون أسطر جديدة أو محارف غير صالحة.">
           <Input id="operator-permission-change-reason" value={reason} maxLength={1000}
             onChange={event => setReason(event.target.value)} disabled={Boolean(pending || reviewRequired)} />
         </Form.Item>

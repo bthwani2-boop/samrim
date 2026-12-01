@@ -1,16 +1,11 @@
-import {
-  type CaptainInterestInput,
-  type CaptainPhoneType,
-  type CaptainVehicleType,
-  DshPublicError,
-  submitCaptainInterest,
-  validCaptainInterest,
-} from "@bthwani/dsh";
+import type { CaptainPhoneType, CaptainVehicleType } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { Link } from "expo-router";
-import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { createCaptainInterestForm } from "./captain-interest-form";
 
 type Choice<T> = Readonly<{ value: T; label: string }>;
 const vehicles: readonly Choice<CaptainVehicleType>[] = [
@@ -28,42 +23,18 @@ const yesNo: readonly Choice<boolean>[] = [
   { value: true, label: "نعم" },
   { value: false, label: "لا" },
 ];
-const dshOrigin = process.env.EXPO_PUBLIC_CAPTAIN_SYNTHETIC_DSH_ORIGIN ?? "";
+const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
 
 /** Public contact intake only; DSH owns validation, storage and the receipt. */
 export default function CaptainInterestScreen() {
   const { theme } = useMobileAppearance();
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [city, setCity] = useState("");
-  const [district, setDistrict] = useState("");
-  const [vehicle, setVehicle] = useState<CaptainVehicleType>("MOTORCYCLE");
-  const [plate, setPlate] = useState<boolean | null>(null);
-  const [phoneType, setPhoneType] = useState<CaptainPhoneType>("SMART");
-  const [experienced, setExperienced] = useState(false);
-  const [details, setDetails] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [receipt, setReceipt] = useState<"received" | "unknown" | null>(null);
-  const [message, setMessage] = useState("");
-  const request = useRef<AbortController | null>(null);
-  const terminal = useRef(false);
-  useEffect(() => () => { request.current?.abort(); }, []);
-
-  const needsPlate = vehicle === "MOTORCYCLE" || vehicle === "ELECTRIC";
-  const input: CaptainInterestInput = {
-    name: name.trim(),
-    phone: phone.trim().replace(/[٠-٩۰-۹]/g, digit =>
-      String(digit.charCodeAt(0) - (digit <= "٩" ? 0x660 : 0x6f0))),
-    city: city.trim(),
-    district: district.trim(),
-    vehicleType: vehicle,
-    ...(needsPlate && plate !== null ? { plateRegistered: plate } : {}),
-    phoneType,
-    experienced,
-    ...(experienced && details.trim() ? { experienceDetails: details.trim() } : {}),
-  };
-  const canSubmit = !busy && !receipt && Boolean(dshOrigin) && validCaptainInterest(input);
-  const canEdit = () => !request.current && !terminal.current;
+  const [form] = useState(() => createCaptainInterestForm(dshOrigin));
+  const { draft, kind, message, needsPlate, canSubmit } =
+    useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
+  useEffect(() => form.cancel, [form]);
+  const { name, phone, city, district, vehicle, plate, phoneType, experienced, details } = draft;
+  const busy = kind === "pending";
+  const receipt = kind === "received" || kind === "unknown" ? kind : null;
   const labelStyle = { color: theme.color, fontWeight: "600" as const };
   const fieldStyle = {
     borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10,
@@ -76,6 +47,8 @@ export default function CaptainInterestScreen() {
     label: string, items: readonly Choice<T>[], current: T | null,
     choose: (value: T) => void, inline = false,
   ) {
+    const radio = createRadioGroup({ values: items.map(item => item.value), selected: current, disabled: busy,
+      web: Platform.OS === "web", canSelect: form.canEdit, onSelect: choose });
     return (
       <View style={{ gap: 5 }}>
         <Text style={labelStyle}>{label} *</Text>
@@ -84,10 +57,7 @@ export default function CaptainInterestScreen() {
           {items.map(item => {
             const checked = item.value === current;
             return (
-              <Pressable key={String(item.value)} accessibilityRole="radio"
-                accessibilityLabel={item.label} aria-checked={checked}
-                accessibilityState={{ checked, disabled: busy }} disabled={busy}
-                onPress={() => { if (canEdit() && !checked) choose(item.value); }}
+              <Pressable key={String(item.value)} {...radio(item.value)} accessibilityLabel={item.label}
                 style={{
                   ...(inline ? { flex: 1 } : {}),
                   minHeight: 44, justifyContent: "center", padding: 12,
@@ -107,47 +77,17 @@ export default function CaptainInterestScreen() {
   }
 
   function field(label: string, value: string, change: (value: string) => void,
-    maxLength: number, kind: "text" | "phone" | "details" = "text") {
+    kind: "text" | "phone" | "details" = "text") {
     return (
       <View style={{ gap: 5 }}>
         <Text style={labelStyle}>{label}{kind === "details" ? " (اختياري)" : " *"}</Text>
         <TextInput accessibilityLabel={label} style={fieldStyle} value={value}
-          onChangeText={next => { if (canEdit()) change(next); }}
-          maxLength={maxLength} editable={!busy}
+          onChangeText={change}
+          editable={!busy}
           {...(kind === "phone" ? { keyboardType: "phone-pad" as const, autoComplete: "tel" as const, placeholder: "77XXXXXXX" } : {})}
           {...(kind === "details" ? { multiline: true } : {})} />
       </View>
     );
-  }
-
-  async function submit() {
-    if (!canSubmit || !canEdit()) return;
-    const active = new AbortController();
-    request.current = active;
-    setBusy(true);
-    setMessage("");
-    try {
-      await submitCaptainInterest(dshOrigin, input, active.signal);
-      if (!active.signal.aborted) {
-        terminal.current = true;
-        setReceipt("received");
-      }
-    } catch (reason) {
-      if (active.signal.aborted) return;
-      if (reason instanceof DshPublicError && reason.code === "OPERATION_RESULT_UNKNOWN") {
-        terminal.current = true;
-        setReceipt("unknown");
-      } else {
-        setMessage(reason instanceof DshPublicError && reason.status === 429
-          ? "تم تجاوز عدد المحاولات المسموح. حاول لاحقًا."
-          : "تعذّر إرسال البيانات. تحقق من الحقول والاتصال.");
-      }
-    } finally {
-      if (request.current === active) {
-        request.current = null;
-        if (!active.signal.aborted) setBusy(false);
-      }
-    }
   }
 
   return (
@@ -170,37 +110,39 @@ export default function CaptainInterestScreen() {
                 : "تعذّر تأكيد استلام البيانات. ربما وصلت بالفعل، ويمكنك العودة إلى تسجيل الدخول."}
             </Text>
           </View>
+        ) : kind === "unavailable" ? (
+          <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+            استمارة التسجيل غير متاحة في هذه البيئة حاليًا.
+          </Text>
         ) : (
           <View style={{ gap: 14 }}>
             <Text style={{ color: theme.colorSecondary }}>
               سجّل بياناتك مرة واحدة. التسجيل لا يعني القبول، وسنتواصل هاتفيًا مع المناسبين فقط.
             </Text>
-            {field("الاسم الكامل", name, setName, 100)}
-            {field("رقم الهاتف", phone, setPhone, 13, "phone")}
-            {field("المدينة", city, setCity, 80)}
-            {field("الحي أو منطقة السكن", district, setDistrict, 100)}
-            {choices("نوع الدراجة", vehicles, vehicle, value => {
-              setVehicle(value);
-              setPlate(null);
-            })}
-            {needsPlate ? choices("هل الدراجة مرقمة؟", yesNo, plate, setPlate, true) : null}
-            {choices("نوع الهاتف المستخدم", phones, phoneType, setPhoneType)}
-            {choices("هل لديك خبرة سابقة بالتوصيل؟", yesNo, experienced, value => {
-              setExperienced(value);
-              setDetails("");
-            }, true)}
-            {experienced ? field("تفاصيل الخبرة", details, setDetails, 200, "details") : null}
+            {field("الاسم الكامل", name, value => form.setField("name", value))}
+            {field("رقم الهاتف", phone, value => form.setField("phone", value), "phone")}
+            {field("المدينة", city, value => form.setField("city", value))}
+            {field("الحي أو منطقة السكن", district, value => form.setField("district", value))}
+            {choices("نوع الدراجة", vehicles, vehicle, value => form.setField("vehicle", value))}
+            {needsPlate ? choices("هل الدراجة مرقمة؟", yesNo, plate, value => form.setField("plate", value), true) : null}
+            {choices("نوع الهاتف المستخدم", phones, phoneType, value => form.setField("phoneType", value))}
+            {choices("هل لديك خبرة سابقة بالتوصيل؟", yesNo, experienced, value => form.setField("experienced", value), true)}
+            {experienced ? field("تفاصيل الخبرة", details, value => form.setField("details", value), "details") : null}
             <Text style={{ color: theme.colorSecondary, fontSize: 12 }}>
               يعتمد التعاون على أجر المشوار وفق سياسة بثواني. تستخدم بياناتك لغرض التواصل
               بشأن فرص الانضمام، ويُسمح بالاطلاع عليها للمسؤولين المخولين فقط.
             </Text>
-            {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
+            {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+              {message === "rate-limited"
+                ? "تم تجاوز عدد المحاولات المسموح. حاول لاحقًا."
+                : "تعذّر إرسال البيانات. تحقق من الحقول."}
+            </Text> : null}
             {!dshOrigin ? (
               <Text style={{ color: theme.warningText }}>استمارة التسجيل غير متاحة في هذه البيئة حاليًا.</Text>
             ) : null}
             <Pressable accessibilityRole="button"
               accessibilityState={{ disabled: !canSubmit, busy }}
-              disabled={!canSubmit} onPress={() => { void submit(); }}
+              disabled={!canSubmit} onPress={() => { void form.submit(); }}
               style={{ backgroundColor: theme.actionBackground, padding: 15,
                 borderRadius: 12, opacity: canSubmit ? 1 : 0.5, minHeight: 48 }}>
               <Text style={{ color: theme.onAction, fontWeight: "700", textAlign: "center" }}>

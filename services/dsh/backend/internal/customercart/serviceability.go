@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 type DeliveryEvidence struct {
@@ -27,23 +28,6 @@ type DeliveryServiceability struct {
 }
 
 // Geographic eligibility only. It neither quotes a fee nor admits a fulfillment mode.
-func evaluateDeliveryDistance(storeCity, addressCity string, lat, lon, alat, alon float64, radius int64) (string, float64) {
-	valid := func(value, max float64) bool {
-		return !math.IsNaN(value) && !math.IsInf(value, 0) && math.Abs(value) <= max
-	}
-	if storeCity == "" || addressCity == "" || radius <= 0 || !valid(lat, 90) || !valid(alat, 90) || !valid(lon, 180) || !valid(alon, 180) {
-		return "UNAVAILABLE", 0
-	}
-	// Mean earth radius in metres is a geometric constant, not a business limit.
-	const earthRadius = 6371008.8
-	radians := func(v float64) float64 { return v * math.Pi / 180 }
-	a := math.Pow(math.Sin(radians(alat-lat)/2), 2) + math.Cos(radians(lat))*math.Cos(radians(alat))*math.Pow(math.Sin(radians(alon-lon)/2), 2)
-	distance := 2 * earthRadius * math.Asin(math.Sqrt(math.Max(0, math.Min(1, a))))
-	if storeCity != addressCity || distance > float64(radius) {
-		return "UNSERVICEABLE", distance
-	}
-	return "SERVICEABLE", distance
-}
 func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
@@ -60,13 +44,13 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false, "stores", "service_cities", "verticals", "customer_addresses", "service_city_delivery_policies")
+	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	result, err := readDeliveryServiceability(ctx, tx, actor, store, address)
+	result, err := h.readDeliveryServiceability(ctx, tx, actor, store, address)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -82,30 +66,44 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	reply(w, result)
 }
 
-// Both the geographic read and checkout review use this same owner snapshot.
-func readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, address string) (DeliveryServiceability, error) {
+// The serviceability endpoint and checkout review consume the same owner
+// snapshot. PostGIS computes the distance once, in metres, with the existing
+// mean-earth spherical radius. The unrounded result determines eligibility
+// and remains the evidence consumed by the distance fee estimate.
+func (h *Handler) readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, address string) (DeliveryServiceability, error) {
 	result := DeliveryServiceability{ActorID: actor, StoreID: store, AddressID: address, Status: "UNAVAILABLE"}
 	var evidence DeliveryEvidence
-	var lat, lon, alat, alon float64
-	// The private address join is actor-scoped even for unpublished/unknown Stores.
-	// Eligibility uses one owner snapshot; no browsing preference or caller coordinates.
-	err := tx.QueryRowContext(ctx, `SELECT s.city_id,a.city_id,a.version,p.version,p.radius_metres,
-  s.latitude,s.longitude,a.latitude,a.longitude
-  FROM stores s
-  JOIN service_cities sc ON sc.id=s.city_id AND sc.active
-  JOIN verticals v ON v.id=s.vertical_id AND v.active
-  JOIN customer_addresses a ON a.actor_id=$1 AND a.id=$3
-  JOIN service_cities ac ON ac.id=a.city_id AND ac.active
-  JOIN service_city_delivery_policies p ON p.city_id=s.city_id
-  WHERE s.id=$2 AND s.published AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL`, actor, store, address).Scan(
-		&evidence.StoreCityID, &evidence.AddressCityID, &evidence.AddressVersion, &evidence.PolicyVersion, &evidence.RadiusMetres, &lat, &lon, &alat, &alon)
-	if err == nil {
-		result.Status, evidence.DistanceMetres = evaluateDeliveryDistance(evidence.StoreCityID, evidence.AddressCityID, lat, lon, alat, alon, evidence.RadiusMetres)
-		if result.Status != "UNAVAILABLE" {
-			result.Evidence = &evidence
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	schema := pq.QuoteIdentifier(h.schema)
+	err := tx.QueryRowContext(ctx, `WITH delivery AS MATERIALIZED (
+  SELECT s.city_id AS store_city_id,a.city_id AS address_city_id,
+    a.version AS address_version,p.version AS policy_version,p.radius_metres,
+    public.ST_DistanceSphere(
+      public.ST_SetSRID(public.ST_MakePoint(s.longitude,s.latitude),4326),
+      public.ST_SetSRID(public.ST_MakePoint(a.longitude,a.latitude),4326),
+      6371008.8::double precision
+    ) AS distance_metres
+  FROM `+schema+`.stores s
+  JOIN `+schema+`.service_cities sc ON sc.id=s.city_id AND sc.active
+  JOIN `+schema+`.verticals v ON v.id=s.vertical_id AND v.active
+  JOIN `+schema+`.customer_addresses a ON a.actor_id=$1 AND a.id=$3
+  JOIN `+schema+`.service_cities ac ON ac.id=a.city_id AND ac.active
+  JOIN `+schema+`.service_city_delivery_policies p ON p.city_id=s.city_id
+  WHERE s.id=$2 AND s.published AND s.city_id<>'' AND a.city_id<>''
+    AND s.latitude BETWEEN -90 AND 90 AND s.longitude BETWEEN -180 AND 180
+    AND a.latitude BETWEEN -90 AND 90 AND a.longitude BETWEEN -180 AND 180
+    AND p.radius_metres>0
+)
+SELECT store_city_id,address_city_id,address_version,policy_version,radius_metres,distance_metres,
+  CASE WHEN store_city_id=address_city_id AND distance_metres<=radius_metres
+    THEN 'SERVICEABLE' ELSE 'UNSERVICEABLE' END
+FROM delivery`, actor, store, address).Scan(
+		&evidence.StoreCityID, &evidence.AddressCityID, &evidence.AddressVersion, &evidence.PolicyVersion, &evidence.RadiusMetres, &evidence.DistanceMetres, &result.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
 		return result, err
 	}
+	result.Evidence = &evidence
 	return result, nil
 }

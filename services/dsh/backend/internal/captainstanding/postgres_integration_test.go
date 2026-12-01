@@ -25,7 +25,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	dsn := os.Getenv("BTHWANI_CAPTAIN_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("NOT_RUN: dedicated isolated Captain PostgreSQL URL not configured")
+		t.Fatal("dedicated isolated Captain PostgreSQL URL not configured")
 	}
 	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"),
 		os.Getenv("PGHOSTADDR")) {
@@ -183,13 +183,15 @@ func isolatedCaptainTestDSN(raw, testContainer, pgHostAddr string) bool {
 		uri.Fragment != "" || uri.Opaque != "" {
 		return false
 	}
-	windowsOnly := uri.Host == "127.0.0.1:35327" && testContainer == ""
-	insideOwnContainer := uri.Host == "127.0.0.1:5432" &&
-		testContainer == "bthwani-session02-captain-pg"
-	if !windowsOnly && !insideOwnContainer {
+	password, hasPassword := uri.User.Password()
+	if !hasPassword || password == "" || uri.Host != "127.0.0.1:5432" ||
+		testContainer != "bthwani-session02-captain-pg" {
 		return false
 	}
-	params := uri.Query()
+	params, err := url.ParseQuery(uri.RawQuery)
+	if err != nil {
+		return false
+	}
 	// Refuse hostaddr (including duplicate or encoded forms), service and
 	// options so a validated URI cannot secretly switch host or search path.
 	return len(params) == 1 && len(params["sslmode"]) == 1 &&
@@ -214,6 +216,9 @@ func TestCaptainIsolatedPostgresRejectsRedirectedConnection(t *testing.T) {
 		{"container identity wrong", base, "another-container", "", false},
 		{"bad parse", "%zz", "bthwani-session02-captain-pg", "", false},
 		{"duplicate sslmode", base + "&sslmode=disable", "bthwani-session02-captain-pg", "", false},
+		{"malformed query", base + "&%zz=x", "bthwani-session02-captain-pg", "", false},
+		{"missing password", "postgres://bt_cap_s02@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable", "bthwani-session02-captain-pg", "", false},
+		{"unadmitted host port", "postgres://bt_cap_s02:synthetic-only@127.0.0.1:35327/refoundation_captain_agent02?sslmode=disable", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isolatedCaptainTestDSN(tc.dsn, tc.container, tc.hostaddr); got != tc.ok {

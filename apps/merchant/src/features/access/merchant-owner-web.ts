@@ -1,95 +1,162 @@
-import { DshPublicError } from "@bthwani/dsh";
-import { discardMerchantResponse, readMerchantJSON } from "./merchant-json.ts";
+import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
+import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
-type OwnerMethod = "GET" | "POST" | "PUT" | "PATCH";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{
   query: URLSearchParams;
   actorId: string;
-  method: OwnerMethod;
+  method: Exclude<Method, "DELETE">;
   signal: AbortSignal;
   change?: unknown;
   acceptedStatuses?: readonly number[];
   byteLimit?: number;
 }>;
+type Document = Record<string, unknown>;
+type State = { enabled: boolean; session: VerifiedIdentitySession | null; renewalRequired: boolean };
 
-// The BFF allows up to 15 seconds for owner commands. The browser's
-// complete request budget includes a bounded five-second body admission.
-const requestDeadlineMs = 20000;
-const bodyDeadlineMs = 5000;
-
-function asDocument(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
+function document(value: unknown): Document | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Document : null;
+}
+function exact(value: Document, keys: readonly string[]) {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+function merchant(value: unknown): VerifiedIdentitySession {
+  const session = parseVerifiedIdentitySession(value);
+  if (session.role !== "merchant") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return session;
+}
+function parseState(value: Document): State {
+  if (!exact(value, ["enabled", "session", "renewalRequired"]) ||
+      typeof value.enabled !== "boolean" || typeof value.renewalRequired !== "boolean" ||
+      (!value.enabled && (value.session !== null || value.renewalRequired))) {
+    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  }
+  return { enabled: value.enabled, session: value.session === null ? null : merchant(value.session), renewalRequired: value.renewalRequired };
 }
 
-export async function requestMerchantOwnerDocument({
-  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024,
-}: OwnerRequest): Promise<{ status: number; document: Record<string, unknown> }> {
+// Credential-changing calls are exclusive across same-origin tabs. Business
+// reads/writes hold shared locks; they cannot overlap credential replacement.
+async function browserLock<T>(signal: AbortSignal, mode: "exclusive" | "shared", run: () => Promise<T>): Promise<T> {
+  if (typeof navigator === "undefined" || !navigator.locks) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+  return navigator.locks.request("bthwani.merchant.session", { mode, signal }, async () => {
+    signal.throwIfAborted();
+    return run();
+  });
+}
+async function request(method: Method, query: string, encodedActor: string | undefined, data: string | undefined,
+  statuses: readonly number[], byteLimit: number, signal: AbortSignal, auth = false): Promise<{ status: number; document: Document }> {
   const writing = method !== "GET";
-  const invalid = () => new DshPublicError(502, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
-  const unknown = (status: number) => new DshPublicError(status, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE");
-  const network = () => new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
-  const stale = () => new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
+  const error = (status: number, code: string) => auth ? new IdentityClientError(status, code) : new DshPublicError(status, code);
+  const invalid = () => error(502, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
+  const stale = () => error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
   if (signal.aborted) throw stale();
-
   const budget = new AbortController();
-  const lifetime = AbortSignal.any([signal, budget.signal]);
-  const timer = setTimeout(() => budget.abort(), requestDeadlineMs);
+  const lifetime = auth && writing ? budget.signal : AbortSignal.any([signal, budget.signal]);
+  const timer = setTimeout(() => budget.abort(), 20000);
   let reply: Response | null = null;
   let stop!: () => void;
   const interrupted = new Promise<null>(resolve => { stop = () => resolve(null); });
   lifetime.addEventListener("abort", stop, { once: true });
   const current = () => {
-    if (signal.aborted) throw stale();
-    if (budget.signal.aborted) throw network();
+    if (signal.aborted && !(auth && writing)) throw stale();
+    if (budget.signal.aborted) throw error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
   };
-
   try {
     current();
     try {
-      // Race header acquisition as well as body consumption: an adapter
-      // that disregards AbortSignal must not retain an active UI operation.
-      const pending = fetch("/api/admission?" + query.toString(), {
+      const pending = fetch("/api/admission" + (query ? "?" + query : ""), {
         method, signal: lifetime, credentials: "same-origin", cache: "no-store", redirect: "error",
-        headers: { "X-Merchant-Context": actorId, ...(change === undefined ? {} : { "Content-Type": "application/json" }) },
-        ...(change === undefined ? {} : { body: JSON.stringify(change) }),
+        headers: { ...(encodedActor === undefined ? {} : { "X-Merchant-Context": encodedActor }),
+          ...(data === undefined ? {} : { "Content-Type": "application/json" }) },
+        ...(data === undefined ? {} : { body: data }),
       }).then(response => {
-        if (lifetime.aborted) {
-          discardMerchantResponse(response);
-          return null;
-        }
+        if (lifetime.aborted) { discardResponse(response); return null; }
         return response;
       });
       reply = await Promise.race([pending, interrupted]);
     } catch {
       current();
-      throw network();
+      throw error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
     }
     current();
-    if (!reply) throw network();
-
-    const noStore = reply.headers.get("Cache-Control")?.toLowerCase().split(",")
-      .some(value => value.trim() === "no-store");
-    if (!noStore || (reply.ok && !acceptedStatuses.includes(reply.status))) {
-      throw reply.ok ? invalid() : unknown(reply.status);
+    if (!reply) throw error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
+    if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
+        (reply.ok && !statuses.includes(reply.status))) throw invalid();
+    if (reply.status === 204) {
+      if (method !== "DELETE" || reply.body !== null || ![null, "0"].includes(reply.headers.get("Content-Length")) ||
+          reply.headers.has("Transfer-Encoding")) throw invalid();
+      if (signal.aborted) throw stale();
+      return { status: 204, document: {} };
     }
-    const document = asDocument(await readMerchantJSON(
-      reply, lifetime, reply.ok ? byteLimit : Math.min(byteLimit, 4096), bodyDeadlineMs,
-    ));
+    const value = document(await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: reply.ok ? byteLimit : 4096, timeoutMs: 5000 }));
     current();
+    if (signal.aborted) throw stale();
     if (!reply.ok) {
-      const code = document && Object.keys(document).length === 1 &&
-        Object.hasOwn(document, "code") && typeof document.code === "string" && document.code
-        ? document.code : null;
-      if (!code || (writing && reply.status >= 500)) throw unknown(reply.status);
-      throw new DshPublicError(reply.status, code);
+      const code = value && exact(value, ["code"]) && typeof value.code === "string" && /^[A-Z0-9_]{1,64}$/u.test(value.code) ? value.code : null;
+      throw error(reply.status, writing && (reply.status >= 500 || !code) ? "OPERATION_RESULT_UNKNOWN" : code ?? "OWNER_UNAVAILABLE");
     }
-    if (!document) throw invalid();
-    return { status: reply.status, document };
+    if (!value) throw invalid();
+    return { status: reply.status, document: value };
   } finally {
     clearTimeout(timer);
     lifetime.removeEventListener("abort", stop);
-    if (reply) discardMerchantResponse(reply);
+    if (reply) discardResponse(reply);
   }
+}
+
+export async function requestMerchantOwnerDocument({
+  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024,
+}: OwnerRequest): Promise<{ status: number; document: Document }> {
+  if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  let encodedActor: string;
+  try {
+    encodedActor = encodeURIComponent(actorId);
+  } catch {
+    throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  }
+  // Capture the wire request before waiting for another tab's credential change.
+  const selector = query.toString();
+  const data = change === undefined ? undefined : JSON.stringify(change);
+  const statuses = [...acceptedStatuses];
+  return browserLock(signal, "shared", () => request(method, selector, encodedActor, data, statuses, byteLimit, signal));
+}
+export async function readBrowserAdmission(signal: AbortSignal) {
+  return browserLock(signal, "exclusive", async () => {
+    let state = parseState((await request("GET", "", undefined, undefined, [200], 4096, signal, true)).document);
+    if (state.renewalRequired) state = parseState((await request("POST", "", undefined, '{"refresh":true}', [200], 4096, signal, true)).document);
+    if (state.renewalRequired) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    return { enabled: state.enabled, session: state.session };
+  });
+}
+export async function readBrowserStanding(actorId: string, signal: AbortSignal) {
+  try {
+    const { document: value } = await requestMerchantOwnerDocument({
+      query: new URLSearchParams({ stores: "mine" }), actorId, method: "GET", signal, byteLimit: 262144,
+    });
+    if (!exact(value, ["standing"])) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+    const standing = standingFrom(value.standing);
+    if (standing.actorId !== actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+    return standing;
+  } catch (error) {
+    if (error instanceof DshPublicError && ["UNAUTHORIZED", "FORBIDDEN"].includes(error.code)) throw new IdentityClientError(error.status, error.code);
+    if (error instanceof DshPublicError) throw new MerchantStandingError(error.status, error.code);
+    throw error;
+  }
+}
+export async function requestBrowserAdmissionCode(phone: string, signal: AbortSignal) {
+  return browserLock(signal, "exclusive", async () => parseCustomerPhoneChallenge(
+    (await request("POST", "", undefined, JSON.stringify({ phone }), [201], 4096, signal, true)).document));
+}
+export async function submitBrowserAdmissionCode(ticket: string, code: string, signal: AbortSignal) {
+  return browserLock(signal, "exclusive", async () => {
+    const { document: value } = await request("POST", "", undefined, JSON.stringify({ ticket, code }), [200], 4096, signal, true);
+    try {
+      if (!exact(value, ["session"])) throw new Error();
+      return merchant(value.session);
+    } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
+  });
+}
+export async function signOutBrowserAdmission(signal: AbortSignal): Promise<void> {
+  await browserLock(signal, "exclusive", () => request("DELETE", "", undefined, undefined, [204], 4096, signal, true));
 }

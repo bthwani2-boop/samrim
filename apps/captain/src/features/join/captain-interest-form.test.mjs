@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createCaptainInterestForm } from "./captain-interest-form.ts";
+
+const origin = "https://dsh.example.invalid";
+const receipt = (body, status) => new Response(JSON.stringify(body), {
+  status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+});
+function filled(base = origin) {
+  const form = createCaptainInterestForm(base);
+  form.setField("name", "  اسم تجريبي  ");
+  form.setField("phone", " +٩٦٧۷۷۱۲۳۴۵۶۷ ");
+  form.setField("city", "صنعاء");
+  form.setField("district", "حي تجريبي");
+  form.setField("plate", false);
+  return form;
+}
+
+test("draft uses the owner scalar and byte domain without rewriting typed facts", () => {
+  const form = filled();
+  assert.equal(form.getSnapshot().canSubmit, true);
+  assert.equal(form.getSnapshot().draft.phone, " +٩٦٧۷۷۱۲۳۴۵۶۷ ");
+  form.setField("name", "😀".repeat(100));
+  assert.equal(form.getSnapshot().canSubmit, true);
+  form.setField("name", "😀".repeat(101));
+  assert.equal(form.getSnapshot().canSubmit, false);
+  for (const name of ["\ufeffاسم تجريبي", "اسم تجريبي\n", "اسم\ud800 تجريبي"]) {
+    form.setField("name", name);
+    assert.equal(form.getSnapshot().canSubmit, false);
+  }
+  form.setField("name", "اسم تجريبي");
+  form.setField("vehicle", "BICYCLE");
+  assert.equal(form.getSnapshot().draft.plate, null);
+  assert.equal(form.getSnapshot().canSubmit, true);
+  form.setField("vehicle", "ELECTRIC");
+  assert.equal(form.getSnapshot().canSubmit, false);
+  form.setField("plate", true);
+  form.setField("experienced", true);
+  form.setField("details", "خبرة");
+  form.setField("experienced", false);
+  assert.equal(form.getSnapshot().draft.details, "");
+  assert.equal(form.getSnapshot().canSubmit, true);
+  assert.equal(filled("").getSnapshot().canSubmit, false);
+});
+
+test("one synchronous submit owns the latest immutable draft and receipt", async t => {
+  const form = filled();
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), {
+      name: "اسم تجريبي", phone: "+967771234567", city: "صنعاء",
+      district: "حي تجريبي", vehicleType: "MOTORCYCLE", plateRegistered: false,
+      phoneType: "SMART", experienced: false,
+    });
+    return pending;
+  });
+  let updates = 0;
+  const unsubscribe = form.subscribe(() => { updates++; });
+  const before = form.getSnapshot();
+  const first = form.submit();
+  assert.equal(form.getSnapshot().kind, "pending");
+  assert.equal(form.getSnapshot().canSubmit, false);
+  form.setField("name", "اسم آخر");
+  await form.submit();
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(form.getSnapshot().draft.name, before.draft.name);
+  resolve(receipt({ received: true }, 202));
+  await first;
+  assert.equal(form.getSnapshot().kind, "received");
+  assert.equal(form.getSnapshot().draft.phone, "");
+  await form.submit();
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(updates, 2);
+  unsubscribe();
+  assert.equal(form.getServerSnapshot().kind, "editing");
+  assert.ok(Object.isFrozen(form.getSnapshot()));
+});
+
+test("only contract-confirmed validation or rate limiting permits retry", async t => {
+  for (const [status, body, kind] of [
+    [400, { error: "INVALID_REQUEST" }, "invalid"],
+    [429, { error: "RATE_LIMITED" }, "rate-limited"],
+  ]) {
+    const form = filled();
+    const network = t.mock.method(globalThis, "fetch", async () => receipt(body, status));
+    await form.submit();
+    assert.equal(form.getSnapshot().kind, "editing");
+    assert.equal(form.getSnapshot().message, kind);
+    assert.equal(form.getSnapshot().draft.phone, " +٩٦٧۷۷۱۲۳۴۵۶۷ ");
+    assert.equal(form.getSnapshot().canSubmit, true);
+    network.mock.restore();
+    const next = t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+    await form.submit();
+    assert.equal(form.getSnapshot().kind, "received");
+    next.mock.restore();
+  }
+});
+
+test("uncertain transport or invalid receipt is terminal for the current visit", async t => {
+  for (const response of [
+    () => receipt({}, 400),
+    () => receipt({ error: "RATE_LIMITED" }, 400),
+    () => receipt({ received: false }, 202),
+    () => receipt({}, 503),
+    () => { throw Error("synthetic connection lost"); },
+  ]) {
+    const form = filled();
+    const network = t.mock.method(globalThis, "fetch", async () => response());
+    await form.submit();
+    assert.equal(form.getSnapshot().kind, "unknown");
+    assert.equal(form.getSnapshot().canSubmit, false);
+    assert.equal(form.getSnapshot().draft.phone, "");
+    await form.submit();
+    assert.equal(network.mock.callCount(), 1);
+    network.mock.restore();
+  }
+});
+
+test("cancel invalidates a late receipt and permits only a new visit", async t => {
+  const form = filled();
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  let signal;
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    signal = init.signal;
+    return pending;
+  });
+  const first = form.submit();
+  form.cancel();
+  assert.equal(signal.aborted, true);
+  assert.equal(form.getSnapshot().kind, "unknown");
+  resolve(receipt({ received: true }, 202));
+  await first;
+  assert.equal(form.getSnapshot().kind, "unknown");
+  await form.submit();
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(filled().getSnapshot().canSubmit, true);
+  const idle = createCaptainInterestForm(origin);
+  idle.cancel();
+  await idle.submit();
+  assert.equal(idle.getSnapshot().kind, "editing");
+  assert.equal(network.mock.callCount(), 1);
+});
+
+
+test("confirmed receipt is irrevocable even if cleanup occurs during notification", async t => {
+  const form = filled();
+  t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+  const unsubscribe = form.subscribe(() => {
+    if (form.getSnapshot().kind === "received") form.cancel();
+  });
+  await form.submit();
+  unsubscribe();
+  assert.equal(form.getSnapshot().kind, "received");
+});
+
+test("invalid environment never dispatches or invents an uncertain receipt", async t => {
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("unsafe origin dispatched"));
+  const form = filled("http://dsh.example.invalid");
+  await form.submit();
+  assert.equal(form.getSnapshot().kind, "unavailable");
+  assert.equal(form.getSnapshot().canSubmit, false);
+  assert.equal(form.getSnapshot().draft.phone, "");
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("complete owner scalar domain remains submittable through the form", async t => {
+  const form = filled();
+  form.setField("name", "😀".repeat(100));
+  form.setField("city", "😀".repeat(80));
+  form.setField("district", "😀".repeat(100));
+  form.setField("experienced", true);
+  form.setField("details", "😀".repeat(200));
+  assert.equal(form.getSnapshot().canSubmit, true);
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const body = JSON.parse(init.body);
+    assert.equal(body.name, "😀".repeat(100));
+    assert.equal(body.city, "😀".repeat(80));
+    assert.equal(body.district, "😀".repeat(100));
+    assert.equal(body.experienceDetails, "😀".repeat(200));
+    return receipt({ received: true }, 202);
+  });
+  await form.submit();
+  assert.equal(form.getSnapshot().kind, "received");
+  assert.equal(network.mock.callCount(), 1);
+});

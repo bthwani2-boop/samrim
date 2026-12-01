@@ -2,20 +2,17 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 type cityPolicyAuditIdentity struct {
-	fakeIdentity
+	policyTestIdentity
 	calls            int
 	revokeAfterFirst bool
 }
@@ -72,7 +69,7 @@ func TestCityPolicyHistoryAuthorizationAndCursor(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &cityPolicyAuditFixture{}
-			identity := &cityPolicyAuditIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: tc.role}}, revokeAfterFirst: tc.revoke}
+			identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: tc.role}}, revokeAfterFirst: tc.revoke}
 			h, err := NewCityPolicyHandler(identity, fixture)
 			if err != nil {
 				t.Fatal(err)
@@ -92,59 +89,15 @@ func TestCityPolicyHistoryAuthorizationAndCursor(t *testing.T) {
 }
 
 func TestCityPolicyHistoryRealPostgres(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_MERCHANT_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: disposable Merchant PostgreSQL not configured")
-	}
-	if !isolatedMerchantTestDSN(dsn, os.Getenv("BTHWANI_MERCHANT_TEST_CONTAINER"), os.Getenv("PGHOSTADDR"), os.Getenv("BTHWANI_ISOLATED_TEST_MODE")) {
-		t.Fatal("non-isolated database")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	var database, role string
-	if err = db.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&database, &role); err != nil || database != "merchant_agent01" || role != "bthwani_session01" {
-		t.Fatal("fixture identity mismatch")
-	}
-	schema := fmt.Sprintf("dsh_test_history_%d", time.Now().UnixNano())
-	root := filepath.Join("..", "..", "..", "database", "schema")
-	files, err := os.ReadDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	for _, file := range files {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), ".sql") {
-			t.Fatal("unexpected baseline source")
-		}
-		data, e := os.ReadFile(filepath.Join(root, file.Name()))
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = tx.ExecContext(ctx, strings.ReplaceAll(string(data), "__SCHEMA__", schema)); e != nil {
-			t.Fatalf("baseline %s: %v", file.Name(), e)
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	defer db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
-	if _, err = db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden'),('aden',true,'Asia/Aden')"); err != nil {
+	db, ctx, schema, _ := orderabilityFixture(t, "history", 40*time.Second)
+	if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden'),('aden',true,'Asia/Aden')"); err != nil {
 		t.Fatal(err)
 	}
 	source, err := NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := &cityPolicyAuditIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}}
+	identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}}
 	h, err := NewCityPolicyHandler(identity, source, source)
 	if err != nil {
 		t.Fatal(err)
@@ -202,5 +155,37 @@ func TestCityPolicyHistoryRealPostgres(t *testing.T) {
 	var count int
 	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_operational_limits_audit WHERE city_id='sanaa'").Scan(&count); err != nil || count != 3 {
 		t.Fatal("audit changed or duplicate replay")
+	}
+}
+
+func TestCityPolicyHistoryRejectsReadContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, body string
+		chunked            bool
+	}{
+		{"bare query", cityAuditURL + "?", "", false},
+		{"empty selector", cityAuditURL + "?limit=2&", "", false},
+		{"content", cityAuditURL, "{}", false},
+		{"transfer encoding", cityAuditURL, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &cityPolicyAuditFixture{}
+			identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}}
+			h, err := NewCityPolicyHandler(identity, fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, tc.target, strings.NewReader(tc.body))
+			if tc.chunked {
+				req.TransferEncoding = []string{"chunked"}
+				req.ContentLength = -1
+			}
+			req.Header.Set("Authorization", "Bearer token")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || fixture.calls != 0 || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("invalid history request status=%d reads=%d: %s", rec.Code, fixture.calls, rec.Body.String())
+			}
+		})
 	}
 }

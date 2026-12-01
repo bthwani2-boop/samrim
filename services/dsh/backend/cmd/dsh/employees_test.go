@@ -10,9 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dbscope"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
@@ -33,18 +34,18 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 		name, testMode, containerMode, schema, listen, verifier, dbHost, database string
 		allowed                                                                   bool
 	}{
-		{"verified container", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, true},
+		{"verified container", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, true},
 		{"verified loopback", "true", "", "dsh_test_employees", "127.0.0.1:8080", "http://127.0.0.1:3302", "", "", true},
 		{"IPv6 loopback", "true", "", "dsh_test_employees", "[::1]:8080", "http://127.0.0.1:3302", "", "", true},
-		{"missing isolation", "", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"missing container mode", "true", "", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"protected schema", "true", "true", "dsh", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"empty isolated schema suffix", "true", "true", "dsh_test_", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong port", "true", "true", "dsh_test_employees", "0.0.0.0:8081", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong verifier", "true", "true", "dsh_test_employees", "0.0.0.0:8080", "https://outside.example", "postgres", dbscope.DevelopmentDatabase, false},
-		{"wrong database host", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "outside.example", dbscope.DevelopmentDatabase, false},
+		{"missing isolation", "", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"missing container mode", "true", "", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"protected schema", "true", "true", "dsh", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"empty isolated schema suffix", "true", "true", "dsh_test_", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong port", "true", "true", "dsh_test_employees", "0.0.0.0:8081", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong verifier", "true", "true", "dsh_test_employees", "0.0.0.0:8080", "https://outside.example", "postgres", storeavailability.DevelopmentDatabase, false},
+		{"wrong database host", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "outside.example", storeavailability.DevelopmentDatabase, false},
 		{"protected database", "true", "true", "dsh_test_employees", "0.0.0.0:8080", isolatedDSHVerifierURL, "postgres", "production", false},
-		{"wildcard shorthand", "true", "true", "dsh_test_employees", ":8080", isolatedDSHVerifierURL, "postgres", dbscope.DevelopmentDatabase, false},
+		{"wildcard shorthand", "true", "true", "dsh_test_employees", ":8080", isolatedDSHVerifierURL, "postgres", storeavailability.DevelopmentDatabase, false},
 		{"protected loopback schema", "true", "", "dsh", "127.0.0.1:8080", "http://127.0.0.1:3302", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,7 +72,8 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_EMPLOYEES_TEST") != "true" {
 		t.Skip("requires explicitly isolated DSH PostgreSQL")
 	}
-	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" {
+	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires isolated loopback DSH database")
 	}
 	db, err := discovery.OpenFromEnvironment()
@@ -79,6 +81,17 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	var admitted bool
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_refoundation'
+		AND current_user='bthwani_ci' AND session_user=current_user
+		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
+		AND d.datdba=r.oid AND r.rolcanlogin
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
+		t.Fatal("requires the disposable non-elevated CI database owner")
+	}
 	suffix := make([]byte, 5)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)

@@ -1,326 +1,266 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
-import * as dsh from "@bthwani/dsh";
-import { loadMappedRenderFixture } from "../../../../../tools/dev/mapped-render-fixture.mjs";
-import { discardCustomerResponse, readBoundedCustomerJSON } from "../access/bounded-customer-json.ts";
+import { identityOperations } from "@bthwani/identity";
+import { GET, PUT } from "../../../app/api/customer-auth/addresses+api.ts";
+import { GET as serviceability } from "../../../app/api/customer-auth/serviceability+api.ts";
+import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
+import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, writeVerifiedAddress } from "./address-transport.web.ts";
 
-const root = path.resolve(import.meta.dirname, "../../../../..");
-const source = path.join(import.meta.dirname, "address-transport.ts");
-const temp = mkdtempSync(path.join(tmpdir(), "bthwani-address-transport-"));
-let compiled;
-try {
-  const result = spawnSync(process.execPath, [path.join(root, "node_modules/@typescript/native/bin/tsc"), source,
-    "--ignoreConfig", "--noResolve", "--noCheck", "--target", "es2022", "--module", "commonjs",
-    "--inlineSourceMap", "--inlineSources", "--outDir", temp],
-    { cwd: root, encoding: "utf8", timeout: 20000, windowsHide: true });
-  assert.equal(result.status, 0, result.stderr || result.stdout);
-  compiled = readFileSync(path.join(temp, "address-transport.js"), "utf8");
-} finally { rmSync(temp, { recursive: true, force: true }); }
-
-const actor = "synthetic-customer-a";
+const browser = "http://localhost:18102";
+const path = "/api/customer-auth/addresses";
+const servicePath = "/api/customer-auth/serviceability";
+const actor = "fixture-customer";
 const id = "addr-" + "1".repeat(32);
-const after = "addr-" + "0".repeat(32);
 const store = "store-a";
-const origin = "http://127.0.0.1:3202";
-const bearer = Buffer.alloc(32, 14).toString("base64url");
-const change = { cityId: "sanaa", label: "Test home", details: "Synthetic address", latitude: 15.3, longitude: 44.2, expectedVersion: 0 };
-const { expectedVersion: _version, ...fields } = change;
+const token = Buffer.alloc(32, 19).toString("base64url");
+const change = { cityId: "sanaa", label: "Home", details: "Synthetic address", latitude: 15.3, longitude: 44.2, expectedVersion: 0 };
+const { expectedVersion: _expectedVersion, ...fields } = change;
 const address = { id, ...fields, version: 1 };
-const page = { actorId: actor, items: [address] };
-const readback = { actorId: actor, address };
-const receipt = { ...readback, replay: false };
-const serviceability = { actorId: actor, storeId: store, addressId: id, status: "UNAVAILABLE" };
-const signal = () => new AbortController().signal;
-const retainedModules = [];
-const failure = (status, code) => error => error instanceof dsh.DshPublicError && error.status === status && error.code === code;
-const json = (body, status = 200, cache = "no-store") => Response.json(body, { status, headers: { "Cache-Control": cache } });
-
-function harness(t, os = "web", configured = true) {
-  const expiresAt = Date.now() + 120000;
-  const state = (actorId = actor, expiry = expiresAt, role = "customer") =>
-    ({ enabled: true, session: { actorId, role, sessionExpiresAt: new Date(expiry).toISOString() } });
-  const admissions = [], replies = [], requests = [], nativeCalls = [];
-  let nativeOutcome = "ready";
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    requests.push({ url: String(url), ...init });
-    assert.ok(replies.length, "unexpected request");
-    const next = replies.shift();
-    if (next instanceof Error) throw next;
-    return typeof next === "function" ? next(init) : next;
+const signal = () => AbortSignal.timeout(8000);
+const session = (actorId = actor) => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() });
+const json = (res, status, body) => {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(body));
+};
+function request(route = path, query = "", method = "GET", body, overrides = {}) {
+  return new Request(browser + route + query, { method, headers: {
+    Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
+    Cookie: customerCookieName + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
+    ...(method === "PUT" ? { Origin: browser, "Content-Type": "application/json" } : {}), ...overrides,
+  }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+}
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return "http://127.0.0.1:" + server.address().port;
+}
+async function owners(t) {
+  let identity = session();
+  let revoked = false;
+  let revokeAfterWrite = false;
+  let nextFailure = null;
+  let row = null;
+  let badReceipt = false;
+  const calls = [];
+  const identityOrigin = await listen(t, (req, res) => {
+    assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, identity);
   });
-  const envKey = "EXPO_PUBLIC_CUSTOMER_SYNTHETIC_DSH_ORIGIN";
-  const previous = process.env[envKey];
-  let api;
-  try {
-    if (configured) process.env[envKey] = origin;
-    else delete process.env[envKey];
-    const fixture = loadMappedRenderFixture(compiled, source, {
-      "@bthwani/dsh": dsh,
-      "../access/bounded-customer-json": { discardCustomerResponse, readBoundedCustomerJSON },
-      "react-native": { Platform: { OS: os } },
-      "../access/customer-session-transport": {
-        async readCustomerAdmission() { return admissions.length ? admissions.shift() : state(); },
-        async withVerifiedNativeCustomerRead(s, ownerRead, expectedActor) {
-          nativeCalls.push({ signal: s, actor: expectedActor });
-          if (nativeOutcome === "signed-out" || nativeOutcome === "unavailable") return { kind: nativeOutcome };
-          const value = await ownerRead(bearer);
-          return nativeOutcome === "late-signout" ? { kind: "signed-out" } :
-            { kind: "ready", value, expiresAt: expiresAt - 1000 };
-        },
-      },
-    });
-    retainedModules.push(fixture);
-    api = fixture.exports;
-  } finally {
-    if (previous === undefined) delete process.env[envKey];
-    else process.env[envKey] = previous;
-  }
-  return { api, expiresAt, state, admissions, replies, requests, nativeCalls, native(kind) { nativeOutcome = kind; } };
+  const dshOrigin = await listen(t, async (req, res) => {
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    calls.push([req.method, req.url]);
+    if (nextFailure) {
+      const { status, code } = nextFailure;
+      nextFailure = null;
+      return json(res, status, { error: code });
+    }
+    const url = new URL(req.url, "http://localhost");
+    const actorId = identity.actorId;
+    if (url.pathname === "/v1/addresses") {
+      const after = url.searchParams.get("after");
+      return json(res, 200, { actorId, items: row && (!after || row.id > after) ? [row] : [] });
+    }
+    if (url.pathname === "/v1/carts/" + store + "/serviceability") {
+      assert.equal(url.searchParams.get("addressId"), id);
+      return json(res, 200, { actorId, storeId: store, addressId: id, status: "UNAVAILABLE" });
+    }
+    assert.equal(url.pathname, "/v1/addresses/" + id);
+    if (req.method === "GET") return row ? json(res, 200, { actorId, address: row }) : json(res, 404, { error: "ADDRESS_NOT_FOUND" });
+    assert.equal(req.method, "PUT");
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    const { expectedVersion, ...command } = JSON.parse(data);
+    const proposed = { id, ...command, version: expectedVersion + 1 };
+    const replay = JSON.stringify(row) === JSON.stringify(proposed);
+    if (!replay && (row?.version ?? 0) !== expectedVersion) return json(res, 409, { error: "ADDRESS_VERSION_CONFLICT" });
+    row = proposed;
+    if (revokeAfterWrite) revoked = true;
+    return json(res, 200, { actorId, address: badReceipt ? { ...row, label: "Different receipt" } : row, replay });
+  });
+  const config = {
+    BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identityOrigin, BTHWANI_ISOLATED_DSH_ORIGIN: dshOrigin,
+  };
+  const old = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+  Object.assign(process.env, config);
+  t.after(() => { for (const [key,value] of Object.entries(old)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  return { calls, identityOrigin, dshOrigin, row: () => row,
+    changeIdentity: value => { identity = value; },
+    revokeAfterWrite: () => { revokeAfterWrite = true; },
+    failNext: (status, code) => { nextFailure = { status, code }; },
+    badReceipt: () => { badReceipt = true; },
+  };
 }
 
-test("address admission rejects disabled, expired, malformed, foreign and aborted sessions before any owner request", async t => {
-  const h = harness(t);
-  for (const state of [
-    { enabled: false, session: null },
-    { enabled: true, session: null },
-    h.state(actor, h.expiresAt, "merchant"),
-    h.state("other-customer"),
-    h.state(actor, Date.now() - 1000),
-    { enabled: true, session: { actorId: actor, role: "customer", sessionExpiresAt: "invalid-date" } },
-  ]) {
-    h.admissions.push(state);
-    await assert.rejects(h.api.readVerifiedAddresses(signal(), actor), failure(401, "UNAUTHORIZED"));
-  }
-  const controller = new AbortController();
-  controller.abort();
-  await assert.rejects(h.api.readVerifiedAddresses(controller.signal, actor), { name: "AbortError" });
-  assert.equal(h.requests.length, 0);
+test("actual private address routes bind the actor, exact command, replay, pagination and serviceability", async t => {
+  const f = await owners(t);
+  assert.deepEqual(await (await GET(request())).json(), { actorId: actor, items: [] });
+  assert.equal((await GET(request(path, "?addressId=" + id))).status, 404);
+  const saved = await PUT(request(path, "?addressId=" + id, "PUT", change));
+  assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get("Cache-Control"), "no-store");
+  assert.equal(saved.headers.get("Set-Cookie"), null);
+  assert.deepEqual(await saved.json(), { actorId: actor, address, replay: false });
+  assert.deepEqual(await (await PUT(request(path, "?addressId=" + id, "PUT", change))).json(), { actorId: actor, address, replay: true });
+  const conflict = await PUT(request(path, "?addressId=" + id, "PUT", { ...change, label: "Other" }));
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: "ADDRESS_VERSION_CONFLICT" });
+  assert.deepEqual(await (await GET(request(path, "?addressId=" + id))).json(), { actorId: actor, address });
+  assert.deepEqual(await (await GET(request(path, "?after=" + id))).json(), { actorId: actor, items: [] });
+  assert.deepEqual(await (await serviceability(request(servicePath, "?storeId=" + store + "&addressId=" + id))).json(),
+    { actorId: actor, storeId: store, addressId: id, status: "UNAVAILABLE" });
+  assert.deepEqual(f.row(), address);
+  assert.equal(f.calls.length, 8);
 });
 
-test("Web address operations verify actor and expiry on both sides of the real route and parse owner evidence", async t => {
-  const h = harness(t);
-  const s = signal();
-  const shorter = h.expiresAt - 30000;
-  h.admissions.push(h.state(), h.state(actor, shorter));
-  h.replies.push(json(page), json(readback), json(serviceability), json(receipt));
-  assert.deepEqual(await h.api.readVerifiedAddresses(s, actor, after), { page, expiresAt: shorter });
-  assert.deepEqual(await h.api.readVerifiedAddress(s, actor, id), { address, expiresAt: h.expiresAt });
-  assert.deepEqual(await h.api.readVerifiedDeliveryServiceability(actor, store, id, s), serviceability);
-  assert.deepEqual(await h.api.writeVerifiedAddress(actor, id, change, s), receipt);
-  assert.deepEqual(h.requests.map(r => [r.method, r.url]), [
-    ["GET", "/api/customer-auth/addresses?after=" + after],
-    ["GET", "/api/customer-auth/addresses?addressId=" + id],
-    ["GET", "/api/customer-auth/serviceability?storeId=" + store + "&addressId=" + id],
-    ["PUT", "/api/customer-auth/addresses?addressId=" + id],
-  ]);
-  for (const r of h.requests) {
-    assert.equal(r.headers["X-Customer-Context"], actor);
-    assert.equal(r.credentials, "same-origin");
-    assert.equal(r.redirect, "error");
-    assert.equal(r.cache, "no-store");
-    assert.equal(r.signal, s);
+test("address boundary denies cross-origin, spoofed context, malformed query/body and wrong role before owner traffic", async t => {
+  const f = await owners(t);
+  for (const query of ["?actorId=other", "?after=bad", "?addressId=" + id + "&addressId=" + id, "?after=" + id + "&addressId=" + id]) {
+    assert.equal((await GET(request(path, query))).status, 400);
   }
-  assert.deepEqual(JSON.parse(h.requests[3].body), change);
-});
-
-test("Web reads reject wrong actor, invalid cache policy, missing address and lost owner replies", async t => {
-  const h = harness(t);
-  await assert.rejects(h.api.readVerifiedAddress(signal(), actor, "../foreign"), failure(400, "INVALID_REQUEST"));
-  assert.equal(h.requests.length, 0);
-  h.replies.push(json(page));
-  h.admissions.push(h.state(), h.state("other-customer"));
-  await assert.rejects(h.api.readVerifiedAddresses(signal(), actor), failure(401, "UNAUTHORIZED"));
-  h.replies.push(json(page, 200, "public"));
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(502, "OWNER_RESPONSE_INVALID"));
-  h.replies.push(json({ actorId: "other-customer", items: [] }));
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(502, "OWNER_RESPONSE_INVALID"));
-  h.replies.push(json({ error: "NOT_FOUND" }, 404));
-  await assert.rejects(h.api.readVerifiedAddress(signal(), actor, id), failure(404, "ADDRESS_REQUEST_REJECTED"));
-  h.replies.push(new Error("owner unavailable"));
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(503, "OWNER_UNAVAILABLE"));
-  h.replies.push(json(serviceability));
-  h.admissions.push(h.state(), h.state("other-customer"));
-  await assert.rejects(h.api.readVerifiedDeliveryServiceability(actor, store, id, signal()), failure(401, "UNAUTHORIZED"));
-});
-
-test("Web mutation preserves definite rejections but never retries or reports unknown outcomes as confirmed", async t => {
-  const h = harness(t);
-  for (const status of [400, 404, 409]) {
-    h.replies.push(json({ error: "rejected" }, status));
-    await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(status, "ADDRESS_REQUEST_REJECTED"));
+  for (const headers of [{ Origin: "http://foreign.invalid" }, { "Sec-Fetch-Site": "cross-site" }, { "X-Actor-Id": "other" }, { Host: "foreign.invalid" }]) {
+    assert.equal((await PUT(request(path, "?addressId=" + id, "PUT", change, headers))).status, 403);
   }
-  for (const response of [json({}, 503), new Error("lost response"), json({ ...receipt, actorId: "other-customer" })]) {
-    h.replies.push(response);
-    await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OPERATION_RESULT_UNKNOWN"));
-  }
-  h.replies.push(json(receipt));
-  h.admissions.push(h.state(), h.state("other-customer"));
-  await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OPERATION_RESULT_UNKNOWN"));
-  assert.equal(h.requests.length, 7, "one dispatch per explicit command");
-});
-
-test("Web reads reject noncanonical responses and release rejected bodies", async t => {
-  const h = harness(t);
-  const response = (body, headers, status = 200) => new Response(body, {
-    status, headers: { "Cache-Control": "no-store", ...headers },
+  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: "" }))).status, 401);
+  assert.equal((await GET(request(path, "", "GET", undefined, { "X-Customer-Context": "%ZZ" }))).status, 400);
+  assert.equal((await GET(request(path, "", "GET", undefined, { "X-Customer-Context": "foreign" }))).status, 403);
+  assert.equal((await PUT(request(path, "?addressId=" + id, "PUT", { ...change, unexpected: true }))).status, 400);
+  const ambiguous = new Request(request(path, "?addressId=" + id, "PUT", change), {
+    body: JSON.stringify(change).replace('"expectedVersion":0', '"expectedVersion":1,"expectedVersion":0'),
   });
-  for (const bad of [
-    response(JSON.stringify(page), { "Content-Type": "text/plain" }),
-    response(JSON.stringify(page), { "Content-Type": "application/json", "Content-Length": "32769" }),
-    response(JSON.stringify(page) + " ".repeat(32769), { "Content-Type": "application/json" }),
-    json(page, 201),
-  ]) {
-    h.replies.push(bad);
-    await assert.rejects(h.api.readVerifiedAddresses(signal(), actor), failure(502, "OWNER_RESPONSE_INVALID"));
-  }
-  let cancelled = false;
-  h.replies.push(response(new ReadableStream({ cancel() { cancelled = true; } }), { "Content-Type": "application/json" }, 409));
-  await assert.rejects(h.api.readVerifiedAddresses(signal(), actor), failure(409, "ADDRESS_REQUEST_REJECTED"));
-  assert.equal(cancelled, true);
+  assert.equal((await PUT(ambiguous)).status, 400);
+  assert.equal((await serviceability(request(servicePath, "?storeId=UPPER&addressId=" + id))).status, 400);
+  f.changeIdentity({ ...session(), role: "merchant" });
+  assert.equal((await GET(request())).status, 403);
+  assert.equal(f.calls.length, 0);
+  process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.identityOrigin;
+  assert.equal((await GET(request())).status, 503);
+  assert.equal(f.calls.length, 0);
 });
 
-test("Web address save rejects invalid success evidence without replay", async t => {
-  const h = harness(t);
-  for (const bad of [
-    new Response(JSON.stringify(receipt), { headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } }),
-    new Response(JSON.stringify(receipt) + " ".repeat(32769), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
-    json(receipt, 201),
-  ]) {
-    h.replies.push(bad);
-    await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OPERATION_RESULT_UNKNOWN"));
-  }
-  assert.equal(h.requests.length, 3);
-  assert.ok(h.requests.every(r => r.method === "PUT"));
+test("uncertain write and mismatched receipt never become definitive rejections", async t => {
+  const f = await owners(t);
+  f.failNext(409, "UNRELATED");
+  assert.deepEqual(await (await PUT(request(path, "?addressId=" + id, "PUT", change))).json(), { error: "OPERATION_RESULT_UNKNOWN" });
+  f.failNext(404, "CITY_UNAVAILABLE");
+  const rejected = await PUT(request(path, "?addressId=" + id, "PUT", change));
+  assert.equal(rejected.status, 404);
+  assert.deepEqual(await rejected.json(), { error: "CITY_UNAVAILABLE" });
+  f.badReceipt();
+  assert.deepEqual(await (await PUT(request(path, "?addressId=" + id, "PUT", change))).json(), { error: "OPERATION_RESULT_UNKNOWN" });
+  f.revokeAfterWrite();
+  const next = { ...change, expectedVersion: 1, label: "Updated" };
+  assert.deepEqual(await (await PUT(request(path, "?addressId=" + id, "PUT", next))).json(), { error: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.row().version, 2);
+  assert.equal((await GET(request())).status, 401);
+  assert.equal(f.calls.length, 4);
 });
 
-test("Web address save abort releases a stalled body and permits independent readback", async t => {
-  const h = harness(t);
-  const controller = new AbortController();
-  let streamController, cancelled = false, timer;
-  h.replies.push(new Response(new ReadableStream({
-    start(c) { streamController = c; },
-    cancel() { cancelled = true; },
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }));
-  const pending = h.api.writeVerifiedAddress(actor, id, change, controller.signal)
-    .then(() => "UNEXPECTED_SUCCESS", error => ({ status: error.status, code: error.code }));
-  try {
-    await new Promise(resolve => setImmediate(resolve));
-    controller.abort();
-    const watchdog = new Promise(resolve => { timer = setTimeout(() => resolve("STALLED"), 500); });
-    assert.deepEqual(await Promise.race([pending, watchdog]), { status: 503, code: "OPERATION_RESULT_UNKNOWN" });
-    assert.equal(cancelled, true);
-  } finally {
-    clearTimeout(timer);
-    if (!cancelled) streamController.close();
-    await pending;
-  }
-  assert.equal(h.requests.length, 1);
-  h.replies.push(json(readback));
-  assert.deepEqual(await h.api.readVerifiedAddress(signal(), actor, id), { address, expiresAt: h.expiresAt });
-  assert.deepEqual(h.requests.map(r => r.method), ["PUT", "GET"]);
-});
-
-test("Android uses the real DSH SDK within verified native scope and bounds expiry", async t => {
-  const h = harness(t, "android");
-  const s = signal();
-  h.replies.push(json(page), json(readback), json(receipt), json(serviceability));
-  assert.deepEqual(await h.api.readVerifiedAddresses(s, actor, after), { page, expiresAt: h.expiresAt - 1000 });
-  assert.deepEqual(await h.api.readVerifiedAddress(s, actor, id), { address, expiresAt: h.expiresAt - 1000 });
-  assert.deepEqual(await h.api.writeVerifiedAddress(actor, id, change, s), receipt);
-  assert.deepEqual(await h.api.readVerifiedDeliveryServiceability(actor, store, id, s), serviceability);
-  assert.deepEqual(h.requests.map(r => [r.method, r.url]), [
-    ["GET", origin + "/v1/addresses?after=" + after],
-    ["GET", origin + "/v1/addresses/" + id],
-    ["PUT", origin + "/v1/addresses/" + id],
-    ["GET", origin + "/v1/carts/" + store + "/serviceability?addressId=" + id],
-  ]);
-  for (const request of h.requests) {
-    assert.equal(request.headers.Authorization, "Bearer " + bearer);
-    assert.equal(request.credentials, "omit");
-    assert.ok(request.signal instanceof AbortSignal);
-    assert.notEqual(request.signal, s, "owner SDK owns the bounded transport signal");
-    assert.equal(request.signal.aborted, false);
-  }
-  assert.ok(h.nativeCalls.every(r => r.actor === actor && r.signal === s));
-  assert.deepEqual(JSON.parse(h.requests[2].body), change);
-});
-
-test("Android caller cancellation interrupts the actual SDK transport and discards a late response", async t => {
-  const h = harness(t, "android");
-  const controller = new AbortController();
-  let entered, release;
-  const dispatched = new Promise(resolve => { entered = resolve; });
-  const late = new Promise(resolve => { release = resolve; });
-  let transportSignal, cancelled = false;
-  h.replies.push(init => {
-    transportSignal = init.signal;
-    entered();
-    return late;
+test("browser requests use HttpOnly cookie boundary and bind Unicode actor and immutable write receipt", async t => {
+  const f = await owners(t);
+  const unicode = "fixture-\u0639\u0644\u064A";
+  let current = session(unicode);
+  f.changeIdentity(current);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  const fetch = globalThis.fetch;
+  let afterChange = false;
+  const mutable = { ...change };
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
+    if (typeof url === "string" && (url.startsWith(path) || url.startsWith(servicePath))) {
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.headers["X-Customer-Context"], encodeURIComponent(unicode));
+      assert.equal(init.headers.Authorization, undefined);
+      const target = new URL(url, browser);
+      const outgoing = request(target.pathname, target.search, init.method, init.body ? JSON.parse(init.body) : undefined, init.headers);
+      if (init.method === "PUT") mutable.label = "Changed after dispatch";
+      const reply = await (target.pathname === servicePath ? serviceability : init.method === "PUT" ? PUT : GET)(outgoing);
+      if (afterChange) current = session("other-customer");
+      return reply;
+    }
+    return fetch(url, init);
   });
-  const response = new Response(new ReadableStream({
-    cancel() { cancelled = true; },
-  }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-  const pending = h.api.readVerifiedAddresses(controller.signal, actor);
-  try {
-    await dispatched;
-    assert.notEqual(transportSignal, controller.signal);
-    assert.equal(transportSignal.aborted, false);
+  assert.deepEqual((await readVerifiedAddresses(signal())).page, { actorId: unicode, items: [] });
+  assert.deepEqual(await writeVerifiedAddress(unicode, id, mutable, signal()), { actorId: unicode, address, replay: false });
+  assert.equal(f.row().label, "Home");
+  assert.deepEqual((await readVerifiedAddress(signal(), unicode, id)).address, address);
+  assert.equal((await readVerifiedDeliveryServiceability(unicode, store, id, signal())).status, "UNAVAILABLE");
+  await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, label: "Different" }, signal()), { status: 409, code: "ADDRESS_VERSION_CONFLICT" });
+  afterChange = true;
+  await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, expectedVersion: 1 }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.row().version, 2);
+  await assert.rejects(readVerifiedAddresses(signal(), unicode), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 6);
+});
+
+test("native adapter uses original SDK with isolated emulator admission and rejects detached results", async t => {
+  const f = await owners(t);
+  const fetch = globalThis.fetch;
+  const dsh = new URL(f.dshOrigin), identity = new URL(f.identityOrigin);
+  const identityOrigin = "http://10.0.2.2:" + identity.port;
+  const dshOrigin = "http://10.0.2.2:" + dsh.port;
+  let current = session();
+  let denyAfter = false, expireAfter = false;
+  const binding = {
+    platform: "android", isDevice: false, identityOrigin, dshOrigin,
+    readAdmission: async () => ({ enabled: true, session: current }),
+    async withRead(lifetime, run, expected) {
+      if (current.actorId !== expected) return { kind: "signed-out" };
+      const value = await run(token);
+      lifetime.throwIfAborted();
+      return denyAfter ? { kind: "signed-out" } : { kind: "ready", value, expiresAt: expireAfter ? 0 : Date.parse(current.sessionExpiresAt) };
+    },
+  };
+  const api = createNativeAddressTransport(binding);
+  const device = createNativeAddressTransport({ ...binding, isDevice: true });
+  const otherPlatform = createNativeAddressTransport({ ...binding, platform: "ios" });
+  const sameOwner = createNativeAddressTransport({ ...binding, dshOrigin: identityOrigin });
+  const missingOwner = createNativeAddressTransport({ ...binding, dshOrigin: undefined });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const parsed = new URL(url);
+    assert.equal(parsed.origin, dshOrigin);
+    return fetch(new URL(parsed.pathname + parsed.search, f.dshOrigin), init);
+  });
+  for (const denied of [device, otherPlatform, sameOwner, missingOwner]) {
+    await assert.rejects(denied.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
+  await assert.rejects(api.readVerifiedAddress(signal(), actor, "invalid"), { code: "INVALID_REQUEST" });
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual((await api.readVerifiedAddresses(signal())).page.items, []);
+  assert.deepEqual(await api.writeVerifiedAddress(actor, id, change, signal()), { actorId: actor, address, replay: false });
+  assert.deepEqual((await api.readVerifiedAddress(signal(), actor, id)).address, address);
+  assert.equal((await api.readVerifiedDeliveryServiceability(actor, store, id, signal())).status, "UNAVAILABLE");
+  await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "ADDRESS_VERSION_CONFLICT" });
+  expireAfter = true;
+  await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  expireAfter = false;
+  denyAfter = true;
+  await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, expectedVersion: 1 }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.row().version, 2);
+  denyAfter = false;
+  current = session("other");
+  await assert.rejects(api.readVerifiedAddresses(signal(), actor), { code: "UNAUTHORIZED" });
+  assert.equal(f.calls.length, 7);
+  await assert.rejects(sameOwner.readVerifiedAddresses(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(f.calls.length, 7);
+});
+
+test("abandoning the view after dispatch returns an unknown write without trusting delayed data", async () => {
+  const controller = new AbortController();
+  let dispatches = 0;
+  const result = runAddressOperation(controller.signal, true, async (_signal, dispatch) => {
+    dispatch(); dispatches++;
     controller.abort();
-    await assert.rejects(pending, failure(0, "OWNER_RESPONSE_STALE"));
-    assert.equal(transportSignal.aborted, true);
-    assert.equal(h.requests.length, 1);
-  } finally {
-    release(response);
-    await pending.catch(() => {});
-    await new Promise(resolve => setImmediate(resolve));
-  }
-  assert.equal(cancelled, true);
-  h.replies.push(json(page));
-  assert.deepEqual(await h.api.readVerifiedAddresses(signal(), actor), { page, expiresAt: h.expiresAt - 1000 });
-  assert.equal(h.requests.length, 2);
-  assert.equal(h.requests[1].signal.aborted, false);
-});
-
-test("Android unavailable or revoked native scope does not expose owner data or permit an unconfirmed save", async t => {
-  const h = harness(t, "android");
-  h.native("signed-out");
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(401, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.readVerifiedAddress(signal(), actor, id), failure(401, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.readVerifiedDeliveryServiceability(actor, store, id, signal()), failure(401, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OPERATION_RESULT_UNKNOWN"));
-  h.native("unavailable");
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(503, "OWNER_UNAVAILABLE"));
-  assert.equal(h.requests.length, 0);
-  h.native("late-signout");
-  h.replies.push(json(receipt));
-  await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OPERATION_RESULT_UNKNOWN"));
-  assert.equal(h.requests.length, 1);
-});
-
-test("Android without an admitted DSH origin never dispatches", async t => {
-  const h = harness(t, "android", false);
-  await assert.rejects(h.api.readVerifiedAddresses(signal()), failure(503, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.readVerifiedAddress(signal(), actor, id), failure(503, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.writeVerifiedAddress(actor, id, change, signal()), failure(503, "OWNER_UNAVAILABLE"));
-  await assert.rejects(h.api.readVerifiedDeliveryServiceability(actor, store, id, signal()), failure(503, "OWNER_UNAVAILABLE"));
-  assert.equal(h.requests.length, 0);
-  assert.equal(h.nativeCalls.length, 0);
-});
-
-test("Web and Android capture the same canonical command before asynchronous admission", async t => {
-  for (const os of ["web", "android"]) {
-    const h = harness(t, os);
-    const draft = { ...change, label: "\u0085Test home\u0085", details: "\ufeffSynthetic address" };
-    const canonical = { ...change, details: "\ufeffSynthetic address" };
-    h.replies.push(json({ ...receipt, address: { ...address, details: canonical.details } }));
-    const result = h.api.writeVerifiedAddress(actor, id, draft, signal());
-    draft.label = "different draft";
-    draft.expectedVersion = 9;
-    assert.deepEqual(await result, { ...receipt, address: { ...address, details: canonical.details } });
-    assert.deepEqual(JSON.parse(h.requests[0].body), canonical);
-  }
+    return "delayed-success";
+  });
+  await assert.rejects(result, { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(dispatches, 1);
 });

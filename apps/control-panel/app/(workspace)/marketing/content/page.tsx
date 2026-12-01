@@ -1,3 +1,5 @@
-import ContentWorkspace from "../../../../src/features/marketing/content-workspace";
+import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <ContentWorkspace title="المحتوى" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="المحتوى" description="تنظيم دورة مراجعة المحتوى والنشر من مالك المحتوى." owner="DSH" />;
+}

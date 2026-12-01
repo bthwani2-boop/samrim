@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"net/http"
 	"net/url"
+
+	"github.com/lib/pq"
 )
 
 func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -19,9 +21,9 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 			return
 		}
 	}
-	rawCursor := values.Get("cursor")
-	if values.Has("cursor") && (len(rawCursor) == 0 || len(rawCursor) > 512) {
-		errorJSON(w, 400, "INVALID_CURSOR")
+	cursor, err := readPublicCursor(r, "cities", "active")
+	if err != nil {
+		cursorError(w, err)
 		return
 	}
 	limit, ok := limitParam(r)
@@ -41,12 +43,12 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	const scope = "active"
-	after, err := parseCursor(rawCursor, "cities", scope, rev)
+	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
 		return
 	}
-	items, err := readActiveCities(ctx, tx, after, limit+1)
+	items, err := s.readActiveCities(ctx, tx, after, limit+1)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -63,8 +65,8 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 	jsonResponse(w, 200, result)
 }
 
-func readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
+func (s *Server) readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

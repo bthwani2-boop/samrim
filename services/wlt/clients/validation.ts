@@ -10,19 +10,32 @@ export function exactRecord(value: unknown, required: readonly string[], optiona
   return value as Record<string, unknown>;
 }
 
-// Shared WLT readback field validation and isolated native-origin admission.
-// The WLT Go boundary counts Unicode scalar values and uses strings.TrimSpace
-// and unicode.IsControl. JavaScript trim includes BOM and is not equivalent.
+// Identity owns the opaque actor reference. Bound its UTF-8 bytes, not
+// Unicode scalar count or UTF-16 length; do not trim or normalize identity.
+// Reject invalid Unicode before counting, without browser-only globals.
 export function actorValid(id: unknown): id is string {
-  return typeof id === "string" && id.length > 0 &&
-    !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(id) &&
-    Array.from(id).length <= 128;
+  if (typeof id !== "string" || id.length === 0 || id.length > 128 ||
+      /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(id)) return false;
+  let bytes = 0;
+  for (const character of id) {
+    const code = character.charCodeAt(0);
+    bytes += character.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (bytes > 128) return false;
+  }
+  return true;
 }
 
-// Whole YER stays decimal text: never coerce through a JS Number.
-export function amountValid(value: unknown, positive: boolean): value is string {
-  return typeof value === "string" &&
-    /^(0|[1-9][0-9]{0,37})$/.test(value) && (!positive || value !== "0");
+// A wallet aggregate is a nonnegative decimal projection, not one bigint entry.
+// Keep whole YER as exact text throughout the SDK.
+export function aggregateYerValid(value: unknown): value is string {
+  return typeof value === "string" && /^(0|[1-9][0-9]{0,37})$/.test(value);
+}
+
+// Every individual posting, allocation component and subscription uses the
+// PostgreSQL bigint domain. Only individual zero-valued allocation legs admit zero.
+export function int64YerValid(value: unknown, positive: boolean): value is string {
+  return aggregateYerValid(value) && value.length <= 19 &&
+    (!positive || value !== "0") && BigInt(value) <= 9223372036854775807n;
 }
 
 export function fundingIdValid(value: unknown): value is string {
@@ -48,4 +61,21 @@ export function isolatedNativeWltOrigin(
   const identity = emulatorPort(identityOrigin);
   const wallet = emulatorPort(wltOrigin);
   return identity !== null && wallet !== null && identity !== wallet ? wltOrigin : null;
+}
+
+// Every persisted WLT read uses the same exact PostgreSQL UTC instant
+// domain as its Go owner. Normalize the comparison key without rounding
+// microseconds or changing the original public timestamp.
+const utcStamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/;
+
+export function postgresUtcInstant(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const stamp = utcStamp.exec(value);
+  if (!stamp || stamp[0] !== value) return null;
+  const [, seconds = "", fraction = ""] = stamp;
+  const time = Date.parse(seconds + "Z");
+  if (seconds.startsWith("0000-") || !Number.isFinite(time) ||
+      new Date(time).toISOString().slice(0, 19) !== seconds ||
+      (seconds === "0001-01-01T00:00:00" && !/[1-9]/.test(fraction))) return null;
+  return seconds + "." + fraction.padEnd(6, "0");
 }

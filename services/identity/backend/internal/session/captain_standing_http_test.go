@@ -6,133 +6,258 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-func TestCaptainDSHApprovalIsCheckedAgainstVerifiedActor(t *testing.T) {
-	status, actorID := "APPROVED", "identity-actor"
-	allowed := 0
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/actors/me/captain-eligibility" ||
-			r.Header.Get("Authorization") != "Bearer verified-opaque-customer" ||
-			r.Header.Get("Cache-Control") != "no-store" {
-			w.WriteHeader(http.StatusForbidden)
-			return
+const standingDocument = "{\"actorId\":\"fixture-actor\",\"status\":\"APPROVED\",\"version\":1}"
+
+func assertStandingOwnerRequest(t *testing.T, r *http.Request) {
+	t.Helper()
+	if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/actors/me/captain-eligibility" {
+		t.Errorf("unexpected owner request: %s %s", r.Method, r.URL.RequestURI())
+	}
+	for name, want := range map[string]string{
+		"Authorization":   "Bearer fixture-bearer",
+		"Accept":          "application/json",
+		"Accept-Encoding": "identity",
+		"Cache-Control":   "no-store",
+	} {
+		values := r.Header.Values(name)
+		if len(values) != 1 || values[0] != want {
+			t.Errorf("incorrect %s metadata", name)
 		}
-		allowed++
+	}
+}
+
+func newStandingFixture(t *testing.T, handle http.HandlerFunc) *CaptainStandingHTTP {
+	t.Helper()
+	server := httptest.NewServer(handle)
+	t.Cleanup(server.Close)
+	peer, err := NewCaptainStandingHTTP(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.client.CloseIdleConnections)
+	return peer
+}
+
+func TestCaptainStandingOwnerRepresentation(t *testing.T) {
+	denied, unavailable := ErrCaptainStandingNotApproved, ErrCaptainStandingOwnerUnavailable
+	replace := func(old, new string) string { return strings.Replace(standingDocument, old, new, 1) }
+	cases := []struct {
+		name    string
+		body    string
+		status  int
+		headers http.Header
+		want    error
+	}{
+		{"same actor approved", standingDocument, 200, nil, nil},
+		{"utf8 media", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=UTF-8"}}, nil},
+		{"exact byte limit", standingDocument + strings.Repeat(" ", 4096-len(standingDocument)), 200, nil, nil},
+		{"foreign actor", replace("fixture-actor", "other-actor"), 200, nil, denied},
+		{"pending", replace("APPROVED", "PENDING"), 200, nil, denied},
+		{"suspended", replace("APPROVED", "SUSPENDED"), 200, nil, denied},
+		{"revoked", replace("APPROVED", "REVOKED"), 200, nil, denied},
+		{"zero version", replace("\"version\":1", "\"version\":0"), 200, nil, denied},
+		{"negative version", replace("\"version\":1", "\"version\":-1"), 200, nil, denied},
+		{"null version", replace("\"version\":1", "\"version\":null"), 200, nil, denied},
+		{"string version", replace("\"version\":1", "\"version\":\"1\""), 200, nil, denied},
+		{"overflow version", replace("\"version\":1", "\"version\":9223372036854775808"), 200, nil, denied},
+		{"missing version", replace(",\"version\":1", ""), 200, nil, denied},
+		{"duplicate status", replace("\"status\":", "\"status\":\"REVOKED\",\"status\":"), 200, nil, denied},
+		{"duplicate actor", replace("\"actorId\":", "\"actorId\":\"other-actor\",\"actorId\":"), 200, nil, denied},
+		{"duplicate version", replace("\"version\":1", "\"version\":0,\"version\":1"), 200, nil, denied},
+		{"wrong member case", replace("\"actorId\"", "\"ActorId\""), 200, nil, denied},
+		{"unknown member", strings.TrimSuffix(standingDocument, "}") + ",\"extra\":true}", 200, nil, denied},
+		{"trailing JSON", standingDocument + "{}", 200, nil, denied},
+		{"invalid UTF8", standingDocument + string([]byte{0xff}), 200, nil, denied},
+		{"empty body", "", 200, nil, denied},
+		{"oversize body", standingDocument + strings.Repeat(" ", 4097-len(standingDocument)), 200, nil, denied},
+		{"oversize length", standingDocument, 200, http.Header{"Content-Length": {"4097"}}, denied},
+		{"truncated body", standingDocument, 200, http.Header{"Content-Length": {"100"}}, unavailable},
+		{"duplicate media", standingDocument, 200, http.Header{"Content-Type": {"application/json", "application/json"}}, denied},
+		{"non JSON media", standingDocument, 200, http.Header{"Content-Type": {"text/html"}}, denied},
+		{"wrong charset", standingDocument, 200, http.Header{"Content-Type": {"application/json; charset=latin1"}}, denied},
+		{"unexpected media parameter", standingDocument, 200, http.Header{"Content-Type": {"application/json; boundary=other"}}, denied},
+		{"missing cache control", standingDocument, 200, http.Header{"Cache-Control": nil}, denied},
+		{"cacheable", standingDocument, 200, http.Header{"Cache-Control": {"public"}}, denied},
+		{"duplicate cache control", standingDocument, 200, http.Header{"Cache-Control": {"no-store", "no-store"}}, denied},
+		{"encoded", standingDocument, 200, http.Header{"Content-Encoding": {"gzip"}}, denied},
+		{"owner denial", standingDocument, 403, nil, denied},
+		{"owner not found", standingDocument, 404, nil, denied},
+		{"owner unauthorized", standingDocument, 401, nil, unavailable},
+		{"owner outage", standingDocument, 503, nil, unavailable},
+		{"redirect refused", standingDocument, 302, http.Header{"Location": {"/redirected"}}, unavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			peer := newStandingFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assertStandingOwnerRequest(t, r)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				for key, values := range tc.headers {
+					w.Header()[key] = values
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, tc.want) {
+				t.Fatalf("approval error = %v; want %v", got, tc.want)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("expected exactly one request, got %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestCaptainStandingOwnerTrailers(t *testing.T) {
+	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "X-Owner-Diagnostic"} {
+		for _, announced := range []bool{true, false} {
+			mode := "unannounced"
+			if announced {
+				mode = "announced"
+			}
+			t.Run(field+"/"+mode, func(t *testing.T) {
+				peer := newStandingFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					assertStandingOwnerRequest(t, r)
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/json")
+					if announced {
+						w.Header().Set("Trailer", field)
+					}
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					_, _ = io.WriteString(w, standingDocument)
+					key := field
+					if !announced {
+						key = http.TrailerPrefix + field
+					}
+					w.Header().Set(key, "fixture")
+				})
+				var want error
+				if field != "X-Owner-Diagnostic" {
+					want = ErrCaptainStandingNotApproved
+				}
+				if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, want) {
+					t.Fatalf("approval error = %v; want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestCaptainStandingInvalidInputsAndOrigins(t *testing.T) {
+	var calls atomic.Int32
+	peer := newStandingFixture(t, func(http.ResponseWriter, *http.Request) { calls.Add(1) })
+	for _, tc := range []struct{ bearer, actor string }{
+		{"", "fixture-actor"}, {" fixture-bearer", "fixture-actor"}, {"fixture bearer", "fixture-actor"},
+		{"fixture\tbearer", "fixture-actor"}, {"fixture-bearer", ""},
+	} {
+		if err := peer.Approved(t.Context(), tc.bearer, tc.actor); !errors.Is(err, ErrCaptainStandingNotApproved) {
+			t.Fatalf("invalid input admitted: %v", err)
+		}
+	}
+	var missing *CaptainStandingHTTP
+	if err := missing.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(err, ErrCaptainStandingNotApproved) {
+		t.Fatal(err)
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid input reached the owner")
+	}
+	for _, origin := range []string{
+		"", "https://dsh:3344", "http://example.invalid:3344", "http://localhost:0",
+		"http://127.0.0.1:65536", "http://127.0.0.1:3344/path", "http://127.0.0.1:3344?",
+		"http://127.0.0.1:3344#", "http://fixture@127.0.0.1:3344", "file:///fixture",
+	} {
+		t.Run(origin, func(t *testing.T) {
+			if p, e := NewCaptainStandingHTTP(origin); e == nil || p != nil {
+				t.Fatal("unsafe local origin admitted")
+			}
+		})
+	}
+}
+
+func TestCaptainStandingOwnerTLS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertStandingOwnerRequest(t, r)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"actorId":"%s","status":"%s","version":1}`, actorID, status)
+		_, _ = io.WriteString(w, standingDocument)
 	}))
-	defer s.Close()
-	reader, err := NewCaptainStandingHTTP(s.URL)
-	if err != nil {
+	t.Cleanup(server.Close)
+	anchor := filepath.Join(t.TempDir(), "owner-ca.pem")
+	if err := os.WriteFile(anchor, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = reader.Approved(context.Background(), "verified-opaque-customer", "identity-actor"); err != nil || allowed != 1 {
-		t.Fatalf("valid owner standing not accepted: %v, calls=%d", err, allowed)
-	}
-	actorID = "different-person"
-	if err = reader.Approved(context.Background(), "verified-opaque-customer", "identity-actor"); err == nil {
-		t.Fatal("DSH cross-actor standing permitted Identity Captain admission")
-	}
-	actorID = "identity-actor"
-	status = "SUSPENDED"
-	if err = reader.Approved(context.Background(), "verified-opaque-customer", "identity-actor"); err == nil {
-		t.Fatal("DSH suspended standing permitted Identity Captain admission")
-	}
-}
-func TestCaptainDSHOwnerURLFailsClosed(t *testing.T) {
-	for _, value := range []string{"http://example.com", "http://localhost:1234/path", "http://user:pass@localhost:3000", "file:///tmp/approval"} {
-		if _, err := NewCaptainStandingHTTP(value); err == nil {
-			t.Fatalf("unsafe standing URL accepted: %q", value)
+	for _, tc := range []struct{ origin, ca string }{
+		{"https://dsh:3344", ""}, {"https://dsh:3344", anchor + ".absent"},
+		{"http://dsh:3344", anchor}, {"https://dsh:443", anchor},
+		{"https://dsh:3344/path", anchor}, {"https://other.invalid:3344", anchor},
+	} {
+		if p, e := NewContainerCaptainStandingHTTP(tc.origin, tc.ca); e == nil || p != nil {
+			t.Fatal("unsafe private owner configuration admitted")
 		}
 	}
-}
-
-func TestCaptainDSHOutageIsUnavailableRatherThanAStandingDenial(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer s.Close()
-	client, err := NewCaptainStandingHTTP(s.URL)
+	owner, err := NewContainerCaptainStandingHTTP("https://dsh:3344", anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := client.Approved(context.Background(), "customer-bearer", "verified-id"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
-		t.Fatalf("DSH outage must be 503-like owner uncertainty, got %v", got)
+	t.Cleanup(owner.client.CloseIdleConnections)
+	transport, ok := owner.client.Transport.(*http.Transport)
+	if !ok || transport.Proxy != nil || !transport.DisableCompression || transport.TLSClientConfig == nil ||
+		transport.TLSClientConfig.InsecureSkipVerify || transport.TLSClientConfig.MinVersion < tls.VersionTLS12 ||
+		transport.TLSClientConfig.RootCAs == nil || owner.endpoint != "https://dsh:3344/v1/actors/me/captain-eligibility" {
+		t.Fatal("private owner trust boundary is not explicit")
+	}
+	for _, name := range []string{"trusted", "wrong root", "wrong hostname"} {
+		t.Run(name, func(t *testing.T) {
+			config := transport.TLSClientConfig.Clone()
+			var want error
+			switch name {
+			case "wrong root":
+				config.RootCAs = x509.NewCertPool()
+				want = ErrCaptainStandingOwnerUnavailable
+			case "wrong hostname":
+				config.ServerName = "wrong.invalid"
+				want = ErrCaptainStandingOwnerUnavailable
+			}
+			p, e := newCaptainStandingHTTP(server.URL, config)
+			if e != nil {
+				t.Fatal(e)
+			}
+			t.Cleanup(p.client.CloseIdleConnections)
+			if e = p.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(e, want) {
+				t.Fatalf("TLS approval error = %v; want %v", e, want)
+			}
+		})
 	}
 }
 
-func TestCaptainDSHTransportFailureIsOwnerUnavailable(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"actorId":"verified-id","status":"APPROVED","version":1}`))
-	}))
-	client, err := NewCaptainStandingHTTP(s.URL)
+func TestCaptainStandingOwnerCancellationAndDisconnect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("cancelled request reached owner") }))
+	peer, err := NewCaptainStandingHTTP(server.URL)
 	if err != nil {
+		server.Close()
 		t.Fatal(err)
 	}
-	s.Close()
-	if got := client.Approved(context.Background(), "customer-bearer", "verified-id"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
-		t.Fatalf("transport outage incorrectly treated as an eligibility denial: %v", got)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(peer.client.CloseIdleConnections)
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := client.Approved(ctx, "customer-bearer", "verified-id"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
-		t.Fatalf("cancelled owner read incorrectly treated as an eligibility denial: %v", got)
+	if got := peer.Approved(ctx, "fixture-bearer", "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
+		t.Fatalf("cancelled owner read = %v", got)
 	}
-}
-
-func TestCaptainContainerPeerAndDedicatedTLSRoots(t *testing.T) {
-	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, "{\"actorId\":\"verified-id\",\"status\":\"APPROVED\",\"version\":1}")
-	}))
-	defer s.Close()
-	dir := t.TempDir()
-	ca := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, origin := range []string{"http://dsh:3344", "https://other:3344", "https://dsh:3344/path", "http://127.0.0.1:3344", "https://dsh:3345"} {
-		if _, err := NewContainerCaptainStandingHTTP(origin, ca); err == nil {
-			t.Fatalf("unsafe origin accepted: %s", origin)
-		}
-	}
-	for _, path := range []string{"", filepath.Join(dir, "absent")} {
-		if _, err := NewContainerCaptainStandingHTTP("https://dsh:3344", path); err == nil {
-			t.Fatal("missing CA accepted")
-		}
-	}
-	peer, err := NewContainerCaptainStandingHTTP("https://dsh:3344", ca)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport, ok := peer.client.Transport.(*http.Transport)
-	if !ok || transport.TLSClientConfig.InsecureSkipVerify || transport.TLSClientConfig.MinVersion < tls.VersionTLS12 || transport.Proxy != nil {
-		t.Fatal("insecure container transport")
-	}
-	// Exercise the same transport against a real TLS server, including hostname
-	// and trust failures; the public constructor above pins the container origin.
-	trusted, err := newCaptainStandingHTTP(s.URL, transport.TLSClientConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = trusted.Approved(context.Background(), "opaque-bearer", "verified-id"); err != nil {
-		t.Fatal(err)
-	}
-	wrongRoots, _ := newCaptainStandingHTTP(s.URL, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: x509.NewCertPool()})
-	if err = wrongRoots.Approved(context.Background(), "opaque-bearer", "verified-id"); !errors.Is(err, ErrCaptainStandingOwnerUnavailable) {
-		t.Fatalf("untrusted peer accepted: %v", err)
-	}
-	wrongName, _ := newCaptainStandingHTTP(s.URL, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: transport.TLSClientConfig.RootCAs, ServerName: "wrong.invalid"})
-	if err = wrongName.Approved(context.Background(), "opaque-bearer", "verified-id"); !errors.Is(err, ErrCaptainStandingOwnerUnavailable) {
-		t.Fatalf("wrong peer name accepted: %v", err)
+	server.Close()
+	if got := peer.Approved(t.Context(), "fixture-bearer", "fixture-actor"); !errors.Is(got, ErrCaptainStandingOwnerUnavailable) {
+		t.Fatalf("disconnected owner read = %v", got)
 	}
 }

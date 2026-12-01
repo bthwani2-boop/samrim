@@ -1,4 +1,5 @@
-import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
+import { CaptainStandingError } from "@bthwani/dsh";
+import { IdentityClientError, normalizeYemeniMobile } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -8,7 +9,6 @@ import {
   leaveCaptainAdmission, readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode,
 } from "./admission-transport";
 import { hasActiveCaptainSession } from "./captain-session";
-import { CaptainStandingError } from "./captain-standing";
 
 function admissionError(error: unknown) {
   if (error instanceof IdentityClientError) {
@@ -32,9 +32,11 @@ function admissionError(error: unknown) {
 
 export default function CaptainIdentityGate() {
   const { theme } = useMobileAppearance();
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [standingReady, setStandingReady] = useState(false);
-  const [session, setSession] = useState<VerifiedIdentitySession | null>(null);
+  const [admission, setAdmission] = useState<Awaited<ReturnType<typeof readCaptainAdmission>> | null>(null);
+  const enabled = admission?.enabled ?? null;
+  const standingReady = admission?.standingReady ?? false;
+  const session = admission?.session ?? null;
+  const recoveryRequired = admission?.recoveryRequired ?? false;
   const [pending, setPending] = useState(false);
   const [phone, setPhone] = useState("");
   const phoneNumber = normalizeYemeniMobile(phone);
@@ -75,15 +77,10 @@ export default function CaptainIdentityGate() {
   const refresh = useCallback(() => {
     void run(async signal => {
       // No prior actor may be displayed while new Identity/DSH owner reads run.
-      setSession(null);
-      // An unresolved Identity/DSH read must not start a new admission flow.
-      setEnabled(null);
+      // An unresolved owner read cannot admit a new flow or expose an old actor.
+      setAdmission(null);
       const state = await readCaptainAdmission(signal);
-      if (!signal.aborted) {
-        setEnabled(state.enabled);
-        setStandingReady(state.standingReady !== false);
-        setSession(state.session);
-      }
+      if (!signal.aborted) setAdmission(state);
     }, true);
   }, [run]);
 
@@ -96,9 +93,7 @@ export default function CaptainIdentityGate() {
         // A result from before backgrounding cannot re-authorize the entry UI.
         controller.current?.abort();
         controller.current = null;
-        setSession(null);
-        setEnabled(null);
-        setStandingReady(false);
+        setAdmission(null);
         setBusy(false);
       }
     });
@@ -158,15 +153,21 @@ export default function CaptainIdentityGate() {
           // Keep the phone for the next verified check in this app session;
           // the short-lived Customer proof has already been revoked.
           setPending(true);
-          setSession(null);
+          setAdmission({ enabled: true, standingReady: true, recoveryRequired: false, session: null });
         } else {
           setPhone("");
           setPending(false);
-          setSession(result.session);
+          setAdmission({ enabled: true, standingReady: true, recoveryRequired: false, session: result.session });
         }
       } catch (error) {
-        if (!signal.aborted && error instanceof IdentityClientError &&
-            error.code === "PHONE_CHALLENGE_CONSUMED") {
+        // A consumed or uncertain proof cannot authorize another automatic
+        // exchange. A new attempt requires a freshly requested phone code.
+        if (!signal.aborted && (
+          (error instanceof IdentityClientError &&
+            ["PHONE_CHALLENGE_CONSUMED", "OPERATION_RESULT_UNKNOWN"].includes(error.code)) ||
+          (error instanceof CaptainStandingError &&
+            ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code))
+        )) {
           setTicket("");
           setCode("");
         }
@@ -177,11 +178,17 @@ export default function CaptainIdentityGate() {
 
   function signOut() {
     void run(async signal => {
-      try { await leaveCaptainAdmission(signal); }
-      finally {
-        setSession(null);
-        setTicket("");
-        setCode("");
+      // Conceal the old actor immediately. A failed or interrupted logout
+      // cannot reopen admission before a fresh owner/storage read.
+      setAdmission(null);
+      setTicket("");
+      setCode("");
+      setPending(false);
+      await leaveCaptainAdmission(signal);
+      if (!signal.aborted) {
+        setPhone("");
+        const state = await readCaptainAdmission(signal);
+        if (!signal.aborted) setAdmission(state);
       }
     });
   }
@@ -220,12 +227,20 @@ export default function CaptainIdentityGate() {
               {button("تسجيل الخروج", signOut)}
             </>
           ) : null}
-          {enabled && !verified && pending ? (
+          {enabled && recoveryRequired ? (
+            <>
+              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+                توجد جلسة سابقة أو عملية غير مكتملة على هذا الجهاز. يلزم إنهاؤها لدى Identity قبل تسجيل الدخول من جديد.
+              </Text>
+              {button("إنهاء الجلسة السابقة", signOut)}
+            </>
+          ) : null}
+          {enabled && !verified && !recoveryRequired && pending ? (
             <Text testID="captain-admission-pending" style={{ color: theme.color }}>
               تم تسجيل طلب أهليتك لدى DSH وهو بانتظار اعتماد المشغّل. لإعادة فحص الموافقة يلزم رمز تحقق جديد؛ رقم الهاتف وحده لا يفتح حساب الكابتن.
             </Text>
           ) : null}
-          {enabled && !verified && !ticket ? (
+          {enabled && !verified && !recoveryRequired && !ticket ? (
             <>
               <Text style={{ color: theme.color, fontWeight: "700", fontSize: 20 }}>تسجيل دخول الكابتن</Text>
               <View style={{ gap: 6 }}>
@@ -238,7 +253,7 @@ export default function CaptainIdentityGate() {
                 requestCode, busy || !phoneNumber || !standingReady, true)}
             </>
           ) : null}
-          {enabled && !verified && ticket ? (
+          {enabled && !verified && !recoveryRequired && ticket ? (
             <>
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.color, fontWeight: "600" }}>رمز التحقق</Text>

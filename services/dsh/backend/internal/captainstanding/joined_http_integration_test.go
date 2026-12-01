@@ -8,8 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	_ "github.com/lib/pq"
 )
 
@@ -56,6 +57,18 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER") != "bthwani-session02-captain-pg" {
 		t.Fatal("refusing joined test without named disposable test namespace")
 	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatal("joined test requires isolated Docker")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 {
+			t.Fatal("joined test requires network-none container")
+		}
+	}
 	dsn := os.Getenv("BTHWANI_CAPTAIN_TEST_DATABASE_URL")
 	u, err := url.Parse(dsn)
 	if err != nil || !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR")) || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
@@ -68,12 +81,12 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatal("disposable postgres password missing")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(8)
 	if err = db.PingContext(ctx); err != nil {
 		t.Fatal(err)
@@ -90,6 +103,15 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	suffix := fmt.Sprintf("%x", nonce)
 	identitySchema := "identity_test_captain_joined_" + suffix
 	dshSchema := "dsh_test_captain_joined_" + suffix
+	t.Cleanup(func() {
+		cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		for _, schema := range []string{dshSchema, identitySchema} {
+			if _, err := db.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+				t.Error("failed to remove owned synthetic schema")
+			}
+		}
+	})
 	testfixture.Fresh(t, ctx, db, "identity", identitySchema, captainJoinedMigrationDir("identity"))
 	testfixture.Fresh(t, ctx, db, "dsh", dshSchema, captainJoinedMigrationDir("dsh"))
 

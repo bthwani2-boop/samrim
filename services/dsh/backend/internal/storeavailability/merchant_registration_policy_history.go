@@ -2,13 +2,16 @@ package storeavailability
 
 import (
 	"context"
-	"database/sql"
 	"errors"
+
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Registration policy audit is sourced exclusively from immutable DSH commands.
@@ -29,7 +32,17 @@ type StoreRegistrationPolicyHistoryPage struct {
 
 var policyPositiveDecimal = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 
+// The three version-history consumers accept at most two actual selectors.
+// net/url intentionally ignores empty query segments; reject them before
+// decoding, while preserving normal percent-encoded values and key ordering.
 func policyHistoryParams(raw string) (limit int, before int64, ok bool) {
+	if raw == "" {
+		return 20, 0, true
+	}
+	first, rest, separated := strings.Cut(raw, "&")
+	if first == "" || (separated && (rest == "" || strings.Contains(rest, "&"))) {
+		return 0, 0, false
+	}
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return 0, 0, false
@@ -39,20 +52,20 @@ func policyHistoryParams(raw string) (limit int, before int64, ok bool) {
 		if len(entries) != 1 || (key != "limit" && key != "beforeVersion") {
 			return 0, 0, false
 		}
-		entry := entries[0]
-		if !policyPositiveDecimal.MatchString(entry) {
+		if !policyPositiveDecimal.MatchString(entries[0]) {
 			return 0, 0, false
 		}
-		number, parseErr := strconv.ParseInt(entry, 10, 64)
-		if parseErr != nil {
+		number, err := strconv.ParseInt(entries[0], 10, 64)
+		if err != nil {
 			return 0, 0, false
 		}
-		if key == "limit" {
+		switch key {
+		case "limit":
 			if number > 50 {
 				return 0, 0, false
 			}
 			limit = int(number)
-		} else {
+		case "beforeVersion":
 			before = number
 		}
 	}
@@ -66,15 +79,9 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, ErrRegistrationInvalid
 	}
-	tx, err := beginScopedStoreTx(ctx, s.grants.db, s.grants.schema,
-		&sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT c.result_version,c.enabled,c.terms_version,
+	rows, err := s.grants.db.QueryContext(ctx, `SELECT c.result_version,c.enabled,c.terms_version,
 			c.actor_id,c.change_reason,c.applied_at
-		FROM store_registration_policy_commands c
+		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_policy_commands c
 		WHERE c.city_id=$1 AND c.relation=$2
 		  AND ($3::bigint=0 OR c.result_version<$3)
 		ORDER BY c.result_version DESC LIMIT $4`, cityID, relation, before, limit+1)
@@ -103,9 +110,6 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 	if err != nil || scanErr != nil || closeErr != nil {
 		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
 	}
-	if err = tx.Commit(); err != nil {
-		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
-	}
 	return result, nil
 }
 
@@ -118,7 +122,8 @@ func storeRegistrationPolicyHistoryHandler(s *MerchantStoreRegistrar) http.Handl
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok || !registrationPublicID.MatchString(r.PathValue("cityID")) ||
+		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+			!registrationPublicID.MatchString(r.PathValue("cityID")) ||
 			!validRegistrationRelation(r.PathValue("relation")) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return

@@ -1,55 +1,49 @@
 import {
-  admitCurrentCustomerAsMerchant,
-  IdentityClientError,
-  readVerifiedIdentitySession,
-  resumeCurrentCustomerMerchantSession,
-  revokeVerifiedIdentitySession,
-  verifyCustomerPhoneChallenge,
+  admitCurrentCustomerAsMerchant, IdentityClientError, readVerifiedIdentitySession,
+  resumeCurrentCustomerMerchantSession, revokeVerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
 
-export async function revokeUndeliveredAdmissionSession(origin: string, bearer: string) {
-  const cleanup = new AbortController();
-  const timeout = setTimeout(() => cleanup.abort(), 2000);
-  try {
-    await revokeVerifiedIdentitySession(origin, bearer, cleanup.signal).catch(() => undefined);
-  } finally {
-    clearTimeout(timeout);
-  }
+// Only a definite owner denial proves that the credential is no longer usable.
+export function revoked(error: unknown): boolean {
+  return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
+}
+export async function confirmRevocation(action: () => Promise<void>): Promise<void> {
+  try { await action(); } catch (error) { if (!revoked(error)) throw error; }
+}
+async function revokeUndeliveredAdmissionSession(origin: string, bearer: string): Promise<void> {
+  await confirmRevocation(() => revokeVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(2000)));
 }
 
-export async function verifyMerchantAdmission(
-  origin: string, ticket: string, code: string, signal?: AbortSignal,
-) {
+/** Exchange the verified Customer's proof for exactly that actor's Merchant role.
+ * The temporary Customer credential never belongs in Merchant storage.
+ * Only definitive ALREADY_PROVISIONED admits the distinct reentry command.
+ */
+export async function verifyMerchantAdmission(origin: string, ticket: string, code: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const customer = await verifyCustomerPhoneChallenge(origin, ticket, code, signal);
-  let merchantBearer: string | undefined;
-  let session: Awaited<ReturnType<typeof readVerifiedIdentitySession>>;
+  let merchant: string | undefined;
+  let customerRevocationStarted = false;
   try {
     const source = await readVerifiedIdentitySession(origin, customer.accessToken, signal);
     if (source.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    const issued = await admitCurrentCustomerAsMerchant(origin, customer.accessToken, signal)
-      .catch((error: unknown) => {
-        if (error instanceof IdentityClientError &&
-            (error.code === "ALREADY_PROVISIONED" || error.code === "OPERATION_RESULT_UNKNOWN") &&
-            !signal?.aborted) {
-          return resumeCurrentCustomerMerchantSession(origin, customer.accessToken, signal);
-        }
-        throw error;
-      });
-    merchantBearer = issued.accessToken;
-    session = await readVerifiedIdentitySession(origin, merchantBearer, signal);
+    const issued = await admitCurrentCustomerAsMerchant(origin, customer.accessToken, signal).catch(error => {
+      if (signal.aborted || !(error instanceof IdentityClientError) ||
+          error.status !== 409 || error.code !== "ALREADY_PROVISIONED") throw error;
+      return resumeCurrentCustomerMerchantSession(origin, customer.accessToken, signal);
+    });
+    merchant = issued.accessToken;
+    const session = await readVerifiedIdentitySession(origin, merchant, signal);
     if (session.role !== "merchant" || session.actorId !== source.actorId) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
-  } catch (error) {
-    if (merchantBearer !== undefined) await revokeUndeliveredAdmissionSession(origin, merchantBearer);
-    throw error;
-  } finally {
-    // The temporary Customer credential is never persisted by Merchant.
+    signal.throwIfAborted();
+    customerRevocationStarted = true;
     await revokeUndeliveredAdmissionSession(origin, customer.accessToken);
+    signal.throwIfAborted();
+    return { bearer: merchant, session };
+  } catch (error) {
+    if (merchant !== undefined) await revokeUndeliveredAdmissionSession(origin, merchant).catch(() => undefined);
+    if (!customerRevocationStarted) await revokeUndeliveredAdmissionSession(origin, customer.accessToken).catch(() => undefined);
+    throw error;
   }
-  if (signal?.aborted) {
-    await revokeUndeliveredAdmissionSession(origin, merchantBearer);
-    throw new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
-  }
-  return { bearer: merchantBearer, session };
 }

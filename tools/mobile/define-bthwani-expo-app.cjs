@@ -265,7 +265,6 @@ function defineBthwaniExpoApp(appKey, options = {}) {
   return {
     name: app.name,
     slug: app.slug,
-    entryPoint: "./index.js",
     owner: app.owner,
     platforms: options.web ? ["ios", "android", "web"] : ["ios", "android"],
     scheme: app.scheme,

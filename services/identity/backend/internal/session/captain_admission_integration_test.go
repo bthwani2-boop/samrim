@@ -6,13 +6,10 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
 	"testing"
 	"time"
 )
@@ -49,43 +46,9 @@ func (f *captainStandingFixture) Approved(ctx context.Context, bearer, actorID s
 // and independently committed readback. DSH persistence is tested separately
 // against a real DSH-owned synthetic schema on the same disposable container.
 func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("NOT_RUN: isolated Captain Identity database not configured")
-	}
-	rawDSN := os.Getenv("BTHWANI_CAPTAIN_TEST_DATABASE_URL")
-	if rawDSN == "" {
-		t.Skip("NOT_RUN: isolated Captain Identity DB URL missing")
-	}
-	u, err := url.Parse(rawDSN)
-	if err != nil || u.Scheme != "postgres" ||
-		u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_captain_agent02" ||
-		u.User == nil || u.User.Username() != "bt_cap_s02" ||
-		u.Query().Get("sslmode") != "disable" ||
-		os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER") != "bthwani-session02-captain-pg" {
-		t.Fatal("refuse any Identity DB other than session-02 disposable PostgreSQL")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	db, err := sql.Open("postgres", rawDSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
+	db, ctx, schema, rawDSN := freshIdentityFixture(t, identityCaptainFixture)
 	db.SetMaxOpenConns(1)
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil || databaseName != "refoundation_captain_agent02" {
-		t.Fatal("not isolated DB")
-	}
-	random := make([]byte, 5)
-	if _, err = rand.Read(random); err != nil {
-		t.Fatal(err)
-	}
-	schema := "identity_test_captain_s02_" + hex.EncodeToString(random)
-	initializeFreshIdentityFixture(t, ctx, db, schema)
+	var err error
 	actors := schema + ".actors"
 	roles := schema + ".actor_roles"
 	sessions := schema + ".auth_sessions"

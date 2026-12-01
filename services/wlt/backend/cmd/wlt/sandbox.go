@@ -45,7 +45,7 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 		return errors.New("sandbox database connection rejected")
 	}
 	defer db.Close()
-	origin := getenv("WLT_TEST_IDENTITY_ORIGIN")
+	origin := getenv("WLT_IDENTITY_ORIGIN")
 	var state string
 	if command == "reverse-sandbox-funding" {
 		state, err = wallet.ReverseSandboxFunding(ctx, db, origin, token, args[0])

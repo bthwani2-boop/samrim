@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
-import { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "./merchant-catalog.ts";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDraftHistory, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantCatalogDraftHistory, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "./merchant-catalog.ts";
 
 const offer = {
   id: "of-a", storeId: "store-a", productId: "p-a", name: "مادة تجريبية",
@@ -9,8 +10,6 @@ const offer = {
 };
 const page = { actorId: "merchant-a", storeId: "store-a", items: [offer] };
 const clone = value => structuredClone(value);
-const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
 
 test("private draft is visible only in its exact owner actor and Store scope", () => {
   assert.deepEqual(parseMerchantCatalogPage(clone(page), "merchant-a", "store-a"), page);
@@ -25,9 +24,9 @@ test("private catalog rejects invalid amounts, duplicate ids, broken cursor and 
   assert.throws(() => parseMerchantCatalogPage({ ...page, nextCursor: "different" }, "merchant-a", "store-a"));
   assert.throws(() => parseMerchantCatalogPage({ ...page, extraActor: "merchant-b" }, "merchant-a", "store-a"));
 });
-test("owner GET carries bearer and keyset only to local DSH without browser cookies", async () => {
+test("owner GET carries bearer and keyset only to local DSH without browser cookies", async t => {
   let calls = 0;
-  globalThis.fetch = async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
     calls++;
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog?limit=20");
     assert.equal(init.method, "GET");
@@ -37,46 +36,46 @@ test("owner GET carries bearer and keyset only to local DSH without browser cook
       status: 200,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
-  };
+  });
   assert.deepEqual(await listMerchantCatalog("http://127.0.0.1:3202",
     "store-a", "merchant-a", "synthetic-bearer", { limit: 20 }), page);
   assert.equal(calls, 1);
 });
-test("private catalog forwards literal search with keyset and rejects unsafe terms", async () => {
+test("private catalog forwards literal search with keyset and rejects unsafe terms", async t => {
   let calls = 0;
-  globalThis.fetch = async (url) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
     calls++;
     const params = new URL(url).searchParams;
     assert.equal(params.get("q"), "مادة%_");
-    assert.equal(params.get("cursor"), "of-a");
+    assert.equal(params.get("cursor"), "of-0");
     return Response.json(page, { headers: { "Cache-Control": "no-store" } });
-  };
+  });
   await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer",
-    { query: "مادة%_", cursor: "of-a" });
+    { query: "مادة%_", cursor: "of-0" });
   for (const query of ["a".repeat(81), "\u0000", "\uD800"]) {
     await assert.rejects(() => listMerchantCatalog("http://127.0.0.1:3202",
       "store-a", "merchant-a", "synthetic-bearer", { query }), { message: "INVALID_REQUEST" });
   }
   assert.equal(calls, 1);
 });
-test("owner status filter is forwarded and incompatible owner rows fail closed", async () => {
+test("owner status filter is forwarded and incompatible owner rows fail closed", async t => {
   let calls = 0;
-  globalThis.fetch = async url => {
+  const fetch = t.mock.method(globalThis, "fetch", async url => {
     calls++;
     assert.equal(new URL(url).searchParams.get("status"), "unpublished");
     return Response.json(page, { headers: { "Cache-Control": "no-store" } });
-  };
+  });
   const read = status => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer", { status });
   assert.deepEqual(await read("unpublished"), page);
   await assert.rejects(() => read("invalid"), { message: "INVALID_REQUEST" });
   assert.equal(calls, 1);
-  globalThis.fetch = async () => Response.json(page, { headers: { "Cache-Control": "no-store" } });
+  fetch.mock.mockImplementation(async () => Response.json(page, { headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(() => read("published"), { message: "OWNER_RESPONSE_INVALID" });
 });
-test("owner failure, cacheable response and account switches fail closed", async () => {
-  globalThis.fetch = async () => new Response(JSON.stringify(page), {
+test("owner failure, cacheable response and account switches fail closed", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(page), {
     headers: { "Content-Type": "application/json" },
-  });
+  }));
   await assert.rejects(() => listMerchantCatalog("http://127.0.0.1:3202",
     "store-a", "merchant-a", "synthetic-bearer"));
   await assert.rejects(() => listMerchantCatalog("http://evil.invalid",
@@ -89,9 +88,9 @@ const draftCommand = { operationId: "create-draft-0001", name: "مسودة", pri
 const draftOffer = {
   ...offer, id: "of-new", name: "مسودة", priceYer: "2400", stockUnits: 3,
 };
-test("creating a Store draft sends an idempotent POST with bearer and no cookies", async () => {
+test("creating a Store draft sends an idempotent POST with bearer and no cookies", async t => {
   let seen = 0;
-  globalThis.fetch = async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
     seen++;
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog");
     assert.equal(init.method, "POST");
@@ -101,25 +100,25 @@ test("creating a Store draft sends an idempotent POST with bearer and no cookies
     return Response.json({ offer: draftOffer, replay: false }, {
       status: 201, headers: { "Cache-Control": "no-store" },
     });
-  };
+  });
   const result = await createMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand);
   assert.equal(result.offer.id, "of-new");
   assert.equal(result.replay, false);
   assert.equal(seen, 1);
 });
-test("idempotent replay returns the same owner Offer and no duplicate", async () => {
-  globalThis.fetch = async () => Response.json({ offer: draftOffer, replay: true }, {
+test("idempotent replay returns the same owner Offer and no duplicate", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ offer: draftOffer, replay: true }, {
     status: 200, headers: { "Cache-Control": "no-store" },
-  });
+  }));
   assert.deepEqual(await createMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
     offer: draftOffer, replay: true,
   });
 });
-test("invalid or unsafe Merchant draft is denied before dispatch", async () => {
+test("invalid or unsafe Merchant draft is denied before dispatch", async t => {
   let called = 0;
-  globalThis.fetch = async () => { called++; throw Error("should never dispatch"); };
+  t.mock.method(globalThis, "fetch", async () => { called++; throw Error("should never dispatch"); });
   for (const change of [
     { ...draftCommand, operationId: "short" },
     { ...draftCommand, name: "" },
@@ -134,17 +133,17 @@ test("invalid or unsafe Merchant draft is denied before dispatch", async () => {
   }
   assert.equal(called, 0);
 });
-test("owner cannot claim a draft was published or for another Store", async () => {
-  globalThis.fetch = async () => Response.json({
+test("owner cannot claim a draft was published or for another Store", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({
     offer: { ...draftOffer, published: true }, replay: false,
-  }, { status: 201, headers: { "Cache-Control": "no-store" } });
+  }, { status: 201, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(() => createMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
     message: "OPERATION_RESULT_UNKNOWN",
   });
 });
-test("lost draft write acknowledgment stays unknown and must reuse the operation ID", async () => {
-  globalThis.fetch = async () => { throw Error("connection closed after commit"); };
+test("lost draft write acknowledgment stays unknown and must reuse the operation ID", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw Error("connection closed after commit"); });
   await assert.rejects(() => createMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
     message: "OPERATION_RESULT_UNKNOWN",
@@ -157,9 +156,9 @@ const edited = {
 };
 const editedOffer = { ...draftOffer, name: edited.name, priceYer: edited.priceYer,
   stockUnits: edited.stockUnits, draftVersion: 2 };
-test("private merchant draft edit targets exact Store/Offer with CAS and authenticated bearer", async () => {
+test("private merchant draft edit targets exact Store/Offer with CAS and authenticated bearer", async t => {
   let calls = 0;
-  globalThis.fetch = async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
     calls++;
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog/of-new");
     assert.equal(init.method, "PATCH");
@@ -169,29 +168,29 @@ test("private merchant draft edit targets exact Store/Offer with CAS and authent
     return Response.json({ offer: editedOffer, replay: false }, {
       headers: { "Cache-Control": "no-store" },
     });
-  };
+  });
   const result = await updateMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited);
   assert.equal(result.offer.draftVersion, 2);
   assert.equal(calls, 1);
 });
-test("same draft edit key replays immutable historical version", async () => {
-  globalThis.fetch = async () => Response.json({ offer: editedOffer, replay: true }, {
+test("same draft edit key replays immutable historical version", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ offer: editedOffer, replay: true }, {
     headers: { "Cache-Control": "no-store" },
-  });
+  }));
   const result = await updateMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited);
   assert.equal(result.replay, true);
   assert.equal(result.offer.draftVersion, 2);
 });
-test("edit rejects unapproved or malformed version and cross-Store response before displaying", async () => {
+test("edit rejects unapproved or malformed version and cross-Store response before displaying", async t => {
   let calls = 0;
-  globalThis.fetch = async () => {
+  t.mock.method(globalThis, "fetch", async () => {
     calls++;
     return Response.json({ offer: { ...editedOffer, storeId: "store-b" }, replay: false }, {
       headers: { "Cache-Control": "no-store" },
     });
-  };
+  });
   for (const change of [
     { ...edited, expectedVersion: 0 }, { ...edited, expectedVersion: 1.5 },
     { ...edited, expectedVersion: Number.MAX_SAFE_INTEGER + 2 },
@@ -208,20 +207,20 @@ test("edit rejects unapproved or malformed version and cross-Store response befo
   });
   assert.equal(calls, 1);
 });
-test("owner version conflict is explicit and a lost edit acknowledgement remains unknown", async () => {
-  globalThis.fetch = async () => Response.json({ code: "CATALOG_DRAFT_VERSION_CONFLICT" }, {
+test("owner version conflict is explicit and a lost edit acknowledgement remains unknown", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ code: "CATALOG_DRAFT_VERSION_CONFLICT" }, {
     status: 409, headers: { "Cache-Control": "no-store" },
-  });
+  }));
   await assert.rejects(() => updateMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited),
     { message: "CATALOG_DRAFT_VERSION_CONFLICT" });
-  globalThis.fetch = async () => { throw Error("connection closed after PostgreSQL COMMIT"); };
+  fetch.mock.mockImplementation(async () => { throw Error("connection closed after PostgreSQL COMMIT"); });
   await assert.rejects(() => updateMerchantCatalogDraft(
     "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited),
     { message: "OPERATION_RESULT_UNKNOWN" });
 });
 
-test("complete inventory summary verifies owner scope and counter invariants", async () => {
+test("complete inventory summary verifies owner scope and counter invariants", async t => {
   const summary = { actorId: "merchant-a", storeId: "store-a", totalOffers: 132,
     publishedOffers: 120, availableOffers: 115, unavailableOffers: 5, stockoutOffers: 2 };
   assert.deepEqual(parseMerchantInventorySummary(summary, "merchant-a", "store-a"), summary);
@@ -231,11 +230,204 @@ test("complete inventory summary verifies owner scope and counter invariants", a
     {...summary, totalOffers:Number.MAX_SAFE_INTEGER+1}, {...summary, extra:0}]) {
     assert.throws(() => parseMerchantInventorySummary(bad,"merchant-a","store-a"), {code:"OWNER_RESPONSE_INVALID"});
   }
-  globalThis.fetch = async (url, init) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url,"http://127.0.0.1:3202/v1/stores/store-a/inventory-summary");
     assert.equal(init.method,"GET");
     assert.equal(init.headers.Authorization,"Bearer synthetic-bearer");
     return Response.json(summary,{headers:{"Cache-Control":"no-store"}});
-  };
+  });
   assert.deepEqual(await readMerchantInventorySummary("http://127.0.0.1:3202","store-a","merchant-a","synthetic-bearer"),summary);
+});
+
+test("draft history is scoped, paginated, exact and bound to the original owner request", async t => {
+  assert.equal(typeof readMerchantCatalogDraftHistory, "function");
+  const entry = { version:3, previousPriceYer:"9223372036854775807", priceYer:"3000",
+    previousStockUnits:7, stockUnits:2, committedAt:"2026-11-27T09:00:00.123456Z" };
+  const history = { actorId:"merchant-a", storeId:"store-a", offerId:"of-a", entries:[entry], nextBeforeVersion:"3" };
+  assert.deepEqual(parseMerchantCatalogDraftHistory(history,"merchant-a","store-a","of-a",1),history);
+  for (const bad of [{...history, actorId:"merchant-b"}, {...history, storeId:"store-b"},
+    {...history, offerId:"of-b"}, {...history, nextBeforeVersion:"2"},
+    {...history, entries:[{...entry, priceYer:"9223372036854775808"}]},
+    {...history, entries:[{...entry, committedAt:"2026-02-30T09:00:00Z"}]},
+    {...history, entries:[{...entry, previousStockUnits:-1}]},
+    {...history, entries:[entry,entry]}, {...history, extra:true}]) {
+    assert.throws(()=>parseMerchantCatalogDraftHistory(bad,"merchant-a","store-a","of-a",1),{code:"OWNER_RESPONSE_INVALID"});
+  }
+  let calls=0;
+  t.mock.method(globalThis, "fetch", async(url,init)=>{
+    calls++;
+    assert.equal(url,"http://127.0.0.1:3202/v1/stores/store-a/catalog/of-a/draft-history?limit=1&beforeVersion=4");
+    assert.equal(init.method,"GET");
+    assert.equal(init.headers.Authorization,"Bearer synthetic-bearer");
+    return Response.json(history,{headers:{"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","of-a","merchant-a","synthetic-bearer",{limit:1,beforeVersion:"4"}),history);
+  await assert.rejects(()=>readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","../bad","merchant-a","synthetic-bearer"),{code:"INVALID_REQUEST"});
+  assert.equal(calls,1);
+  assert.throws(()=>parseMerchantCatalogDraftHistory(history,"merchant-a","store-a","of-a",1,"3"),{code:"OWNER_RESPONSE_INVALID"});
+});
+
+test("draft history reads one scoped loopback owner and rejects foreign or non-descending pages", async () => {
+  const bearer = Buffer.alloc(32, 17).toString("base64url");
+  const entry = { version: 3, previousPriceYer: "9223372036854775807", priceYer: "9007199254740993",
+    previousStockUnits: 2147483647, stockUnits: 0, committedAt: "2026-11-27T09:00:00.123456Z" };
+  const history = { actorId: "merchant-a", storeId: "store-a", offerId: "of-a", entries: [entry], nextBeforeVersion: "3" };
+  const calls = [];
+  let body = history;
+  const server = createServer((req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization, req.headers.cookie]);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const read = beforeVersion => readMerchantCatalogDraftHistory(origin, "store-a", "of-a", "merchant-a", bearer,
+    { limit: 1, beforeVersion, signal: AbortSignal.timeout(2000) });
+  try {
+    for (const before of ["0", "01", "9007199254740992", "-1", "1.5"]) {
+      await assert.rejects(read(before), { status: 400, code: "INVALID_REQUEST" });
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await read("4"), history);
+    body = { ...history, offerId: "foreign" };
+    await assert.rejects(read("4"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    body = history;
+    await assert.rejects(read("3"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    body = { actorId: "merchant-a", storeId: "store-a", offerId: "of-a", entries: [] };
+    assert.deepEqual(await read("3"), body);
+    assert.deepEqual(calls, ["4", "4", "3", "3"].map(before =>
+      ["GET", `/v1/stores/store-a/catalog/of-a/draft-history?limit=1&beforeVersion=${before}`,
+        `Bearer ${bearer}`, undefined]));
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("catalog status projection distinguishes eligible, unpublished, unavailable and stockout rows", () => {
+  const available = { ...offer, published: true, available: true, productActive: true,
+    variantSellable: true, requiredAttributesValid: true, stockUnits: 1 };
+  for (const [row, status] of [[available, "available"], [available, "published"], [offer, "unpublished"],
+    [{ ...available, available: false }, "unavailable"], [{ ...available, stockUnits: 0 }, "stockout"]]) {
+    const value = { ...page, items: [row] };
+    assert.deepEqual(parseMerchantCatalogPage(value, "merchant-a", "store-a", { status }), value);
+  }
+  for (const change of [{ available: false }, { productActive: false }, { variantSellable: false },
+    { requiredAttributesValid: false }, { priceYer: "0" }, { stockUnits: 0 }]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...available, ...change }] },
+      "merchant-a", "store-a", { status: "available" }), { code: "OWNER_RESPONSE_INVALID" });
+  }
+});
+
+test("invalid catalog selectors and commands never dispatch to the owner", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected dispatch"); });
+  const origin = "http://127.0.0.1:3202";
+  const bearer = Buffer.alloc(32, 17).toString("base64url");
+  for (const options of [{ limit: 0 }, { limit: 51 }, { limit: 1.5 }, { cursor: "../foreign" }]) {
+    await assert.rejects(listMerchantCatalog(origin, "store-a", "merchant-a", bearer, options),
+      { status: 400, code: "INVALID_REQUEST" });
+  }
+  await assert.rejects(createMerchantCatalogDraft(origin, "../foreign", bearer, draftCommand),
+    { status: 400, code: "INVALID_STORE_DRAFT" });
+  await assert.rejects(updateMerchantCatalogDraft(origin, "store-a", "../foreign", bearer, edited),
+    { status: 400, code: "INVALID_STORE_DRAFT" });
+  await assert.rejects(readMerchantInventorySummary(origin, "../foreign", "merchant-a", bearer),
+    { status: 400, code: "INVALID_REQUEST" });
+  await assert.rejects(readMerchantInventorySummary(origin, "store-a", "", bearer),
+    { status: 400, code: "INVALID_REQUEST" });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("catalog actor context follows the DSH owner UTF-8 contract at every read boundary", async t => {
+  const invalidActors = [123, true, null, ["merchant-a"], {}, "", "a ", " a", "a\u0000b", "a\u0085b", "\uD800", "\u0639".repeat(65), "\u{1F600}".repeat(33), "a".repeat(129)];
+  const validActors = ["merchant-a", "\u0639".repeat(64), "\u{1F600}".repeat(32), "\uFEFFactor", "a\uFFFDb", "a b", "a".repeat(128)];
+  const summary = { storeId: "store-a", totalOffers: 0, publishedOffers: 0, availableOffers: 0, unavailableOffers: 0, stockoutOffers: 0 };
+  const history = { storeId: "store-a", offerId: "of-a", entries: [] };
+  const reads = [
+    actor => parseMerchantCatalogPage({ ...page, actorId: actor }, actor, "store-a"),
+    actor => parseMerchantInventorySummary({ ...summary, actorId: actor }, actor, "store-a"),
+    actor => parseMerchantCatalogDraftHistory({ ...history, actorId: actor }, actor, "store-a", "of-a"),
+  ];
+  for (const actor of validActors) for (const read of reads) assert.equal(read(actor).actorId, actor);
+  for (const actor of invalidActors) for (const read of reads) assert.throws(() => read(actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
+  for (const actor of invalidActors) {
+    await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantInventorySummary("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+
+test("catalog resource selectors and search cannot coerce caller values", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
+  const origin = "http://127.0.0.1:3202", actor = "merchant-a", bearer = "synthetic";
+  for (const invalid of [123, null, ["store-a"], { toString: () => "store-a" }, "", "store-a/foreign"]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, storeId: invalid, items: [] }, actor, invalid), { status: 502 });
+    await assert.rejects(listMerchantCatalog(origin, invalid, actor, bearer), { status: 400 });
+    await assert.rejects(createMerchantCatalogDraft(origin, invalid, bearer, draftCommand), { status: 400 });
+    await assert.rejects(updateMerchantCatalogDraft(origin, "store-a", invalid, bearer, edited), { status: 400 });
+    await assert.rejects(readMerchantInventorySummary(origin, invalid, actor, bearer), { status: 400 });
+    await assert.rejects(readMerchantCatalogDraftHistory(origin, "store-a", invalid, actor, bearer), { status: 400 });
+  }
+  for (const invalid of [42, null, ["of-a"], { toString: () => "of-a" }]) {
+    await assert.rejects(listMerchantCatalog(origin, "store-a", actor, bearer, { cursor: invalid }), { status: 400 });
+    await assert.rejects(listMerchantCatalog(origin, "store-a", actor, bearer, { query: invalid }), { status: 400 });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("catalog page admission binds owner rows and continuation to the requested keyset", async t => {
+  const second = { ...offer, id: "of-b" };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(page, { headers: { "Cache-Control": "no-store" } }));
+  const read = options => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer", options);
+  for (const [body, options] of [
+    [page, { cursor: "of-a", limit: 1 }],
+    [page, { cursor: "of-b", limit: 1 }],
+    [{ ...page, items: [offer, second] }, { limit: 1 }],
+    [{ ...page, nextCursor: "of-a" }, { limit: 2 }],
+    [{ ...page, items: Array.from({ length: 21 }, (_, i) => ({ ...offer, id: "of-" + String(i).padStart(2, "0") })) }, {}],
+  ]) {
+    fetch.mock.mockImplementation(async () => Response.json(body, { headers: { "Cache-Control": "no-store" } }));
+    await assert.rejects(read(options), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+  const full = { ...page, items: [second], nextCursor: "of-b" };
+  fetch.mock.mockImplementation(async () => Response.json(full, { headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await read({ cursor: "of-a", limit: 1 }), full);
+  const empty = { ...page, items: [] };
+  fetch.mock.mockImplementation(async () => Response.json(empty, { headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await read({ cursor: "of-b", limit: 1 }), empty);
+});
+
+test("catalog transports a complete bounded fifty-row Unicode owner page", async () => {
+  const body = { ...page, items: Array.from({ length: 50 }, (_, i) => ({
+    ...offer, id: "of-" + String(i).padStart(2, "0"), name: "\u{1F600}".repeat(160),
+    productId: "p-" + "x".repeat(126), variantId: "v-" + "y".repeat(126),
+  })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 32 * 1024);
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push(req.url);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    assert.deepEqual(await listMerchantCatalog(origin, "store-a", "merchant-a", "synthetic-bearer", {
+      limit: 50, signal: AbortSignal.timeout(3000),
+    }), body);
+    assert.deepEqual(calls, ["/v1/stores/store-a/catalog?limit=50"]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

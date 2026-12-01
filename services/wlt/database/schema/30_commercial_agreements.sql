@@ -2,11 +2,22 @@
 -- No payment, wallet, invoice, entitlement or checkout authority is created here.
 DO $isolation$
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
         RAISE EXCEPTION 'WLT commercial agreement baseline requires the isolated owner';
     END IF;
 END;
 $isolation$;
+
+-- Match the agreement command's Unicode scalar-count and whitespace domain.
+-- PostgreSQL UTF8 text already rejects NUL and invalid scalar encodings.
+-- Explicit code points make validation independent of the database locale.
+CREATE FUNCTION wlt.valid_agreement_reason(reason text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $reason$
+    SELECT char_length(reason) BETWEEN 1 AND 300
+       AND reason COLLATE "C" !~ U&'[\0001-\001F\007F-\009F]'
+       AND reason COLLATE "C" = btrim(reason, U&'\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000') COLLATE "C";
+$reason$;
+REVOKE ALL ON FUNCTION wlt.valid_agreement_reason(text) FROM PUBLIC;
 
 CREATE TABLE wlt.store_commercial_agreement_proposals (
     store_id text NOT NULL CHECK (store_id ~ '^[a-z0-9-]{1,64}$'),
@@ -29,11 +40,12 @@ CREATE TABLE wlt.store_commercial_agreement_proposals (
             + ('PARTNER_CAPTAIN' = ANY(fulfillment_modes))::integer
             + ('CUSTOMER_PICKUP' = ANY(fulfillment_modes))::integer
     ),
-    proposed_effective_at timestamptz NOT NULL CHECK (isfinite(proposed_effective_at)),
-    proposed_by_actor text NOT NULL CHECK (char_length(proposed_by_actor) BETWEEN 1 AND 128
-        AND btrim(proposed_by_actor)=proposed_by_actor AND proposed_by_actor !~ '[[:cntrl:]]'),
-    change_reason text NOT NULL CHECK (char_length(change_reason) BETWEEN 1 AND 300
-        AND btrim(change_reason)=change_reason AND change_reason !~ '[[:cntrl:]]'),
+    proposed_effective_at timestamptz NOT NULL CONSTRAINT commercial_proposal_effective_at_domain CHECK (
+        proposed_effective_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+        AND proposed_effective_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'
+    ),
+    proposed_by_actor text NOT NULL CONSTRAINT commercial_proposal_actor_domain CHECK (wlt.valid_actor_id(proposed_by_actor)),
+    change_reason text NOT NULL CONSTRAINT commercial_proposal_reason_domain CHECK (wlt.valid_agreement_reason(change_reason)),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (store_id, version),
     CHECK (
@@ -71,14 +83,15 @@ DECLARE
     prior wlt.store_commercial_agreement_proposals%ROWTYPE;
     current_version bigint;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_test' OR current_user <> 'bthwani_wlt_owner'
+    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
         OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
         OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE = '42501';
     END IF;
     IF p_store_id IS NULL OR p_store_id !~ '^[a-z0-9-]{1,64}$'
         OR p_expected_version IS NULL OR p_expected_version < 0 OR p_expected_version >= 9007199254740991
-        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$' THEN
+        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$'
+        OR wlt.valid_actor_id(p_actor) IS NOT TRUE THEN
         RAISE EXCEPTION 'Invalid proposal identity or version' USING ERRCODE = '23514';
     END IF;
     -- A single Store's successor version is decided after obtaining its lock.
@@ -132,10 +145,8 @@ CREATE TABLE wlt.store_commercial_agreement_decisions (
     stage text GENERATED ALWAYS AS (
         CASE WHEN decision IN ('ACCEPTED','DECLINED') THEN 'MERCHANT' ELSE 'FINANCE' END
     ) STORED,
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128
-        AND btrim(actor_id)=actor_id AND actor_id !~ '[[:cntrl:]]'),
-    reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 300
-        AND btrim(reason)=reason AND reason !~ '[[:cntrl:]]'),
+    actor_id text NOT NULL CONSTRAINT commercial_decision_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
+    reason text NOT NULL CONSTRAINT commercial_decision_reason_domain CHECK (wlt.valid_agreement_reason(reason)),
     recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     PRIMARY KEY (store_id,version,stage),
     FOREIGN KEY (store_id,version) REFERENCES wlt.store_commercial_agreement_proposals(store_id,version)
@@ -156,7 +167,7 @@ DECLARE
     consent wlt.store_commercial_agreement_decisions%ROWTYPE;
     decision_stage text;
 BEGIN
-    IF current_database()<>'bthwani_wlt_test' OR current_user<>'bthwani_wlt_owner'
+    IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE='42501';
@@ -166,10 +177,8 @@ BEGIN
        OR p_proposal_operation IS NULL OR p_proposal_operation !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_decision IS NULL OR p_decision NOT IN ('ACCEPTED','DECLINED','FINANCE_APPROVED','FINANCE_REJECTED')
-       OR p_actor IS NULL OR char_length(p_actor) NOT BETWEEN 1 AND 128
-       OR p_actor<>btrim(p_actor) OR p_actor ~ '[[:cntrl:]]'
-       OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300
-       OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
+       OR wlt.valid_agreement_reason(p_reason) IS NOT TRUE THEN
         RAISE EXCEPTION 'invalid agreement decision' USING ERRCODE='23514';
     END IF;
     -- Share the proposal writer's lock. A new version cannot race a consent.
@@ -238,7 +247,7 @@ FROM wlt.store_commercial_agreement_proposals p
 JOIN wlt.commercial_agreement_review_states s USING (store_id,version)
 ORDER BY p.store_id,p.version DESC;
 REVOKE ALL ON wlt.latest_commercial_agreement_reviews FROM PUBLIC;
-GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_reader;
+GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_runtime;
 
 -- Dormant until a separately admitted authenticated transport owns this role.
 GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_command;

@@ -177,7 +177,7 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
             WHERE c.rp_id=$1 AND c.credential_id=$2 AND u.user_handle=$3
               AND c.revoked_at IS NULL AND NOT c.clone_warning
               AND a.status='ACTIVE' AND ar.status='ACTIVE'
-            FOR UPDATE OF c,a,ar`, s.rpID, rawID, userHandle).Scan(
+            FOR UPDATE OF c FOR NO KEY UPDATE OF a,ar`, s.rpID, rawID, userHandle).Scan(
 			&actor, &storedHandle, &rawCredential, &storedCounter, &storedBE, &storedBS,
 			&actorVersion, &roleVersion)
 		if err != nil {
@@ -216,16 +216,7 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
 		if err != nil {
 			return MerchantAdmission{}, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE actor_roles SET
-            version=version+1,updated_at=clock_timestamp()
-            WHERE actor_id=$1 AND role='operator'`, user.actorID)
-		if err != nil {
-			return MerchantAdmission{}, err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE auth_sessions SET
-            revoked_at=clock_timestamp() WHERE actor_id=$1 AND role='operator'
-            AND revoked_at IS NULL AND issued_at<=clock_timestamp()`, user.actorID)
-		if err != nil {
+		if err = invalidateOperatorSessionsTx(ctx, tx, user.actorID); err != nil {
 			return MerchantAdmission{}, err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE operator_passkey_ceremonies

@@ -101,10 +101,10 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
   }, [storeId, actorId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: A retry reloads the same selected Store from DSH.
   useEffect(() => {
-    if (!storeId) return;
+    if (!storeId || !actorId) return;
     const controller = new AbortController();
     setState({ storeId, actorId, loading: true });
-    void readMerchantAvailability(storeId, controller.signal, actorId || undefined).then(snapshot => {
+    void readMerchantAvailability(storeId, controller.signal, actorId).then(snapshot => {
       if (!controller.signal.aborted) setState({ storeId, actorId, loading: false, snapshot });
     }).catch((error: unknown) => {
       if (!controller.signal.aborted) setState({ storeId, actorId, loading: false,
@@ -201,7 +201,7 @@ export default function StoreAvailability({ storeId = "", actorId = "" }: Readon
     }
   }
 
-  if (!storeId) return <Text style={secondary}>اختر متجرًا من متاجري لعرض إتاحته التشغيلية.</Text>;
+  if (!storeId || !actorId) return <Text style={secondary}>اختر متجرًا من متاجري لعرض إتاحته التشغيلية.</Text>;
   return (
     <View testID="merchant-store-availability" style={{
       padding: 16, gap: 12, borderRadius: 14, borderWidth: 1,

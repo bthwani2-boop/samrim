@@ -2,33 +2,15 @@ package discovery
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
 func TestOwnerBackedOfferEstimate(t *testing.T) {
-	owner, handler := setupIntegratedOwner(t)
-	server := httptest.NewServer(handler)
-	defer server.Close()
+	owner, server := seededDiscoveryFixture(t)
 	const route = "/v1/public/stores/market-sanaa/offers/of-flour/estimate"
 	read := func(path string, status int, target any) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := server.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != status || resp.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s: response status=%d, cache=%q", path, resp.StatusCode, resp.Header.Get("Cache-Control"))
-		}
-		if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
-			t.Fatal(err)
-		}
+		readDiscoveryJSON(t, server, path, status, target)
 	}
 	var got offerEstimate
 	read(route+"?quantity=2", 200, &got)

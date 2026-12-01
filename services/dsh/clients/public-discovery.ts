@@ -2,10 +2,10 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
+import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
-export { DshPublicError } from "./client-core.ts";
+const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
   id: string;
   storeCount: number;
@@ -15,7 +15,7 @@ export interface PublicStore {
   name: string;
   cityId: string;
   verticalId: string;
-  orderabilityStatus: "OPEN_FOR_ORDERS" | "CLOSED_BY_SCHEDULE" | "PAUSED" | "OPERATIONALLY_UNAVAILABLE";
+  orderabilityStatus: (typeof orderabilityStates)[number];
   orderingAvailable: false;
 }
 export interface PublicOffer {
@@ -39,7 +39,107 @@ export interface PublicPage<T> {
   nextCursor?: string;
   revision: number;
 }
-async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false): Promise<unknown> {
+
+type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
+type SearchPaging = Paging & { query?: string };
+
+const publicId = /^[a-z0-9-]{1,64}$/;
+const cursorPattern = /^[A-Za-z0-9_-]{1,512}$/;
+const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
+const maxPriceYer = 9223372036854775807n;
+
+function invalidReceipt(): DshPublicError {
+  return new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+}
+function assertCurrent(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+}
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+export function isPublicId(value: unknown): value is string {
+  return typeof value === "string" && publicId.test(value);
+}
+
+/** Stable public Customer route, not publication or checkout authority. */
+export function publicStorefrontPath(storeId: unknown): string | null {
+  return isPublicId(storeId) ? `/storefront/${storeId}` : null;
+}
+
+/** Build a share destination only from the configured Customer origin. */
+export function publicStorefrontUrl(storeId: unknown, origin?: unknown): string | null {
+  const pathname = publicStorefrontPath(storeId);
+  if (pathname === null) return null;
+  try {
+    return new URL(pathname, configuredOrigin(origin, "storefront")).href;
+  } catch {
+    return null;
+  }
+}
+// Public owner text is bounded in Unicode scalars, not UTF-16 units.
+// PostgreSQL UTF-8 text cannot contain NUL or isolated surrogate halves.
+// Apply the same representation boundary to queries and projected names.
+function validPublicText(value: unknown, maximum: number): value is string {
+  if (typeof value !== "string" || value.length > maximum * 2) return false;
+  let count = 0;
+  for (const scalar of value) {
+    const code = scalar.charCodeAt(0);
+    if (++count > maximum || code === 0 ||
+      (scalar.length === 1 && code >= 0xd800 && code <= 0xdfff)) return false;
+  }
+  return true;
+}
+// Shared public search representation. Native HTML uses the same scalar domain.
+export const publicSearchScalarLimit = 80;
+export const publicSearchInputPattern = String.raw`[^\u0000\uD800-\uDFFF]{0,${publicSearchScalarLimit}}`;
+
+// Go strings.TrimSpace follows Unicode White_Space (includes NEL, excludes BOM).
+const ownerWhitespace = String.raw`[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
+const ownerWhitespaceEdges = new RegExp(`^${ownerWhitespace}+|${ownerWhitespace}+$`, "g");
+
+export function normalizePublicSearch(value: unknown): string | null {
+  return validPublicText(value, publicSearchScalarLimit) ? value.replace(ownerWhitespaceEdges, "") : null;
+}
+
+function isPublicName(value: unknown, maximum: number): value is string {
+  // The durable name constraint uses PostgreSQL trim (ASCII space).
+  // Preserve the exact original name; do not normalize a received projection.
+  return validPublicText(value, maximum) && /[^ ]/.test(value);
+}
+function isOrderability(value: unknown): value is PublicStore["orderabilityStatus"] {
+  return typeof value === "string" && orderabilityStates.some(state => state === value);
+}
+function parsePositiveInt64(value: unknown): bigint | null {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) return null;
+  const amount = BigInt(value);
+  return amount <= maxPriceYer ? amount : null;
+}
+export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["priceYer"] {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0;
+  const amount = parsePositiveInt64(value);
+  return amount !== null && amount > maxSafePriceYer;
+}
+
+const publicResponseByteLimit = 65536;
+type PublicReadKind = "page" | "detail" | "estimate";
+
+function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
+  // Withdrawal is authoritative even when a gateway replaces the error body.
+  if (status === 404) return new DshPublicError(status, "NOT_FOUND");
+  const admitted = typeof code === "string" && (
+    (status === 400 && ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"].includes(code)) ||
+    (status === 403 && code === "ORIGIN_NOT_ALLOWED") ||
+    (status === 405 && code === "METHOD_NOT_ALLOWED") ||
+    (status === 409 && ((kind === "page" && code === "STALE_CURSOR") ||
+      (kind === "estimate" && code === "INSUFFICIENT_AVAILABLE_QUANTITY"))) ||
+    (status === 503 && code === "OWNER_UNAVAILABLE")
+  );
+  return new DshPublicError(status, admitted ? code : "OWNER_READ_FAILED");
+}
+
+async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): Promise<unknown> {
+  assertCurrent(signal);
   let response: Response;
   try {
     response = await fetchOwnerHeaders(url.toString(), {
@@ -47,209 +147,169 @@ async function ownerRead(url: URL, signal?: AbortSignal, requireCurrent = false)
       headers: { Accept: "application/json" },
     });
   } catch {
-    if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    assertCurrent(signal);
     throw new DshPublicError(0, "OWNER_NETWORK_UNAVAILABLE");
   }
   return consumeOwnerResponse(response, async () => {
-    if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-    if (!response.ok) {
-      let code = "OWNER_READ_FAILED";
-      try {
-        const data: unknown = await readBoundedOwnerJSON(response, 4096, undefined, signal);
-        if (data && typeof data === "object" && "error" in data && typeof data.error === "string") code = data.error;
-      } catch { /* keep the safe generic error */ }
-      if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-      throw new DshPublicError(response.status, code);
-    }
-    // A successful public owner read must obey the DSH JSON wire contract.
-    // Bound the decoded payload before interpreting it as a Store or Offer.
+    assertCurrent(signal);
     const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
-    const contentLength = response.headers.get("Content-Length");
-    if (mediaType !== "application/json" ||
-      (requireCurrent && (response.status !== 200 || response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) ||
-      (contentLength !== null && Number(contentLength) > 65536)) {
-      throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+    if (!response.ok) {
+      let code: unknown;
+      if (mediaType === "application/json") {
+        try {
+          const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
+          if (body && onlyKeys(body, ["error"])) code = body.error;
+        } catch { /* No recovery instruction from an invalid error receipt. */ }
+      }
+      assertCurrent(signal);
+      throw publicFailure(response.status, kind, code);
     }
-    let body: unknown;
+    if (response.status !== 200 || mediaType !== "application/json" ||
+      (kind === "estimate" && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
+      throw invalidReceipt();
+    }
+    let value: unknown;
     try {
-      body = await readBoundedOwnerJSON(response, 65536, undefined, signal);
+      value = await readBoundedOwnerJSON(response, publicResponseByteLimit, publicResponseByteLimit, signal);
     } catch {
-      if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-      throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      assertCurrent(signal);
+      throw invalidReceipt();
     }
-    if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-    return body;
+    assertCurrent(signal);
+    return value;
   });
 }
 
-// Enforce the actual public OpenAPI schema at the client trust boundary.
-// A TypeScript interface does not remove extra JSON keys or validate wire data.
-const publicId = /^[a-z0-9-]{1,64}$/;
-function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && publicId.test(value);
-}
-function boundedName(value: unknown, maxCodePoints: number): value is string {
-  return typeof value === "string" && Array.from(value).length >= 1 &&
-    Array.from(value).length <= maxCodePoints;
-}
+// Wire validators reject coercion and additional private fields. The owner
+// remains responsible for publication, eligibility and inventory decisions.
 function isStore(value: unknown): value is PublicStore {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return onlyKeys(v, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"]) &&
-    isPublicId(v.id) && boundedName(v.name, 120) &&
-    isPublicId(v.cityId) && isPublicId(v.verticalId) &&
-    ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"].includes(String(v.orderabilityStatus)) &&
-    v.orderingAvailable === false;
+  const v = record(value);
+  return v !== null &&
+    onlyKeys(v, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"]) &&
+    isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
+    isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
 }
 function isVertical(value: unknown): value is PublicVertical {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return onlyKeys(v, ["id", "storeCount"]) && isPublicId(v.id) &&
-    Number.isSafeInteger(v.storeCount) && Number(v.storeCount) >= 1;
+  const v = record(value);
+  return v !== null && onlyKeys(v, ["id", "storeCount"]) && isPublicId(v.id) &&
+    typeof v.storeCount === "number" && Number.isSafeInteger(v.storeCount) && v.storeCount >= 1;
 }
-const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
-const maxPriceYer = 9223372036854775807n;
-
-export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["priceYer"] {
-  if (typeof value === "number") return Number.isSafeInteger(value) && value > 0;
-  if (typeof value !== "string" || !/^[1-9][0-9]{15,18}$/.test(value)) return false;
-  const amount = BigInt(value);
-  return amount > maxSafePriceYer && amount <= maxPriceYer;
-}
-
 function isOffer(value: unknown): value is PublicOffer {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return onlyKeys(v, ["id", "storeId", "name", "variantId", "priceYer", "available"]) &&
-    isPublicId(v.id) && isPublicId(v.storeId) && boundedName(v.name, 160) &&
-    isPublicId(v.variantId) &&
-    isPublicOfferPriceYer(v.priceYer) && v.available === true;
+  const v = record(value);
+  return v !== null &&
+    onlyKeys(v, ["id", "storeId", "name", "variantId", "priceYer", "available"]) &&
+    isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
+    isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
 }
-function readPage<T>(value: unknown, validate: (v: unknown) => v is T): PublicPage<T> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  const v = value as Record<string, unknown>;
-  if (!onlyKeys(v, ["items", "revision", "nextCursor"]) ||
-    !Array.isArray(v.items) || !v.items.every(validate) ||
-    !Number.isSafeInteger(v.revision) || Number(v.revision) < 0 ||
-    (v.nextCursor !== undefined &&
-      (typeof v.nextCursor !== "string" || v.nextCursor.length > 512))) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return { items: v.items, revision: v.revision as number, ...(typeof v.nextCursor === "string" ? { nextCursor: v.nextCursor } : {}) };
-}
-// Pages carry DSH's revision-bound opaque keyset continuation. A duplicate
-// item or non-advancing cursor is never a safe next page for a Customer list.
-function validPublicContinuation<T>(
-  page: PublicPage<T>, cursor: string | undefined, identity: (item: T) => string,
-): boolean {
-  const ids = page.items.map(identity);
-  return new Set(ids).size === ids.length &&
-    (page.nextCursor === undefined ||
-      (page.items.length > 0 && page.nextCursor !== cursor &&
-        /^[A-Za-z0-9_-]{1,512}$/.test(page.nextCursor)));
+function readPage<T>(
+  value: unknown, options: Paging, validate: (v: unknown) => v is T,
+  identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
+): PublicPage<T> {
+  const v = record(value);
+  if (!v || !onlyKeys(v, ["items", "revision", "nextCursor"]) ||
+    !Array.isArray(v.items) || v.items.length > (options.limit ?? 20) ||
+    typeof v.revision !== "number" || !Number.isSafeInteger(v.revision) || v.revision < 0 ||
+    !v.items.every(validate)) throw invalidReceipt();
+  const items: T[] = v.items;
+  const ids = items.map(identity);
+  const next = v.nextCursor;
+  if (new Set(ids).size !== ids.length || !items.every(inScope) ||
+    (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
+      items.length === 0 || next === options.cursor))) throw invalidReceipt();
+  return { items, revision: v.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
 }
 
-function validatePublicPaging(options: { cursor?: string; limit?: number }): void {
+function validatePublicPaging(options: Paging): void {
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 50)) {
     throw new DshPublicError(400, "INVALID_LIMIT");
   }
-  if (options.cursor !== undefined && !/^[A-Za-z0-9_-]{1,512}$/.test(options.cursor)) {
+  if (options.cursor !== undefined && (typeof options.cursor !== "string" || !cursorPattern.test(options.cursor))) {
     throw new DshPublicError(400, "INVALID_CURSOR");
   }
 }
-
 function validateStoreId(storeId: string): void {
   if (!isPublicId(storeId)) throw new DshPublicError(400, "INVALID_STORE");
 }
-
-export async function listPublicCities(
-  baseUrl: string,
-  options: { cursor?: string; limit?: number; signal?: AbortSignal } = {},
-): Promise<PublicPage<string>> {
-  validatePublicPaging(options);
-  const url = endpoint(baseUrl, dshOperations.listPublicCities.path);
+function validateCityId(cityId: string): void {
+  if (!isPublicId(cityId)) throw new DshPublicError(400, "INVALID_CITY");
+}
+function validatePublicSearch(query: unknown): void {
+  // Validate the raw wire value before URLSearchParams can replace invalid scalars.
+  if (query !== undefined && !validPublicText(query, publicSearchScalarLimit)) {
+    throw new DshPublicError(400, "INVALID_SEARCH");
+  }
+}
+function pageParameters(url: URL, options: Paging): void {
   if (options.cursor !== undefined) url.searchParams.set("cursor", options.cursor);
   if (options.limit !== undefined) url.searchParams.set("limit", String(options.limit));
-  const page = readPage(await ownerRead(url, options.signal), isPublicId);
-  if (page.items.length > (options.limit ?? 20) ||
-    !validPublicContinuation(page, options.cursor, id => id)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return page;
+}
+function searchParameter(url: URL, options: SearchPaging): void {
+  if (options.query !== undefined) url.searchParams.set("q", options.query);
+}
+
+export async function listPublicCities(baseUrl: string, options: Paging = {}): Promise<PublicPage<string>> {
+  const request = { ...options };
+  validatePublicPaging(request);
+  const url = endpoint(baseUrl, dshOperations.listPublicCities.path);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isPublicId, id => id);
 }
 
 export async function listPublicVerticals(
-  baseUrl: string, cityId: string,
-  options: { cursor?: string; limit?: number; signal?: AbortSignal } = {},
+  baseUrl: string, cityId: string, options: Paging = {},
 ): Promise<PublicPage<PublicVertical>> {
-  if (!isPublicId(cityId)) throw new DshPublicError(400, "INVALID_CITY");
-  validatePublicPaging(options);
+  const request = { ...options };
+  validateCityId(cityId);
+  validatePublicPaging(request);
   const url = endpoint(baseUrl, dshOperations.listPublicVerticals.path);
   url.searchParams.set("city_id", cityId);
-  if (options.cursor) url.searchParams.set("cursor", options.cursor);
-  if (options.limit !== undefined) url.searchParams.set("limit", String(options.limit));
-  const page = readPage(await ownerRead(url, options.signal), isVertical);
-  if (page.items.length > (options.limit ?? 20) ||
-    !validPublicContinuation(page, options.cursor, item => item.id)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return page;
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isVertical, item => item.id);
 }
 
 export async function listPublicStores(
-  baseUrl: string, cityId: string, options: { query?: string; verticalId?: string; cursor?: string; limit?: number; signal?: AbortSignal } = {},
+  baseUrl: string, cityId: string, options: SearchPaging & { verticalId?: string } = {},
 ): Promise<PublicPage<PublicStore>> {
-  if (!isPublicId(cityId)) throw new DshPublicError(400, "INVALID_CITY");
-  validatePublicPaging(options);
-  validatePublicSearch(options.query);
-  if (options.verticalId !== undefined && !isPublicId(options.verticalId)) {
+  const request = { ...options };
+  validateCityId(cityId);
+  validatePublicPaging(request);
+  validatePublicSearch(request.query);
+  if (request.verticalId !== undefined && !isPublicId(request.verticalId)) {
     throw new DshPublicError(400, "INVALID_VERTICAL");
   }
   const url = endpoint(baseUrl, dshOperations.listPublicStores.path);
   url.searchParams.set("city_id", cityId);
-  if (options.query !== undefined) url.searchParams.set("q", options.query);
-  if (options.verticalId !== undefined) url.searchParams.set("vertical_id", options.verticalId);
-  if (options.cursor) url.searchParams.set("cursor", options.cursor);
-  if (options.limit) url.searchParams.set("limit", String(options.limit));
-  const page = readPage(await ownerRead(url, options.signal), isStore);
-  if (page.items.length > (options.limit ?? 20) ||
-    !validPublicContinuation(page, options.cursor, item => item.id) ||
-    page.items.some((store) => store.cityId !== cityId ||
-    (options.verticalId !== undefined && store.verticalId !== options.verticalId))) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return page;
+  searchParameter(url, request);
+  if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isStore, item => item.id,
+    item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
+
 export async function getPublicStore(baseUrl: string, storeId: string, signal?: AbortSignal): Promise<PublicStore> {
   validateStoreId(storeId);
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
-  const value = await ownerRead(url, signal);
-  if (!isStore(value) || value.id !== storeId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  const value = await ownerRead(url, "detail", signal);
+  if (!isStore(value) || value.id !== storeId) throw invalidReceipt();
   return value;
 }
+
 export async function listPublicOffers(
-  baseUrl: string, storeId: string, options: { query?: string; cursor?: string; limit?: number; signal?: AbortSignal } = {},
+  baseUrl: string, storeId: string, options: SearchPaging = {},
 ): Promise<PublicPage<PublicOffer>> {
+  const request = { ...options };
   validateStoreId(storeId);
-  validatePublicPaging(options);
-  validatePublicSearch(options.query);
+  validatePublicPaging(request);
+  validatePublicSearch(request.query);
   const url = endpoint(baseUrl, dshOperations.listPublicOffers.path.replace("{id}", encodeURIComponent(storeId)));
-  if (options.query !== undefined) url.searchParams.set("q", options.query);
-  if (options.cursor) url.searchParams.set("cursor", options.cursor);
-  if (options.limit) url.searchParams.set("limit", String(options.limit));
-  const page = readPage(await ownerRead(url, options.signal), isOffer);
-  if (page.items.length > (options.limit ?? 20) ||
-    !validPublicContinuation(page, options.cursor, item => item.id) ||
-    page.items.some((offer) => offer.storeId !== storeId)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return page;
+  searchParameter(url, request);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "page", request.signal), request, isOffer, item => item.id,
+    item => item.storeId === storeId);
 }
 
 export function parseOfferEstimateQuantity(raw: string): number | null {
-  if (!/^[1-9][0-9]{0,9}$/.test(raw)) return null;
+  if (typeof raw !== "string" || !/^[1-9][0-9]{0,9}$/.test(raw)) return null;
   const quantity = Number(raw);
   return quantity <= 2147483647 ? quantity : null;
 }
@@ -264,25 +324,12 @@ export async function estimatePublicOffer(
   const path = dshOperations.estimatePublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
   const url = endpoint(baseUrl, path);
   url.searchParams.set("quantity", String(quantity));
-  const value = await ownerRead(url, signal, true);
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const body = value as Record<string, unknown>;
-    if (onlyKeys(body, ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]) &&
-      body.storeId === storeId && body.offerId === offerId && isPublicId(body.variantId) &&
-      body.quantity === quantity && typeof body.unitYer === "string" && /^[1-9][0-9]{0,18}$/.test(body.unitYer) &&
-      typeof body.subtotalYer === "string" && /^[1-9][0-9]{0,28}$/.test(body.subtotalYer) &&
-      BigInt(body.unitYer) * BigInt(quantity) === BigInt(body.subtotalYer)) {
-      return { storeId, offerId, variantId: body.variantId, quantity, unitYer: body.unitYer, subtotalYer: body.subtotalYer };
-    }
-  }
-  throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-}
-
-function validatePublicSearch(query: string | undefined): void {
-  // Check the wire value before URLSearchParams can replace lone surrogates.
-  // OpenAPI maxLength counts Unicode code points, including surrounding space.
-  if (query !== undefined && (Array.from(query).length > 80 ||
-    query.includes("\u0000") || /[\uD800-\uDFFF]/u.test(query))) {
-    throw new DshPublicError(400, "INVALID_SEARCH");
-  }
+  const v = record(await ownerRead(url, "estimate", signal));
+  if (!v || !onlyKeys(v, ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]) ||
+    v.storeId !== storeId || v.offerId !== offerId || !isPublicId(v.variantId) || v.quantity !== quantity ||
+    typeof v.unitYer !== "string" || typeof v.subtotalYer !== "string" ||
+    !/^[1-9][0-9]{0,28}$/.test(v.subtotalYer)) throw invalidReceipt();
+  const unit = parsePositiveInt64(v.unitYer);
+  if (unit === null || unit * BigInt(quantity) !== BigInt(v.subtotalYer)) throw invalidReceipt();
+  return { storeId, offerId, variantId: v.variantId, quantity, unitYer: v.unitYer, subtotalYer: v.subtotalYer };
 }

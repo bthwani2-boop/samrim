@@ -1,3 +1,5 @@
-import Settlements from "../../../../../src/features/finance/settlements";
+import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 
-export default function Page() { return <Settlements title="تسوية المستفيد" />; }
+export default function Page() {
+  return <WorkspaceUnavailable title="تسوية المستفيد" description="مراجعة التسويات والعمولات من مالك الالتزامات المالية." owner="WLT" />;
+}

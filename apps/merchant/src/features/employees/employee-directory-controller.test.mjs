@@ -1,0 +1,352 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
+import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { createEmployeeDirectoryController } from "./employee-directory-controller.ts";
+
+const actor = "fixture-merchant-a";
+const id = "00000000-0000-4000-8000-000000000001";
+const draft = { displayName: "Synthetic employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-01-01" };
+const employee = { id, ...draft, endDate: null };
+const detail = { employee, audit: { employeeId: id, registeredByActorId: actor, recordedAt: "2026-11-24T18:00:00Z" } };
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+async function fixture(t, changes = {}) {
+  const stored = new Map();
+  const calls = [];
+  const options = {
+    actorId: actor, storeId: "store-a",
+    recoveryPort: {
+      read: async key => stored.get(key) ?? null,
+      write: async (key, value) => { stored.set(key, value); },
+      lock: (key, action) => withMutationRecoveryLock("android", key, action),
+      digest: async value => createHash("sha256").update(value).digest("hex"),
+      randomUUID,
+    },
+    readEmployees: async (_actor, _store, _signal, cursor, filter) => {
+      calls.push({ cursor, filter });
+      return { items: [employee], nextCursor: null };
+    },
+    readEmployeeDetail: async () => detail,
+    saveEmployee: async (_actor, _store, input) => { calls.push(input); return id; },
+  };
+  const c = createEmployeeDirectoryController({ ...options, ...changes });
+  const unmount = c.mount();
+  t.after(unmount);
+  await turn();
+  const view = () => c.getSnapshot();
+  const edit = () => { for (const [key, value] of Object.entries(draft)) c.edit(view(), key, value); };
+  return { c, view, edit, calls, stored, options, unmount };
+}
+
+test("directory preserves filter on refresh and paging and rejects stale actions", async t => {
+  const f = await fixture(t);
+  const stale = f.view();
+  await f.c.selectFilter(stale, "NO_END_DATE");
+  assert.equal(f.view().endState, "NO_END_DATE");
+  await f.c.openDetail(f.view(), id);
+  assert.deepEqual(f.view().detail, detail);
+  f.c.closeDetail(f.view());
+  assert.equal(f.view().detail, null);
+  await f.c.selectFilter(stale, "HAS_END_DATE");
+  await f.c.refresh();
+  assert.deepEqual(f.calls.map(x => x.filter), [undefined, "NO_END_DATE", "NO_END_DATE"]);
+  assert.equal(f.view().ready, true);
+  await f.c.selectFilter(f.view(), undefined);
+  assert.equal(f.view().endState, undefined);
+  assert.equal(f.calls.at(-1).filter, undefined);
+});
+
+test("storage failure after persisting a claim blocks replacement and preserves the opaque generation", async t => {
+  const stored = new Map();
+  const f = await fixture(t, { recoveryPort: {
+    read: async key => stored.get(key) ?? null,
+    write: async (key, value) => { stored.set(key, value); throw Error("synthetic storage failure"); },
+    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
+  } });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.view().busy, false);
+  assert.equal(f.calls.length, 1);
+  const raw = [...stored.values()][0];
+  assert.equal(Object.keys(JSON.parse(raw)).length, 2);
+  await f.c.save(f.view());
+  assert.equal([...stored.values()][0], raw);
+  assert.equal(f.calls.length, 1);
+});
+
+test("confirmed owner result survives a local settlement failure and blocks a new generation", async t => {
+  const stored = new Map();
+  const f = await fixture(t, { recoveryPort: {
+    read: async key => stored.get(key) ?? null,
+    write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
+    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
+  } });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "confirmed");
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.view().draft.displayName, "");
+  assert.equal(JSON.parse([...stored.values()][0]).settled, undefined);
+  assert.equal(f.calls.filter(x => x.operationId).length, 1);
+});
+
+test("unknown result replays the original command; replay rejection cannot settle it", async t => {
+  const writes = [];
+  const f = await fixture(t, { saveEmployee: async (_actor, _store, input) => {
+    writes.push(input);
+    throw new DshPublicError(writes.length === 1 ? 503 : 400, writes.length === 1 ? "OPERATION_RESULT_UNKNOWN" : "EMPLOYEE_REGISTRATION_INVALID");
+  } });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "unknown");
+  assert.equal(f.view().locked, true);
+  f.c.edit(f.view(), "displayName", "changed");
+  await f.c.save(f.view());
+  assert.deepEqual(writes[0], writes[1]);
+  assert.equal(f.view().outcome, "unknown");
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, undefined);
+});
+
+test("initial invalid settles and allows correction; denial hides directory and preserves pending identity", async t => {
+  const writes = [];
+  const f = await fixture(t, { saveEmployee: async (_actor, _store, input) => {
+    writes.push(input);
+    if (writes.length === 1) throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID");
+    throw new IdentityClientError(401, "UNAUTHORIZED");
+  } });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "invalid");
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
+  f.c.edit(f.view(), "displayName", "Corrected");
+  await f.c.save(f.view());
+  assert.notEqual(writes[0].operationId, writes[1].operationId);
+  assert.equal(f.view().outcome, "denied");
+  assert.equal(f.view().ready, false);
+  assert.deepEqual(f.view().items, []);
+  assert.equal(f.view().draft.displayName, "");
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, undefined);
+});
+
+test("unmount while waiting for a real recovery lock prevents claim and dispatch", async t => {
+  const f = await fixture(t);
+  f.edit();
+  const key = f.view().recovery.key;
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const held = withMutationRecoveryLock("android", key, async () => { entered.resolve(); await release.promise; });
+  await entered.promise;
+  const save = f.c.save(f.view());
+  await turn();
+  f.unmount();
+  release.resolve();
+  await held;
+  await save;
+  assert.equal(f.stored.size, 0);
+  assert.equal(f.calls.filter(x => x.operationId).length, 0);
+});
+
+test("a confirmed receipt after departure settles only its original generation; stale directory cannot reappear", async t => {
+  const receipt = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const f = await fixture(t, { saveEmployee: async () => { started.resolve(); return receipt.promise; } });
+  f.edit();
+  const saving = f.c.save(f.view());
+  await started.promise;
+  f.unmount();
+  receipt.resolve(id);
+  await saving;
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
+  assert.equal(f.view().ready, false);
+  assert.deepEqual(f.view().items, []);
+});
+
+test("focus refresh during dispatched write hides data without cancelling the operation", async t => {
+  const receipt = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let signal;
+  const f = await fixture(t, { saveEmployee: async (_actor, _store, _input, s) => { signal = s; started.resolve(); return receipt.promise; } });
+  f.edit();
+  const saving = f.c.save(f.view());
+  await started.promise;
+  await f.c.refresh();
+  assert.equal(f.view().ready, false);
+  assert.deepEqual(f.view().items, []);
+  assert.equal(signal.aborted, false);
+  receipt.resolve(id);
+  await saving;
+  assert.equal(f.view().outcome, "confirmed");
+  assert.equal(f.view().ready, true);
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
+});
+
+test("mount, subscription, continuation and stale action boundaries use one snapshot", async t => {
+  const calls = [];
+  const nextId = "00000000-0000-4000-8000-000000000002";
+  const f = await fixture(t, { readEmployees: async (_actor, _store, _signal, cursor, filter) => {
+    calls.push({ cursor, filter });
+    return cursor ? { items: [{ ...employee, id: nextId }], nextCursor: null } : { items: [employee], nextCursor: id };
+  } });
+  const server = f.c.getServerSnapshot();
+  assert.equal(server.ready, false);
+  assert.throws(() => f.c.mount(), /already mounted/);
+  let notices = 0;
+  const stop = f.c.subscribe(() => notices++);
+  await f.c.selectFilter(f.view(), "HAS_END_DATE");
+  const page = f.view();
+  await f.c.loadMore(page);
+  assert.deepEqual(f.view().items.map(x => x.id), [id, nextId]);
+  assert.deepEqual(calls.at(-1), { cursor: id, filter: "HAS_END_DATE" });
+  await f.c.loadMore(f.view());
+  await f.c.loadMore(page);
+  await f.c.selectFilter(f.view(), "HAS_END_DATE");
+  await f.c.openDetail(f.view(), "foreign");
+  f.c.closeDetail(page);
+  assert.equal(calls.length, 3);
+  assert.ok(notices > 0);
+  stop();
+  const count = notices;
+  f.unmount();
+  await f.c.refresh();
+  await f.c.save(f.view());
+  assert.equal(f.c.canSave(f.view()), false);
+  assert.equal(notices, count);
+  assert.equal(f.c.getSnapshot(), server);
+});
+
+test("refresh cancels stale reads; a new denial cannot be overwritten by an older page", async t => {
+  const delayed = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  let calls = 0;
+  let oldSignal;
+  const f = await fixture(t, { readEmployees: async (_actor, _store, signal) => {
+    calls++;
+    if (calls === 1) return { items: [employee], nextCursor: null };
+    if (calls === 2) { oldSignal = signal; entered.resolve(); return delayed.promise; }
+    throw new DshPublicError(403, "EMPLOYEE_SCOPE_FORBIDDEN");
+  } });
+  f.edit();
+  const pending = f.c.refresh();
+  await entered.promise;
+  await f.c.refresh();
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(f.view().ready, false);
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.view().draft.displayName, "");
+  assert.notEqual(f.view().directoryError, "");
+  delayed.resolve({ items: [employee], nextCursor: null });
+  await pending;
+  assert.deepEqual(f.view().items, []);
+  assert.equal(f.view().busy, false);
+});
+
+test("detail denial removes private directory and registration actions", async t => {
+  const f = await fixture(t, { readEmployeeDetail: async () => { throw new DshPublicError(403, "EMPLOYEE_SCOPE_FORBIDDEN"); } });
+  f.edit();
+  await f.c.openDetail(f.view(), id);
+  assert.equal(f.view().ready, false);
+  assert.equal(f.view().detail, null);
+  assert.deepEqual(f.view().items, []);
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.view().draft.displayName, "");
+});
+
+test("restore failure cannot admit a fresh registration", async t => {
+  const f = await fixture(t, { recoveryPort: {
+    read: async () => { throw Error("storage unavailable"); },
+    write: async () => assert.fail("must not write"),
+    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
+  } });
+  assert.equal(f.view().ready, true);
+  assert.equal(f.view().recovery, null);
+  assert.notEqual(f.view().message, "");
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.calls.length, 1);
+});
+
+test("restored pending data requires the original payload; external generation changes fail closed", async t => {
+  const writes = [];
+  const f = await fixture(t, { saveEmployee: async (_actor, _store, input) => {
+    writes.push(input);
+    throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+  } });
+  assert.equal(f.c.canSave(f.view()), false);
+  f.edit();
+  await f.c.save(f.view());
+  f.unmount();
+  const cleanup = f.c.mount();
+  t.after(cleanup);
+  await turn();
+  const key = f.view().recovery.key;
+  const original = f.stored.get(key);
+  f.edit();
+  f.c.edit(f.view(), "displayName", "different");
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "invalid");
+  assert.equal(f.stored.get(key), original);
+  assert.equal(writes.length, 1);
+  f.c.edit(f.view(), "displayName", draft.displayName);
+  f.stored.set(key, JSON.stringify({ ...JSON.parse(original), settled: true }));
+  await f.c.save(f.view());
+  assert.equal(f.view().recovery, null);
+  assert.equal(writes.length, 1);
+});
+
+test("conflict retains the pending operation and blocks future registration", async t => {
+  const f = await fixture(t, { saveEmployee: async () => { throw new DshPublicError(409, "EMPLOYEE_OPERATION_REUSED"); } });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "conflict");
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.view().ready, false);
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, undefined);
+  await f.c.refresh();
+  assert.equal(f.view().ready, true);
+  assert.equal(f.c.canSave(f.view()), false);
+});
+
+test("definite rejection with unavailable settlement cannot admit another operation", async t => {
+  const stored = new Map();
+  const f = await fixture(t, {
+    recoveryPort: {
+      read: async key => stored.get(key) ?? null,
+      write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
+      lock: (key, action) => withMutationRecoveryLock("android", key, action),
+      digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
+    },
+    saveEmployee: async () => { throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID"); },
+  });
+  f.edit();
+  await f.c.save(f.view());
+  assert.equal(f.view().outcome, "invalid");
+  assert.equal(f.view().recovery, null);
+  assert.equal(f.c.canSave(f.view()), false);
+  assert.equal(JSON.parse([...stored.values()][0]).settled, undefined);
+});
+
+test("a late receipt cannot update a new mounted directory, but original metadata settles", async t => {
+  const receipt = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const f = await fixture(t, { saveEmployee: async () => { started.resolve(); return receipt.promise; } });
+  f.edit();
+  const saving = f.c.save(f.view());
+  await started.promise;
+  f.unmount();
+  const cleanup = f.c.mount();
+  t.after(cleanup);
+  await turn();
+  const newView = f.view();
+  receipt.resolve(id);
+  await saving;
+  assert.equal(f.view(), newView);
+  assert.equal(f.view().outcome, null);
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
+});

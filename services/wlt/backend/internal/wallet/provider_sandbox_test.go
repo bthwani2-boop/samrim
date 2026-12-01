@@ -120,7 +120,7 @@ func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
-	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_test?sslmode=disable")
+	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_dev?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,5 +156,17 @@ func TestSandboxProviderFundingRejectsBeforeDatabase(t *testing.T) {
 				t.Fatalf("unconfirmed funding admitted %q %v", state, err)
 			}
 		})
+	}
+}
+
+func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "unknown")
+		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","currency":"YER","status":"SUCCEEDED"}`)
+	}))
+	defer provider.Close()
+	if err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+		t.Fatal("provider admitted an unsupported content representation")
 	}
 }

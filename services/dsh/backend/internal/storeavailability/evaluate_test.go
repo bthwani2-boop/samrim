@@ -119,3 +119,60 @@ func TestInvalidScheduleAndTimezoneFailClosed(t *testing.T) {
 		t.Fatalf("invalid tz gave %+v err %v", got, err)
 	}
 }
+
+func TestWeeklySchedulePreciseBoundaryAndInvalidRanges(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		windows []WeeklyWindow
+	}{
+		{"negative weekday", []WeeklyWindow{{Weekday: -1, Opens: 60, Closes: 120}}},
+		{"opens at midnight end", []WeeklyWindow{{Weekday: time.Monday, Opens: 1440, Closes: 120}}},
+		{"closes beyond day", []WeeklyWindow{{Weekday: time.Monday, Opens: 60, Closes: 1441}}},
+		{"negative close", []WeeklyWindow{{Weekday: time.Monday, Opens: 60, Closes: -1}}},
+		{"duplicate", []WeeklyWindow{{Weekday: time.Monday, Opens: 60, Closes: 120}, {Weekday: time.Monday, Opens: 60, Closes: 120}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateSchedule(tc.windows); !errors.Is(err, ErrInvalidSchedule) {
+				t.Fatalf("invalid schedule admitted: %v", err)
+			}
+		})
+	}
+	windows := []WeeklyWindow{{Weekday: time.Saturday, Opens: 1380, Closes: 1440}, {Weekday: time.Sunday, Opens: 0, Closes: 60}}
+	if err := ValidateSchedule(windows); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		at   string
+		open bool
+	}{
+		{"2026-11-14T19:59:59Z", false},
+		{"2026-11-14T20:00:00Z", true},
+		{"2026-11-14T21:00:00Z", true},
+		{"2026-11-14T22:00:00Z", false},
+	} {
+		got, err := WithinWeeklyHours(moment(t, tc.at), "Asia/Aden", windows)
+		if err != nil || got != tc.open {
+			t.Errorf("%s got %v/%v want %v", tc.at, got, err, tc.open)
+		}
+	}
+}
+
+func TestOrderabilityPauseAtExactExpiryAndEligibilityPrecedence(t *testing.T) {
+	now := moment(t, "2026-11-16T10:00:00+03:00")
+	in := baseInputs()
+	in.PausedUntil = &now
+	if got, err := EvaluatedAt(now, in); err != nil || !got.Orderable || got.Status != OpenForOrders {
+		t.Fatalf("pause did not expire at its exact boundary: %+v %v", got, err)
+	}
+	future := now.Add(time.Second)
+	in.PausedUntil = &future
+	in.RecipientServiceable = false
+	if got, err := EvaluatedAt(now, in); err != nil || got.Orderable || got.Status != OperationallyUnavail {
+		t.Fatalf("pause must not substitute for missing serviceability: %+v %v", got, err)
+	}
+	in.RecipientServiceable = true
+	in.Timezone = ""
+	if got, err := EvaluatedAt(now, in); !errors.Is(err, ErrInvalidTimezone) || got.Orderable || got.Status != OperationallyUnavail {
+		t.Fatalf("invalid timezone must fail closed even during pause: %+v %v", got, err)
+	}
+}

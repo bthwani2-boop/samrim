@@ -1,49 +1,47 @@
-import { WltReadError } from "@bthwani/wlt";
-import { bearerForCustomerRequest } from "../access/customer-session-cookie.ts";
+import { IdentityClientError } from "@bthwani/identity";
+import { readCurrentCustomerWallet, readCurrentCustomerWalletTransactions, WltReadError } from "@bthwani/wlt";
+import { readCustomerCookies } from "../access/customer-session-cookie.ts";
+import { customerWebConfig, readCurrentCustomer, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
 
-const headers = {
-  "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-} as const;
+const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
+const reject = (status: number) => Response.json({ error: status === 400 ? "INVALID_REQUEST"
+  : status === 401 ? "UNAUTHORIZED" : status === 403 ? "FORBIDDEN" : "OWNER_UNAVAILABLE" }, { status, headers });
 
-// A presentation adapter only. WLT verifies the current Identity actor and owns SQL.
-export async function handleWalletOwnerRead<T>(
-  request: Request,
-  read: (origin: string, bearer: string, signal: AbortSignal, cursor?: string) => Promise<T>,
-  allowCursor = false,
-): Promise<Response> {
-  const url = new URL(request.url);
-  const site = request.headers.get("Sec-Fetch-Site");
-  const origin = process.env.CUSTOMER_SYNTHETIC_WLT_ORIGIN;
-  const dockerRequested = process.env.BTHWANI_DOCKER_WALLET_WEB_PREVIEW === "1";
-  // Docker-mode Web preview is server-only and can reach precisely the
-  // verified Lenovo loopback WLT reader, never an arbitrary local service.
-  const dockerPreview = dockerRequested && process.env.BTHWANI_ISOLATED_TEST_MODE === "true" &&
-    origin === "http://127.0.0.1:3203";
-  if (!dockerPreview || !origin ||
-    !["localhost", "127.0.0.1"].includes(url.hostname)) {
-    return Response.json({ error: "OWNER_UNAVAILABLE" }, { status: 503, headers });
-  }
-  const cursors = url.searchParams.getAll("cursor");
-  if (request.body || (!allowCursor && url.search) ||
-    (allowCursor && url.search && (url.searchParams.size !== 1 ||
-      cursors.length !== 1 || typeof cursors[0] !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursors[0])))) {
-    return Response.json({ error: "INVALID_REQUEST" }, { status: 400, headers });
-  }
-  if (site && site !== "same-origin") {
-    return Response.json({ error: "FORBIDDEN" }, { status: 403, headers });
-  }
-  const bearer = bearerForCustomerRequest(request);
-  if (!bearer) return Response.json({ error: "UNAUTHORIZED" }, { status: 401, headers });
+// This is only the browser's cookie-to-owner boundary. No financial logic,
+// credential issuance or database access is permitted here.
+export async function handleWalletOwnerRead(request: Request, history: boolean): Promise<Response> {
+  const config = customerWebConfig();
+  const origin = process.env.BTHWANI_ISOLATED_WLT_ORIGIN;
+  if (!config || typeof origin !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)) return reject(503);
+  let owner: URL;
+  try { owner = new URL(origin); } catch { return reject(503); }
+  if (owner.origin !== origin || owner.port === new URL(config.owner).port ||
+    owner.port === new URL(config.browser).port) return reject(503);
+  const path = history ? "/api/customer-auth/wallet-transactions" : "/api/customer-auth/wallet";
+  if (!trustedCustomerRequest(request, config, "GET", path, history)) return reject(403);
+  if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
+    request.headers.has("Transfer-Encoding")) return reject(400);
+  const query = new URL(request.url).searchParams;
+  const cursor = query.get("cursor");
+  if (query.size !== (cursor === null ? 0 : 1) || (!history && query.size !== 0) ||
+      (cursor !== null && !/^[A-Za-z0-9_-]{20,240}$/.test(cursor))) return reject(400);
+  const cookies = readCustomerCookies(request);
+  if (!cookies) return reject(400);
+  if (!cookies.access) return reject(401);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
   try {
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
-    const value = await read(origin, bearer, signal, allowCursor ? cursors[0] : undefined);
+    const before = await readCurrentCustomer(config, cookies.access, signal);
+    const value = history ? await readCurrentCustomerWalletTransactions(origin, cookies.access, signal, cursor ?? undefined)
+      : await readCurrentCustomerWallet(origin, cookies.access, signal);
+    const after = await readCurrentCustomer(config, cookies.access, signal);
+    if (value.actorId !== before.actorId || after.actorId !== before.actorId ||
+      !(Math.min(Date.parse(before.sessionExpiresAt), Date.parse(after.sessionExpiresAt)) > Date.now())) return reject(401);
+    signal.throwIfAborted();
     return Response.json(value, { headers });
-  } catch (error) {
-    const status = error instanceof WltReadError && [400, 401, 403].includes(error.status) ? error.status : 503;
-    const code = status === 400 ? "INVALID_REQUEST" : status === 401 ? "UNAUTHORIZED" :
-      status === 403 ? "FORBIDDEN" : "OWNER_UNAVAILABLE";
-    return Response.json({ error: code }, { status, headers });
+  } catch (cause) {
+    if (cause instanceof IdentityClientError || cause instanceof WltReadError) {
+      if ([400, 401, 403].includes(cause.status)) return reject(cause.status);
+    }
+    return reject(503);
   }
 }

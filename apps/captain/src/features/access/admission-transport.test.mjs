@@ -1,0 +1,420 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import * as dsh from "@bthwani/dsh";
+import * as identity from "@bthwani/identity";
+import { IdentityClientError } from "@bthwani/identity";
+import { createCaptainAdmission } from "./captain-admission.ts";
+
+const bearer = "fixture-captain";
+const customer = "fixture-customer";
+const refresh = "fixture-refresh";
+const accessKey = "bthwani.captain.synthetic-admission.v1";
+const refreshKey = accessKey + ".refresh.v1";
+const pendingKey = accessKey + ".pending.v1";
+const session = { actorId: "fixture-actor", role: "captain", sessionExpiresAt: "2099-01-01T00:00:00Z" };
+
+function fixture(options = {}) {
+  const stored = new Map(options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
+  const calls = [];
+  const count = name => calls.filter(item => item === name).length;
+  const issued = { accessToken: bearer, sessionExpiresAt: session.sessionExpiresAt };
+  const dependencies = {
+    identity: {
+      async verifyCustomerPhoneChallenge() { calls.push("phone"); return { accessToken: customer }; },
+      async readVerifiedIdentitySession(_origin, token) {
+        if (token !== customer) options.beforeOwnerRead?.(stored);
+        if (token !== customer && options.ownerError) throw options.ownerError;
+        return token === customer ? { ...session, role: "customer" } : { ...session, actorId: options.actor ?? session.actorId };
+      },
+      async admitCurrentCustomerAsCaptain() {
+        calls.push("admit");
+        if (options.admitError) throw options.admitError;
+        return issued;
+      },
+      async resumeCurrentCustomerCaptainSession() {
+        calls.push("resume");
+        if (options.resumeError) throw options.resumeError;
+        return issued;
+      },
+      async establishPersistentIdentitySession() { calls.push("enroll"); return { refreshToken: refresh }; },
+      async revokeVerifiedIdentitySession(_origin, token, signal) {
+        assert.ok(!signal.aborted);
+        calls.push("revoke:" + token);
+      },
+      async revokePersistentIdentitySession() { calls.push("revoke-refresh"); },
+      async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
+        assert.equal(options.rotate, true);
+        assert.equal(role, "captain");
+        await prepare();
+        assert.equal(await commit({ accessToken: bearer, refreshToken: refresh }, previous, true), true);
+        return { session, bearer };
+      },
+      async issueCustomerPhoneChallenge() { return "fixture-ticket"; },
+    },
+    dsh: {
+      async readApprovedCaptainStanding() { return { status: "APPROVED" }; },
+      async readCaptainApplication() { throw new Error("unexpected application read"); },
+      async requestCaptainApplication() { throw new Error("unexpected application mutation"); },
+    },
+    secureStorage: {
+      async get(key) { return stored.get(key) ?? null; },
+      async put(key, value) { stored.set(key, value); },
+      async remove(key) {
+        if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
+        stored.delete(key);
+        if (key === pendingKey && options.markerDelete === "after") throw new Error("acknowledgement lost");
+      },
+    },
+  };
+  const api = createCaptainAdmission({
+    platform: options.platform ?? "android",
+    identityOrigin: options.identityOrigin ?? "http://127.0.0.1:3201",
+    dshOrigin: options.dshOrigin ?? "http://127.0.0.1:3202",
+    ...dependencies,
+  });
+  return {
+    stored, count,
+    verify: () => api.verifyCaptainCode("fixture-ticket", "123456", new AbortController().signal),
+    read: () => api.readCaptainAdmission(new AbortController().signal),
+    leave: (expectedActor, signal = new AbortController().signal) => api.leaveCaptainAdmission(signal, expectedActor),
+  };
+}
+
+test("unknown role admission never authorizes destructive reentry or local credentials", async () => {
+  const h = fixture({ admitError: new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN") });
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.count("admit"), 1);
+  assert.equal(h.count("resume"), 0);
+  assert.equal(h.count("enroll"), 0);
+  assert.equal(h.count("revoke:" + customer), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("only definitive 409 already-provisioned permits one role reentry", async () => {
+  const h = fixture({ admitError: new IdentityClientError(409, "ALREADY_PROVISIONED") });
+  assert.deepEqual(await h.verify(), { state: "approved", session });
+  assert.equal(h.count("admit"), 1);
+  assert.equal(h.count("resume"), 1);
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal(h.stored.has(pendingKey), false);
+  assert.equal(h.count("revoke:" + customer), 1);
+});
+
+test("mismatched conflict status is not permission to revoke existing sessions", async () => {
+  const h = fixture({ admitError: new IdentityClientError(400, "ALREADY_PROVISIONED") });
+  await assert.rejects(h.verify());
+  assert.equal(h.count("resume"), 0);
+  assert.equal(h.stored.size, 0);
+});
+
+test("uncertain reentry never retries or enrolls a persistent credential", async () => {
+  const h = fixture({ admitError: new IdentityClientError(409, "ALREADY_PROVISIONED"),
+    resumeError: new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN") });
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.count("resume"), 1);
+  assert.equal(h.count("enroll"), 0);
+  assert.equal(h.stored.size, 0);
+});
+
+test("pending marker retained after deletion failure cannot report successful admission", async () => {
+  const h = fixture({ markerDelete: "before" });
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.stored.get(pendingKey), "in-flight");
+  assert.equal(h.stored.has(accessKey), false);
+  assert.equal(h.stored.has(refreshKey), false);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.count("revoke:" + bearer), 1);
+});
+
+test("lost acknowledgement after marker deletion preserves confirmed credentials", async () => {
+  const h = fixture({ markerDelete: "after" });
+  assert.deepEqual(await h.verify(), { state: "approved", session });
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal(h.stored.has(pendingKey), false);
+  assert.equal(h.count("revoke:" + bearer), 0);
+});
+
+test("cross-actor role issuance is rejected and revoked without enrolling", async () => {
+  const h = fixture({ actor: "different-actor" });
+  await assert.rejects(h.verify(), { code: "PHONE_CHALLENGE_CONSUMED" });
+  assert.equal(h.count("enroll"), 0);
+  assert.equal(h.count("revoke:" + bearer), 1);
+  assert.equal(h.count("revoke:" + customer), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("rotation also refuses to expose credentials while quarantine release is unconfirmed", async () => {
+  const h = fixture({ rotate: true, markerDelete: "before" });
+  await assert.rejects(h.read(), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.stored.get(pendingKey), "refreshing");
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
+});
+
+test("rotation survives lost release acknowledgement when durable marker is absent", async () => {
+  const h = fixture({ rotate: true, markerDelete: "after" });
+  const result = await h.read();
+  assert.deepEqual(result.session, session);
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal(h.stored.has(pendingKey), false);
+});
+
+test("independent admission owners never share storage or requests", async () => {
+  const first = fixture();
+  const second = fixture();
+  assert.deepEqual(await first.verify(), { state: "approved", session });
+  assert.equal(second.stored.size, 0);
+  assert.equal(second.count("phone"), 0);
+  assert.equal(second.count("admit"), 0);
+  assert.deepEqual(await second.verify(), { state: "approved", session });
+  assert.equal(first.count("admit"), 1);
+  assert.equal(second.count("admit"), 1);
+});
+
+test("unconfigured or web admission never dispatches an owner request", async () => {
+  for (const options of [{ platform: "web" }, { identityOrigin: "" }, { dshOrigin: "" }]) {
+    const h = fixture(options);
+    await assert.rejects(h.verify(), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(h.count("phone"), 0);
+    assert.equal(h.stored.size, 0);
+  }
+});
+
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+function reply(res, status, value) {
+  res.writeHead(status, status === 204 ? { "Cache-Control": "no-store" } :
+    { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(status === 204 ? undefined : JSON.stringify(value));
+}
+
+for (const admissionStatus of [201, 409, 503]) {
+  test("actual SDK HTTP admission, handoff and rejection: " + admissionStatus, async t => {
+    const customerToken = Buffer.alloc(32, 11).toString("base64url");
+    const captainToken = Buffer.alloc(32, 12).toString("base64url");
+    const refreshToken = Buffer.alloc(32, 13).toString("base64url");
+    const ticket = "a".repeat(48);
+    const actorId = "fixture-http-captain";
+    const expiry = new Date(Date.now() + 600000).toISOString();
+    const principal = role => ({ actorId, role, sessionExpiresAt: expiry });
+    const issued = accessToken => ({ accessToken, sessionExpiresAt: expiry });
+    const standing = { actorId, status: "APPROVED", version: 1 };
+    const calls = [];
+    const unexpected = [];
+    let phoneBody;
+    const observe = (owner, req) => {
+      const token = req.headers.authorization?.replace(/^Bearer /, "") ?? null;
+      const key = req.method + " " + req.url;
+      calls.push([owner, key, token]);
+      return { token, key };
+    };
+    const identityOrigin = await listen(t, async (req, res) => {
+      const { token, key } = observe("identity", req);
+      if (key === "POST /v1/customer-auth/phone-verification" && token === null) {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        phoneBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        return reply(res, 200, issued(customerToken));
+      }
+      if (key === "GET /v1/sessions/current") {
+        if (token === customerToken) return reply(res, 200, principal("customer"));
+        if (token === captainToken) return reply(res, 200, principal("captain"));
+      }
+      if (key === "POST /v1/actors/me/captain-role" && token === customerToken) {
+        return reply(res, admissionStatus, admissionStatus === 201 ? issued(captainToken) :
+          { error: admissionStatus === 409 ? "ALREADY_PROVISIONED" : "OWNER_UNAVAILABLE" });
+      }
+      if (key === "POST /v1/actors/me/captain-session" && token === customerToken && admissionStatus === 409) {
+        return reply(res, 200, issued(captainToken));
+      }
+      if (key === "POST /v1/sessions/persistent" && token === captainToken) {
+        return reply(res, 201, { refreshToken, refreshExpiresAt: expiry });
+      }
+      if (key === "DELETE /v1/sessions/current" && [customerToken, captainToken].includes(token)) return reply(res, 204);
+      if (key === "DELETE /v1/sessions/refresh" && token === refreshToken) return reply(res, 204);
+      unexpected.push(["identity", key]);
+      return reply(res, 400, { error: "INVALID_REQUEST" });
+    });
+    const dshOrigin = await listen(t, (req, res) => {
+      const { token, key } = observe("dsh", req);
+      if ((key === "GET /v1/actors/me/captain-eligibility" && token === customerToken) ||
+          (key === "GET /v1/captains/me/standing" && token === captainToken)) return reply(res, 200, standing);
+      unexpected.push(["dsh", key]);
+      return reply(res, 403, { error: "FORBIDDEN" });
+    });
+    const stored = new Map();
+    const api = createCaptainAdmission({
+      platform: "android", identityOrigin, dshOrigin, identity, dsh,
+      secureStorage: {
+        async get(key) { return stored.get(key) ?? null; },
+        async put(key, value) { stored.set(key, value); },
+        async remove(key) { stored.delete(key); },
+      },
+    });
+    const signal = AbortSignal.timeout(8000);
+    const verify = () => api.verifyCaptainCode(ticket, "123456", signal);
+    if (admissionStatus === 503) {
+      await assert.rejects(verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+      assert.equal(stored.size, 0);
+    } else {
+      assert.deepEqual(await verify(), { state: "approved", session: principal("captain") });
+      assert.equal(stored.get(accessKey), captainToken);
+      assert.equal(stored.get(refreshKey), refreshToken);
+      assert.equal(stored.has(pendingKey), false);
+      assert.deepEqual(await api.readCaptainAdmission(signal), {
+        enabled: true, standingReady: true, recoveryRequired: false, session: principal("captain"), standing,
+      });
+      await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
+      assert.equal(stored.get(accessKey), captainToken);
+      stored.set(pendingKey, "refreshing");
+      await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
+      assert.equal(stored.get(refreshKey), refreshToken);
+      assert.equal(stored.get(pendingKey), "refreshing");
+      await api.leaveCaptainAdmission(signal, actorId);
+      assert.equal(stored.size, 0);
+    }
+    assert.deepEqual(phoneBody, { ticket, code: "123456" });
+    assert.deepEqual(unexpected, []);
+    const count = (key, token) => calls.filter(call => call[1] === key && call[2] === token).length;
+    assert.equal(count("POST /v1/actors/me/captain-role", customerToken), 1);
+    assert.equal(count("POST /v1/actors/me/captain-session", customerToken), admissionStatus === 409 ? 1 : 0);
+    assert.equal(count("POST /v1/sessions/persistent", captainToken), admissionStatus === 503 ? 0 : 1);
+    assert.equal(count("DELETE /v1/sessions/current", customerToken), 1);
+    assert.equal(count("DELETE /v1/sessions/current", captainToken), admissionStatus === 503 ? 0 : 1);
+    assert.equal(count("DELETE /v1/sessions/refresh", refreshToken), admissionStatus === 503 ? 0 : 1);
+  });
+}
+
+test("stale actor cannot recover or revoke a different actor pending credential handoff", async () => {
+  const h = fixture({ rotate: true, actor: "another-captain" });
+  h.stored.set(pendingKey, "refreshing");
+  const before = [...h.stored];
+  await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.deepEqual([...h.stored], before);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:previous-bearer"), 0);
+});
+
+test("context-bound signout refuses an unverified access credential or refresh-only state", async () => {
+  for (const [refreshOnly, pending] of [[false, true], [true, true], [false, false], [true, false]]) {
+    const h = fixture({ rotate: true, ownerError: new IdentityClientError(401, "UNAUTHORIZED") });
+    if (refreshOnly) h.stored.delete(accessKey);
+    if (pending) h.stored.set(pendingKey, "refreshing");
+    const before = [...h.stored];
+    await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    assert.equal(h.count("revoke:previous-bearer"), 0);
+  }
+});
+
+test("verified matching actor and explicit recovery retain pending handoff cleanup", async () => {
+  for (const expected of [session.actorId, undefined]) {
+    const h = fixture({ rotate: true });
+    h.stored.set(pendingKey, "refreshing");
+    await h.leave(expected);
+    assert.equal(h.stored.size, 0);
+    assert.equal(h.count("revoke-refresh"), 1);
+    assert.equal(h.count("revoke:previous-bearer"), 1);
+  }
+});
+
+test("logout rejects a changed credential snapshot even after matching owner read", async () => {
+  const h = fixture({ rotate: true, beforeOwnerRead: stored => stored.set(refreshKey, "changed-refresh") });
+  await assert.rejects(h.leave(session.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(h.stored.get(refreshKey), "changed-refresh");
+  assert.equal(h.stored.has(pendingKey), false);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:previous-bearer"), 0);
+});
+
+test("cancelled logout neither creates a marker nor revokes the credential snapshot", async () => {
+  for (const duringRead of [false, true]) {
+    const controller = new AbortController();
+    const h = fixture({ rotate: true, beforeOwnerRead: () => controller.abort() });
+    if (!duringRead) controller.abort();
+    const before = [...h.stored];
+    await assert.rejects(h.leave(session.actorId, controller.signal), { code: "OPERATION_RESULT_UNKNOWN" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    assert.equal(h.count("revoke:previous-bearer"), 0);
+  }
+});
+
+test("explicit recovery of a refresh-only credential does not require an actor proof", async () => {
+  const h = fixture({ rotate: true });
+  h.stored.delete(accessKey);
+  await h.leave();
+  assert.equal(h.stored.size, 0);
+  assert.equal(h.count("revoke-refresh"), 1);
+});
+
+test("refresh-only and quarantined visits require explicit recovery without passive retirement", async () => {
+  for (const [access, savedRefresh, marker] of [
+    [false, true, null], [true, true, "refreshing"],
+    [false, false, "in-flight"], [false, true, "sign-out"],
+  ]) {
+    const h = fixture();
+    if (access) h.stored.set(accessKey, bearer);
+    if (savedRefresh) h.stored.set(refreshKey, refresh);
+    if (marker) h.stored.set(pendingKey, marker);
+    const before = [...h.stored];
+    const result = await h.read();
+    assert.equal(result.session, null);
+    assert.equal(result.recoveryRequired, true);
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 0);
+    await assert.rejects(h.verify(), { code: "SIGN_OUT_REQUIRED" });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("phone"), 0);
+  }
+});
+
+test("a genuinely empty device is eligible for new admission", async () => {
+  const h = fixture();
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: true, session: null, recoveryRequired: false,
+  });
+});
+
+test("explicit installed-context recovery stays available without a DSH origin", async () => {
+  const h = fixture({ dshOrigin: "" });
+  h.stored.set(refreshKey, refresh);
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: false, session: null, recoveryRequired: true,
+  });
+  await h.leave();
+  assert.equal(h.stored.size, 0);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.deepEqual(await h.read(), {
+    enabled: true, standingReady: false, session: null, recoveryRequired: false,
+  });
+});
+
+test("unconfigured admission cannot authorize recovery or a new login", async () => {
+  for (const options of [{ platform: "web" }, { identityOrigin: "" }]) {
+    const h = fixture(options);
+    h.stored.set(refreshKey, refresh);
+    assert.deepEqual(await h.read(), {
+      enabled: false, standingReady: false, session: null, recoveryRequired: false,
+    });
+    await assert.rejects(h.leave(), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(h.stored.get(refreshKey), refresh);
+    assert.equal(h.count("revoke-refresh"), 0);
+  }
+});

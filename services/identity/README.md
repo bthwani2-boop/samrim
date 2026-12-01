@@ -16,11 +16,11 @@ The [Go entrypoint](backend/cmd/identity/main.go) composes the [session domain](
 
 ## Database and serving boundary
 
-The only active fresh-install source is [database/schema](database/schema/), in order: 00_identity.sql, 10_verification.sql, 20_sessions.sql, 30_operator_permissions.sql and 40_operator_passkeys.sql. Use the existing [environment launcher](../../tools/dev/README-Lenovo-Development.md) and [infra owner](../../infra/README.md) for explicitly isolated disposable provisioning. Serving principals must not have bootstrap/DDL authority. Never replay the baseline into retained data.
+Apply the fresh [database baseline](database/schema/) in order: 00_identity.sql, 10_verification.sql, 20_sessions.sql, 30_operator_permissions.sql and 40_operator_passkeys.sql. The database owner then applies the [serving ACL](database/access/00_runtime.sql) in one transaction. Follow the [infrastructure procedure](../../infra/README.md) for isolated provisioning. The runtime role has no bootstrap or DDL authority. Never replay the baseline into retained data.
 
 The retired ten experimental migrations remain in [historical Git source](https://github.com/bthwani2-boop/samrim/tree/e6eaa44691fe98e6aa4e876d3d8a4e2be5a6aedb/services/identity/database/migrations). They are evidence, not installation commands. The [previous owner guide](https://github.com/bthwani2-boop/samrim/blob/9ffef425c7bfbd374f515ca2ffc68fb6ce176b64/services/identity/README.md) preserves dated compatibility, ACL and backup evidence; do not infer present data counts, grants or image state from it. Retained-data upgrades and protected recovery require separate owner authorization and evidence.
 
-The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_test_* schema and IDENTITY_TEST_DATABASE_URL. It binds loopback by default; exposed development listening requires explicit isolated container mode. Container startup verifies the development database; verify-development-db performs owner verification without serving. Optional private TLS exposes only current-session and effective-permission reads for DSH. Use the canonical Compose and launcher, not manual changes to serving grants.
+The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_test_* schema and IDENTITY_TEST_DATABASE_URL. It binds loopback by default. Binding the container listener requires explicit isolated container mode. Startup and health verify the initialized isolated Identity baseline, required table access and enabled owner triggers. Container mode additionally verifies the dedicated database and limited serving principal. The `verify-development-db` command performs the dedicated verification without serving. The private TLS listener exposes current-session and effective-permission reads for DSH.
 
 ## Authentication admission
 
@@ -30,14 +30,14 @@ The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_te
 | Captain | IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION; verified DSH standing endpoint and container TLS trust |
 | Operator permissions | IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN; current original-Operator authority |
 | Operator Passkey | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH; matching RP ID and permitted origins |
-| Initial Operator | IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP; exact disposable database or separately authorized local-first-Owner mode |
-| Existing Operator recovery | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY; exact disposable WebAuthn database and approved origin |
+| Initial Operator | IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP; exact verified development owner and separately authorized local-first-Owner mode |
+| Existing Operator recovery | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY; exact verified development owner and approved origin |
 
 These are source gates, not instructions to enable them or proof of activation. Synthetic phone proof is not real provider or legal identity proof. Never expose credentials in URLs, logs, Git, screenshots or chat.
 
 ### Original Operator and recovery
 
-The offline issue-synthetic-root-ticket command is restricted to the dedicated disposable WebAuthn database. The separate issue-local-dev-root-ticket command additionally requires isolated container mode, IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR and the exact existing development database/schema with verified owner ACLs. Both require directly supervised human authorization, approved localhost RP/origin and absence of an original Owner. The local variant admits only its known synthetic fixture boundary. Neither command runs as part of startup, CI or ordinary app launch.
+The offline issue-local-dev-root-ticket command requires isolated container mode, IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR, the exact existing development database/schema with verified owner ACLs, approved localhost RP/origin, directly supervised human authorization and absence of an original Owner. It admits only its known synthetic fixture boundary. It never runs as part of startup, CI or ordinary app launch. Cryptographic and SQL tests use their own network-isolated disposable fixture; it is not an alternate serving environment.
 
 Existing-actor recovery consumes independently authorized short-lived actor-bound proof. The HTTP API cannot issue it, select an arbitrary actor or create a second Owner. Recovery registers a replacement credential, revokes old credentials/sessions and preserves the actor, grants, original-Owner marker and audit. The source does not establish a production proof-issuance procedure. A human must complete genuine user-verified WebAuthn and authenticate separately.
 

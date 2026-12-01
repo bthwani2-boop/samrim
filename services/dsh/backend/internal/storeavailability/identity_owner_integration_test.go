@@ -11,12 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,54 +24,34 @@ import (
 )
 
 // Tests the actual separate Identity process and the DSH HTTP/PostgreSQL owners.
-// All identities and Store rows are synthetic. This DOES NOT prove login/issuer,
+// All identities and Store rows are synthetic. This DOES NOT prove phone login,
 // browser clients, checkout, WLT or shared/production deployment.
 func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL")
 	identityBinary := os.Getenv("BTHWANI_IDENTITY_TEST_BINARY")
 	sqlDir := os.Getenv("BTHWANI_IDENTITY_TEST_SQL_DIR")
-	if dsn == "" || identityBinary == "" || sqlDir == "" {
-		t.Skip("NOT_RUN: dedicated agent02 PostgreSQL and real Identity executable not configured")
+	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" && identityBinary == "" && sqlDir == "" {
+		t.Skip("NOT_RUN: dedicated orderability PostgreSQL and real Identity executable not configured")
 	}
-	uri, err := url.Parse(dsn)
-	if err != nil || uri.Scheme != "postgres" || uri.Host != "127.0.0.1:5432" ||
-		uri.User.Username() != "bthwani_agent02" || uri.Path != "/orderability_agent02" ||
-		os.Getenv("BTHWANI_DSH_TEST_CONTAINER") != "bthwani-session02-orderability-pg" ||
-		identityBinary != "/agent02/bin/identity" ||
-		sqlDir != "/agent02/services/identity/database/schema" {
-		t.Fatal("refusing non-agent02 synthetic test environment")
+	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" || identityBinary != "/agent02/bin/identity" || sqlDir != "/agent02/services/identity/database/schema" {
+		t.Fatal("refusing incomplete or non-canonical joined fixture")
 	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	db, ctx, dshSchema, dsn := orderabilityFixture(t, "joined", 65*time.Second)
 	db.SetMaxOpenConns(8)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		t.Fatal("fixture entropy unavailable")
 	}
-	var name string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&name); err != nil || name != "orderability_agent02" {
-		t.Fatal("refusing non-agent02 PostgreSQL database")
-	}
-
-	random := make([]byte, 5)
-	if _, err = rand.Read(random); err != nil {
-		t.Fatal(err)
-	}
-	suffix := hex.EncodeToString(random)
+	suffix := hex.EncodeToString(random[:])
 	identitySchema := "identity_test_a02_" + suffix
-	var preexisting int
-	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM pg_namespace WHERE nspname=$1", identitySchema).Scan(&preexisting); err != nil || preexisting != 0 {
-		t.Fatal("Identity synthetic schema must be new")
-	}
 	testfixture.Fresh(t, ctx, db, "identity", identitySchema, sqlDir)
-	// Each proof gets a fresh synthetic DSH schema. The actual DSH process
-	// intentionally accepts only explicitly opted-in dsh_test_* namespaces.
-	dshSchema := "dsh_test_a02_" + suffix
-	testfixture.Fresh(t, ctx, db, "dsh", dshSchema, filepath.Join("..", "..", "..", "database", "schema"))
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := db.ExecContext(cleanup, "DROP SCHEMA "+identitySchema+" CASCADE"); err != nil {
+			t.Error("Identity fixture cleanup failed")
+		}
+	})
+	var err error
 
 	merchantA, merchantB := "merchant-a-"+suffix, "merchant-b-"+suffix
 	customer, operator := "customer-"+suffix, "operator-"+suffix
@@ -127,8 +106,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	proc := exec.CommandContext(ctx, identityBinary)
 	proc.Env = append(os.Environ(), "BTHWANI_ISOLATED_TEST_MODE=true", "BTHWANI_ISOLATED_CONTAINER_MODE=false", "IDENTITY_DB_SCHEMA="+identitySchema,
 		"IDENTITY_TEST_DATABASE_URL="+dsn, "IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:13302")
-	var output bytes.Buffer
-	proc.Stdout, proc.Stderr = &output, &output
+	proc.Stdout, proc.Stderr = io.Discard, io.Discard
 	if err = proc.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +130,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		time.Sleep(60 * time.Millisecond)
 	}
 	if !ready {
-		t.Fatal("real Identity process did not verify isolated session; process logs:", output.String())
+		t.Fatal("real Identity process did not verify isolated session")
 	}
 	identity, err := identityaccess.NewIdentitySessionHTTP(identityURL)
 	if err != nil {
@@ -583,4 +561,63 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	}
 	t.Log(fmt.Sprintf("REAL_IDENTITY_DSH_POSTGRES_ISOLATED_PASS store_version=%d audits=%d commands=%d revokedGrants=%d revokedSessions=%d merchantAdmission=ONE_TIME_NO_IMPLICIT_STORE_GRANT identity_schema=%s",
 		independentVersion, independentAudits, commands, revokedPermissions, revokedSessions, identitySchema))
+}
+
+func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenMerchant, store string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/v1/operators/stores/{storeID}/financial-standing", NewOperatorFinancialStandingHandler(identity, grants))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	read := func(token, id string, want int) FinancialStanding {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/v1/operators/stores/"+id+"/financial-standing", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("financial standing got %d want %d", resp.StatusCode, want)
+		}
+		var result FinancialStanding
+		if want == 200 {
+			if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("", store, 401)
+	read(tokenMerchant, store, 403)
+	read(tokenOperator, store, 403)
+	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'finance')", operator)
+	assert := func(owner string) {
+		t.Helper()
+		got := read(tokenOperator, store, 200)
+		if got != (FinancialStanding{ActorID: operator, StoreID: store, Relation: "MARKETPLACE", OwnerActorID: owner}) {
+			t.Fatalf("incorrect owner standing %+v", got)
+		}
+	}
+	assert(merchantA)
+	read(tokenOperator, "absent-finance-store", 404)
+	exec("UPDATE "+dshSchema+".stores SET published=true,owner_actor_id=$1 WHERE id=$2", merchantB, store)
+	assert(merchantB)
+	exec("UPDATE "+dshSchema+".stores SET published=false,owner_actor_id=$1 WHERE id=$2", merchantA, store)
+	exec("UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", operator)
+	read(tokenOperator, store, 403)
+	read(tokenOperator, "absent-finance-store", 403)
+	t.Log("DSH_FINANCIAL_STANDING_PASS real_identity=true real_postgres=true unpublished=true published=true owner_transfer=true permission_revocation=true")
 }

@@ -1,415 +1,207 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import test from "node:test";
-import { fileURLToPath } from "node:url";
-import { importSpecifiers, scanPresentationBoundaries, sourceBoundaryIssues, workspaceOwnerIssues } from "./verify-application-boundaries.mjs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { canonicalGitEnvironment } from "../security/verify-secrets.mjs";
+import { moduleReferences, verifyApplicationBoundaries } from "./verify-application-boundaries.mjs";
 
-const root = resolve("C:/safe/bthwani");
-const customer = resolve(root, "apps/customer/app/index.tsx");
+test("Babel extracts actual module references, not comments, strings or JSX text", () => {
+  const source = [
+    'import type { A } from "@bthwani/identity";',
+    'export { x } from "./x";',
+    'export * from "./y";',
+    'const p = import("expo-sharing");',
+    'const q = require("./q");',
+    'const r = require.resolve("./r");',
+    'const s = import.meta.resolve("./s");',
+    'type T = import("./t").T;',
+    'import U = require("./u");',
+    '// import x from "fake";',
+    'const str = "from fake";',
+  ].join("\n");
+  const { references, issues } = moduleReferences(source, "x.ts");
+  assert.deepEqual(references.map(x => x.specifier).sort(), ["@bthwani/identity","./x","./y","expo-sharing","./q","./r","./s","./t","./u"].sort());
+  assert.deepEqual(issues, []);
+});
 
-test("captures static, type-only, re-export, require and literal lazy imports", () => {
-  const specs = importSpecifiers(
-    "import type { X } from '../src/types'; export { Y } from '../../merchant/src/state'; " +
-    "import 'react-native'; const x = require('../../../../packages/private'); " +
-    "const y = import('../../captain/src/secret');"
-  );
-  assert.deepEqual(specs, [
-    "../src/types", "../../merchant/src/state", "react-native",
-    "../../../../packages/private", "../../captain/src/secret"
-  ]);
-});
-test("same-app imports and public package contracts are allowed", () => {
-  assert.deepEqual(sourceBoundaryIssues(customer,
-    "import { X } from '../src/ui'; import { Y } from '@bthwani/design-system/theme';", root), []);
-});
-test("customer cannot import merchant or captain implementation", () => {
-  const problems = sourceBoundaryIssues(customer,
-    "import type { A } from '../../merchant/src/internal'; " +
-    "export { B } from '../../captain/app/_layout';", root);
-  assert.equal(problems.length, 2);
-  assert.match(problems[0], /Cross-owner source import/);
-});
-test("an app cannot import a private service client by relative path", () => {
-  const problems = sourceBoundaryIssues(customer,
-    "const api = require('../../../services/identity/clients/session');", root);
-  assert.match(problems.join(" "), /Cross-owner source import/);
-});
-test("shared packages cannot import private app files", () => {
-  const file = resolve(root, "packages/tamagui-config/src/index.ts");
-  const problems = sourceBoundaryIssues(file,
-    "import '../../../apps/customer/app/index';", root);
-  assert.match(problems.join(" "), /Cross-owner source import/);
-});
-test("package aliases cannot bypass service client exports", () => {
-  const problems = sourceBoundaryIssues(customer,
-    "import { X } from '@bthwani/identity/clients/session';", root);
-  assert.match(problems.join(" "), /Private workspace path/);
-});
-test("service owner packages expose only their declared root SDK export", () => {
-  for (const owner of ["identity", "dsh", "wlt"]) {
-    const privateImports = [
-      `@bthwani/${owner}/internal/order-writer`,
-      `@bthwani/${owner}/private-transport`,
-      `@bthwani/${owner}/fake-sdk`,
-    ];
-    for (const spec of privateImports) {
-      const problems = sourceBoundaryIssues(customer,
-        `import { Writer } from "${spec}";`, root);
-      assert.match(problems.join(" "), /Private service package subpath/, spec);
-    }
-    assert.deepEqual(sourceBoundaryIssues(customer,
-      `import { Public } from "@bthwani/${owner}";`, root), [],
-    "declared public owner SDK remains legal");
+test("rejects computed and indirect module access without evaluating code", () => {
+  for (const source of [
+    "import(name)", "require(name)", "require.resolve(name)", "module.require(name)",
+    "import.meta.resolve(name)", "const alias = require; alias(name)",
+    "const alias = require.resolve; alias(name)", "import {createRequire} from 'node:module'",
+    "require[" + JSON.stringify("resolve") + "](name)",
+    "import(" + String.fromCharCode(96) + "pkg/" + "$" + "{name}" + String.fromCharCode(96) + ")",
+    "import {",
+  ]) {
+    assert.ok(moduleReferences(source, "x.ts").issues.length, source);
   }
 });
 
-test("bare internal source aliases are rejected", () => {
-  const problems = sourceBoundaryIssues(customer,
-    "import { X } from 'apps/merchant/src/index';", root);
-  assert.match(problems.join(" "), /private source path/);
-});
-
-test("another app's bare package name cannot bypass cross-app isolation", () => {
-  const problems = sourceBoundaryIssues(customer,
-    "import { MerchantState } from '@bthwani/merchant'; " +
-    "const admin = require('@bthwani/control-panel/ui');", root);
-  assert.equal(problems.length, 2);
-  assert.match(problems.join(" "), /Cross-app package import/);
-});
-
-test("same app aliases and public service-client package exports remain allowed", () => {
-  assert.deepEqual(sourceBoundaryIssues(customer,
-    "import { Local } from '@bthwani/customer'; " +
-    "import { Session } from '@bthwani/identity';", root), []);
-});
-
-test("non-app shared packages cannot depend on app package names", () => {
-  const shared = resolve(root, "packages/design-system/src/index.ts");
-  const problems = sourceBoundaryIssues(shared,
-    "export { Router } from '@bthwani/customer';", root);
-  assert.match(problems.join(" "), /Cross-app package import/);
-});
-
-test("parses literal template imports, require.resolve and import.meta.resolve", () => {
-  const src = "const a = import(`../../merchant/src/private`);" +
-    "const b = require.resolve('../../captain/src/secret');" +
-    "const c = import.meta.resolve('../../control-panel/app/page');";
-  assert.equal(sourceBoundaryIssues(customer, src, root).filter(x => /Cross-owner/.test(x)).length, 3);
-});
-
-test("rejects uncheckable computed module imports rather than silently allowing them", () => {
-  const cases = [
-    "const x = import('../' + other + '/src/private');",
-    "const x = require(pathFromRuntime);",
-    String.raw`const x = import(\`../../\${target}/src/secret\`);`,
-  ];
-  for (const src of cases) {
-    assert.match(sourceBoundaryIssues(customer, src, root).join(" "), /Computed module specifier/, src);
-  }
-});
-
-test("comments and string literals do not manufacture false import violations", () => {
-  const src = "// import x from '../../merchant/private';\n" +
-    "const help = \"require('../../../services/wlt/clients/secret')\";";
-  assert.deepEqual(sourceBoundaryIssues(customer, src, root), []);
-});
-
-test("keeps Expo and Operator renderers separate", () => {
-  const operator = resolve(root, "apps/control-panel/app/page.tsx");
-  assert.match(sourceBoundaryIssues(operator, 'import { Button } from "tamagui";', root).join(" "), /Operator cannot import/);
-  assert.match(sourceBoundaryIssues(operator, 'import { Text } from "react-native";', root).join(" "), /Operator cannot import/);
-  assert.match(sourceBoundaryIssues(customer, 'import { Form } from "antd";', root).join(" "), /Expo renderer cannot import/);
-  assert.match(sourceBoundaryIssues(customer, 'import Link from "next/link";', root).join(" "), /Expo renderer cannot import/);
-  assert.deepEqual(sourceBoundaryIssues(operator, 'import { Button } from "antd";', root), []);
-  assert.deepEqual(sourceBoundaryIssues(customer, 'import { Button } from "tamagui";', root), []);
-});
-
-test("semantic design source cannot depend on presentation or native renderers", () => {
-  const design = resolve(root, "packages/design-system/src/semantics/themes.ts");
-  for (const spec of ["@bthwani/tamagui-config", "expo-location", "next/navigation", "antd"]) {
-    assert.match(sourceBoundaryIssues(design, 'import X from "' + spec + '";', root).join(" "), /Semantic design source/);
-  }
-  assert.deepEqual(sourceBoundaryIssues(design, 'import { brandRoots } from "../brand/colors";', root), []);
-});
-
-test("presentation design and renderer configuration cannot import business owner SDKs", () => {
-  for (const packageName of ["design-system", "tamagui-config"]) {
-    const file = resolve(root, `packages/${packageName}/src/index.ts`);
-    for (const owner of ["identity", "dsh", "wlt"]) {
-      const invalid = sourceBoundaryIssues(file,
-        `import { BusinessState } from "@bthwani/${owner}";`, root);
-      assert.match(invalid.join(" "), /Presentation package cannot depend on a business owner/,
-        `${packageName} must remain presentation-only and independent of ${owner}`);
-    }
-    assert.deepEqual(sourceBoundaryIssues(file,
-      'import { colors } from "@bthwani/design-system";', root), [],
-      "public design token reuse remains allowed");
-  }
-});
-
-test("new TypeScript module variants are scanned and reject private imports", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-module-boundary-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    const feature = join(fixture, "apps", "customer", "src", "features", "stores");
-    mkdirSync(feature, { recursive: true });
-    const esm = join(feature, "store-api.mts");
-    const cjs = join(feature, "store-fallback.cts");
-    writeFileSync(esm, 'import { X } from "@bthwani/merchant";\n');
-    writeFileSync(cjs, 'const X = require("@bthwani/identity/clients/private");\n');
-    const invalid = scanPresentationBoundaries(fixture);
-    assert.equal(invalid.scanned, 2, "both TypeScript module variants must be included");
-    assert.equal(invalid.issues.length, 2);
-    writeFileSync(esm, 'export const safe = true;\n');
-    writeFileSync(cjs, 'module.exports = { safe: true };\n');
-    assert.deepEqual(scanPresentationBoundaries(fixture).issues, [], "legal module variants stay allowed");
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("a workspace owner junction cannot bypass the boundary scanner", t => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-owner-link-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    const realOwner = join(fixture, "apps", "customer");
-    mkdirSync(realOwner);
-    try {
-      symlinkSync(realOwner, join(fixture, "apps", "captain"), "junction");
-    } catch (error) {
-      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip("junction creation not permitted");
-      throw error;
-    }
-    assert.match(workspaceOwnerIssues(fixture).join("\n"), /apps\/captain: workspace owner symlink/);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("service clients and shared package sources reject symlinked private trees", t => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-linked-client-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    const identity = join(fixture, "services", "identity", "clients");
-    const dsh = join(fixture, "services", "dsh", "clients");
-    const shared = join(fixture, "packages", "design-system", "src");
-    const customer = join(fixture, "apps", "customer");
-    for (const folder of [identity, dsh, shared, customer]) mkdirSync(folder, { recursive: true });
-    writeFileSync(join(identity, "private.ts"), "export const privateValue = true;\n");
-    try {
-      symlinkSync(identity, join(dsh, "shadow"), "junction");
-      symlinkSync(identity, join(shared, "shadow"), "junction");
-      symlinkSync(identity, join(customer, "app"), "junction");
-    } catch (error) {
-      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip("junction creation not permitted");
-      throw error;
-    }
-    const invalid = scanPresentationBoundaries(fixture);
-    assert.equal(invalid.scanned, 1, "the canonical identity file is still scanned");
-    assert.equal(invalid.issues.filter(issue => issue.includes("source symlink is not approved")).length, 3);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("a dangling route-root junction cannot conceal an invalid app tree", t => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-dangling-route-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    const captain = join(fixture, "apps", "captain");
-    mkdirSync(captain);
-    try {
-      symlinkSync(join(fixture, "missing-private-route"), join(captain, "app"), "junction");
-    } catch (error) {
-      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip("junction creation not permitted");
-      throw error;
-    }
-    assert.match(scanPresentationBoundaries(fixture).issues.join("\n"),
-      /apps[\\/]captain[\\/]app: source symlink is not approved/);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("workspace rejects unapproved owner directories and duplicate src/app route trees", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-boundary-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) {
-      mkdirSync(join(fixture, group), { recursive: true });
-    }
-    assert.deepEqual(workspaceOwnerIssues(fixture), []);
-    const leftBehind = join(fixture, "packages", "retired-package");
-    mkdirSync(join(leftBehind, "node_modules"), { recursive: true });
-    assert.deepEqual(workspaceOwnerIssues(fixture), [], "generated-only package directory is not source");
-    mkdirSync(join(leftBehind, "src"), { recursive: true });
-    assert.match(workspaceOwnerIssues(fixture).join(" "), /retired-package: unapproved/);
-    rmSync(join(leftBehind, "src"), { recursive: true });
-    mkdirSync(join(fixture, "apps", "customer", "src", "app"), { recursive: true });
-    mkdirSync(join(fixture, "apps", "storefront"), { recursive: true });
-    mkdirSync(join(fixture, "packages", "new-theme-engine"), { recursive: true });
-    mkdirSync(join(fixture, "services", "shadow-wallet"), { recursive: true });
-    assert.equal(workspaceOwnerIssues(fixture).length, 4);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("deep feature placement is checked on disk, including untracked directories", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-path-placement-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    const rootFeature = join(fixture, "apps", "customer", "src", "features", "orders");
-    const screen = join(rootFeature, "screens", "order-details", "order-details-screen.tsx");
-    mkdirSync(dirname(screen), { recursive: true });
-    writeFileSync(screen, "export const Screen = 1;\n");
-    assert.deepEqual(scanPresentationBoundaries(fixture).issues, []);
-
-    const orphan = join(fixture, "apps", "customer", "src", "features", "orphan.ts");
-    writeFileSync(orphan, "export const Orphan = 1;\n");
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /presentation source must belong/);
-    rmSync(orphan);
-
-    const unowned = join(fixture, "apps", "customer", "src", "orphan.ts");
-    writeFileSync(unowned, "export const Orphan = 1;\n");
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /presentation source must belong/);
-    rmSync(unowned);
-
-    const nestedDuplicate = join(rootFeature, "features", "wallet");
-    mkdirSync(nestedDuplicate, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /unapproved feature layer|duplicate features/);
-    rmSync(join(rootFeature, "features"), { recursive: true });
-
-    const generic = join(rootFeature, "misc", "helpers");
-    mkdirSync(generic, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /unapproved feature layer/);
-    rmSync(join(rootFeature, "misc"), { recursive: true });
-
-    const incorrectRoot = join(fixture, "apps", "merchant", "src", "feature", "orders");
-    mkdirSync(incorrectRoot, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /src\\feature|src\/feature|unapproved presentation root/);
-    rmSync(join(fixture, "apps", "merchant", "src", "feature"), { recursive: true });
-
-    const partnerRoute = join(fixture, "apps", "control-panel", "app", "(workspace)", "partners");
-    mkdirSync(partnerRoute, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /Use Merchant|merchants/);
-    rmSync(partnerRoute, { recursive: true });
-    const mixedCaseRoute = join(fixture, "apps", "merchant", "app", "Partner-Onboarding");
-    mkdirSync(mixedCaseRoute, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /Use Merchant/);
-    rmSync(mixedCaseRoute, { recursive: true });
-
-    const wrongCase = join(fixture, "apps", "captain", "src", "features", "OrderManagement");
-    mkdirSync(wrongCase, { recursive: true });
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /feature name must be lowercase-kebab-case/);
-    rmSync(wrongCase, { recursive: true });
-
-    const badFile = join(rootFeature, "screens", "order-details", "OrderDetails.tsx");
-    writeFileSync(badFile, "export const OrderDetails = 1;\n");
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /feature source filename must be lowercase-kebab-case/);
-    rmSync(badFile);
-
-    const shared = join(fixture, "apps", "merchant", "src", "components", "merchant-badge.tsx");
-    mkdirSync(dirname(shared), { recursive: true });
-    writeFileSync(shared, "export const MerchantBadge = 1;\n");
-    assert.deepEqual(scanPresentationBoundaries(fixture).issues, []);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("progressively admitted feature files remain private to their app", () => {
-  const feature = resolve(root, "apps/customer/src/features/stores/StoreCard.tsx");
-  assert.deepEqual(sourceBoundaryIssues(feature,
-    'import { Button } from "tamagui"; import { X } from "../../ui/components";', root), []);
-  assert.match(sourceBoundaryIssues(feature,
-    'import { Secret } from "@bthwani/merchant/src/private";', root).join(" "),
-    /Cross-app package import/);
-});
-
-test("actual new feature folders pass owner boundaries and cross-owner imports fail", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-feature-boundary-"));
-  try {
-    for (const group of ["apps", "packages", "services"]) {
-      mkdirSync(join(fixture, group), { recursive: true });
-    }
-    const feature = join(fixture, "apps", "customer", "src", "features", "stores", "store-card.tsx");
-    mkdirSync(dirname(feature), { recursive: true });
-    writeFileSync(feature, 'import { View } from "tamagui"; export const StoreCard = View;\n');
-    const allowed = scanPresentationBoundaries(fixture);
-    assert.equal(allowed.scanned, 1, "new feature must be scanned, not merely permitted");
-    assert.deepEqual(allowed.issues, []);
-    writeFileSync(feature, 'import { Secret } from "@bthwani/merchant/src/private";\n');
-    const forbidden = scanPresentationBoundaries(fixture);
-    assert.equal(forbidden.scanned, 1);
-    assert.match(forbidden.issues.join(" "), /Cross-app package import/);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
-  }
-});
-
-test("retained Merchant placeholder exemptions are explicit and cannot hide implemented features", () => {
-  const repo = fileURLToPath(new URL("../..", import.meta.url));
-  const config = readFileSync(join(repo, "knip.jsonc"), "utf8");
-  const start = config.indexOf("// BEGIN RETAINED MERCHANT PRESENTATION PLACEHOLDERS");
-  const end = config.indexOf("// END RETAINED MERCHANT PRESENTATION PLACEHOLDERS");
-  assert.ok(start >= 0 && end > start, "missing explicit preserved-placeholder Knip boundary");
-  const block = config.slice(start, end);
-  const retained = [...block.matchAll(/"([^"]+\.tsx)"/g)].map((match) => match[1]);
-  assert.equal(retained.length, 15, "preserve the remaining unconnected Merchant placeholders");
-  assert.ok(!retained.includes("apps/merchant/src/features/finance/wallet-screen.tsx"),
-    "the owner-backed Merchant finance workspace must be checked as live source");
-  assert.ok(!retained.includes("apps/merchant/src/features/catalog/inventory-summary.tsx"),
-    "the owner-backed inventory summary must be checked as live source");
-  assert.equal(new Set(retained).size, retained.length, "duplicate Knip exclusion");
-  assert.ok(!retained.includes("apps/merchant/src/features/navigation/merchant-workspace.tsx"),
-    "the owner-backed Merchant workspace must be checked as live source");
-  for (const path of retained) {
-    assert.match(path, /^apps\/merchant\/src\/features\/[a-z-]+\/[a-z-]+\.tsx$/, "no broad directory wildcard exclusion");
-    const full = join(repo, ...path.split("/"));
-    assert.ok(existsSync(full), "retained placeholder must still exist: " + path);
-    const source = readFileSync(full, "utf8");
-    assert.match(source, /MerchantCapabilityScreen/, "only explicit presentation-only placeholder may be excluded: " + path);
-    assert.match(source, /Presentation only|Protected workspace presentation/, "remove exemption when a real feature is implemented: " + path);
-    assert.doesNotMatch(source, /\bfetch\s*\(|\buseMutation\s*\(|\bcreateOrder\s*\(|\bdeleteStore\s*\(/, "no owner mutation in an exempt file: " + path);
-  }
-});
-
-test("a genuine multi-owner neutral package is discovered, scanned and subject to its actual exports", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "bthwani-shared-package-admission-"));
-  const write = (path, contents) => {
-    const target = join(fixture, path);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, contents);
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (path, content) => {
+    const file = join(root, path);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
   };
-  try {
-    for (const group of ["apps", "packages", "services"]) mkdirSync(join(fixture, group), { recursive: true });
-    write("packages/formatting/package.json", JSON.stringify({
-      name: "@bthwani/formatting", private: true, exports: { ".": "./src/index.ts" },
-    }));
-    write("packages/formatting/src/index.ts", "export const format = (x: number) => String(x);");
-    write("apps/customer/app/index.tsx", 'import { format } from "@bthwani/formatting";');
-    let result = scanPresentationBoundaries(fixture);
-    assert.match(result.issues.join(" "), /actual multi-owner consumers/);
-    write("apps/merchant/app/index.tsx", 'import { format } from "@bthwani/formatting";');
-    result = scanPresentationBoundaries(fixture);
-    assert.deepEqual(result.issues, []);
-    assert.equal(result.scanned, 3);
-    assert.equal(result.packages, 1);
-    write("apps/merchant/app/index.tsx", 'import { format } from "@bthwani/formatting/unpublished";');
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /not a declared public export/);
-    write("apps/merchant/app/index.tsx", 'import { format } from "@bthwani/formatting";');
-    write("packages/formatting/src/index.ts", 'import { wallet } from "@bthwani/wlt";');
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /cannot depend on a business owner/);
-    write("packages/formatting/src/index.ts", 'import { Button } from "tamagui";');
-    assert.match(scanPresentationBoundaries(fixture).issues.join(" "), /cannot depend on a renderer/);
-    write("packages/formatting/src/index.ts", "export const format = String;");
-    write("packages/formatting/package.json", JSON.stringify({
-      name: "@bthwani/formatting", private: true, exports: { ".": "../other/src/index.ts" },
-    }));
-    assert.match(workspaceOwnerIssues(fixture).join(" "), /invalid public package contract/);
-  } finally {
-    rmSync(fixture, { recursive: true, force: true });
+  const git = (...args) => execFileSync("git", args, {cwd:root, env:canonicalGitEnvironment(), stdio:"pipe"});
+  git("init", "--quiet");
+  put(".gitignore", "node_modules/\nignored-output/\n");
+  const pkg = (path, name, exports) => put(path + "/package.json", JSON.stringify({ name: "@bthwani/" + name, private: true, ...(exports ? { exports } : {}) }));
+  for (const app of ["customer", "merchant", "captain", "control-panel"]) {
+    pkg("apps/" + app, app);
+    put("apps/" + app + "/app/index.tsx", "export default function Screen(){return null}");
   }
+  for (const service of ["identity", "dsh", "wlt"]) {
+    pkg("services/" + service, service, { ".": "./clients/index.ts" });
+    put("services/" + service + "/clients/index.ts", "export const client = 1;");
+  }
+  for (const name of ["design-system", "tamagui-config"]) {
+    pkg("packages/" + name, name, { ".": "./src/index.ts" });
+    put("packages/" + name + "/src/index.ts", "export const value = 1;");
+  }
+  put("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = {};");
+  return { root, put, pkg, git, check: () => verifyApplicationBoundaries(root) };
+}
+
+test("admits exact public exports, native config and legal feature placement", t => {
+  const { put, pkg, check } = fixture(t);
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./theme.css": "./theme.css" });
+  put("packages/design-system/theme.css", ":root {}");
+  put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
+  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/tamagui-config"; import "react-native";');
+  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "antd";');
+  assert.deepEqual(check().issues, []);
+});
+
+test("rejects all owner escapes, private subpaths, app aliases and renderer conflicts", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/app/index.tsx", [
+    'import "@bthwani/customer";', 'import "@bthwani/merchant";',
+    'import "@bthwani/identity/private";', 'import "../../../services/identity/clients/index";',
+    'import "../../../tools/mobile/define-bthwani-expo-app.cjs";',
+    'import "apps/merchant/app";', 'import "#private";', 'import "file:///tmp/a";',
+    'import "C:/private";', 'import "/tmp/private";', 'import "antd";', 'import "next/navigation";',
+  ].join("\n"));
+  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/tamagui-config"; import "expo-router";');
+  put("packages/design-system/src/index.ts", 'import "@bthwani/wlt"; import "react-native"; import "antd";');
+  put("services/dsh/clients/index.ts", 'import "@bthwani/identity/private"; import "react-native";');
+  const { issues } = check();
+  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/tamagui-config","expo-router","@bthwani/wlt"]) {
+    assert.ok(issues.some(x => x.includes(value)), value);
+  }
+});
+
+test("rejects duplicate route roots, generic feature buckets and misplaced source", t => {
+  const { put, check } = fixture(t);
+  for (const path of ["src/app/x.tsx", "src/features/common/x.ts", "src/features/Bad_Name/x.ts", "src/features/cart/features/x.ts", "src/features/cart/misc/x.ts", "src/random/x.ts", "src/features/cart/BadName.ts", "src/features/cart/partners/x.ts"]) {
+    put("apps/customer/" + path, "export {};");
+  }
+  const { issues } = check();
+  for (const value of ["src/app", "common", "Bad_Name", "cart/features", "cart/misc", "src/random", "BadName.ts", "cart/partners"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+
+test("checks shared package ownership and distinct non-test consumers", t => {
+  const { put, pkg, check } = fixture(t);
+  pkg("packages/money-format", "money-format", { ".": "./src/index.ts" });
+  put("packages/money-format/src/index.ts", "export const fmt = 1;");
+  put("apps/customer/app/index.tsx", 'import "@bthwani/money-format"');
+  put("apps/merchant/app/index.test.ts", 'import "@bthwani/money-format"');
+  assert.ok(check().issues.some(x => x.includes("money-format") && x.includes("consumer")));
+  put("apps/merchant/app/index.tsx", 'import "@bthwani/money-format"');
+  assert.deepEqual(check().issues, []);
+});
+
+test("rejects invalid exports, malformed manifests and linked or invalid UTF-8 source", t => {
+  const { root, put, pkg, check } = fixture(t);
+  pkg("packages/design-system", "design-system", { ".": "../escape.ts", "./abs": "./missing.ts" });
+  put("apps/captain/package.json", "{");
+  put("apps/customer/src/features/cart/bad.ts", Buffer.from([0xff, 0xfe]));
+  put("apps/customer/src/features/cart/target.ts", "export {};");
+  linkSync(join(root, "apps/customer/src/features/cart/target.ts"), join(root, "apps/customer/src/features/cart/duplicate.ts"));
+  symlinkSync(join(root, "apps/customer/src/features/cart"), join(root, "apps/merchant/src"), "junction");
+  const { issues } = check();
+  for (const value of ["design-system", "captain/package.json", "bad.ts", "duplicate.ts", "merchant/src"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+
+test("checks untracked TypeScript module variants and dangling owner links", t => {
+  const { root, put, check } = fixture(t);
+  put("apps/customer/src/features/cart/hidden.mts", 'import "@bthwani/wlt/private";');
+  put("apps/merchant/src/features/catalog/hidden.cts", 'require("@bthwani/customer");');
+  symlinkSync(join(root, "missing"), join(root, "apps/captain/src"), "junction");
+  const { issues } = check();
+  for (const value of ["hidden.mts", "hidden.cts", "captain/src"]) assert.ok(issues.some(x => x.includes(value)), value);
+});
+test("rejects dormant placement and malformed public contracts", t => {
+  const {root, put, pkg, check} = fixture(t);
+  mkdirSync(join(root, "apps/customer/src/features/cart/legacy"), {recursive:true});
+  mkdirSync(join(root, "apps/customer/src/app"), {recursive:true});
+  mkdirSync(join(root, "apps/control-panel/src/server/unknown"), {recursive:true});
+  mkdirSync(join(root, "apps/merchant/app/partners"), {recursive:true});
+  mkdirSync(join(root, "apps/unknown"), {recursive:true});
+  rmSync(join(root, "apps/captain"), {recursive:true});
+  pkg("packages/design-system", "design-system", {".": [], "./bad": {}, "./wild/*": "./src/index.ts", "./traverse": "./src/../package.json"});
+  put("apps/merchant/app/index.tsx", "require('node:module'); import('@rc-component/util')");
+  const {issues} = check();
+  for (const value of ["legacy", "src/app", "server/unknown", "app/partners", "apps/unknown", "apps/captain", "./wild/*", "./traverse", "indirect module loader", "@rc-component/util"]) {
+    assert.ok(issues.some(issue => issue.includes(value)), value);
+  }
+});
+test("literal template, JavaScript JSX and property labels are not computed loaders", () => {
+  const source = "const x = require(" + String.fromCharCode(96) + "expo" + String.fromCharCode(96) + "); const object = {require: 1}; const el = <div>import fake</div>;";
+  const result = moduleReferences(source, "x.jsx");
+  assert.deepEqual(result.references.map(ref => ref.specifier), ["expo"]);
+  assert.deepEqual(result.issues, []);
+});
+
+test("rejects missing roots, unapproved linked owners and conditional export escapes", t => {
+  const {root, put, pkg, check} = fixture(t);
+  rmSync(join(root, "services"), {recursive:true});
+  rmSync(join(root, "apps/merchant/package.json"));
+  symlinkSync(join(root, "apps/customer"), join(root, "apps/linked"), "junction");
+  pkg("packages/design-system", "design-system", {".": {".": "./src/index.ts"}});
+  put("apps/control-panel/src/server/auth/legacy/a.ts", "export {};");
+  put("apps/customer/src/features/cart/node_modules/hidden.ts", "import '@bthwani/merchant'");
+  const {issues} = check();
+  for (const value of ["services", "merchant/package.json", "apps/linked", "design-system/package.json", "auth/legacy"]) assert.ok(issues.some(issue => issue.includes(value)), value);
+  assert.ok(!issues.some(issue => issue.includes("hidden.ts")));
+});
+
+test("checks authored modules in every app directory, not just canonical roots", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/app/index.tsx", 'import "../assets/nested/owner";');
+  put("apps/customer/assets/nested/owner.ts", 'import "@bthwani/merchant";');
+  put("apps/merchant/extra/nested/dormant.mts", 'import "next/navigation";');
+  const {issues} = check();
+  assert.ok(issues.some(issue => issue.includes("assets/nested/owner.ts") && issue.includes("@bthwani/merchant")));
+  assert.ok(issues.some(issue => issue.includes("extra/nested/dormant.mts") && issue.includes("next/navigation")));
+});
+test("uses native ignore rules without omitting tracked app modules", t => {
+  const { put, git, check } = fixture(t);
+  const ignored = "apps/customer/ignored-output/generated.ts";
+  const tracked = "apps/customer/ignored-output/retained.ts";
+  put(ignored, 'import "@bthwani/merchant";');
+  put(tracked, 'import "@bthwani/merchant";');
+  git("add", "-f", "--", tracked);
+  const {issues} = check();
+  assert.ok(issues.some(issue => issue.includes(tracked) && issue.includes("@bthwani/merchant")));
+  assert.ok(!issues.some(issue => issue.includes(ignored)));
+});
+
+test("public runtime modules remain within their scanned source roots", t => {
+  const { put, check } = fixture(t);
+  put("services/dsh/clients/index.ts", 'import "./local.ts"; import "../backend/bridge.ts";');
+  put("services/dsh/clients/local.ts", "export {};");
+  put("services/dsh/backend/bridge.ts", 'import "react-native";');
+  put("packages/design-system/src/index.ts", 'import "./local.ts"; import "../tools/bridge.mjs";');
+  put("packages/design-system/src/local.ts", "export {};");
+  put("packages/design-system/tools/bridge.mjs", 'import "@bthwani/identity";');
+  const { issues } = check();
+  assert.deepEqual(issues.sort(), [
+    "packages/design-system/src/index.ts: line 1: relative owner escape [../tools/bridge.mjs]",
+    "services/dsh/clients/index.ts: line 1: relative owner escape [../backend/bridge.ts]",
+  ]);
 });

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 var (
@@ -70,12 +72,6 @@ func NewService(identity Identity, repo Repository) *Service {
 	return &Service{identity: identity, repo: repo}
 }
 
-func validActorID(actorID string) bool {
-	return len(actorID) > 0 && len(actorID) <= 128 &&
-		strings.TrimSpace(actorID) == actorID &&
-		!strings.ContainsAny(actorID, "\r\n\t")
-}
-
 func (s *Service) resolve(ctx context.Context, bearer string) (Actor, error) {
 	if s == nil || s.identity == nil || s.repo == nil {
 		return Actor{}, ErrOwnerUnavailable
@@ -90,7 +86,7 @@ func (s *Service) resolve(ctx context.Context, bearer string) (Actor, error) {
 	if err != nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	if !validActorID(actor.ID) {
+	if !identityaccess.ValidActorID(actor.ID) {
 		return Actor{}, ErrOwnerUnavailable
 	}
 	return actor, nil
@@ -193,7 +189,7 @@ var operationID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 // Change may be performed only by a current Operator with effective operations
 // permission. The verified Identity actor is the audit writer, never the caller body.
 func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
-	if !validActorID(cmd.ActorID) || cmd.ExpectedVersion < 1 ||
+	if !reviewActorID(cmd.ActorID) || cmd.ExpectedVersion < 1 ||
 		(cmd.Status != Approved && cmd.Status != Suspended && cmd.Status != Revoked) ||
 		!operationID.MatchString(cmd.OperationID) ||
 		len(strings.TrimSpace(cmd.Reason)) < 1 || len([]rune(cmd.Reason)) > 300 ||

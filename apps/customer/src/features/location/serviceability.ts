@@ -1,31 +1,54 @@
-/** A city scope is not evidence that delivery or checkout is available. */
-export function normalizeServiceCityId(value: string): string {
+import { isPublicId, normalizePublicSearch, publicSearchScalarLimit } from "@bthwani/dsh";
+
+/** Normalize a browse-route selector, using the owner's public ID domain. */
+export function normalizeBrowseId(value: string): string {
   const normalized = value.trim().toLowerCase();
-  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(normalized) ? normalized : "";
+  return isPublicId(normalized) ? normalized : "";
 }
 
 /** Store route identifiers follow DSH's PublicId contract; never coerce an alias. */
 export function readPublicStoreId(value: unknown): string | null {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value) ? value : null;
+  return isPublicId(value) ? value : null;
 }
 
-export const STORE_SEARCH_LIMIT = 80;
+export const INVALID_PUBLIC_SEARCH_MESSAGE = "عبارة البحث غير صالحة. استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
+
+/** Keep one excess scalar visible so an oversized paste is rejected, not submitted as a different query. */
+export function capturePublicSearchDraft(value: string): string {
+  let end = 0;
+  let count = 0;
+  for (const scalar of value) {
+    end += scalar.length;
+    if (++count > publicSearchScalarLimit) break;
+  }
+  return value.slice(0, end);
+}
 
 type BrowseParams = { city?: string | string[]; q?: string | string[]; vertical?: string | string[] };
 
 export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) {
-  const city = typeof params.city === "string" ? normalizeServiceCityId(params.city) : "";
-  const q = typeof params.q === "string" ? params.q.trim() : "";
-  const vertical = typeof params.vertical === "string" ? normalizeServiceCityId(params.vertical) : "";
+  const city = typeof params.city === "string" ? normalizeBrowseId(params.city) : "";
+  const vertical = typeof params.vertical === "string" ? normalizeBrowseId(params.vertical) : "";
   return {
     city: city || defaultCity,
     ...(vertical ? { vertical } : {}),
-    q: Array.from(q).length <= STORE_SEARCH_LIMIT && !q.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(q) ? q : "",
+    q: normalizePublicSearch(params.q) ?? "",
   };
 }
 
-const cityLabels: Readonly<Record<string, string>> = { sanaa: "صنعاء", aden: "عدن" };
+export function serviceCityLabel(city: string): string {
+  switch (city) {
+    case "sanaa": return "صنعاء";
+    case "aden": return "عدن";
+    default: return city;
+  }
+}
 
-export function serviceCityLabel(city: string) {
-  return Object.hasOwn(cityLabels, city) ? cityLabels[city] : city;
+export function publicVerticalLabel(vertical: string): string {
+  switch (vertical) {
+    case "grocery": return "المقاضي";
+    case "restaurant": return "المطاعم";
+    case "pharmacy": return "الصيدليات";
+    default: return vertical;
+  }
 }

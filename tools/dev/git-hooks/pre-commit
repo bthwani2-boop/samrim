@@ -1,0 +1,6 @@
+#!/bin/sh
+# Inspect the actual commit candidate, including a path-specific alternate Index.
+set -eu
+tree=$(git --no-replace-objects write-tree)
+node tools/security/verify-secrets.mjs --object "$tree"
+exec git --no-replace-objects diff --cached --check --

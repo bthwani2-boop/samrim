@@ -1,21 +1,15 @@
 package storeavailability
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCatalogImportManifestValidation(t *testing.T) {
@@ -89,7 +83,7 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	service := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_import"}}
+	service := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_import"}}
 	h, err := NewMerchantCatalogImportHandler(service)
 	if err != nil {
 		t.Fatal(err)
@@ -122,44 +116,18 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 }
 
 func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
-	dsn := os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("NOT_RUN: isolated agent-02 PostgreSQL is not configured")
-	}
-	uri, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowLocal := uri.Host == "127.0.0.1:35322"
-	allowContainer := uri.Host == "127.0.0.1:5432" && os.Getenv("BTHWANI_DSH_TEST_CONTAINER") == "bthwani-session02-orderability-pg"
-	if uri.Scheme != "postgres" || (!allowLocal && !allowContainer) || uri.Path != "/orderability_agent02" || uri.User.Username() != "bthwani_agent02" {
-		t.Fatal("refusing any database except dedicated synthetic orderability_agent02")
-	}
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	var dbname, user string
-	if err = db.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&dbname, &user); err != nil || dbname != "orderability_agent02" || user != "bthwani_agent02" {
-		t.Fatalf("isolated database not verified: %v", err)
-	}
-	schema := fmt.Sprintf("dsh_test_import_%d", time.Now().UnixNano())
-	testfixture.Fresh(t, ctx, db, "dsh", schema, filepath.Join("..", "..", "..", "database", "schema"))
-	defer db.ExecContext(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+	db, ctx, schema, dsn := orderabilityFixture(t, "import", 45*time.Second)
 	for _, q := range []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
 		"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('import-a','merchant-a','sanaa','grocery','MARKETPLACE','Owned',false),('import-b','merchant-b','sanaa','grocery','DIRECT','Foreign',false)",
 	} {
-		if _, err = db.ExecContext(ctx, q); err != nil {
+		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
-	service := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
-	other := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
+	service := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
+	other := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
 	offer := func(name, id string) MerchantCatalogOffer {
 		r, e := service.CreateCatalogDraft(ctx, "synthetic", "import-a", MerchantCatalogDraftChange{OperationID: id, Name: name, PriceYER: "100", StockUnits: 1})
 		if e != nil {
@@ -172,7 +140,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	c := offer("Stale", "draft-import-c")
 	d := offer("Duplicate", "draft-import-d")
 	f := offer("Published", "draft-import-f")
-	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".offers SET published=true WHERE id=$1", f.ID); err != nil {
+	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET published=true WHERE id=$1", f.ID); err != nil {
 		t.Fatal(err)
 	}
 	manifest := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{
@@ -305,5 +273,30 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	}
 	if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".catalog_import_runs SET request_hash=repeat('b',64)"); err == nil {
 		t.Fatal("mutable run")
+	}
+}
+
+func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
+	change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: "", PriceYER: "", StockUnits: ""}}}
+	manifest, digest, err := encodeCatalogImportManifest("import-0001", change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(string(manifest), `"name":"",`, "", 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":null`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"Name":""`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"other","name":""`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","unknown":true`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","offerId":null`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","expectedVersion":0`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","sourceIssue":""`, 1),
+	} {
+		if _, err := decodeCatalogImportManifest("import-0001", digest, []byte(bad)); !errors.Is(err, ErrStoreOwnerUnavailable) {
+			t.Errorf("ambiguous manifest admitted: %s", bad)
+		}
+	}
+	if _, err := decodeCatalogImportManifest("import-0001", digest, manifest); err != nil {
+		t.Fatal(err)
 	}
 }

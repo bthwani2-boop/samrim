@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  admitCurrentCustomerAsCaptain,
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
   establishPersistentIdentitySession,
   IdentityClientError,
   issueCustomerPhoneChallenge,
+  normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
   readPersistentIdentityRole,
   readVerifiedIdentitySession,
+  resumeCurrentCustomerCaptainSession,
   resumeCurrentCustomerMerchantSession,
   reviewOriginalOperatorPermissions,
   revokePersistentIdentitySession,
@@ -83,6 +86,58 @@ test("only opaque 256-bit base64url tokens are admitted; invalid origins never r
   assert.equal(calls, 0);
 });
 
+test("Identity canonical endpoint admission rejects normalization before any credential or mutation dispatch", async () => {
+  const { ownerRequest } = await import("./transport.ts");
+  let calls = 0;
+  await withFetch(async () => {
+    calls++;
+    return response(principal());
+  }, async () => {
+    for (const bad of [null, undefined, 42, new URL(origin)]) {
+      await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_INVALID");
+    }
+    await rejectsAs(() => ownerRequest(origin, null, bearer, "GET", 200), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    const rejectedOrigins = [
+      " https://identity.example.test ", "https://identity.example.test/a/..",
+      "https://identity.example.test/%2e", "https://@identity.example.test",
+      "https://identity.example.test:443", "https://IDENTITY.example.test",
+      "https://identity.example.test?", "https://identity.example.test#",
+      "http://127.1", "http://2130706433", "http://0x7f000001",
+      "http://localhost:80", "https://identity.example.test\\",
+    ];
+    for (const bad of rejectedOrigins) {
+      await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      await rejectsAs(() => revokeVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    }
+    for (const path of [
+      "/v1/./sessions/current", "/v1/unused/../sessions/current",
+      "/v1/%2e/sessions/current", "/v1/sessions%2fcurrent",
+      "/v1//sessions/current", "/v1/sessions/current/",
+      "/v1/sessions/current?unused=1", "/v1/sessions/current#",
+      "/v1/sessions/current\n", "/v1\\sessions/current",
+      "//other.example.test/v1/sessions/current",
+    ]) {
+      await rejectsAs(() => ownerRequest(origin, path, bearer, "GET", 200), 0, "IDENTITY_ENDPOINT_UNSAFE");
+    }
+    assert.equal(calls, 0);
+  });
+  const acceptedOrigins = [
+    "https://identity.example.test", "https://identity.example.test/",
+    "https://identity.example.test:8443", "https://[::1]:8443",
+    "http://localhost:8080", "http://127.0.0.1:8080/", "http://10.0.2.2:8080",
+  ];
+  for (const base of acceptedOrigins) {
+    await withFetch(async (url, options) => {
+      assert.equal(url, new URL(base).origin + "/v1/sessions/current");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      calls++;
+      return response(principal());
+    }, () => readVerifiedIdentitySession(base, bearer));
+  }
+  assert.equal(calls, acceptedOrigins.length);
+});
+
+
 test("verified-session GET uses no cookies, redirects, cached data or Caller-supplied actor", async () => {
   const expected = principal();
   await withFetch(async (url, options) => {
@@ -147,6 +202,121 @@ test("Operator permission writes preserve the command and only acknowledge a mat
     () => rejectsAs(send, 409, "CONFLICT"));
   await withFetch(async () => { throw new Error("interrupted after dispatch"); },
     () => rejectsAs(send, 0, "OPERATION_RESULT_UNKNOWN"));
+});
+
+test("Operator permission read rejects malformed envelopes, rows and noncanonical target identifiers", async () => {
+  const target = "operator-123";
+  const row = { permission: "finance", state: "ACTIVE", version: 1 };
+  const envelope = { targetActorId: target, permissions: [row] };
+  for (const value of [null, [], false, {}, { ...envelope, extra: true },
+    { ...envelope, permissions: null }, { ...envelope, permissions: Array(8).fill(row) },
+    { ...envelope, permissions: [null] }, { ...envelope, permissions: [[]] },
+    { ...envelope, permissions: [{ ...row, extra: true }] },
+    { ...envelope, permissions: [{ ...row, state: "UNKNOWN" }] },
+    { ...envelope, permissions: [{ ...row, version: "1" }] },
+    { ...envelope, permissions: [{ ...row, version: 1.5 }] },
+    { ...envelope, permissions: [{ ...row, version: Number.MAX_SAFE_INTEGER + 1 }] },
+  ]) {
+    await withFetch(async () => response(value),
+      () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, target), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => response({ targetActorId: target, permissions: [] }),
+    async () => assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), []));
+  for (const id of [null, "", "-first", "operator/id", "x".repeat(129)]) {
+    await withFetch(async () => assert.fail("invalid target dispatched"),
+      () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, id), 400, "INVALID_REQUEST"));
+  }
+});
+
+test("Operator permission write rejects invalid command fields before dispatch and rejects unverified receipts", async () => {
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-op-2", reason: "Synthetic permission test" };
+  for (const [actor, scope, input] of [
+    ["operator/id", "finance", command], [target, "unknown", command],
+    [target, "finance", { ...command, state: "UNKNOWN" }],
+    [target, "finance", { ...command, expectedVersion: -1 }],
+    [target, "finance", { ...command, expectedVersion: 0.5 }],
+    [target, "finance", { ...command, expectedVersion: Number.MAX_SAFE_INTEGER }],
+    [target, "finance", { ...command, expectedVersion: "0" }],
+    [target, "finance", { ...command, operationId: "short" }],
+    [target, "finance", { ...command, reason: null }],
+    [target, "finance", null], [target, "finance", []],
+    [target, "finance", { ...command, operationId: 12345678 }],
+    [target, "finance", { ...command, extra: true }],
+  ]) {
+    await withFetch(async () => assert.fail("invalid command dispatched"),
+      () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, actor, scope, input), 400, "INVALID_REQUEST"));
+  }
+  const receipt = { targetActorId: target, permission: "finance", state: "ACTIVE", version: 1 };
+  for (const value of [null, [], false, {}, { ...receipt, extra: true }]) {
+    await withFetch(async () => response(value),
+      () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, target, "finance", command), 502, "OPERATION_RESULT_UNKNOWN"));
+  }
+});
+
+test("Operator permission reason schema and SDK admit the same Unicode scalar domain", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { parse } = await import("yaml");
+  const contract = parse(await readFile(new URL("../contracts/openapi/paths/internal-actor-administration.yaml", import.meta.url), "utf8"));
+  const reason = contract.paths["/v1/operators/{actorId}/permissions/{permission}"].patch.requestBody.content["application/json"].schema.properties.reason;
+  assert.equal(reason.type, "string");
+  assert.equal(reason.minLength, 10);
+  assert.equal(reason.maxLength, 500);
+  assert.equal(typeof reason.not?.pattern, "string", "contract must reject noncanonical whitespace and controls");
+  const denied = new RegExp(reason.not.pattern, "u");
+  const valid = "synthetic audit reason";
+  const whitespace = ["\t", "\v", "\f", " ", "\u0085", "\u00A0", "\u1680", ...Array.from({length: 11}, (_, i) => String.fromCodePoint(0x2000 + i)), "\u2028", "\u2029", "\u202F", "\u205F", "\u3000"];
+  for (const [value, expected] of [
+    [valid, true], ["a".repeat(9), false], ["a".repeat(10), true], ["a".repeat(500), true], ["a".repeat(501), false],
+    ["🟢".repeat(10), true], ["🟢".repeat(500), true], ["🟢".repeat(501), false],
+    ["\uFEFF" + valid + "\uFEFF", true], ["\u200B" + valid + "\u200B", true], ["\uFFFD" + valid, true],
+    ["synthetic\u0000audit", false], ["synthetic\raudit", false], ["synthetic\naudit", false],
+    ...whitespace.flatMap(space => [[space + valid, false], [valid + space, false], ["synthetic" + space + "audit", true]]),
+  ]) {
+    const length = Array.from(value).length;
+    assert.equal(length >= reason.minLength && length <= reason.maxLength && !denied.test(value), expected, JSON.stringify(value));
+    assert.equal(normalizeOperatorPermissionReason(value) === value, expected, JSON.stringify(value));
+  }
+});
+
+test("permission reason input normalizes only the Identity owner's Unicode whitespace and preserves valid scalars", () => {
+  const reason = "سبب موثّق للاختبار";
+  for (const space of [" ", "\t", "\u0085", "\u00A0", "\u1680", "\u2000", "\u200A", "\u2028", "\u2029", "\u202F", "\u205F", "\u3000"]) {
+    assert.equal(normalizeOperatorPermissionReason(space + reason + space), reason, JSON.stringify(space));
+  }
+  for (const retained of ["\uFEFF", "\u200B", "\uFFFD"]) {
+    assert.equal(normalizeOperatorPermissionReason(retained + reason + retained), retained + reason + retained);
+  }
+  for (const invalid of [null, undefined, 123, "", " ".repeat(10), "a".repeat(9), "a".repeat(501), "\n" + reason, reason + "\r", "\u0000" + reason, "\uD800" + reason, reason + "\uDC00"]) {
+    assert.equal(normalizeOperatorPermissionReason(invalid), undefined, JSON.stringify(invalid));
+  }
+  assert.equal(normalizeOperatorPermissionReason("🟢".repeat(500)), "🟢".repeat(500));
+  assert.equal(normalizeOperatorPermissionReason("🟢".repeat(501)), undefined);
+});
+
+test("Operator permission commands reject invalid Unicode reasons before dispatch and preserve canonical scalar text", async () => {
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-reason", reason: "synthetic audit" };
+  const send = reason => changeOriginalOperatorPermission(origin, bearer, target, "finance", { ...command, reason });
+  for (const reason of [
+    "", "a".repeat(9), "a".repeat(501), " synthetic audit", "synthetic audit ",
+    "\u0085synthetic audit", "synthetic audit\u0085", "synthetic\u0000audit",
+    "synthetic\raudit", "synthetic\naudit", "synthetic\uD800audit", "synthetic\uDC00audit",
+    "🟢".repeat(9), "🟢".repeat(501),
+  ]) {
+    await withFetch(async () => assert.fail("invalid reason dispatched"), () =>
+      rejectsAs(() => send(reason), 400, "INVALID_REQUEST"));
+  }
+  for (const reason of [
+    "a".repeat(10), "a".repeat(500), "🟢".repeat(10), "🟢".repeat(500),
+    "\uFEFFsynthetic audit", "synthetic audit\uFEFF", "سبب موثّق للاختبار",
+    "synthetic\u0085audit", "synthetic \uFFFD audit",
+  ]) {
+    await withFetch(async (_url, options) => {
+      assert.equal(JSON.parse(options.body).reason, reason);
+      return response({ targetActorId: target, permission: "finance", state: "ACTIVE", version: 1 });
+    }, async () => assert.deepEqual(await send(reason), { permission: "finance", state: "ACTIVE", version: 1 }));
+  }
 });
 
 test("session scope is parsed from exactly the three owner fields and never implies Store rights", async () => {
@@ -215,53 +385,83 @@ test("phone proof carries exact JSON without credentials and logout requires a n
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
 });
 
-test("Merchant admission performs exact POST with verified Customer token and no implicit Store grant", async () => {
-  await withFetch(async (url, options) => {
-    assert.equal(new URL(url).pathname, "/v1/actors/me/merchant-role");
-    assert.equal(options.method, "POST");
-    assert.equal(options.headers.Authorization, "Bearer " + bearer);
-    assert.equal(options.credentials, "omit");
-    assert.equal(options.redirect, "error");
-    assert.equal("body" in options, false);
-    return response(admission(), 201);
-  }, async () => {
-    const newMerchant = await admitCurrentCustomerAsMerchant(origin, bearer);
-    assert.deepEqual(Object.keys(newMerchant).sort(), ["accessToken", "sessionExpiresAt"]);
-    assert.equal(newMerchant.accessToken, rotatedBearer);
-    assert.equal("storeId" in newMerchant, false);
-  });
-});
+const roleOperations = [
+  { role: "Merchant", phase: "admission", path: "/v1/actors/me/merchant-role", status: 201,
+    invoke: admitCurrentCustomerAsMerchant, denials: [[403, "VERIFICATION_REQUIRED"], [409, "ALREADY_PROVISIONED"]] },
+  { role: "Merchant", phase: "re-entry", path: "/v1/actors/me/merchant-session", status: 200,
+    invoke: resumeCurrentCustomerMerchantSession, denials: [[403, "MERCHANT_NOT_ACTIVE"]] },
+  { role: "Captain", phase: "admission", path: "/v1/actors/me/captain-role", status: 201,
+    invoke: admitCurrentCustomerAsCaptain, denials: [[403, "VERIFICATION_REQUIRED"], [403, "CAPTAIN_NOT_APPROVED"], [409, "ALREADY_PROVISIONED"]] },
+  { role: "Captain", phase: "re-entry", path: "/v1/actors/me/captain-session", status: 200,
+    invoke: resumeCurrentCustomerCaptainSession, denials: [[403, "CAPTAIN_NOT_APPROVED"], [403, "CAPTAIN_NOT_ACTIVE"]] },
+];
 
-test("Merchant re-entry has a distinct endpoint and expected status, never provisions a Store", async () => {
-  await withFetch(async (url, options) => {
-    assert.equal(new URL(url).pathname, "/v1/actors/me/merchant-session");
-    assert.equal(options.method, "POST");
-    return response(admission(), 200);
-  }, async () => {
-    const current = await resumeCurrentCustomerMerchantSession(origin, bearer);
-    assert.equal(current.accessToken, rotatedBearer);
-    assert.equal("storeGrant" in current, false);
+for (const { role, phase, path, status, invoke, denials } of roleOperations) {
+  test(role + " " + phase + " uses only its canonical owner route and exact issued credential", async () => {
+    const issued = admission();
+    let requests = 0;
+    await withFetch(async (url, options) => {
+      requests++;
+      assert.equal(new URL(url).pathname, path);
+      assert.equal(new URL(url).search, "");
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      assert.equal(options.headers.Accept, "application/json");
+      assert.equal(options.headers["Cache-Control"], "no-store");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      assert.equal("body" in options, false);
+      return response(issued, status);
+    }, async () => assert.deepEqual(await invoke(origin, bearer), issued));
+    assert.equal(requests, 1);
   });
-});
 
-test("Merchant response rejects malformed tokens, expired credentials, extra fields and wrong status", async () => {
-  for (const value of [
-    null, [], {},
-    { ...admission(), accessToken: "short" },
-    { ...admission(), sessionExpiresAt: "2035-01-01" },
-    { ...admission(), sessionExpiresAt: new Date(Date.now() - 1000).toISOString() },
-    { ...admission(), walletBalance: 10_000 },
-    { ...admission(), storeAccess: "superuser" },
-  ]) {
-    await withFetch(async () => response(value, 201),
-      // Even malformed issued credentials may indicate a committed owner role/session mutation.
-      () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-  }
-  await withFetch(async () => response(admission(), 200),
-    () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-  await withFetch(async () => response(admission(), 201),
-    () => rejectsAs(() => resumeCurrentCustomerMerchantSession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
-});
+  test(role + " " + phase + " rejects malformed or unverified receipts without retry", async () => {
+    const issued = admission();
+    const cases = [
+      [null, status], [[], status], [{}, status],
+      [{ ...issued, accessToken: "short" }, status],
+      [{ ...issued, sessionExpiresAt: "2035-01-01" }, status],
+      [{ ...issued, sessionExpiresAt: new Date(Date.now() - 1000).toISOString() }, status],
+      [{ ...issued, walletBalance: 10000 }, status],
+      [{ ...issued, storeAccess: "superuser" }, status],
+      [{ ...issued, actorId: "unverified" }, status],
+      [{ ...issued, role: "operator" }, status],
+      [issued, status === 201 ? 200 : 201],
+    ];
+    for (const [value, replyStatus] of cases) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response(value, replyStatus);
+      }, () => rejectsAs(() => invoke(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+      assert.equal(requests, 1);
+    }
+  });
+
+  test(role + " " + phase + " preserves owner denial and uncertainty without replay", async () => {
+    for (const [replyStatus, code] of [[400, "INVALID_REQUEST"], [401, "UNAUTHORIZED"], ...denials, [503, "OWNER_UNAVAILABLE"]]) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response({ error: code }, replyStatus);
+      }, () => rejectsAs(() => invoke(origin, bearer), replyStatus,
+        replyStatus === 503 ? "OPERATION_RESULT_UNKNOWN" : code));
+      assert.equal(requests, 1);
+    }
+    const signal = new AbortController();
+    signal.abort();
+    await withFetch(async () => assert.fail("cancelled admission dispatched"),
+      () => rejectsAs(() => invoke(origin, bearer, signal.signal), 0, "OPERATION_RESULT_UNKNOWN"));
+    let requests = 0;
+    await withFetch(async () => {
+      requests++;
+      throw new Error("synthetic transport outage");
+    }, () => rejectsAs(() => invoke(origin, bearer), 0, "OPERATION_RESULT_UNKNOWN"));
+    assert.equal(requests, 1);
+  });
+}
 
 test("owner error codes are allowlisted and cannot expose raw private server data", async () => {
   for (const [status, code] of [[401, "UNAUTHORIZED"], [403, "VERIFICATION_REQUIRED"], [409, "ALREADY_PROVISIONED"]]) {
@@ -269,7 +469,7 @@ test("owner error codes are allowlisted and cannot expose raw private server dat
       () => rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), status, code));
   }
   await withFetch(async () => response({ error: "DATABASE_PASSWORD_EXPOSED" }, 401),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401, "OWNER_REQUEST_FAILED"));
+    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
   await withFetch(async () => new Response("private stack trace", { status: 503 }),
     () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 503, "OWNER_REQUEST_FAILED"));
   await withFetch(async () => new Response("unavailable", { status: 503 }),
@@ -663,8 +863,8 @@ test("owner representation and error classification follow the exact private wir
       else await rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN");
     });
     await withFetch(async () => response({ error: "UNAUTHORIZED" }, 401, headers),
-      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401,
-        accepted ? "UNAUTHORIZED" : "OWNER_REQUEST_FAILED"));
+      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), accepted ? 401 : 502,
+        accepted ? "UNAUTHORIZED" : "OWNER_RESPONSE_INVALID"));
     await withFetch(async () => new Response(null, { status: 204, headers }), async () => {
       if (accepted) await revokeVerifiedIdentitySession(origin, bearer);
       else await rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN");
@@ -843,8 +1043,7 @@ test("Identity aborts oversized success and denial streams before buffering the 
     }});
     await withFetch(async () => res, () => status === 201 ?
       rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN") :
-      rejectsAs(() => readVerifiedIdentitySession(origin, bearer), status === 200 ? 502 : 401,
-        status === 200 ? "OWNER_RESPONSE_INVALID" : "OWNER_REQUEST_FAILED"));
+      rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
     assert.ok(cancelled, "oversized stream must be cancelled, status " + status);
     assert.ok(pulls < 12, "must not read remaining oversized response");
     assert.equal(res.body.locked, false);
@@ -856,7 +1055,7 @@ test("Identity measures UTF-8 bytes and rejects malformed encoding", async () =>
   // parsed as an allowlisted rejection despite crossing the owner byte cap.
   const denial = { error: "UNAUTHORIZED", detail: "ع".repeat(9000) };
   await withFetch(async () => response(denial, 401),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 401, "OWNER_REQUEST_FAILED"));
+    () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
   const malformed = new Uint8Array([...new TextEncoder().encode('{"actorId":"a'), 0xff,
     ...new TextEncoder().encode('","role":"customer","sessionExpiresAt":"' + expires() + '"}')]);
   await withFetch(async () => new Response(malformed, { headers: {
@@ -1125,7 +1324,7 @@ test("ordinary Identity operations have bounded headers, stable uncertainty and 
     [() => admitCurrentCustomerAsMerchant(origin, bearer), 10000, "OPERATION_RESULT_UNKNOWN"],
     [() => reviewOriginalOperatorPermissions(origin, bearer, "operator-target"), 10000, "OWNER_NETWORK_UNAVAILABLE"],
     [() => changeOriginalOperatorPermission(origin, bearer, "operator-target", "operations",
-      { state: "ACTIVE", expectedVersion: 0, operationId: "command-123", reason: "test" }), 10000, "OPERATION_RESULT_UNKNOWN"],
+      { state: "ACTIVE", expectedVersion: 0, operationId: "command-123", reason: "synthetic audit" }), 10000, "OPERATION_RESULT_UNKNOWN"],
     [() => revokeVerifiedIdentitySession(origin, bearer), 10000, "OPERATION_RESULT_UNKNOWN"],
   ];
   for (const [call, ms, code] of cases) {
@@ -1286,6 +1485,300 @@ test("Identity revocation admits only empty private receipts over real HTTP", { 
       ...Array.from({ length: 3 }, () => ["DELETE", "/v1/sessions/refresh", "Bearer " + bearer]),
       ["GET", "/v1/sessions/current", "Bearer " + bearer],
     ]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("Identity expiry admission rejects normalized impossible owner timestamps across all receipt types", async () => {
+  const invalid = [
+    "2099-02-30T12:00:00Z",
+    "2100-02-29T12:00:00+03:00",
+    "2099-04-31T12:00:00-03:00",
+    "2099-02-28T24:00:00Z",
+    "2099-02-28T12:60:00Z",
+    "2099-02-28T12:00:60Z",
+    "2099-02-28T12:00:00+24:00",
+    "2099-02-28T12:00:00+03:60",
+    "2099-02-28T12:00:00.1234567890Z",
+    "2099-02-28T12:00:00Z\n",
+  ];
+  const valid = [
+    "2096-02-29T12:00:00Z",
+    "2100-02-28T12:00:00.123456789+03:00",
+    "2099-04-30T23:59:59.1-03:30",
+  ];
+  const routes = [
+    [readVerifiedIdentitySession, stamp => ({ ...principal(), sessionExpiresAt: stamp }), 200, "OWNER_RESPONSE_INVALID"],
+    [admitCurrentCustomerAsMerchant, stamp => ({ ...admission(), sessionExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
+    [establishPersistentIdentitySession, stamp => ({ refreshToken: rotatedBearer, refreshExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ ...admission(), refreshToken: bearer, refreshExpiresAt: stamp }), 200, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ accessToken: rotatedBearer, sessionExpiresAt: stamp, refreshToken: bearer, refreshExpiresAt: expires() }), 200, "OPERATION_RESULT_UNKNOWN"],
+  ];
+  for (const [invoke, receipt, status, code] of routes) {
+    for (const stamp of valid) {
+      const expected = receipt(stamp);
+      await withFetch(async () => response(expected, status), async () =>
+        assert.deepEqual(await invoke(origin, bearer), expected));
+    }
+    for (const stamp of invalid) {
+      let requests = 0;
+      await withFetch(async () => {
+        requests++;
+        return response(receipt(stamp), status);
+      }, () => rejectsAs(() => invoke(origin, bearer), 502, code));
+      assert.equal(requests, 1);
+    }
+  }
+});
+
+test("actual Identity permission HTTP preserves exact mathematical integer receipts before numeric rounding", async t => {
+  const { createServer } = await import("node:http");
+  const target = "operator-123";
+  const command = { state: "ACTIVE", expectedVersion: 1, operationId: "permission-op-wire", reason: "Synthetic exact integer test" };
+  let token = "2";
+  let state = "ACTIVE";
+  let calls = 0;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) { /* synthetic body */ }
+    calls++;
+    const row = '{"permission":"finance","state":"' + state + '","version":' + token + '}';
+    const body = req.method === "GET"
+      ? '{"targetActorId":"' + target + '","permissions":[' + row + ']}'
+      : '{"targetActorId":"' + target + '",' + row.slice(1);
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const read = () => reviewOriginalOperatorPermissions(base, bearer, target);
+  const write = () => changeOriginalOperatorPermission(base, bearer, target, "finance", command);
+  for (const raw of ["2", "2.0", "20e-1", "0.02E+2"]) {
+    token = raw;
+    assert.equal((await read())[0].version, 2, raw);
+    assert.equal((await write()).version, 2, raw);
+  }
+  token = "9007199254740991";
+  await rejectsAs(read, 502, "OWNER_RESPONSE_INVALID");
+  state = "REVOKED";
+  assert.equal((await read())[0].version, Number.MAX_SAFE_INTEGER);
+  state = "ACTIVE";
+  const outcomes = [];
+  for (const raw of ["2.00000000000000001", "1.99999999999999999", "200000000000000001e-17", "9007199254740990.9", "9007199254740992", "1e400", "2.5", "0", "-1", "1e-400"]) {
+    token = raw;
+    for (const [run, code] of [[read, "OWNER_RESPONSE_INVALID"], [write, "OPERATION_RESULT_UNKNOWN"]]) {
+      try {
+        await run();
+        outcomes.push({ raw, code, accepted: true });
+      } catch (error) {
+        if (!(error instanceof IdentityClientError && error.status === 502 && error.code === code)) {
+          outcomes.push({ raw, code, unexpected: String(error) });
+        }
+      }
+    }
+  }
+  assert.equal(calls, 30, "all cases must reach the actual isolated HTTP owner once");
+  assert.deepEqual(outcomes, [], "rounded wire values cannot become confirmed revisions");
+});
+
+test("Identity admits only exact, operation-scoped rejection and unambiguous JSON over HTTP", async () => {
+  const { createServer } = await import("node:http");
+  let reply;
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store"});
+    res.end(reply.body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0,"127.0.0.1",resolve);
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  const read = () => readVerifiedIdentitySession(base,bearer);
+  const write = () => admitCurrentCustomerAsMerchant(base,bearer);
+  try {
+    for (const [status,body,headers] of [
+      [401,'{"error":"FORBIDDEN"}'],
+      [401,'{"error":"UNAUTHORIZED","extra":true}'],
+      [401,'{"error":"FORBIDDEN","error":"UNAUTHORIZED"}'],
+      [401,'{"error":"UNAUTHORIZED","err\\u006fr":"UNAUTHORIZED"}'],
+      [401,'<html>gateway</html>',{"Content-Type":"text/html","Cache-Control":"public"}],
+      [409,'{"error":"ALREADY_PROVISIONED","extra":true}'],
+      [409,'{"error":"UNAUTHORIZED","error":"ALREADY_PROVISIONED"}'],
+      [409,'{"error":"CONFLICT"}'],
+      [403,'{"error":"CAPTAIN_NOT_ACTIVE"}'],
+    ]) {
+      reply={status,body,headers};
+      const before=calls;
+      await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+      await rejectsAs(write,502,"OPERATION_RESULT_UNKNOWN");
+      assert.equal(calls,before+2);
+    }
+    reply={status:409,body:'{"error":"ALREADY_PROVISIONED"}'};
+    await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+    await rejectsAs(write,409,"ALREADY_PROVISIONED");
+    reply={status:401,body:'{"error":"UNAUTHORIZED"}'};
+    await rejectsAs(read,401,"UNAUTHORIZED");
+    await rejectsAs(write,401,"UNAUTHORIZED");
+    reply={status:401,body:'{"error":"FORBIDDEN"}'};
+    const before=calls;
+    await rejectsAs(() => readPersistentIdentityRole(base,bearer,rotatedBearer,"customer",
+      new AbortController().signal, async()=>assert.fail("unverified denial caused rotation"),
+      async()=>assert.fail("unverified denial caused handoff")),502,"OWNER_RESPONSE_INVALID");
+    assert.equal(calls,before+1);
+    const current=principal();
+    reply={status:200,body:'{"actorId":"other",'+JSON.stringify(current).slice(1)};
+    await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
+    reply={status:201,body:'{"accessToken":"other",'+JSON.stringify(admission()).slice(1)};
+    await rejectsAs(write,502,"OPERATION_RESULT_UNKNOWN");
+    reply={status:200,body:JSON.stringify(current)};
+    assert.deepEqual(await read(),current);
+    reply={status:201,body:JSON.stringify(admission())};
+    assert.equal((await write()).accessToken,rotatedBearer);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
+});
+
+test("Identity preserves only rejection codes admitted by the dispatched operation", async () => {
+  const read = () => readVerifiedIdentitySession(origin,bearer);
+  const review = () => reviewOriginalOperatorPermissions(origin,bearer,"operator-a");
+  const write = () => changeOriginalOperatorPermission(origin,bearer,"operator-a","finance",{
+    state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"synthetic audit",
+  });
+  const phone = () => issueCustomerPhoneChallenge(origin,"+967770000001");
+  const rotate = () => rotatePersistentIdentitySession(origin,bearer);
+  const revoke = () => revokePersistentIdentitySession(origin,bearer);
+  const cases = [
+    [review,403,"FORBIDDEN",403,"FORBIDDEN"],
+    [review,404,"NOT_FOUND",404,"NOT_FOUND"],
+    [write,404,"NOT_FOUND",404,"NOT_FOUND"],
+    [write,403,"FORBIDDEN",403,"FORBIDDEN"],
+    [review,404,"FORBIDDEN",502,"OWNER_RESPONSE_INVALID"],
+    [read,404,"NOT_FOUND",502,"OWNER_RESPONSE_INVALID"],
+    [phone,429,"PHONE_CHALLENGE_LIMIT",429,"PHONE_CHALLENGE_LIMIT"],
+    [phone,401,"UNAUTHORIZED",502,"OPERATION_RESULT_UNKNOWN"],
+    [phone,429,"INVALID_REQUEST",502,"OPERATION_RESULT_UNKNOWN"],
+    [read,429,"PHONE_CHALLENGE_LIMIT",502,"OWNER_RESPONSE_INVALID"],
+    [read,405,"METHOD_NOT_ALLOWED",502,"OWNER_RESPONSE_INVALID"],
+    [read,400,"INVALID_REQUEST",400,"INVALID_REQUEST"],
+    [read,400,"UNAUTHORIZED",502,"OWNER_RESPONSE_INVALID"],
+    [read,503,"OWNER_UNAVAILABLE",503,"OWNER_UNAVAILABLE"],
+    [read,500,"FORBIDDEN",503,"OWNER_REQUEST_FAILED"],
+    [rotate,409,"CONFLICT",409,"CONFLICT"],
+    [rotate,409,"ALREADY_PROVISIONED",502,"OPERATION_RESULT_UNKNOWN"],
+    [revoke,409,"CONFLICT",502,"OPERATION_RESULT_UNKNOWN"],
+    [read,409,"CONFLICT",502,"OWNER_RESPONSE_INVALID"],
+  ];
+  for (const [run,status,error,expectedStatus,expectedCode] of cases) {
+    await withFetch(async()=>response({error},status),
+      ()=>rejectsAs(run,expectedStatus,expectedCode));
+  }
+  for (const value of [null,[],{},{"error":true},{"error":0}]) {
+    await withFetch(async()=>response(value,401),
+      ()=>rejectsAs(read,502,"OWNER_RESPONSE_INVALID"));
+  }
+  const row='{"permission":"finance","state":"ACTIVE","version":1,"version":2}';
+  await withFetch(async()=>new Response('{"targetActorId":"operator-a","permissions":['+row+']}',
+    {headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
+    ()=>rejectsAs(review,502,"OWNER_RESPONSE_INVALID"));
+});
+
+test("the final exact permission revision is reserved for revocation", async () => {
+  const target = "operator-123";
+  const terminal = Number.MAX_SAFE_INTEGER;
+  const command = { state: "ACTIVE", expectedVersion: terminal - 1, operationId: "terminal-permission-op", reason: "Synthetic permission terminal test" };
+  await withFetch(async () => assert.fail("terminal grant dispatched"), () =>
+    rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, target, "finance", command), 400, "INVALID_REQUEST"));
+  const last = { ...command, state: "REVOKED" };
+  const result = { targetActorId: target, permission: "finance", state: "REVOKED", version: terminal };
+  await withFetch(async (_url, options) => {
+    assert.deepEqual(JSON.parse(options.body), last);
+    return response(result);
+  }, async () => assert.deepEqual(await changeOriginalOperatorPermission(origin, bearer, target, "finance", last),
+    { permission: "finance", state: "REVOKED", version: terminal }));
+  await withFetch(async () => response({ targetActorId: target, permissions: [{ permission: "finance", state: "ACTIVE", version: terminal }] }),
+    () => rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, target), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => response({ targetActorId: target, permissions: [{ permission: "finance", state: "REVOKED", version: terminal }] }),
+    async () => assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), [{ permission: "finance", state: "REVOKED", version: terminal }]));
+});
+
+test("Identity owner JSON admission preserves byte framing and rejects ambiguous representation", async () => {
+  const json = JSON.stringify(principal());
+  const length = Buffer.byteLength(json);
+  const raw = (body, headers = {}) => new Response(body, {
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json", ...headers },
+  });
+  const invalid = [
+    [json, { "Content-Length": String(length - 1) }],
+    [json, { "Content-Length": String(length + 1) }],
+    [json, { "Content-Length": "0" }],
+    [json, { "Content-Length": String(length), "Transfer-Encoding": "chunked" }],
+    [json, { "Transfer-Encoding": "gzip" }],
+    [json, { "Content-Encoding": "unknown" }],
+    [json, { "Content-Encoding": "gzip, br" }],
+    [json, { "Content-Type": "application/json; charset=iso-8859-1" }],
+    [json, { "Content-Type": "application/json; charset=utf-8; charset=utf-8" }],
+    ["\uFEFF" + json, {}],
+  ];
+  for (const [body, headers] of invalid) {
+    await withFetch(async () => raw(body, headers),
+      () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  for (const headers of [
+    {}, { "Content-Length": String(length) }, { "Transfer-Encoding": "chunked" },
+    { "Content-Type": 'application/json; charset="UTF-8"' }, { "Content-Encoding": "identity" },
+  ]) {
+    await withFetch(async () => raw(json, headers), async () => {
+      assert.equal((await readVerifiedIdentitySession(origin, bearer)).actorId, "actor-123");
+    });
+  }
+  // Unknown mutation receipts must never be turned into definitive refusal or success.
+  const change = { state: "ACTIVE", expectedVersion: 0, operationId: "fixture-123", reason: "synthetic audit" };
+  const receipt = JSON.stringify({ targetActorId: "operator-target", permission: "operations", state: "ACTIVE", version: 1 });
+  for (const [body, status] of [[receipt, 200], ['{"error":"INVALID_REQUEST"}', 400]]) {
+    await withFetch(async () => new Response(body, {
+      status, headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "1" },
+    }), () => rejectsAs(() => changeOriginalOperatorPermission(origin, bearer, "operator-target", "operations", change),
+      502, "OPERATION_RESULT_UNKNOWN"));
+  }
+  await withFetch(async () => new Response(null, {
+    status: 204, headers: { "Cache-Control": "no-store", "Content-Encoding": "gzip" },
+  }), () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
+});
+
+test("Identity native HTTP reads bound the decoded gzip representation rather than its wire length", { timeout: 10000 }, async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const { gzipSync } = await import("node:zlib");
+  const valid = JSON.stringify(principal());
+  let document = valid;
+  const server = createServer((_request, reply) => {
+    const wire = gzipSync(document);
+    reply.writeHead(200, {
+      "Cache-Control": "no-store", "Content-Type": "application/json",
+      "Content-Encoding": "gzip", "Content-Length": wire.length,
+    });
+    reply.end(wire);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = "http://127.0.0.1:" + server.address().port;
+    assert.notEqual(gzipSync(valid).length, Buffer.byteLength(valid));
+    assert.equal((await readVerifiedIdentitySession(address, bearer)).actorId, "actor-123");
+    document = valid + " ".repeat(16384);
+    await rejectsAs(() => readVerifiedIdentitySession(address, bearer), 502, "OWNER_RESPONSE_INVALID");
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

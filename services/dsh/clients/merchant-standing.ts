@@ -1,6 +1,8 @@
-/** Verified Merchant Store standing from DSH. No client-owned grants or Store writes. */
-import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+/** DSH-owned Merchant Store standing. A projection never grants authority. */
+import { consumeOwnerResponse, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, validOwnerActorId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { isPublicId } from "./public-discovery.ts";
+
 export interface MerchantOwnedStore {
   id: string;
   name: string;
@@ -14,6 +16,7 @@ export interface MerchantDSHStanding {
 export class MerchantStandingError extends Error {
   readonly status: number;
   readonly code: string;
+
   constructor(status: number, code: string) {
     super(code);
     this.name = "MerchantStandingError";
@@ -22,75 +25,89 @@ export class MerchantStandingError extends Error {
   }
 }
 
-const storeID = /^[a-z0-9-]{1,64}$/;
 const opaqueBearer = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const maxStores = 100;
+const maxResponseBytes = 262144;
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
 function isStore(value: unknown): value is MerchantOwnedStore {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  return Object.keys(v).length === 4 &&
-    Object.keys(v).every(k => ["id", "name", "relation", "published"].includes(k)) &&
-    typeof v.id === "string" && storeID.test(v.id) &&
-    typeof v.name === "string" && v.name.trim().length > 0 && Array.from(v.name).length <= 120 &&
-    (v.relation === "MARKETPLACE" || v.relation === "DIRECT") &&
-    typeof v.published === "boolean";
+  const store = record(value);
+  return store !== null && Object.keys(store).length === 4 && onlyKeys(store, ["id", "name", "relation", "published"]) &&
+    isPublicId(store.id) && typeof store.name === "string" &&
+    store.name.trim().length > 0 && Array.from(store.name).length <= 120 &&
+    (store.relation === "MARKETPLACE" || store.relation === "DIRECT") &&
+    typeof store.published === "boolean";
 }
+
+function invalidStanding(): MerchantStandingError {
+  return new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+}
+
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+  const value = record(body);
+  if (!value || Object.keys(value).length !== 2 || !onlyKeys(value, ["actorId", "stores"]) ||
+      !validOwnerActorId(value.actorId) || !Array.isArray(value.stores) ||
+      value.stores.length > maxStores) {
+    throw invalidStanding();
   }
-  const v = body as Record<string, unknown>;
-  if (Object.keys(v).length !== 2 || !Object.hasOwn(v, "actorId") ||
-    !Object.hasOwn(v, "stores") || typeof v.actorId !== "string" ||
-    v.actorId.length < 1 || v.actorId.length > 128 || v.actorId.trim() !== v.actorId ||
-    !Array.isArray(v.stores) || v.stores.length > 100 || !v.stores.every(isStore) ||
-    new Set(v.stores.map((s: MerchantOwnedStore) => s.id)).size !== v.stores.length) {
-    throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+  const stores: MerchantOwnedStore[] = [];
+  const ids = new Set<string>();
+  for (const store of value.stores) {
+    if (!isStore(store) || ids.has(store.id)) throw invalidStanding();
+    ids.add(store.id);
+    stores.push({ id: store.id, name: store.name, relation: store.relation, published: store.published });
   }
-  return v as unknown as MerchantDSHStanding;
+  return { actorId: value.actorId, stores };
 }
-function ownerEndpoint(baseUrl: string): string {
+
+function assertCurrent(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
+}
+
+export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal): Promise<MerchantDSHStanding> {
+  if (typeof bearer !== "string" || !opaqueBearer.test(bearer)) {
+    throw new MerchantStandingError(401, "UNAUTHENTICATED");
+  }
   let url: URL;
-  try { url = new URL(baseUrl); }
-  catch { throw new MerchantStandingError(503, "OWNER_UNAVAILABLE"); }
-  if (url.username || url.password || (url.pathname !== "/" && url.pathname !== "") ||
-    url.search || url.hash || !(url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname)))) {
+  try {
+    url = endpoint(origin, dshOperations.listCurrentMerchantStores.path);
+  } catch {
     throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   }
-  return new URL(dshOperations.listCurrentMerchantStores.path, url).toString();
-}
-export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal) {
-  if (!opaqueBearer.test(bearer)) throw new MerchantStandingError(401, "UNAUTHENTICATED");
-  const endpoint = ownerEndpoint(origin);
+
   let response: Response;
   try {
-    response = await fetchOwnerHeaders(endpoint, {
+    response = await fetchOwnerHeaders(url.href, {
       method: "GET", redirect: "error", cache: "no-store", credentials: "omit",
       signal: signal ?? null,
       headers: { Accept: "application/json", Authorization: "Bearer " + bearer },
     });
   } catch {
-    throw new MerchantStandingError(signal?.aborted ? 0 : 503, signal?.aborted ? "OWNER_RESPONSE_STALE" : "OWNER_UNAVAILABLE");
+    assertCurrent(signal);
+    throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   }
+
   return consumeOwnerResponse(response, async () => {
-    if (signal?.aborted) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
+    assertCurrent(signal);
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
         throw new MerchantStandingError(response.status, "STORE_ACCESS_DENIED");
       }
       throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
     }
-    if (response.status !== 200) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+    if (response.status !== 200) throw invalidStanding();
     let body: unknown;
     try {
-      // The 100-Store Unicode envelope remains supported, but streaming owners
-      // must be stopped at the byte limit rather than drained into memory.
-      // Pinned native fetch and browser fetch use the same bounded stream parser.
-      body = await readBoundedOwnerJSON(response, 262144, 262144, signal, "private-json");
+      body = await readBoundedOwnerJSON(response, maxResponseBytes, maxResponseBytes, signal, "private-json");
     } catch {
-      throw new MerchantStandingError(signal?.aborted ? 0 : 502, signal?.aborted ? "OWNER_RESPONSE_STALE" : "OWNER_RESPONSE_INVALID");
+      assertCurrent(signal);
+      throw invalidStanding();
     }
-    if (signal?.aborted) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
+    assertCurrent(signal);
     return standingFrom(body);
   });
 }

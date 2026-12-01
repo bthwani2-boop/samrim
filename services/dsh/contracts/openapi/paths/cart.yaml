@@ -15,19 +15,15 @@ paths:
         '200':
           description: Current Customer draft page, sorted by Store ID
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartDirectory' }
-        '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
 
   /v1/carts/{storeID}:
     get:
@@ -45,19 +41,15 @@ paths:
         '200':
           description: Current draft and DSH-owned Offer preview
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCart' }
-        '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
     put:
       operationId: replaceCurrentCustomerCart
       summary: Replace a Customer single-Store cart draft with optimistic version and stable operation ID
@@ -78,23 +70,17 @@ paths:
         '200':
           description: One committed Cart draft mutation, or replay of that same operation
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartResult' }
-        '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '404':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailableOffer'
-        '409':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartConflict'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCartOfferUnavailable' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCartChangeConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }
 
   /v1/carts/{storeID}/merchandise-estimate:
     get:
@@ -116,21 +102,16 @@ paths:
         '200':
           description: Exact merchandise-only subtotal from one verified DSH owner snapshot; never checkout-ready
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartMerchandiseEstimate' }
-        '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '409':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartConflict'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerMerchandiseConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
 
   /v1/carts/{storeID}/checkout-review:
     post:
@@ -167,18 +148,13 @@ paths:
         '200':
           description: Current non-payable DSH review with explicit remaining blockers
           headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutReview' }
-        '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/BadRequest'
-        '401':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnauthorized'
-        '403':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartForbidden'
-        '409':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartConflict'
-        '503':
-          $ref: '../dsh.openapi.yaml#/components/responses/CartUnavailable'
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
