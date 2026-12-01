@@ -105,7 +105,14 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			if allocation == nil {
 				return nil, errors.New("allocation read unavailable")
 			}
-			return allocation(ctx, actor, checkout)
+			result, err := allocation(ctx, actor, checkout)
+			if err != nil {
+				return nil, err
+			}
+			if !result.validFor(actor, checkout) {
+				return nil, errors.New("invalid allocation readback")
+			}
+			return result, nil
 		}, false)
 	})
 	return mux, nil
