@@ -211,7 +211,7 @@ WHERE rp_id=$1 AND actor_id=$2 FOR UPDATE`, s.rpID, actor).Scan(&storedHandle)
 	if !missingUser && !bytes.Equal(storedHandle, data.UserID) {
 		return ErrUnauthorized
 	}
-	parsed, err := protocol.ParseCredentialCreationResponseBytes(credentialJSON)
+	parsed, err := parseOperatorPasskeyRegistration(credentialJSON)
 	if err != nil {
 		return ErrUnauthorized
 	}

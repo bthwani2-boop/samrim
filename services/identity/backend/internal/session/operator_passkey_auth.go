@@ -159,7 +159,7 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
 		sessionData.GetRelyingPartyID(s.rpID) != s.rpID {
 		return MerchantAdmission{}, ErrUnauthorized
 	}
-	parsed, parseErr := protocol.ParseCredentialRequestResponseBytes(assertionJSON)
+	parsed, parseErr := parseOperatorPasskeyAssertion(assertionJSON)
 
 	var actorVersion, roleVersion int64
 	var user *operatorPasskeyUser
