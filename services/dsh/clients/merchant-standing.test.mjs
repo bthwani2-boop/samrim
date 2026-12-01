@@ -18,6 +18,23 @@ test("Merchant standing preserves the exact bounded Store ownership projection",
   }
 });
 
+test("Store name projection matches the owner contract without normalizing stored names", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { parse } = await import("yaml");
+  const document = parse(await readFile(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const schema = document.components.schemas.MerchantOwnedStore.properties.name;
+  const pattern = new RegExp(schema.pattern, "u");
+  for (const name of ["Shop", " Shop ", "\u3000Shop\u3000", "\ufeff", "\u0639".repeat(120), "\u{1f600}".repeat(120)]) {
+    assert.ok(pattern.test(name));
+    assert.ok(Array.from(name).length <= schema.maxLength);
+    assert.equal(standingFrom({ actorId, stores: [{ ...store, name }] }).stores[0].name, name);
+  }
+  for (const name of ["", " ", "\u3000", "a\u0000b", "a\u0085b", "a\u007fb", "x".repeat(121)]) {
+    assert.ok(!pattern.test(name) || Array.from(name).length > schema.maxLength);
+    assert.throws(() => standingFrom({ actorId, stores: [{ ...store, name }] }), { code: "OWNER_RESPONSE_INVALID" });
+  }
+});
+
 test("Merchant standing rejects malformed or ambiguous Store ownership projections", () => {
   const invalid = [
     null, [], 1, {}, { stores: [] }, { actorId },

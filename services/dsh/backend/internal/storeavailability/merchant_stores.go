@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/lib/pq"
@@ -25,6 +27,27 @@ type MerchantStoreStanding struct {
 
 type MerchantStoreLister interface {
 	ListOwnedMerchantStores(context.Context, string) ([]MerchantStore, error)
+}
+
+// Admit the complete owner projection without repairing names or hiding rows.
+// Existing stored names may have edge whitespace; preserve the exact value.
+func validMerchantStoreProjection(stores []MerchantStore) bool {
+	if len(stores) > 100 {
+		return false
+	}
+	seen := make(map[string]struct{}, len(stores))
+	for _, store := range stores {
+		if !registrationPublicID.MatchString(store.ID) || !validRegistrationRelation(store.Relation) ||
+			!utf8.ValidString(store.Name) || utf8.RuneCountInString(store.Name) > 120 ||
+			strings.TrimSpace(store.Name) == "" || strings.ContainsFunc(store.Name, unicode.IsControl) {
+			return false
+		}
+		if _, duplicate := seen[store.ID]; duplicate {
+			return false
+		}
+		seen[store.ID] = struct{}{}
+	}
+	return true
 }
 
 func (s *Service) ListMerchantStores(ctx context.Context, token string) (MerchantStoreStanding, error) {
@@ -53,7 +76,7 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 		return MerchantStoreStanding{}, ErrStoreOwnerUnavailable
 	}
 	stores, err := reader.ListOwnedMerchantStores(ctx, actor.Subject)
-	if err != nil || len(stores) > 100 {
+	if err != nil || !validMerchantStoreProjection(stores) {
 		return MerchantStoreStanding{}, ErrStoreOwnerUnavailable
 	}
 	// The ownership query may outlive the authenticated session. Do not

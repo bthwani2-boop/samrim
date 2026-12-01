@@ -779,7 +779,12 @@ components:
       required: [id, name, relation, published]
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 120 }
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: '^[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000-\u001f\u007f-\u009f]*$'
+          description: Exact stored name of 1-120 Unicode scalar values, nonblank and without C0/C1 controls. Preserve the original name without trimming or normalization.
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         published: { type: boolean }
     MerchantStoreStanding:
@@ -791,6 +796,8 @@ components:
         stores:
           type: array
           maxItems: 100
+          uniqueItems: true
+          description: Complete current owner projection; Store IDs are unique even across otherwise distinct rows. Reject the whole projection if any row is invalid.
           items: { $ref: '#/components/schemas/MerchantOwnedStore' }
     PublicOffer:
       type: object

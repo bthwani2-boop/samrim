@@ -438,6 +438,28 @@ func TestMerchantStandingRejectsAmbiguousOwnerWire(t *testing.T) {
 	}
 }
 
+func TestMerchantStandingRejectsMalformedSiblingBeforeAuthority(t *testing.T) {
+	for _, body := range []string{
+		`{"actorId":"merchant-one","stores":[{"id":"store-a","name":"Valid","relation":"DIRECT","published":true},{"id":"store-b","name":"a\u0085b","relation":"DIRECT","published":true}]}`,
+		`{"actorId":"merchant-one","stores":[{"id":"store-a","name":"Valid","relation":"DIRECT","published":true},{"id":"store-b","name":"a\u0000b","relation":"DIRECT","published":false}]}`,
+	} {
+		owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		reader, err := newIdentityReader(owner.URL, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relation, status := ownedStoreRelation(t.Context(), reader, owner.URL+merchantStandingPath, "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "merchant-one", "store-a")
+		owner.Close()
+		if relation != "" || status != 503 {
+			t.Errorf("invalid sibling admitted: %d %s", status, relation)
+		}
+	}
+}
+
 func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 	const session = `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))

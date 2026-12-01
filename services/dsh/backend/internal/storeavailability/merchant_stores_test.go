@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,6 +143,9 @@ func TestMerchantStandingActorRepresentation(t *testing.T) {
 func TestMerchantStandingBoundsAndEmptyProjection(t *testing.T) {
 	for _, count := range []int{0, 100, 101} {
 		stores := make([]MerchantStore, count)
+		for i := range stores {
+			stores[i] = MerchantStore{ID: fmt.Sprintf("store-%d", i), Name: "Valid store", Relation: "DIRECT"}
+		}
 		if count == 0 {
 			stores = nil
 		}
@@ -157,6 +161,31 @@ func TestMerchantStandingBoundsAndEmptyProjection(t *testing.T) {
 			}
 		} else if err != nil || standing.Stores == nil || len(standing.Stores) != count {
 			t.Fatalf("count=%d standing=%+v error=%v", count, standing, err)
+		}
+	}
+}
+
+func TestMerchantStandingRejectsInvalidRowsBeforePublication(t *testing.T) {
+	good := MerchantStore{ID: "store-a", Name: "Valid store", Relation: "DIRECT"}
+	invalid := []MerchantStore{
+		{ID: "../other", Name: "Valid", Relation: "DIRECT"},
+		{ID: "store-b", Name: "a\u0085b", Relation: "DIRECT"},
+		{ID: "store-b", Name: "\u3000", Relation: "DIRECT"},
+		{ID: "store-b", Name: strings.Repeat("a", 121), Relation: "DIRECT"},
+		{ID: "store-b", Name: string([]byte{0xff}), Relation: "DIRECT"},
+		{ID: "store-b", Name: "Valid", Relation: "UNKNOWN"},
+		good,
+	}
+	for _, bad := range invalid {
+		rows := []MerchantStore{good, bad}
+		reader := &merchantStoreListFake{result: &rows}
+		handler := NewMerchantStandingHandler(fakeIdentity{actor: VerifiedActor{Subject: "actor-a", Role: MerchantRole}}, reader)
+		req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
+		req.Header.Set("Authorization", "Bearer synthetic-merchant")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != 503 || strings.Contains(rec.Body.String(), "Valid store") {
+			t.Errorf("invalid row %q admitted: %d %s", bad.Name, rec.Code, rec.Body.String())
 		}
 	}
 }
