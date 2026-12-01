@@ -29,16 +29,31 @@ func MediaType(values []string) bool {
 		(value == "utf-8" || value == `"utf-8"`)
 }
 
+// The native HTTP server decodes framing. Admit only the complete declared
+// representation, never authority or representation metadata in trailers.
+func admitsCommand(r *http.Request, limit int64) bool {
+	return limit > 0 && MediaType(r.Header.Values("Content-Type")) &&
+		len(r.Header.Values("Content-Encoding")) == 0 &&
+		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0 &&
+		r.Body != nil && r.ContentLength >= -1 && r.ContentLength != 0 && r.ContentLength <= limit &&
+		(len(r.TransferEncoding) == 0 || (len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1))
+}
+
 // ReadCommand admits one bounded, unencoded JSON command representation.
 // The caller owns strict decoding and validation of the command body.
+// Recheck the metadata after EOF, when net/http publishes trailers.
 func ReadCommand(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
-	if !MediaType(r.Header.Values("Content-Type")) || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" ||
-		r.Body == nil || r.ContentLength == 0 || r.ContentLength < -1 || r.ContentLength > limit {
+	if !admitsCommand(r, limit) {
 		return nil, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-	if err != nil || len(body) == 0 {
+	length := r.ContentLength
+	ceiling := limit
+	if length >= 0 {
+		ceiling = length
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
+	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) || !admitsCommand(r, limit) {
 		return nil, false
 	}
 	return body, true

@@ -2,9 +2,12 @@ package jsonwire
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -109,5 +112,100 @@ func TestReadBodyFailures(t *testing.T) {
 		if _, ok := ReadCommand(httptest.NewRecorder(), r, 2); ok {
 			t.Fatal("invalid envelope admitted")
 		}
+	}
+}
+
+type lateCommandTrailer struct {
+	io.Reader
+	request *http.Request
+}
+
+func (b *lateCommandTrailer) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.request.Trailer = http.Header{"X-Owner-Fact": []string{"uncontracted"}}
+	}
+	return n, err
+}
+func (*lateCommandTrailer) Close() error { return nil }
+
+func TestCommandRequiresCompleteFraming(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		adjust       func(*http.Request)
+		readsAllowed bool
+	}{
+		{"short-declaration", func(r *http.Request) { r.ContentLength = 1 }, true},
+		{"long-declaration", func(r *http.Request) { r.ContentLength = 3 }, true},
+		{"contradictory-transfer", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }, false},
+		{"unsupported-transfer", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"gzip"} }, false},
+		{"multiple-transfers", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"gzip", "chunked"} }, false},
+		{"announced-trailer", func(r *http.Request) { r.Header.Set("Trailer", "X-Owner-Fact") }, false},
+		{"initial-trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Owner-Fact": []string{"uncontracted"}} }, false},
+		{"late-trailer", func(r *http.Request) { r.Body = &lateCommandTrailer{Reader: r.Body, request: r} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/command", nil)
+			body := &observedBody{Reader: strings.NewReader("{}")}
+			r.Body, r.ContentLength = body, 2
+			r.Header.Set("Content-Type", "application/json")
+			tc.adjust(r)
+			raw, ok := ReadCommand(httptest.NewRecorder(), r, 4)
+			if ok || raw != nil {
+				t.Errorf("invalid command admitted: %q", raw)
+			}
+			if !tc.readsAllowed && body.reads != 0 {
+				t.Errorf("rejected header read body")
+			}
+		})
+	}
+	var accepted atomic.Int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if raw, ok := ReadCommand(w, r, 4); ok && string(raw) == "{}" {
+			accepted.Add(1)
+			w.WriteHeader(200)
+			return
+		}
+		w.WriteHeader(400)
+	})
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native-http2=%t", h2), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(handler)
+			if h2 {
+				server.EnableHTTP2 = true
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			for _, trailer := range []bool{true, false} {
+				before := accepted.Load()
+				req, err := http.NewRequest(http.MethodPost, server.URL+"/command", strings.NewReader("{}"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.ContentLength = -1
+				req.Header.Set("Content-Type", "application/json")
+				if trailer {
+					req.Trailer = http.Header{"X-Owner-Fact": []string{"uncontracted"}}
+				}
+				res, err := server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, wantCalls := 200, int32(1)
+				if trailer {
+					want, wantCalls = 400, 0
+				}
+				if (res.ProtoMajor == 2) != h2 || res.StatusCode != want || accepted.Load()-before != wantCalls {
+					t.Errorf("native command framing accepted wrong representation: h2=%t trailer=%t status=%d calls=%d", h2, trailer, res.StatusCode, accepted.Load()-before)
+				}
+			}
+		})
 	}
 }
