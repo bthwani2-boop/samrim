@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 type interestWindow struct {
@@ -195,9 +197,9 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		reply(w, http.StatusAccepted, map[string]bool{"received": true})
 		return
 	}
-	bearer, err := captainBearer(r)
-	if err != nil {
-		errorReply(w, err)
+	bearer, ok := identityaccess.Bearer(r.Header)
+	if !ok {
+		errorReply(w, ErrUnauthorized)
 		return
 	}
 	if isList {

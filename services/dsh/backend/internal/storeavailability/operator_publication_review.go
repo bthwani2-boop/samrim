@@ -10,7 +10,6 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-
 	"github.com/lib/pq"
 )
 
@@ -133,7 +132,7 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

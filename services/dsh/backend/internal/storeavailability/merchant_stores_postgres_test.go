@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
@@ -57,7 +59,7 @@ func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
 	readHTTP := func(h http.Handler) (int, MerchantStoreStanding) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
-		request.Header.Set("Authorization", "Bearer synthetic-session-01")
+		request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-session-01"))
 		recorder := httptest.NewRecorder()
 		h.ServeHTTP(recorder, request)
 		if recorder.Header().Get("Cache-Control") != "no-store" {

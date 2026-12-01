@@ -10,13 +10,11 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -60,7 +58,6 @@ type Handler struct {
 
 var schemaRule = regexp.MustCompile(`^dsh_test_[a-z0-9_]{1,50}$`)
 var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-var tokenRule = regexp.MustCompile(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)
 
 func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
 	if db == nil || identity == nil || !schemaRule.MatchString(schema) {
@@ -117,17 +114,6 @@ func writeResponse(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
-func tokenOf(r *http.Request) string {
-	values := r.Header.Values("Authorization")
-	if len(values) != 1 {
-		return ""
-	}
-	v, ok := strings.CutPrefix(values[0], "Bearer ")
-	if !ok || !tokenRule.MatchString(v) {
-		return ""
-	}
-	return v
-}
 func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
@@ -236,7 +222,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -286,7 +272,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)

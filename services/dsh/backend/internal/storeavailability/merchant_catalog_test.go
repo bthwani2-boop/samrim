@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -77,7 +78,7 @@ func TestMerchantCatalogSelectorsAndAuthentication(t *testing.T) {
 			}
 			req := httptest.NewRequest("GET", tc.path, nil)
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			reply := httptest.NewRecorder()
 			router := http.NewServeMux()
@@ -197,7 +198,7 @@ func TestMerchantCatalogReadActorAdmission(t *testing.T) {
 				mux.Handle("GET "+route.path, h)
 				path := strings.NewReplacer("{storeID}", "store-a", "{offerID}", "offer-a").Replace(route.path)
 				req := httptest.NewRequest("GET", path, nil)
-				req.Header.Set("Authorization", "Bearer synthetic")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 				reply := httptest.NewRecorder()
 				mux.ServeHTTP(reply, req)
 				if reply.Code != tc.want || reply.Header().Get("Cache-Control") != "no-store" {
@@ -305,7 +306,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	get := func(h http.Handler, path string) (int, MerchantCatalogPage) {
 		t.Helper()
 		req := httptest.NewRequest("GET", path, nil)
-		req.Header.Set("Authorization", "Bearer synthetic")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		req.Header.Set("X-Actor-ID", "merchant-b") // forged actor never changes DB scope
 		result := httptest.NewRecorder()
 		router := http.NewServeMux()
@@ -335,7 +336,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		}
 		req := httptest.NewRequest("GET", path, nil)
 		if bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(bearer))
 		}
 		req.Header.Set("X-Actor-ID", "merchant-b")
 		result := httptest.NewRecorder()
@@ -510,7 +511,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	post := func(input string) (int, MerchantCatalogDraftResult) {
 		request := httptest.NewRequest("POST", "/v1/stores/catalog-a/catalog", strings.NewReader(input))
-		request.Header.Set("Authorization", "Bearer synthetic")
+		request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("X-Actor-ID", "merchant-b")
 		response := httptest.NewRecorder()
@@ -665,7 +666,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", handler)
 		req := httptest.NewRequest("GET", "/v1/stores/"+store+"/catalog/"+offer+"/draft-history"+selectors, nil)
-		req.Header.Set("Authorization", "Bearer synthetic")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		res := httptest.NewRecorder()
 		mux.ServeHTTP(res, req)
 		var page MerchantCatalogDraftHistoryPage
@@ -760,7 +761,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	patch := func(path, body string) (int, MerchantCatalogDraftEditResult) {
 		req := httptest.NewRequest("PATCH", path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer synthetic")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		req.Header.Set("Content-Type", "application/json")
 		result := httptest.NewRecorder()
 		router := http.NewServeMux()
@@ -1009,7 +1010,7 @@ func TestMerchantInventorySummaryRejectsUnauthorizedBeforeDatabase(t *testing.T)
 		mux.Handle("GET /v1/stores/{storeID}/inventory-summary", h)
 		req := httptest.NewRequest("GET", tc.path, nil)
 		if tc.bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.bearer))
 		}
 		reply := httptest.NewRecorder()
 		mux.ServeHTTP(reply, req)
@@ -1049,7 +1050,7 @@ func TestMerchantDraftHistoryRejectsInvalidScope(t *testing.T) {
 		mux.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", h)
 		req := httptest.NewRequest("GET", tc.path, nil)
 		if tc.bearer != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.bearer))
 		}
 		res := httptest.NewRecorder()
 		mux.ServeHTTP(res, req)

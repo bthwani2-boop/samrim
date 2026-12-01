@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type merchantStoreListFake struct {
@@ -82,9 +84,9 @@ func TestMerchantStoreStandingHTTP(t *testing.T) {
 		name, authorization string
 		status              int
 	}{
-		{"current merchant", "Bearer opaque-merchant", 200},
+		{"current merchant", "Bearer " + testfixture.Bearer("opaque-merchant"), 200},
 		{"missing bearer", "", 401},
-		{"duplicate bearer", "Bearer opaque-merchant", 401},
+		{"duplicate bearer", "Bearer " + testfixture.Bearer("opaque-merchant"), 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
@@ -181,7 +183,7 @@ func TestMerchantStandingRejectsInvalidRowsBeforePublication(t *testing.T) {
 		reader := &merchantStoreListFake{result: &rows}
 		handler := NewMerchantStandingHandler(fakeIdentity{actor: VerifiedActor{Subject: "actor-a", Role: MerchantRole}}, reader)
 		req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
-		req.Header.Set("Authorization", "Bearer synthetic-merchant")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-merchant"))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != 503 || strings.Contains(rec.Body.String(), "Valid store") {
@@ -228,7 +230,7 @@ func TestMerchantStandingRechecksAuthorityAfterRead(t *testing.T) {
 			reader := &merchantStoreListFake{result: &stores}
 			handler := NewMerchantStandingHandler(identity, reader)
 			req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
-			req.Header.Set("Authorization", "Bearer synthetic-merchant")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-merchant"))
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 			if w.Code != tc.status || identity.calls != 2 || reader.calls != 1 || reader.owner != original.Subject {

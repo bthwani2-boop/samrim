@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type historicalReplayRepo struct {
@@ -86,7 +88,7 @@ func TestHTTPReplaysExpiredPauseWithoutRepeatingMutation(t *testing.T) {
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[],"preparationMinutes":25,"reason":"Previous commit","pausedUntil":"2020-01-01T00:00:00Z"}`
 	req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer current-session")
+	req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("current-session"))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	var result struct {

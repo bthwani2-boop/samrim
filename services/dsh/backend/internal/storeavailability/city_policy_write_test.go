@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type recordingPolicyWriter struct {
@@ -64,7 +66,7 @@ func TestCityPolicyWriterRequiresExactIdentityScopeAndCompleteChange(t *testing.
 			req := httptest.NewRequest(http.MethodPatch, "/v1/operators/cities/city-a/store-availability-policy", bytes.NewBufferString(tc.payload))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -108,7 +110,7 @@ type fulfillmentTransportIdentity struct {
 
 func (i *fulfillmentTransportIdentity) ResolveCurrentSession(_ context.Context, token string) (VerifiedActor, error) {
 	i.resolves++
-	if token != "verified" {
+	if token != testfixture.Bearer("verified") {
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	if i.resolves == 2 {
@@ -124,7 +126,7 @@ func (i *fulfillmentTransportIdentity) ResolveCurrentSession(_ context.Context, 
 
 func (i *fulfillmentTransportIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
 	i.permissions++
-	if token != "verified" || permission != "platform_policies" || (actor != "operator-a" && actor != i.secondActor) {
+	if token != testfixture.Bearer("verified") || permission != "platform_policies" || (actor != "operator-a" && actor != i.secondActor) {
 		return ErrForbidden
 	}
 	if i.permissions == 2 {
@@ -214,7 +216,7 @@ func TestFulfillmentPolicyTransportContract(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, path+tc.suffix, bytes.NewBufferString(tc.body))
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			if tc.contentType != "" {
 				req.Header.Set("Content-Type", tc.contentType)
@@ -273,7 +275,7 @@ func TestFulfillmentPolicyExactProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
-		req.Header.Set("Authorization", "Bearer verified")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -372,7 +374,7 @@ func TestFulfillmentReasonWireAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(http.MethodPatch, path, bytes.NewReader(body))
-			req.Header.Set("Authorization", "Bearer verified")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -450,7 +452,7 @@ func TestCityPolicyCommandPublication(t *testing.T) {
 					t.Fatal(err)
 				}
 				req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
-				req.Header.Set("Authorization", "Bearer verified")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 				req.Header.Set("Content-Type", "application/json")
 				rec := httptest.NewRecorder()
 				handler.ServeHTTP(rec, req)
@@ -491,7 +493,7 @@ func TestCityPolicyReadDecisionPublication(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-			req.Header.Set("Authorization", "Bearer verified")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type categoryIdentity struct {
@@ -38,7 +40,7 @@ func categoryMux(i IdentitySessions, g *PostgresStoreGrants) http.Handler {
 func categoryRequest(h http.Handler, method, path, body string, auth bool) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "/v1/operators/verticals/"+path, strings.NewReader(body))
 	if auth {
-		r.Header.Set("Authorization", "Bearer test")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test"))
 	}
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
@@ -95,7 +97,7 @@ func TestOperatorCatalogVerticalAdmission(t *testing.T) {
 		i := &categoryIdentity{role: tc.role, grant: tc.grant}
 		r := httptest.NewRequest(tc.method, "/v1/operators/verticals"+tc.query, strings.NewReader(tc.body))
 		if tc.auth {
-			r.Header.Set("Authorization", "Bearer test")
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test"))
 		}
 		w := httptest.NewRecorder()
 		NewOperatorCatalogVerticalsHandler(i, nil).ServeHTTP(w, r)
@@ -125,7 +127,7 @@ func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	readVerticals := func(query string, status int) catalogVerticalPage {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/v1/operators/verticals"+query, nil)
-		r.Header.Set("Authorization", "Bearer test")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test"))
 		w := httptest.NewRecorder()
 		verticalHandler.ServeHTTP(w, r)
 		if w.Code != status {

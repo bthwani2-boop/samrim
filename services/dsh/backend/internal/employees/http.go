@@ -88,12 +88,11 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 	mux := http.NewServeMux()
 	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			headers := r.Header.Values("Authorization")
-			if len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
+			token, ok := identityaccess.Bearer(r.Header)
+			if !ok {
 				failure(w, unauthenticated)
 				return
 			}
-			token := strings.TrimPrefix(headers[0], "Bearer ")
 			actor, err := identity.ResolveCurrentSession(r.Context(), token)
 			if err != nil {
 				identityFailure(w, err)

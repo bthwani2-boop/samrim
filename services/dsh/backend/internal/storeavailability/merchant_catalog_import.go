@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -419,7 +420,7 @@ func NewMerchantCatalogImportHandler(service *MerchantStoreRegistrar) (http.Hand
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return

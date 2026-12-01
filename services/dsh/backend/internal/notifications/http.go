@@ -120,13 +120,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
-		fail(w, 401, "UNAUTHORIZED")
-		return
-	}
-	bearer := strings.TrimPrefix(auth[0], "Bearer ")
-	if bearer == "" || strings.ContainsAny(bearer, " \t\r\n") {
+	bearer, ok := identityaccess.Bearer(r.Header)
+	if !ok {
 		fail(w, 401, "UNAUTHORIZED")
 		return
 	}

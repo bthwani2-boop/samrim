@@ -269,7 +269,7 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

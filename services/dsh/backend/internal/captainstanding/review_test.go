@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type reviewRepository struct {
@@ -32,7 +34,7 @@ func (r *reviewRepository) List(_ context.Context, status Status, after string, 
 func reviewRequest(handler http.Handler, path, token string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("GET", path, nil)
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
 	}
 	req.Header.Set("X-Actor-ID", "forged-operator")
 	req.Header.Set("X-Role", "operator")

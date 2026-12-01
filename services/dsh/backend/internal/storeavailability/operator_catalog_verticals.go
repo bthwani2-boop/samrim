@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -137,7 +138,7 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

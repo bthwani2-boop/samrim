@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
@@ -79,18 +80,6 @@ func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, d
 		return ErrInvalidChange
 	}
 	return nil
-}
-
-func captainBearer(r *http.Request) (string, error) {
-	values := r.Header.Values("Authorization")
-	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
-		return "", ErrUnauthorized
-	}
-	bearer := strings.TrimPrefix(values[0], "Bearer ")
-	if bearer == "" || strings.ContainsAny(bearer, " \r\n\t") {
-		return "", ErrUnauthorized
-	}
-	return bearer, nil
 }
 
 func captainBodyless(r *http.Request) bool {
@@ -170,9 +159,9 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorReply(w, ErrInvalidChange)
 		return
 	}
-	bearer, err := captainBearer(r)
-	if err != nil {
-		errorReply(w, err)
+	bearer, ok := identityaccess.Bearer(r.Header)
+	if !ok {
+		errorReply(w, ErrUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -192,6 +181,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var standing Standing
+	var err error
 	switch expectedMethod {
 	case http.MethodGet:
 		if r.URL.Path == CaptainApplicationPath {

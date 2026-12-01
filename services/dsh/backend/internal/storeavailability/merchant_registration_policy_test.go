@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -79,7 +80,7 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.bearer {
-				req.Header.Set("Authorization", "Bearer synthetic")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 			}
 			if tc.method == "PATCH" {
 				req.Header.Set("Content-Type", "application/json")
@@ -134,7 +135,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 			encoded, _ = json.Marshal(body)
 		}
 		req := httptest.NewRequest(method, endpoint, bytes.NewReader(encoded))
-		req.Header.Set("Authorization", "Bearer synthetic")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -168,7 +169,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 		t.Fatal(err)
 	}
 	withdrawnRequest := httptest.NewRequest("PATCH", endpoint, bytes.NewReader(withdrawnPayload))
-	withdrawnRequest.Header.Set("Authorization", "Bearer verified")
+	withdrawnRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 	withdrawnRequest.Header.Set("Content-Type", "application/json")
 	withdrawnResponse := httptest.NewRecorder()
 	handler.ServeHTTP(withdrawnResponse, withdrawnRequest)
@@ -272,7 +273,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 		t.Fatalf("history crossed Store relation: %+v %v", unrelated, err)
 	}
 	historyRequest := httptest.NewRequest("GET", endpoint+"/history?limit=1", nil)
-	historyRequest.Header.Set("Authorization", "Bearer synthetic")
+	historyRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 	historyResponse := httptest.NewRecorder()
 	handler.ServeHTTP(historyResponse, historyRequest)
 	if historyResponse.Code != 200 || historyResponse.Header().Get("Cache-Control") != "no-store" ||
@@ -366,7 +367,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 				}
 			}
 			r := httptest.NewRequest(tc.method, target, bytes.NewReader(body))
-			r.Header.Set("Authorization", "Bearer verified")
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 			if tc.method == "PATCH" {
 				r.Header.Set("Content-Type", "application/json")
 			}
@@ -401,7 +402,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 		t.Fatal(err)
 	}
 	request := httptest.NewRequest("GET", endpoint, nil)
-	request.Header.Set("Authorization", "Bearer synthetic")
+	request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 	response := httptest.NewRecorder()
 	unavailableHandler.ServeHTTP(response, request)
 	if response.Code != 503 || bytes.Contains(response.Body.Bytes(), []byte(first.TermsText)) {

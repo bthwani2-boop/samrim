@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type policyTestIdentity struct {
@@ -77,7 +79,7 @@ func TestCityPolicyProjectionFailsClosed(t *testing.T) {
 			body = payload
 		}
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer verified")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -162,7 +164,7 @@ func TestCityPolicyReadRequiresCurrentPlatformPoliciesPermission(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			result := httptest.NewRecorder()
 			handler.ServeHTTP(result, req)
@@ -204,7 +206,7 @@ func TestCityPolicyReadDeniesUnsupportedMethods(t *testing.T) {
 	}
 	for _, method := range []string{"POST", "PATCH", "DELETE", "HEAD"} {
 		req := httptest.NewRequest(method, "/v1/operators/cities/city-a/store-availability-policy", nil)
-		req.Header.Set("Authorization", "Bearer verified")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 		result := httptest.NewRecorder()
 		handler.ServeHTTP(result, req)
 		if result.Code != http.StatusMethodNotAllowed || repo.reads != 0 {
@@ -257,7 +259,7 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 					req = httptest.NewRequest(method, path, strings.NewReader(payload))
 					req.Header.Set("Content-Type", "application/json")
 				}
-				req.Header.Set("Authorization", "Bearer verified")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, req)
 				wantWrites := 0
@@ -284,7 +286,7 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(tc.method, path+tc.suffix, strings.NewReader(tc.body))
-			req.Header.Set("Authorization", "Bearer verified")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)

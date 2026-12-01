@@ -4,13 +4,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 // This test uses a real, separately isolated PostgreSQL container. The SQL
@@ -378,7 +379,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	getRequest := httptest.NewRequest(http.MethodGet, "/v1/stores/"+id+"/availability", nil)
-	getRequest.Header.Set("Authorization", "Bearer test-only-identity-placeholder")
+	getRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test-only-identity-placeholder"))
 	getResponse := httptest.NewRecorder()
 	handler.ServeHTTP(getResponse, getRequest)
 	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), "\"version\":3") {
@@ -386,7 +387,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	}
 	patchBody := `{"operationId":"agent02-http-0003","expectedVersion":3,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":20,"reason":"Authorized owner HTTP test"}`
 	patchRequest := httptest.NewRequest(http.MethodPatch, "/v1/stores/"+id+"/availability", strings.NewReader(patchBody))
-	patchRequest.Header.Set("Authorization", "Bearer test-only-identity-placeholder")
+	patchRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test-only-identity-placeholder"))
 	patchRequest.Header.Set("Content-Type", "application/json")
 	patchResponse := httptest.NewRecorder()
 	handler.ServeHTTP(patchResponse, patchRequest)
@@ -404,7 +405,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	noGrantService, _ := NewService(fakeIdentity{actor: VerifiedActor{Subject: "synthetic-merchant-02", Role: MerchantRole}}, grants, policy, repo)
 	noGrantHandler, _ := NewHandler(noGrantService)
 	deniedRequest := httptest.NewRequest(http.MethodGet, "/v1/stores/"+id+"/availability", nil)
-	deniedRequest.Header.Set("Authorization", "Bearer wrong-store-session")
+	deniedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("wrong-store-session"))
 	deniedResponse := httptest.NewRecorder()
 	noGrantHandler.ServeHTTP(deniedResponse, deniedRequest)
 	if deniedResponse.Code != http.StatusForbidden {
@@ -413,7 +414,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	revokedService, _ := NewService(fakeIdentity{denied: true}, grants, policy, repo)
 	revokedHandler, _ := NewHandler(revokedService)
 	revokedRequest := httptest.NewRequest(http.MethodPatch, "/v1/stores/"+id+"/availability", strings.NewReader(patchBody))
-	revokedRequest.Header.Set("Authorization", "Bearer revoked-identity")
+	revokedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("revoked-identity"))
 	revokedRequest.Header.Set("Content-Type", "application/json")
 	revokedResponse := httptest.NewRecorder()
 	revokedHandler.ServeHTTP(revokedResponse, revokedRequest)

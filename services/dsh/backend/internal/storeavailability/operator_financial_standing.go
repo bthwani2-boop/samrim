@@ -4,13 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-
 	"net/http"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-
 	"github.com/lib/pq"
 )
 
@@ -74,7 +72,7 @@ func NewOperatorFinancialStandingHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

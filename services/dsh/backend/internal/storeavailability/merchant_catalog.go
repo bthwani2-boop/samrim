@@ -103,7 +103,7 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

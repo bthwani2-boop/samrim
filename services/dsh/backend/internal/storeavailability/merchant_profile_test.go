@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestMerchantStoreProfileHTTPBoundary(t *testing.T) {
@@ -42,7 +44,7 @@ func TestMerchantStoreProfileHTTPBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			req.Header.Set("Content-Type", "application/json")
 			if tc.origin != "" {
@@ -82,7 +84,7 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 	handler := NewMerchantStoreProfileHandler(service)
 	send := func(method, store, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/v1/stores/"+store+"/profile", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer token")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("token"))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
@@ -258,7 +260,7 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			req := httptest.NewRequest(tc.method, "/v1/stores/store-a/profile", strings.NewReader(tc.body))
-			req.Header.Set("Authorization", "Bearer token")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("token"))
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			NewMerchantStoreProfileHandler(registrar).ServeHTTP(w, req)

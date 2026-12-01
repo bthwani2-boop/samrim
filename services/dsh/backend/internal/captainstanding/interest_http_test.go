@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type memoryInterestRepo struct {
@@ -35,7 +37,7 @@ func (r *memoryInterestRepo) MarkContacted(_ context.Context, id int64, actorID 
 type interestIdentity struct{ allow bool }
 
 func (i interestIdentity) Resolve(_ context.Context, bearer string) (Actor, error) {
-	if bearer != "operator-test-token" {
+	if bearer != testfixture.Bearer("operator-test-token") {
 		return Actor{}, ErrUnauthorized
 	}
 	return Actor{ID: "operator-1", Role: "operator"}, nil
@@ -55,7 +57,7 @@ func interestCall(h http.Handler, method, path, body, bearer string) *httptest.R
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(bearer))
 	}
 	result := httptest.NewRecorder()
 	h.ServeHTTP(result, req)

@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -194,7 +195,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return

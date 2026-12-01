@@ -169,7 +169,7 @@ func authorizePolicyOperator(w http.ResponseWriter, r *http.Request, identity Id
 // History accepts validated pagination only. Other policy operations reject
 // selectors, bare queries and GET content before reaching the owner.
 func resolvePolicyOperator(r *http.Request, identity IdentitySessions, queryAllowed bool) (string, error) {
-	token, ok := bearerToken(r)
+	token, ok := identityaccess.Bearer(r.Header)
 	if !ok {
 		return "", ErrUnauthorized
 	}

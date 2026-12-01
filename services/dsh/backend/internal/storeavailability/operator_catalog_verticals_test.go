@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func verticalCommand(op string, version int64, active bool) string {
@@ -171,7 +173,7 @@ func TestOperatorVerticalLifecycleRealPostgres(t *testing.T) {
 		t.Fatalf("exhausted revision changed registry: %t %d %v", active, version, err)
 	}
 	req := httptest.NewRequest("GET", "/v1/operators/verticals?after=aaa", nil)
-	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test"))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"version":5`) {

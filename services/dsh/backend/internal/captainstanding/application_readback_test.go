@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 // A successful application readback must be a current DSH fact for the
@@ -17,7 +19,7 @@ func TestCustomerCaptainApplicationOwnerReadbackAfterPOST(t *testing.T) {
 	handler := NewHTTPHandler(NewService(identity, repo))
 	call := func(method, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
-		req.Header.Set("Authorization", "Bearer verified-customer")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
 		req.Header.Set("X-Actor-ID", "forged-other-actor")
 		req.Header.Set("X-Role", "operator")
 		w := httptest.NewRecorder()
@@ -71,7 +73,7 @@ func TestCustomerApplicationReadbackRejectsInactiveMissingCrossActorAndOwnerOuta
 				actor: Actor{ID: "actor-17", Role: "customer"},
 			}, repo))
 			req := httptest.NewRequest(http.MethodGet, CaptainApplicationPath, nil)
-			req.Header.Set("Authorization", "Bearer verified-customer")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
 			resp := httptest.NewRecorder()
 			handler.ServeHTTP(resp, req)
 			if resp.Code != tc.want {

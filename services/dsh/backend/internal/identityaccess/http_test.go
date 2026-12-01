@@ -345,3 +345,35 @@ func TestAllDSHGrantScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthorizationHeaderAdmission(t *testing.T) {
+	canonical := strings.Repeat("A", 43)
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{"canonical", []string{"Bearer " + canonical}, true},
+		{"absent", nil, false}, {"empty", []string{""}, false},
+		{"duplicate", []string{"Bearer " + canonical, "Bearer " + canonical}, false},
+		{"padding", []string{"Bearer " + canonical + "="}, false},
+		{"noncanonical final bits", []string{"Bearer " + strings.Repeat("A", 42) + "B"}, false},
+		{"short", []string{"Bearer valid"}, false},
+		{"scheme", []string{"bearer " + canonical}, false},
+		{"leading whitespace", []string{"Bearer  " + canonical}, false},
+		{"trailing whitespace", []string{"Bearer " + canonical + " "}, false},
+		{"newline", []string{"Bearer " + canonical[:21] + "\n" + canonical[21:]}, false},
+		{"comma", []string{"Bearer " + canonical + ",Bearer " + canonical}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			for _, v := range tc.values {
+				h.Add("Authorization", v)
+			}
+			got, ok := Bearer(h)
+			if ok != tc.want || (ok && got != canonical) || (!ok && got != "") {
+				t.Fatalf("admission=%t token returned=%t", ok, got != "")
+			}
+		})
+	}
+}

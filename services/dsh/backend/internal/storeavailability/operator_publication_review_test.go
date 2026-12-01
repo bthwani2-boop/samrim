@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type publicationAdmissionIdentity struct {
@@ -22,7 +24,7 @@ type publicationAdmissionIdentity struct {
 
 func (i *publicationAdmissionIdentity) ResolveCurrentSession(_ context.Context, token string) (VerifiedActor, error) {
 	i.sessions++
-	if token != "synthetic" {
+	if token != testfixture.Bearer("synthetic") {
 		i.t.Errorf("unexpected credential passed to Identity")
 	}
 	if i.sessionErr != nil {
@@ -41,7 +43,7 @@ func (i *publicationAdmissionIdentity) RequireOperatorPermission(_ context.Conte
 	if i.sessions > 1 && i.secondActor != "" {
 		expected = i.secondActor
 	}
-	if token != "synthetic" || actor != expected || permission != "merchant" {
+	if token != testfixture.Bearer("synthetic") || actor != expected || permission != "merchant" {
 		i.t.Errorf("incorrect publication authorization boundary")
 	}
 	if i.permissions > 1 {
@@ -71,27 +73,27 @@ func TestOperatorPublicationReviewAdmission(t *testing.T) {
 		status, sessions, permissions    int
 	}{
 		{name: "anonymous", method: "GET", target: path, status: 401},
-		{name: "duplicate bearer", method: "GET", target: path, auth: "Bearer synthetic", duplicateAuth: true, status: 401},
-		{name: "merchant", method: "GET", target: path, auth: "Bearer synthetic", role: MerchantRole, status: 403, sessions: 1},
-		{name: "revoked", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrUnauthorized, status: 401, sessions: 1},
-		{name: "identity unavailable", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrIdentityUnavailable, status: 503, sessions: 1},
-		{name: "other grant", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrForbidden, status: 403, sessions: 1, permissions: 1},
-		{name: "permission unavailable", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrIdentityUnavailable, status: 503, sessions: 1, permissions: 1},
-		{name: "empty query", method: "GET", target: path + "?", auth: "Bearer synthetic", role: OperatorRole, status: 400},
-		{name: "empty segment", method: "GET", target: path + "?&", auth: "Bearer synthetic", role: OperatorRole, status: 400},
-		{name: "extra segment", method: "GET", target: path + "?after=store-01&", auth: "Bearer synthetic", role: OperatorRole, status: 400},
-		{name: "empty cursor", method: "GET", target: path + "?after=", auth: "Bearer synthetic", status: 400},
-		{name: "repeated cursor", method: "GET", target: path + "?after=a&after=b", auth: "Bearer synthetic", status: 400},
-		{name: "invalid cursor", method: "GET", target: path + "?after=../x", auth: "Bearer synthetic", status: 400},
-		{name: "injected actor", method: "GET", target: path + "?actorId=other", auth: "Bearer synthetic", status: 400},
-		{name: "invalid relation", method: "GET", target: strings.Replace(path, "DIRECT", "OTHER", 1), auth: "Bearer synthetic", status: 400},
-		{name: "invalid city", method: "GET", target: strings.Replace(path, "sanaa", "Sanaa", 1), auth: "Bearer synthetic", status: 400},
-		{name: "body", method: "GET", target: path, body: "{}", auth: "Bearer synthetic", role: OperatorRole, status: 400},
-		{name: "chunked", method: "GET", target: path, auth: "Bearer synthetic", chunked: true, role: OperatorRole, status: 400},
-		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer synthetic", status: 405},
-		{name: "PATCH", method: "PATCH", target: path, auth: "Bearer synthetic", status: 405},
-		{name: "first page unavailable", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, status: 503, sessions: 1, permissions: 1},
-		{name: "next page unavailable", method: "GET", target: path + "?after=store-01", auth: "Bearer synthetic", role: OperatorRole, status: 503, sessions: 1, permissions: 1},
+		{name: "duplicate bearer", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), duplicateAuth: true, status: 401},
+		{name: "merchant", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: MerchantRole, status: 403, sessions: 1},
+		{name: "revoked", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), sessionErr: ErrUnauthorized, status: 401, sessions: 1},
+		{name: "identity unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), sessionErr: ErrIdentityUnavailable, status: 503, sessions: 1},
+		{name: "other grant", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, permissionErr: ErrForbidden, status: 403, sessions: 1, permissions: 1},
+		{name: "permission unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, permissionErr: ErrIdentityUnavailable, status: 503, sessions: 1, permissions: 1},
+		{name: "empty query", method: "GET", target: path + "?", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "empty segment", method: "GET", target: path + "?&", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "extra segment", method: "GET", target: path + "?after=store-01&", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "empty cursor", method: "GET", target: path + "?after=", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "repeated cursor", method: "GET", target: path + "?after=a&after=b", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "invalid cursor", method: "GET", target: path + "?after=../x", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "injected actor", method: "GET", target: path + "?actorId=other", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "invalid relation", method: "GET", target: strings.Replace(path, "DIRECT", "OTHER", 1), auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "invalid city", method: "GET", target: strings.Replace(path, "sanaa", "Sanaa", 1), auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "body", method: "GET", target: path, body: "{}", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "chunked", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), chunked: true, role: OperatorRole, status: 400},
+		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
+		{name: "PATCH", method: "PATCH", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
+		{name: "first page unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1},
+		{name: "next page unavailable", method: "GET", target: path + "?after=store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := &publicationAdmissionIdentity{t: t, role: tc.role, sessionErr: tc.sessionErr, permissionErr: tc.permissionErr}
@@ -147,7 +149,7 @@ func TestOperatorPublicationReviewRealPostgres(t *testing.T) {
 	request := func(identity *publicationAdmissionIdentity, target string, requestCtx context.Context) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, target, nil).WithContext(requestCtx)
-		req.Header.Set("Authorization", "Bearer synthetic")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		w := httptest.NewRecorder()
 		publicationTestMux(identity, grants).ServeHTTP(w, req)
 		if w.Header().Get("Cache-Control") != "no-store" {

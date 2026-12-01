@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func merchantRegisterFixture() MerchantRegistrationRequest {
@@ -87,7 +89,7 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 	if got := invoke("POST", "/v1/stores", "", nil); got != 401 {
 		t.Fatalf("anonymous POST = %d", got)
 	}
-	auth := map[string]string{"Authorization": "Bearer synthetic-merchant", "Content-Type": "application/json"}
+	auth := map[string]string{"Authorization": "Bearer " + testfixture.Bearer("synthetic-merchant"), "Content-Type": "application/json"}
 	if got := invoke("POST", "/v1/stores", `{"unknown":"field"}`, auth); got != 400 {
 		t.Fatalf("unknown body = %d", got)
 	}
@@ -97,7 +99,7 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 	if got := invoke("POST", "/v1/stores?actorId=other", "{}", auth); got != 403 {
 		t.Fatalf("query injection = %d", got)
 	}
-	cross := map[string]string{"Authorization": "Bearer synthetic-merchant", "Content-Type": "application/json", "Origin": "https://evil.invalid"}
+	cross := map[string]string{"Authorization": "Bearer " + testfixture.Bearer("synthetic-merchant"), "Content-Type": "application/json", "Origin": "https://evil.invalid"}
 	if got := invoke("POST", "/v1/stores", "{}", cross); got != 403 {
 		t.Fatalf("cross-origin = %d", got)
 	}
@@ -331,7 +333,7 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	}
 	readReceipt := func(registrar *MerchantStoreRegistrar, operation string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/v1/store-registration-receipts/"+operation, nil)
-		r.Header.Set("Authorization", "Bearer synthetic")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		w := httptest.NewRecorder()
 		NewMerchantRegistrationHandler(registrar).ServeHTTP(w, r)
 		if w.Header().Get("Cache-Control") != "no-store" {
@@ -389,7 +391,7 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	// Post-write HTTP response never substitutes for independent SQL readback.
 	postBody, _ := json.Marshal(input)
 	request := httptest.NewRequest(http.MethodPost, "/v1/stores", bytes.NewReader(postBody))
-	request.Header.Set("Authorization", "Bearer synthetic")
+	request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	NewMerchantRegistrationHandler(first).ServeHTTP(recorder, request)

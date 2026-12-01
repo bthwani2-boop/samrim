@@ -400,7 +400,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
@@ -418,7 +418,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
@@ -437,7 +437,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrForbidden)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return

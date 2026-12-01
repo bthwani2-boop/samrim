@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCatalogImportManifestValidation(t *testing.T) {
@@ -105,7 +107,7 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		if tc.token != "" {
-			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
@@ -172,7 +174,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 			data = string(encoded)
 		}
 		r := httptest.NewRequest(method, "/v1/stores/import-a/catalog-imports/import-0001", strings.NewReader(data))
-		r.Header.Set("Authorization", "Bearer synthetic")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)

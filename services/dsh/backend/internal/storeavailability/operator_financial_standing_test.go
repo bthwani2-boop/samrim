@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type financialStandingAdmissionIdentity struct {
@@ -18,7 +20,7 @@ type financialStandingAdmissionIdentity struct {
 
 func (i *financialStandingAdmissionIdentity) ResolveCurrentSession(_ context.Context, token string) (VerifiedActor, error) {
 	i.sessions++
-	if token != "synthetic" {
+	if token != testfixture.Bearer("synthetic") {
 		i.t.Fatalf("unexpected credential passed to Identity")
 	}
 	if i.sessionErr != nil {
@@ -29,7 +31,7 @@ func (i *financialStandingAdmissionIdentity) ResolveCurrentSession(_ context.Con
 
 func (i *financialStandingAdmissionIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
 	i.permissions++
-	if token != "synthetic" || actor != "operator-a" || permission != "finance" {
+	if token != testfixture.Bearer("synthetic") || actor != "operator-a" || permission != "finance" {
 		i.t.Fatalf("incorrect Finance authorization boundary: actor=%q permission=%q", actor, permission)
 	}
 	return i.permissionErr
@@ -46,21 +48,21 @@ func TestOperatorFinancialStandingAdmission(t *testing.T) {
 		code                             string
 	}{
 		{name: "anonymous", method: "GET", target: path, status: 401, code: "UNAUTHENTICATED"},
-		{name: "duplicate authorization", method: "GET", target: path, auth: "Bearer synthetic", duplicateAuth: true, status: 401, code: "UNAUTHENTICATED"},
+		{name: "duplicate authorization", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), duplicateAuth: true, status: 401, code: "UNAUTHENTICATED"},
 		{name: "malformed authorization", method: "GET", target: path, auth: "Bearer synthetic other", status: 401, code: "UNAUTHENTICATED"},
-		{name: "revoked session", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrUnauthorized, status: 401, sessions: 1, code: "UNAUTHENTICATED"},
-		{name: "identity unavailable", method: "GET", target: path, auth: "Bearer synthetic", sessionErr: ErrIdentityUnavailable, status: 503, sessions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
-		{name: "merchant", method: "GET", target: path, auth: "Bearer synthetic", role: MerchantRole, status: 403, sessions: 1, code: "STORE_OPERATION_FORBIDDEN"},
-		{name: "other permission", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrForbidden, status: 403, sessions: 1, permissions: 1, code: "STORE_OPERATION_FORBIDDEN"},
-		{name: "permission owner unavailable", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, permissionErr: ErrIdentityUnavailable, status: 503, sessions: 1, permissions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
-		{name: "query injection", method: "GET", target: path + "?actorId=other", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
-		{name: "empty query", method: "GET", target: path + "?", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
-		{name: "body", method: "GET", target: path, body: "{}", auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
-		{name: "chunked body", method: "GET", target: path, auth: "Bearer synthetic", chunked: true, status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
-		{name: "invalid Store", method: "GET", target: strings.Replace(path, "store-a", "STORE", 1), auth: "Bearer synthetic", status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
-		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer synthetic", status: 405},
-		{name: "write", method: "POST", target: path, auth: "Bearer synthetic", status: 405},
-		{name: "authorized but missing database", method: "GET", target: path, auth: "Bearer synthetic", role: OperatorRole, status: 503, sessions: 1, permissions: 1, code: "STORE_OWNER_UNAVAILABLE"},
+		{name: "revoked session", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), sessionErr: ErrUnauthorized, status: 401, sessions: 1, code: "UNAUTHENTICATED"},
+		{name: "identity unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), sessionErr: ErrIdentityUnavailable, status: 503, sessions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
+		{name: "merchant", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: MerchantRole, status: 403, sessions: 1, code: "STORE_OPERATION_FORBIDDEN"},
+		{name: "other permission", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, permissionErr: ErrForbidden, status: 403, sessions: 1, permissions: 1, code: "STORE_OPERATION_FORBIDDEN"},
+		{name: "permission owner unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, permissionErr: ErrIdentityUnavailable, status: 503, sessions: 1, permissions: 1, code: "IDENTITY_OWNER_UNAVAILABLE"},
+		{name: "query injection", method: "GET", target: path + "?actorId=other", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "empty query", method: "GET", target: path + "?", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "body", method: "GET", target: path, body: "{}", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "chunked body", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), chunked: true, status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "invalid Store", method: "GET", target: strings.Replace(path, "store-a", "STORE", 1), auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400, code: "INVALID_OPERATIONAL_CHANGE"},
+		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
+		{name: "write", method: "POST", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
+		{name: "authorized but missing database", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1, code: "STORE_OWNER_UNAVAILABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := &financialStandingAdmissionIdentity{t: t, role: tc.role, sessionErr: tc.sessionErr, permissionErr: tc.permissionErr}
