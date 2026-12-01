@@ -1,5 +1,5 @@
 import { createDeviceNotificationController, describeDeviceNotification, deviceNotificationCopy } from "@bthwani/device-readiness";
-import { bindDeviceNotificationFocus } from "@bthwani/device-readiness/notification-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
 import * as Notifications from "expo-notifications";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -19,7 +19,7 @@ export function DeviceNotificationSettings({ testIdPrefix }: Readonly<{ testIdPr
   const reading = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   const presentation = describeDeviceNotification(reading, supported);
 
-  useFocusEffect(useCallback(() => bindDeviceNotificationFocus(Platform.OS, AppState, owner), [owner]));
+  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
 
   const actionStyle = { borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10,
     minHeight: 48, justifyContent: "center" as const, paddingHorizontal: 14,
