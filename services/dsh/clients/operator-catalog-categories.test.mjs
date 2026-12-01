@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeOperatorCatalogCategory, parseCatalogCategoryPage, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
+import { changeOperatorCatalogCategory, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 
 const actor = "operator-category";
 const category = { id: "root", verticalId: "food", parentId: null, name: "فئة", active: true, version: 1 };
@@ -25,4 +25,13 @@ test("immutable receipt must match original command and scope", async (t) => {
   assert.equal(receipt.category.version,1);
   assert.equal(receipt.replay,true);
   await assert.rejects(changeOperatorCatalogCategory("http://localhost:8080",actor,"food","other","token",change), {code:"OPERATION_RESULT_UNKNOWN"});
+});
+
+
+test("browser and direct owner share exact receipt validation", () => {
+  const result = {actorId:actor,operationId:change.operationId,category,replay:false};
+  assert.deepEqual(parseCatalogCategoryReceipt(result, actor, "food", "root", change), result);
+  for (const invalid of [{...result,actorId:"other"}, {...result,operationId:"wrong"}, {...result,category:{...category,version:2}}, {...result,category:{...category,name:"other"}}]) {
+    assert.equal(parseCatalogCategoryReceipt(invalid, actor, "food", "root", change), undefined);
+  }
 });

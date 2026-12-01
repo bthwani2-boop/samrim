@@ -45,8 +45,16 @@ export function parsePublishedOfferQuery(params: QueryParams): OfferBrowse | nul
   return isPublicId(store) && scope ? { storeId: store, ...scope } : null;
 }
 
-export function parsePublicCategoryQuery(params: QueryParams): StoreBrowse | null {
+export function parsePublicVerticalQuery(params: QueryParams): StoreBrowse | null {
   return admitsRouteQuery(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
+}
+
+export function parseCatalogTaxonomyQuery(params: QueryParams): { vertical: string; after?: string } | null {
+  if (!admitsRouteQuery(params, ["vertical", "after"])) return null;
+  const { vertical, after } = params;
+  if (vertical === undefined && after === undefined) return { vertical: "" };
+  if (!isPublicId(vertical) || (after !== undefined && !isPublicId(after))) return null;
+  return { vertical, ...(after === undefined ? {} : { after }) };
 }
 
 type CatalogQuery =

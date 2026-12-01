@@ -31,6 +31,14 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let verticalPageIncomplete = false;
   let verticalRevision = 3;
   const publicReads = [];
+  const categoryReads = [];
+  const categoryWrites = [];
+  let categoryReplyLost = false;
+  const categoryItems = Array.from({ length: 21 }, (_, index) => ({
+    id: `category-${String(index + 1).padStart(2, "0")}`, verticalId: "grocery", parentId: index ? "category-01" : null,
+    name: `تصنيف الاختبار ${index + 1}`, active: index !== 20, version: 1,
+  }));
+  const categoryReceipts = new Map();
   let lastPublicStoreQuery = null;
   const calls = [];
 
@@ -174,6 +182,36 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
 
     if (request.headers.authorization !== `Bearer ${token}` || revoked) return unauthorized();
+    if (route === "/v1/operators/verticals/grocery/categories" && request.method === "GET") {
+      categoryReads.push(requestUrl.search);
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      if (!dshAvailable) return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
+      const after = requestUrl.searchParams.get("after") ?? "";
+      const items = categoryItems.filter(item => item.id > after).slice(0, 20);
+      return send(200, { actorId: "operator-synthetic", verticalId: "grocery", items,
+        ...(categoryItems.some(item => item.id > (items.at(-1)?.id ?? after)) ? { nextCursor: items.at(-1).id } : {}) });
+    }
+    if (route === "/v1/operators/verticals/grocery/categories/category-01" && request.method === "PUT") {
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      void (async () => {
+        let raw = "";
+        for await (const chunk of request) raw += chunk.toString();
+        const command = JSON.parse(raw);
+        categoryWrites.push(command);
+        const prior = categoryReceipts.get(command.operationId);
+        if (prior) {
+          if (JSON.stringify(prior.command) !== JSON.stringify(command)) return send(409, { code: "IDEMPOTENCY_KEY_REUSED" });
+          return send(200, { ...prior.receipt, replay: true });
+        }
+        if (categoryItems[0].version !== command.expectedVersion) return send(409, { code: "CATALOG_CATEGORY_CONFLICT" });
+        categoryItems[0] = { ...categoryItems[0], name: command.name, active: command.active, version: command.expectedVersion + 1 };
+        const receipt = { actorId: "operator-synthetic", operationId: command.operationId, category: categoryItems[0], replay: false };
+        categoryReceipts.set(command.operationId, { command, receipt });
+        if (categoryReplyLost) return response.destroy();
+        return send(200, receipt);
+      })().catch(() => send(400, { code: "INVALID_OPERATIONAL_CHANGE" }));
+      return;
+    }
     if (route === "/v1/sessions/persistent" && request.method === "POST") {
       return send(201, { refreshToken, refreshExpiresAt: new Date(Date.now() + 3600000).toISOString() });
     }
@@ -491,6 +529,40 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.doesNotMatch(nextCategories, /<strong>grocery<\/strong>/);
     verticalPageIncomplete = false;
 
+    const taxonomyRoute = "/catalog/categories?vertical=grocery";
+    assert.match(await read("/catalog/categories"), /التصنيفات المركزية/);
+    const taxonomy = await read(taxonomyRoute);
+    assert.match(taxonomy, /تصنيف الاختبار 1/);
+    assert.match(taxonomy, /after=category-20/);
+    assert.match(taxonomy, /حفظ التصنيف لدى DSH/);
+    const taxonomyNext = await read(taxonomyRoute + "&after=category-20");
+    assert.match(taxonomyNext, /تصنيف الاختبار 21/);
+    assert.match(taxonomyNext, /غير مفعّل/);
+    const categoryReadsBeforeInvalid = categoryReads.length;
+    assert.match(await read(taxonomyRoute + "&city=sanaa"), /role="alert"/);
+    assert.match(await read(taxonomyRoute + "&after=."), /role="alert"/);
+    assert.equal(categoryReads.length, categoryReadsBeforeInvalid);
+    const categoryEndpoint = "/api/catalog/verticals/grocery/categories/category-01";
+    const categoryCommand = { operationId: "category-change-001", expectedVersion: 1, parentId: null, name: "تصنيف معدّل", active: true, reason: "Reviewed" };
+    const writeCategory = (body = JSON.stringify(categoryCommand), extra = {}) => fetch(base + categoryEndpoint, {
+      method: "PUT", headers: { cookie: `bthwani_operator_session=${token}`, origin: base, "content-type": "application/json",
+        "X-BThwani-Operator": "operator-synthetic", ...extra }, body, signal: AbortSignal.timeout(12000),
+    });
+    assert.equal((await writeCategory(undefined, { origin: "http://attacker.invalid" })).status, 400);
+    assert.equal((await writeCategory(undefined, { "X-BThwani-Operator": "other" })).status, 403);
+    assert.equal((await writeCategory(JSON.stringify(categoryCommand).replace('"expectedVersion":1', '"expectedVersion":1,"expectedVersion":2'))).status, 400);
+    assert.equal(categoryWrites.length, 0);
+    categoryReplyLost = true;
+    assert.equal((await writeCategory()).status, 503);
+    categoryReplyLost = false;
+    const categoryReplay = await writeCategory();
+    assert.equal(categoryReplay.status, 200);
+    assert.deepEqual(await categoryReplay.json(), { actorId: "operator-synthetic", operationId: categoryCommand.operationId, category: categoryItems[0], replay: true });
+    assert.equal(categoryItems[0].version, 2);
+    assert.equal(categoryWrites.length, 2);
+    assert.match(await read(taxonomyRoute), /تصنيف معدّل/);
+    assert.equal((await writeCategory(JSON.stringify({ ...categoryCommand, name: "different" }))).status, 409);
+
     const readsBeforeInvalidScope = publicReads.length;
     for (const route of [
       "/catalog/products?city=sanaa&store=market-sanaa",
@@ -543,6 +615,12 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.doesNotMatch(revokedProducts, /دقيق الاختبار/);
     assert.match(await read(marketplaceQuery), /الوصول إلى هذه المساحة غير متاح/);
     assert.equal(publicReads.length, readsBeforeRevocation, "catalog revocation stops Product reads");
+    const deniedCategoryReads = categoryReads.length;
+    const deniedCategoryWrites = categoryWrites.length;
+    assert.match(await read(taxonomyRoute), /الوصول إلى هذه المساحة غير متاح/);
+    assert.equal((await writeCategory()).status, 403);
+    assert.equal(categoryReads.length, deniedCategoryReads);
+    assert.equal(categoryWrites.length, deniedCategoryWrites);
 
     html = await read("/finance", { "x-bthwani-route": "/operations" });
     assert.match(html, /الوصول إلى هذه المساحة غير متاح/);

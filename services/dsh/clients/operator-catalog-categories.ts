@@ -87,17 +87,24 @@ export async function listOperatorCatalogCategories(origin: string, actor: strin
   return page;
 }
 
-export async function changeOperatorCatalogCategory(origin: string, actor: string, vertical: string, id: string, bearer: string, input: CatalogCategoryChange, signal?: AbortSignal): Promise<CatalogCategoryReceipt> {
+/** The browser relay and direct DSH transport admit the identical immutable result. */
+export function parseCatalogCategoryReceipt(value: unknown, actor: string, vertical: string, id: string, input: CatalogCategoryChange): CatalogCategoryReceipt | undefined {
   const change = prepareCatalogCategoryChange(id, input);
-  if (!validOwnerActorId(actor) || !isPublicId(vertical) || !change) throw new DshPublicError(400, "INVALID_REQUEST");
-  const path = dshOperations.changeOperatorCatalogCategory.path.replace("{verticalID}", vertical).replace("{categoryID}", id);
-  const raw = ownerRecord(await privateOwnerRequest(origin, path, bearer, "PUT", change, signal));
+  if (!validOwnerActorId(actor) || !isPublicId(vertical) || !change) return;
+  const raw = ownerRecord(value);
   const category = parseCategory(raw?.category, vertical);
   if (!raw || !exactOwnerKeys(raw, ["actorId", "operationId", "category", "replay"]) ||
       raw.actorId !== actor || raw.operationId !== change.operationId || typeof raw.replay !== "boolean" ||
       !category || category.id !== id || category.parentId !== change.parentId || category.name !== change.name ||
-      category.active !== change.active || category.version !== change.expectedVersion + 1) {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
+      category.active !== change.active || category.version !== change.expectedVersion + 1) return;
   return { actorId: actor, operationId: change.operationId, category, replay: raw.replay };
+}
+
+export async function changeOperatorCatalogCategory(origin: string, actor: string, vertical: string, id: string, bearer: string, input: CatalogCategoryChange, signal?: AbortSignal): Promise<CatalogCategoryReceipt> {
+  const change = prepareCatalogCategoryChange(id, input);
+  if (!validOwnerActorId(actor) || !isPublicId(vertical) || !change) throw new DshPublicError(400, "INVALID_REQUEST");
+  const path = dshOperations.changeOperatorCatalogCategory.path.replace("{verticalID}", vertical).replace("{categoryID}", id);
+  const receipt = parseCatalogCategoryReceipt(await privateOwnerRequest(origin, path, bearer, "PUT", change, signal), actor, vertical, id, change);
+  if (!receipt) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+  return receipt;
 }
