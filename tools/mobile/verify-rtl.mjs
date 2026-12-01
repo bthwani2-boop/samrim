@@ -131,12 +131,12 @@ function authorityNames(node, parent) {
 // A known RHS belongs only to a simple "=" write; destructuring, iteration,
 // compound writes and removal cannot prove the resulting directional value.
 function writeTargets(tree) {
-  const targets = new Map();
-  function mark(value, directValue = null) {
+  const targets = new Set();
+  function mark(value) {
     const node = unwrap(value);
     if (!node) return;
     if (memberTypes.has(node.type)) {
-      targets.set(node, directValue);
+      targets.add(node);
     } else if (node.type === "ObjectPattern") {
       for (const property of node.properties) {
         mark(property.type === "RestElement" ? property.argument : property.value);
@@ -152,7 +152,7 @@ function writeTargets(tree) {
   traverse(tree, {
     noScope: true,
     AssignmentExpression({ node }) {
-      mark(node.left, node.operator === "=" ? node.right : null);
+      mark(node.left);
     },
     "ForInStatement|ForOfStatement"({ node }) {
       mark(node.left);
@@ -193,49 +193,55 @@ function nativeAuthorityIssue(node, parent, managers, writes, names) {
 // Presentation styles and message payloads are not direction authorities.
 // Inspect only the document-wide DOM mutation surface; platform typing and
 // actual rendering own component-level text and layout semantics.
-function browserDocument(node, scope) {
-  const value = unwrap(node);
-  if (value?.type === "Identifier") {
-    return value.name === "document" && !scope.getBinding("document");
+function lexicalValue(path) {
+  const seen = new Set();
+  while (path.node && !seen.has(path.node)) {
+    seen.add(path.node);
+    const next = unwrap(path.node) !== path.node ? path.get("expression") : path.resolve();
+    if (next === path) break;
+    path = next;
   }
-  if (!memberTypes.has(value?.type)) return false;
-  const receiver = unwrap(value.object);
-  return receiver?.type === "Identifier" &&
-    ["window", "globalThis", "self"].includes(receiver.name) &&
-    !scope.getBinding(receiver.name) &&
-    propertyNames(value.property, value.computed).includes("document");
+  return path;
 }
 
-function browserRoot(node, scope) {
-  const value = unwrap(node);
-  return memberTypes.has(value?.type) &&
-    browserDocument(value.object, scope) &&
-    propertyNames(value.property, value.computed).some(name => name === "documentElement" || name === "body");
+// Classify only the finite DOM authority chain, using Babel's lexical bindings.
+// Arbitrary runtime data flow is not established by this source guard.
+function browserAuthority(path, depth = 0) {
+  if (depth > 3) return null;
+  const value = lexicalValue(path);
+  if (value.isIdentifier() && !value.scope.getBinding(value.node.name)) {
+    if (value.node.name === "document") return "document";
+    if (["window", "globalThis", "self"].includes(value.node.name)) return "global";
+  }
+  if (!memberTypes.has(value.node?.type)) return null;
+  const owner = browserAuthority(value.get("object"), depth + 1);
+  const names = propertyNames(value.node.property, value.node.computed);
+  if (owner === "global" && names.includes("document")) return "document";
+  if (owner === "document" && names.some(name => name === "documentElement" || name === "body")) return "root";
+  if (owner === "root" && names.includes("style")) return "style";
+  return null;
 }
 
 const rootAttributes = new Set(["dir", "lang", "style"]);
 const rootStyles = new Set(["direction", "writingDirection", "writing-direction", "cssText"]);
+const rootMethods = new Map([
+  ["setAttribute", 0], ["removeAttribute", 0], ["toggleAttribute", 0],
+  ["setAttributeNS", 1], ["removeAttributeNS", 1],
+]);
+const styleMethods = new Map([["setProperty", 0], ["removeProperty", 0]]);
 
 function browserDirectionIssue(path, writes) {
   const { node, parent } = path;
   if (!memberTypes.has(node.type)) return false;
-  const object = unwrap(node.object);
-  const root = browserRoot(object, path.scope);
-  const style = memberTypes.has(object?.type) &&
-    browserRoot(object.object, path.scope) &&
-    propertyNames(object.property, object.computed).includes("style");
-  if (!root && !style) return false;
+  const authority = browserAuthority(path.get("object"));
+  if (authority !== "root" && authority !== "style") return false;
+  const forbidden = authority === "root" ? rootAttributes : rootStyles;
   const names = propertyNames(node.property, node.computed);
-  const forbidden = root ? rootAttributes : rootStyles;
   if (writes.has(node)) return names.some(name => name === null || name === exhausted || forbidden.has(name));
   if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
-  return names.some(name => {
-    const position = root && ["setAttributeNS", "removeAttributeNS"].includes(name) ? 1
-      : root && ["setAttribute", "removeAttribute", "toggleAttribute"].includes(name) ? 0
-      : style && ["setProperty", "removeProperty"].includes(name) ? 0 : -1;
-    return position >= 0 && strings(parent.arguments[position]).some(key =>
-      key === null || key === exhausted || forbidden.has(key.toLowerCase()) || forbidden.has(key));
-  });
+  const methods = authority === "root" ? rootMethods : styleMethods;
+  return names.some(name => methods.has(name) && strings(parent.arguments[methods.get(name)]).some(key =>
+    key === null || key === exhausted || forbidden.has(key.toLowerCase()) || forbidden.has(key)));
 }
 
 function documentStyleIssue(attribute) {

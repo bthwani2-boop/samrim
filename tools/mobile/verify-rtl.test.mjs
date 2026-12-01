@@ -285,3 +285,21 @@ test("finite native authority references remain checked independently of present
     'const item={get color(){return "red"}};',
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
+
+test("lexical aliases retain global Web direction authority without capturing shadowed local values", () => {
+  for (const source of [
+    'const root=document.documentElement;root.dir="ltr";',
+    'const doc=window.document;const root=doc.body;root.setAttribute("lang","en");',
+    'const style=document.body.style;style.setProperty("direction","ltr");',
+    'const win=globalThis;const doc=win.document;const root=doc.body;delete root.dir;',
+    'const root=document.body;const alias=root;alias.style.direction="ltr";',
+    'const root=document.body;function f(document){root.dir="ltr";}',
+  ]) rejected(source);
+  for (const source of [
+    'const root=document.body;const current=root.dir;',
+    'const root=document.body;root.appendChild(link);',
+    'const style=document.body.style;style.setProperty("color","red");',
+    'const doc={body:{dir:"auto"}};const root=doc.body;root.dir="ltr";',
+    'const root=document.body;function f(root){root.dir="ltr";}',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
