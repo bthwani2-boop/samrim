@@ -33,30 +33,50 @@ const moduleHosts = new Set(["require", "module", "process"]);
 const globalHosts = new Set(["global", "globalThis"]);
 const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
 const callTypes = new Set(["CallExpression", "OptionalCallExpression"]);
-const indirectProcess = new Set(["getBuiltinModule", "mainModule"]);
+const processAuthority = new Set(["default", "getBuiltinModule", "mainModule"]);
 
 function memberName(node) {
   return node.computed ? literal(node.property) : node.property.name;
+}
+
+function identifierName(node) {
+  return node.name ?? node.value;
 }
 
 function globalName(path, names) {
   return path.isIdentifier() && names.has(path.node.name) && !path.scope.getBinding(path.node.name);
 }
 
+function processBinding(path) {
+  const binding = path.scope.getBinding(path.node.name)?.path;
+  if (!binding?.parent?.source || !processModules.has(binding.parent.source.value)) return false;
+  return binding.isImportDefaultSpecifier() || binding.isImportNamespaceSpecifier() ||
+    (binding.isImportSpecifier() && identifierName(binding.node.imported) === "default");
+}
+
 function host(path) {
   const node = path.node;
   if (globalName(path, moduleHosts)) return node.name;
-  if (path.isIdentifier()) {
-    const binding = path.scope.getBinding(node.name)?.path;
-    if ((binding?.isImportDefaultSpecifier() || binding?.isImportNamespaceSpecifier()) &&
-        processModules.has(binding.parent.source.value)) return "process";
-  }
+  if (path.isIdentifier() && processBinding(path)) return "process";
   if (path.isMetaProperty() && node.meta.name === "import" && node.property.name === "meta") return "import.meta";
   if (memberTypes.has(node.type) && globalName(path.get("object"), globalHosts)) {
     const name = memberName(node);
     if (moduleHosts.has(name)) return name;
   }
   return null;
+}
+
+// A process namespace carries native module-loading authority. Track it via
+// lexical imports rather than permit opaque CommonJS/dynamic acquisition or
+// forwarding it to another module. Ordinary named process data stays legal.
+function processReferenceAllowed(at) {
+  if (at.type === "TSImportType") return true;
+  if (at.type === "ImportDeclaration") return at.specifiers.every(s =>
+    s.type !== "ImportSpecifier" || identifierName(s.imported) === "default" ||
+      !processAuthority.has(identifierName(s.imported)));
+  if (at.type === "ExportNamedDeclaration") return at.specifiers.every(s =>
+    s.type === "ExportSpecifier" && !processAuthority.has(identifierName(s.local)));
+  return false;
 }
 
 export function moduleReferences(source, filename) {
@@ -82,6 +102,7 @@ export function moduleReferences(source, filename) {
     else {
       references.push({ specifier, line });
       if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
+      if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
     }
   }
   function direct(path) {
@@ -92,11 +113,8 @@ export function moduleReferences(source, filename) {
   traverse(tree, {
     enter(path) {
       const node = path.node;
-      if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
-        record(node.source, node);
-        if (processModules.has(node.source.value) && node.specifiers?.some(s =>
-          indirectProcess.has((s.imported ?? s.local)?.name ?? (s.imported ?? s.local)?.value))) reject(node);
-      } else if (node.type === "ImportExpression") record(node.source, node);
+      if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) record(node.source, node);
+      else if (node.type === "ImportExpression") record(node.source, node);
       else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
       else if (node.type === "TSExternalModuleReference") record(node.expression, node);
 
@@ -111,7 +129,7 @@ export function moduleReferences(source, filename) {
           direct(path.parentPath);
         } else if (!key || name === "require" ||
             (name === "module" && key !== "exports") ||
-            (name === "process" && indirectProcess.has(key))) {
+            (name === "process" && processAuthority.has(key))) {
           reject(parent);
         }
       } else if (name === "require") direct(path);

@@ -225,3 +225,24 @@ test("recognizes native loader authority without treating local names as loaders
     "import proc from 'node:process'; const env = proc.env;",
   ]) assert.deepEqual(moduleReferences(source, "x.mjs").issues, [], source);
 });
+
+test("contains native process authority across import, export and CommonJS reference forms", () => {
+  for (const source of [
+    "import {default as p} from 'node:process'; p.getBuiltinModule(name)",
+    "import * as p from 'node:process'; p.default.getBuiltinModule(name)",
+    "export * from 'node:process'",
+    "export * as p from 'node:process'",
+    "export {default as p} from 'node:process'",
+    "export {getBuiltinModule as load} from 'node:process'",
+    "const p = require('node:process')",
+    "const p = await import('node:process')",
+    "import p = require('node:process')",
+  ]) assert.ok(moduleReferences(source, "x.ts").issues.length, source);
+  for (const source of [
+    "import {default as p} from 'node:process'; const env = p.env;",
+    "import getBuiltinModule from 'node:process'; const env = getBuiltinModule.env;",
+    "import {env} from 'node:process'; export {env};",
+    "export {env} from 'node:process'",
+    "type P = import('node:process').Process;",
+  ]) assert.deepEqual(moduleReferences(source, "x.ts").issues, [], source);
+});
