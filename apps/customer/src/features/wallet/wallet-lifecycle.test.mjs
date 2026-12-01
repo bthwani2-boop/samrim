@@ -230,3 +230,51 @@ test("a clock jump beyond confirmed expiry prevents continuation dispatch", asyn
   assert.equal(h.historyCalls.length, 1);
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });
+
+test("unchanged head poll retains older verified pages, cursor and original expiry", async t => {
+  const h = harness(t, [balance(), balance(actor, now + 180000)], [
+    history(["funding-0001"], "next"),
+    history(["funding-0002"], "older", actor, now + 90000),
+    history(["funding-0001"], "next", actor, now + 180000),
+    history(["funding-0003"], null, actor, now + 170000),
+  ]);
+  await h.refresh();
+  await h.more();
+  h.tick(30000);
+  await settle();
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "funding-0002"]);
+  assert.equal(h.view().history.history.nextCursor, "older");
+  assert.equal(h.view().history.expiresAt, now + 90000);
+  await h.more();
+  assert.equal(h.historyCalls.at(-1).cursor, "older");
+  assert.equal(h.view().history.history.items.length, 3);
+  assert.equal(h.view().history.expiresAt, now + 90000);
+});
+
+for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "items"]) {
+  test("changed first-page " + field + " discards old continuation", async t => {
+    const next = history(["funding-0001"], "next", actor, now + 180000);
+    if (field === "cursor") next.history.nextCursor = "replacement";
+    else if (field === "items") next.history.items.push(history(["funding-new"]).history.items[0]);
+    else next.history.items[0][field] = field === "amountYer" ? "1" :
+      field === "postedAt" ? "2026-11-27T00:00:00Z" : "funding-reversed";
+    const h = harness(t, [balance(), balance(actor, now + 180000)], [
+      history(["funding-0001"], "next"), history(["funding-0002"], null), next,
+    ]);
+    await h.refresh();
+    await h.more();
+    h.tick(30000);
+    await settle();
+    assert.deepEqual(h.view().history, next);
+  });
+}
+test("explicit refresh clears older pages even when first page matches", async t => {
+  const h = harness(t, [balance(), balance()], [
+    history(["funding-0001"], "next"), history(["funding-0002"]), history(["funding-0001"], "next"),
+  ]);
+  await h.refresh();
+  await h.more();
+  await h.refresh();
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001"]);
+  assert.equal(h.view().history.history.nextCursor, "next");
+});

@@ -56,9 +56,16 @@ export default function WalletContent({ view, refresh, loadMore, native }: Props
           ) : history.history.items.map(item => (
             <View key={item.fundingId} style={{ gap: 4, paddingVertical: 6 }}>
               <Text style={{ color: theme.color }}>
-                {item.reversesFundingId ? "عكس تمويل −" : "+"} {formatExactYer(item.amountYer)} ريال يمني
+                {item.reversesFundingId ? "عكس تمويل −" : "تمويل +"} {formatExactYer(item.amountYer)} ريال يمني
               </Text>
-              <Text style={{ color: theme.colorSecondary }}>{new Date(item.postedAt).toLocaleDateString("ar-YE")}</Text>
+              <Text style={{ color: theme.colorSecondary }}>معرّف العملية</Text>
+              <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.fundingId}</Text>
+              <Text style={{ color: theme.colorSecondary }}>وقت التسجيل (UTC)</Text>
+              <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.postedAt}</Text>
+              {item.reversesFundingId ? <>
+                <Text style={{ color: theme.colorSecondary }}>معرّف التمويل الأصلي</Text>
+                <Text selectable style={{ color: theme.color, writingDirection: "ltr" }}>{item.reversesFundingId}</Text>
+              </> : null}
             </View>
           ))}
           {history.history.hasMore ? <>
