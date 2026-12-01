@@ -32,7 +32,7 @@ BEGIN
                     END))
         OR (SELECT count(*) FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 41
+            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 42
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -42,6 +42,7 @@ $scope$;
 REVOKE ALL ON SCHEMA __SCHEMA__ FROM PUBLIC;
 GRANT USAGE ON SCHEMA __SCHEMA__, public TO bthwani_dsh_runtime;
 GRANT EXECUTE ON FUNCTION __SCHEMA__.valid_actor_id(text) TO bthwani_dsh_runtime;
+GRANT EXECUTE ON FUNCTION __SCHEMA__.advance_public_revision() TO bthwani_dsh_runtime;
 GRANT EXECUTE ON FUNCTION __SCHEMA__.valid_store_profile_text(text,integer,integer) TO bthwani_dsh_runtime;
 
 -- Notification intent is projected only by the committed audit trigger.
@@ -58,7 +59,7 @@ GRANT SELECT ON
     __SCHEMA__.store_profile_commands, __SCHEMA__.products, __SCHEMA__.variants,
     __SCHEMA__.offers, __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
-    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands,
+    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands, __SCHEMA__.catalog_vertical_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
     __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
     __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,
@@ -80,7 +81,7 @@ GRANT INSERT ON
     __SCHEMA__.products, __SCHEMA__.variants, __SCHEMA__.offers,
     __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
-    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands,
+    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands, __SCHEMA__.catalog_vertical_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
     __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
     __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,

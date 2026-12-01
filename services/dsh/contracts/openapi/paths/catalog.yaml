@@ -367,6 +367,33 @@ paths:
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/operators/verticals/{verticalID}:
+    put:
+      operationId: changeOperatorCatalogVertical
+      summary: Create a commerce vertical or change its active state
+      description: Current catalog grant required. Version zero creates a canonical ID; later commands match the exact current version. Deactivation withdraws prospective eligibility without deleting Stores or categories. Exact actor-scoped operation replay returns the original committed receipt.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalChange' }
+      responses:
+        '200':
+          description: Immutable committed or replayed vertical receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
   /v1/operators/verticals/{verticalID}/categories:
     get:
       operationId: listOperatorCatalogCategories

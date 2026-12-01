@@ -1,6 +1,7 @@
 import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
 import { cookies } from "next/headers";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
+import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
@@ -50,13 +51,7 @@ export default async function Page({ searchParams }: Readonly<{
       {directory && <section aria-label="سجل المجالات التجارية">
         <h2>اختر المجال التجاري</h2>
         <p>سجل DSH الكامل، بما فيه المجالات غير المفعّلة والتي ليس لديها متاجر منشورة. لا تمنح إدارة التصنيفات أهلية للعرض أو البيع.</p>
-        {directory.items.length === 0 ? <p role="status">لا توجد مجالات في هذه الصفحة.</p> :
-          <ul className={styles.sectionGrid}>
-            {directory.items.map(item => <li key={item.id} className={styles.sectionCard}>
-              <a href={`/catalog/categories?vertical=${item.id}`}><bdi>{item.id}</bdi></a>
-              <span>{item.active ? "مفعّل" : "غير مفعّل"}</span>
-            </li>)}
-          </ul>}
+        <VerticalEditor key={JSON.stringify([access.actorId, taxonomy.verticalAfter])} page={directory} />
         <nav aria-label="صفحات المجالات التجارية">
           {taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
           {directory.nextCursor && <a href={`/catalog/categories?verticalAfter=${directory.nextCursor}`}>الصفحة التالية</a>}

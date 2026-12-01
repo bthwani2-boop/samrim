@@ -183,3 +183,21 @@ CREATE TABLE __SCHEMA__.catalog_category_commands (
 CREATE TRIGGER trg_catalog_category_commands_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_category_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
+
+
+-- Immutable, actor-scoped receipts for changes to the existing commerce registry.
+CREATE TABLE __SCHEMA__.catalog_vertical_commands (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    request_hash text NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+    vertical_id text NOT NULL REFERENCES __SCHEMA__.verticals(id) ON DELETE RESTRICT,
+    active boolean NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    reason text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(reason,1,500)),
+    committed_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY(actor_id,operation_id),
+    UNIQUE(vertical_id,version)
+);
+CREATE TRIGGER trg_catalog_vertical_commands_immutable
+BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_vertical_commands
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();

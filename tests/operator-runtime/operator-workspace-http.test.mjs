@@ -32,6 +32,10 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let verticalRevision = 3;
   const publicReads = [];
   const categoryReads = [];
+  const verticalWrites = [];
+  let verticalReplyLost = false;
+  const verticalReceipts = new Map();
+  const verticalItems = [{id:"grocery",active:true,version:1},...Array.from({length:19},(_,i)=>({id:"unpublished-"+String(i).padStart(2,"0"),active:true,version:1})),{id:"z-inactive",active:false,version:1}];
   const categoryWrites = [];
   let categoryReplyLost = false;
   const categoryItems = Array.from({ length: 21 }, (_, index) => ({
@@ -185,10 +189,30 @@ test("production Operator UI rechecks isolated Identity grants on every document
     if (route === "/v1/operators/verticals" && request.method === "GET") {
       if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
       if (!dshAvailable) return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
-      const all = [{id:"grocery",active:true},...Array.from({length:19},(_,i)=>({id:"unpublished-"+String(i).padStart(2,"0"),active:true})),{id:"z-inactive",active:false}];
-      const remaining = all.filter(item=>item.id>(requestUrl.searchParams.get("after")??""));
+      const remaining = verticalItems.filter(item=>item.id>(requestUrl.searchParams.get("after")??""));
       const items=remaining.slice(0,20);
       return send(200,{actorId:"operator-synthetic",items,...(remaining.length>20?{nextCursor:items.at(-1).id}:{})});
+    }
+    if (route === "/v1/operators/verticals/grocery" && request.method === "PUT") {
+      if (!allowed.has("catalog")) return send(403,{code:"STORE_OPERATION_FORBIDDEN"});
+      void (async () => {
+        let raw = "";
+        for await (const chunk of request) raw += chunk.toString();
+        const command = JSON.parse(raw);
+        verticalWrites.push(command);
+        const prior = verticalReceipts.get(command.operationId);
+        if (prior) {
+          if (JSON.stringify(prior.command) !== JSON.stringify(command)) return send(409,{code:"IDEMPOTENCY_KEY_REUSED"});
+          return send(200,{...prior.receipt,replay:true});
+        }
+        if (verticalItems[0].version !== command.expectedVersion) return send(409,{code:"CATALOG_VERTICAL_CONFLICT"});
+        verticalItems[0] = {...verticalItems[0],active:command.active,version:command.expectedVersion+1};
+        const receipt = {actorId:"operator-synthetic",operationId:command.operationId,vertical:verticalItems[0],replay:false};
+        verticalReceipts.set(command.operationId,{command,receipt});
+        if (verticalReplyLost) return response.destroy();
+        return send(200,receipt);
+      })().catch(()=>send(400,{code:"INVALID_OPERATIONAL_CHANGE"}));
+      return;
     }
     if (route === "/v1/operators/verticals/grocery/categories" && request.method === "GET") {
       categoryReads.push(requestUrl.search);
@@ -550,6 +574,26 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const beforeInvalidRegistry=calls.filter(route=>route==="/v1/operators/verticals").length;
     assert.match(await read("/catalog/categories?vertical=grocery&verticalAfter=food"), /role="alert"/);
     assert.equal(calls.filter(route=>route==="/v1/operators/verticals").length,beforeInvalidRegistry);
+    assert.match(registry, /حفظ المجال لدى DSH/);
+    const verticalEndpoint="/api/catalog/verticals/grocery";
+    const verticalCommand={operationId:"vertical-change-001",expectedVersion:1,active:false,reason:"Reviewed"};
+    const writeVertical=(body=JSON.stringify(verticalCommand),extra={})=>fetch(base+verticalEndpoint,{
+      method:"PUT",headers:{cookie:`bthwani_operator_session=${token}`,origin:base,"content-type":"application/json","X-BThwani-Operator":"operator-synthetic",...extra},body,signal:AbortSignal.timeout(12000),
+    });
+    assert.equal((await writeVertical(undefined,{origin:"http://attacker.invalid"})).status,400);
+    assert.equal((await writeVertical(undefined,{"X-BThwani-Operator":"other"})).status,403);
+    assert.equal((await writeVertical(JSON.stringify(verticalCommand).replace('"active":false','"active":false,"active":true'))).status,400);
+    assert.equal(verticalWrites.length,0);
+    verticalReplyLost=true;
+    assert.equal((await writeVertical()).status,503);
+    verticalReplyLost=false;
+    const verticalReplay=await writeVertical();
+    assert.equal(verticalReplay.status,200);
+    assert.deepEqual(await verticalReplay.json(),{actorId:"operator-synthetic",operationId:verticalCommand.operationId,vertical:verticalItems[0],replay:true});
+    assert.equal(verticalItems[0].version,2);
+    assert.equal(verticalItems[0].active,false);
+    assert.equal(verticalWrites.length,2);
+    assert.equal((await writeVertical(JSON.stringify({...verticalCommand,active:true}))).status,409);
     const taxonomy = await read(taxonomyRoute);
     assert.match(taxonomy, /تصنيف الاختبار 1/);
     assert.match(taxonomy, /after=category-20/);

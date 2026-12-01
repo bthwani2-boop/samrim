@@ -67,6 +67,7 @@ const failurePolicies = {
   listOperatorStoreRegistrationPolicyHistory: registrationRead,
   changeOperatorStoreRegistrationPolicy: { field: "code", statuses: { ...registrationRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorCatalogVerticals: storeRead,
+  changeOperatorCatalogVertical: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorCatalogCategories: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"] } },
   changeOperatorCatalogCategory: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["CATALOG_CATEGORY_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorStorePublicationReview: storeRead,

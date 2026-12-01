@@ -156,30 +156,30 @@ func confirmCatalogOperator(ctx context.Context, identity IdentitySessions, toke
 	return nil
 }
 
-// Every change and its immutable result commit together. The caller's current
-// authority must hold before any private decision or commit and before receipt
-// delivery. A postcommit failure never erases the immutable operation.
-func (g *PostgresStoreGrants) changeCatalogCategory(ctx context.Context, identity IdentitySessions, token, actor, vertical, id string, change catalogCategoryChange) (catalogCategoryReceipt, error) {
+// The registry and taxonomy commands share one current-authority transaction
+// boundary. Each resource owns its data and immutable command receipt.
+func commitCatalogCommand[R any](ctx context.Context, g *PostgresStoreGrants, identity IdentitySessions, token, actor string, execute func(*sql.Tx) (R, error)) (R, error) {
+	var zero R
 	if g == nil || g.db == nil {
-		return catalogCategoryReceipt{}, ErrStoreOwnerUnavailable
+		return zero, ErrStoreOwnerUnavailable
 	}
 	tx, err := g.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return catalogCategoryReceipt{}, ErrStoreOwnerUnavailable
+		return zero, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	result, decisionErr := g.changeCatalogCategoryInTransaction(ctx, tx, actor, vertical, id, change)
+	result, decisionErr := execute(tx)
 	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
-		return catalogCategoryReceipt{}, err
+		return zero, err
 	}
 	if decisionErr != nil {
-		return catalogCategoryReceipt{}, decisionErr
+		return zero, decisionErr
 	}
 	if err := tx.Commit(); err != nil {
-		return catalogCategoryReceipt{}, ErrUnknownResult
+		return zero, ErrUnknownResult
 	}
 	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
-		return catalogCategoryReceipt{}, ErrUnknownResult
+		return zero, ErrUnknownResult
 	}
 	return result, nil
 }
@@ -309,7 +309,9 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 				writeFailure(w, err)
 				return
 			}
-			result, err := grants.changeCatalogCategory(ctx, identity, token, actor, vertical, id, change)
+			result, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (catalogCategoryReceipt, error) {
+				return grants.changeCatalogCategoryInTransaction(ctx, tx, actor, vertical, id, change)
+			})
 			if err != nil {
 				writeCategoryFailure(w, err)
 				return

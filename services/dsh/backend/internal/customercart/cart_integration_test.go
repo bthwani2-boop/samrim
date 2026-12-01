@@ -242,7 +242,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
-		"INSERT INTO " + schema + ".verticals VALUES ('grocery',true)",
+		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
 		"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('store-a','merchant-a','sanaa','grocery','MARKETPLACE','Test Store',true),('store-b','merchant-a','sanaa','grocery','DIRECT','Other Store',true)",
 		"INSERT INTO " + schema + ".products(id,store_id,name,active) VALUES ('product-a','store-a','Test Product',true),('product-b','store-b','Other Product',true)",
 		"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES ('variant-a','product-a',true,true),('variant-b','product-b',true,true)",

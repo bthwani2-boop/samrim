@@ -88,19 +88,10 @@ func (o *Owner) revision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return revision, nil
 }
 
-// Both isolated seed operations advance the same singleton in their existing
-// transaction. A missing, invalid or exhausted revision denies the entire
-// write, including its accompanying catalog changes. The conditional UPDATE
-// is rechecked by PostgreSQL after competing writes acquire the row lock.
+// The SQL owner advances the single public revision atomically with changes.
 func (o *Owner) advancePublicRevision(ctx context.Context, tx *sql.Tx) error {
 	var revision int64
-	err := tx.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(o.Schema)+`.public_revision SET revision=revision+1
-		WHERE singleton AND revision >= 0 AND revision < $1
-		RETURNING revision`, maxPublicRevision).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("public revision missing, invalid or exhausted")
-	}
-	return err
+	return tx.QueryRowContext(ctx, "SELECT "+pq.QuoteIdentifier(o.Schema)+".advance_public_revision()").Scan(&revision)
 }
 
 // ImportSynthetic is an explicit DSH-owner-only isolated verification operation.
@@ -129,7 +120,7 @@ func (o *Owner) ImportSynthetic(ctx context.Context) error {
 	}
 	queries := []string{
 		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".service_cities(id,active) VALUES ('sanaa',true),('aden',true) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
-		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".verticals VALUES ('grocery',true),('disabled-vertical',false) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
+		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".verticals(id,active) VALUES ('grocery',true),('disabled-vertical',false) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
 	}
 	for _, q := range queries {
 		if _, err = tx.ExecContext(ctx, q); err != nil {

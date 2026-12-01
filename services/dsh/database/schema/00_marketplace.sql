@@ -16,6 +16,21 @@ CREATE TABLE __SCHEMA__.public_revision (
     revision bigint NOT NULL DEFAULT 0 CHECK (revision BETWEEN 0 AND 9007199254740991)
 );
 INSERT INTO __SCHEMA__.public_revision(singleton,revision) VALUES (true,0);
+-- One revision advancement primitive shared by all DSH public projection writers.
+CREATE FUNCTION __SCHEMA__.advance_public_revision() RETURNS bigint
+LANGUAGE plpgsql SET search_path=pg_catalog AS $revision$
+DECLARE next_revision bigint;
+BEGIN
+    UPDATE __SCHEMA__.public_revision SET revision=revision+1
+    WHERE singleton AND revision >= 0 AND revision < 9007199254740991
+    RETURNING revision INTO next_revision;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'public revision missing, invalid or exhausted' USING ERRCODE='23514';
+    END IF;
+    RETURN next_revision;
+END
+$revision$;
+REVOKE ALL ON FUNCTION __SCHEMA__.advance_public_revision() FROM PUBLIC;
 CREATE TABLE __SCHEMA__.service_cities (
     id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
     active boolean NOT NULL,
@@ -60,8 +75,28 @@ BEFORE UPDATE OR DELETE ON __SCHEMA__.service_city_delivery_policy_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_delivery_policy_command_change();
 CREATE TABLE __SCHEMA__.verticals (
     id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
-    active boolean NOT NULL
+    active boolean NOT NULL,
+    version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND 9007199254740991)
 );
+CREATE FUNCTION __SCHEMA__.guard_vertical_version() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $vertical$
+BEGIN
+    IF TG_OP='INSERT' THEN
+        IF NEW.version <> 1 THEN
+            RAISE EXCEPTION 'invalid initial vertical version' USING ERRCODE='23514';
+        END IF;
+    ELSE
+        IF NEW.id IS DISTINCT FROM OLD.id OR NEW.version IS DISTINCT FROM OLD.version
+            OR OLD.version >= 9007199254740991 THEN
+            RAISE EXCEPTION 'immutable vertical identity or exhausted version' USING ERRCODE='23514';
+        END IF;
+        NEW.version := OLD.version+1;
+    END IF;
+    RETURN NEW;
+END
+$vertical$;
+CREATE TRIGGER trg_vertical_version BEFORE INSERT OR UPDATE ON __SCHEMA__.verticals
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_vertical_version();
 -- Store draft metadata follows the exact owner/API Unicode scalar domain.
 CREATE FUNCTION __SCHEMA__.valid_store_profile_text(value text, minimum integer, maximum integer)
 RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $text$

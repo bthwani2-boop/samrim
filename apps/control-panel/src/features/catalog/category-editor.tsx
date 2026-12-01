@@ -2,8 +2,8 @@
 
 import { type CatalogCategory, type CatalogCategoryPage, prepareCatalogCategoryChange } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
-import { type CategoryAttempt, clearCategoryAttempt, readCategoryAttempt, reconcileCategory, retainCategoryAttempt } from "./category-command";
+import { useMemo, useState } from "react";
+import { categoryCommands, useCatalogCommand } from "./catalog-command";
 import styles from "./published-offers.module.css";
 
 export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategoryPage }>) {
@@ -14,69 +14,19 @@ export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategor
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [reason, setReason] = useState("");
-  const [pending, setPending] = useState<CategoryAttempt | null>(null);
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [needsRead, setNeedsRead] = useState(false);
-  const [message, setMessage] = useState("");
-  const [failure, setFailure] = useState("");
-  const active = useRef<AbortController | null>(null);
-  useEffect(() => {
-    try {
-      setPending(readCategoryAttempt(window.sessionStorage, actorId, verticalId));
-      setReady(true);
-    } catch {
-      setFailure("تعذر استرداد العملية السابقة؛ لن يتم إرسال أمر جديد.");
-    }
-    return () => { active.current?.abort(); active.current = null; };
-  }, [actorId, verticalId]);
+  const commands = useMemo(() => categoryCommands(actorId, verticalId), [actorId, verticalId]);
+  const { pending, ready, busy, needsRead, message, failure, locked, clearMessages, save: submit } = useCatalogCommand(commands);
 
   function select(item: CatalogCategory | null) {
     setEditing(item); setId(item?.id ?? ""); setParent(item?.parentId ?? "");
     setName(item?.name ?? ""); setEnabled(item?.active ?? true); setReason("");
-    setMessage(""); setFailure("");
+    clearMessages();
   }
 
-  const locked = !ready || busy || pending !== null || needsRead;
   const draft = prepareCatalogCategoryChange(id, { operationId: "category-draft", expectedVersion: editing?.version ?? 0,
     parentId: parent || null, name, active: enabled, reason });
 
-  async function save() {
-    if (!ready || active.current || needsRead || (!pending && !draft)) return;
-    const recovering = pending !== null;
-    let attempt: CategoryAttempt;
-    try {
-      const command = pending ?? (draft ? { id, change: { ...draft, operationId: crypto.randomUUID() } } : null);
-      if (!command) return;
-      attempt = retainCategoryAttempt(window.sessionStorage, actorId, verticalId, command);
-    } catch {
-      setFailure("تعذر حفظ هوية العملية؛ لم يُرسل أمر جديد.");
-      return;
-    }
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true); setPending(attempt); setMessage(""); setFailure("");
-    const current = () => active.current === controller && !controller.signal.aborted;
-    try {
-      const result = await reconcileCategory(actorId, verticalId, attempt, controller.signal);
-      if (!current()) return;
-      if (result.status === "confirmed") {
-        clearCategoryAttempt(window.sessionStorage, actorId, verticalId, attempt);
-        setPending(null); setNeedsRead(true);
-        setMessage(`أكد DSH حفظ «${result.receipt.category.name}» بالإصدار ${result.receipt.category.version}. أعد قراءة التصنيفات قبل تعديل جديد.`);
-      } else if (!recovering && result.status !== "unknown") {
-        clearCategoryAttempt(window.sessionStorage, actorId, verticalId, attempt);
-        setPending(null); setNeedsRead(true);
-        setFailure(result.status === "denied" ? "لم تُثبت صلاحية التعديل." : "رفض DSH العملية أو تغيّر الإصدار؛ أعد القراءة.");
-      } else {
-        setFailure("لم تتأكد العملية السابقة. احتفظ بالأمر الأصلي وأعد إرساله دون تغيير.");
-      }
-    } catch {
-      if (current()) setFailure("تعذرت المصالحة؛ احتفظ بالأمر الأصلي.");
-    } finally {
-      if (current()) { active.current = null; setBusy(false); }
-    }
-  }
+  const save = () => submit(id, draft, receipt => `أكد DSH حفظ «${receipt.category.name}» بالإصدار ${receipt.category.version}. أعد قراءة التصنيفات قبل تعديل جديد.`);
 
   return <Card title="إدارة التصنيفات" size="small">
     <Space orientation="vertical" style={{ width: "100%" }}>
