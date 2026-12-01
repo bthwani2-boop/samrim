@@ -208,33 +208,63 @@ function verifyAppConfig(source, name, slug) {
 }
 
 function verifyMetro(source, name) {
-	const body = statements(source, "commonjs");
-	const [declaration, exported] = body;
-	const variable = declaration?.declarations?.[0];
-	const pattern = variable?.id;
-	const property = pattern?.properties?.[0];
-	const loader = variable?.init;
+	const message = `${name} must preserve native Expo Metro defaults and scoped watch roots`;
+	let body;
+	try {
+		body = statements(source, "commonjs");
+	} catch (cause) {
+		throw new Error(message, { cause });
+	}
+	const [pathDeclaration, metroDeclaration, exported] = body;
+	function nativeBinding(declaration, imported, moduleName) {
+		const variable = declaration?.declarations?.[0];
+		const pattern = variable?.id;
+		const property = pattern?.properties?.[0];
+		const loader = variable?.init;
+		if (
+			declaration?.type !== "VariableDeclaration" ||
+			declaration.kind !== "const" ||
+			declaration.declarations.length !== 1 ||
+			pattern?.type !== "ObjectPattern" ||
+			pattern.properties.length !== 1 ||
+			propertyName(property) !== imported ||
+			property.value.type !== "Identifier" ||
+			!isCall(loader, "require") ||
+			loader.arguments.length !== 1 ||
+			!isString(loader.arguments[0], moduleName)
+		) return undefined;
+		return property.value.name;
+	}
+	const pathBinding = nativeBinding(pathDeclaration, "resolve", "node:path");
+	const metroBinding = nativeBinding(metroDeclaration, "getDefaultConfig", "expo/metro-config");
 	const assignment = exported?.expression;
+	const config = assignment?.right;
+	const [defaults, folders] = config?.properties ?? [];
+	const defaultCall = defaults?.argument;
+	const roots = ["../../packages", "../../services/dsh/clients", "../../services/identity/clients"];
+	if (name !== "captain") roots.push("../../services/wlt/clients");
+	const isDirectory = node => node?.type === "Identifier" && node.name === "__dirname";
 	assert.ok(
-		body.length === 2 &&
-			declaration.type === "VariableDeclaration" &&
-			declaration.kind === "const" &&
-			declaration.declarations.length === 1 &&
-			pattern.type === "ObjectPattern" &&
-			pattern.properties.length === 1 &&
-			propertyName(property) === "getDefaultConfig" &&
-			property.value.type === "Identifier" &&
-			isCall(loader, "require") &&
-			loader.arguments.length === 1 &&
-			isString(loader.arguments[0], "expo/metro-config") &&
-			assignment?.type === "AssignmentExpression" &&
-			assignment.operator === "=" &&
-			member(assignment.left, "module", "exports") &&
-			isCall(assignment.right, property.value.name) &&
-			assignment.right.arguments.length === 1 &&
-			assignment.right.arguments[0].type === "Identifier" &&
-			assignment.right.arguments[0].name === "__dirname",
-		name + " must use native Expo Metro defaults",
+		body.length === 3 &&
+		pathBinding && metroBinding &&
+		assignment?.type === "AssignmentExpression" &&
+		assignment.operator === "=" &&
+		member(assignment.left, "module", "exports") &&
+		config?.type === "ObjectExpression" &&
+		config.properties.length === 2 &&
+		defaults?.type === "SpreadElement" &&
+		isCall(defaultCall, metroBinding) &&
+		defaultCall.arguments.length === 1 &&
+		isDirectory(defaultCall.arguments[0]) &&
+		propertyName(folders) === "watchFolders" &&
+		folders.value.type === "ArrayExpression" &&
+		folders.value.elements.length === roots.length &&
+		folders.value.elements.every((folder, index) =>
+			isCall(folder, pathBinding) &&
+			folder.arguments.length === 2 &&
+			isDirectory(folder.arguments[0]) &&
+			isString(folder.arguments[1], roots[index])),
+		message,
 	);
 }
 

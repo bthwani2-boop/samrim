@@ -4,7 +4,13 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-The previous unified launcher and device-specific operations guide have been removed during runtime refoundation. No replacement launcher is admitted yet. Use the verified source-only checks below; do not infer shared runtime readiness or replay old provisioning instructions. Protected owner data and credentials remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
+Start all four application development servers on Surface from the repository root:
+
+    pnpm dev
+
+Customer Web is at `http://localhost:8081`, Merchant Web at `http://localhost:8082`, Captain uses Metro on port `8083`, and Operator is at `http://localhost:13000`. Start one app with `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). Customer and Merchant also support `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web`. For Android, use the installed Expo development client; Expo handles device launch when running an app interactively.
+
+The root command uses native pnpm workspace scripts, not a custom launcher or a verification gate. Expo watches application source and shared client dependencies, resolving other modules on demand. The retired launcher remains removed. Backend readiness, credentials and protected data are separate from application startup and remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
 
 ## Pinned toolchain and verification
 
