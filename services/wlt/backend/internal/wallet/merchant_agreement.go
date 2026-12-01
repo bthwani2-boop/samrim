@@ -116,11 +116,11 @@ func (a *merchantAgreementAuthority) read(ctx context.Context, agreement agreeme
 	if agreement == nil || a.relation == "" {
 		return nil, errors.New("agreement read unavailable")
 	}
-	result, err := agreement(ctx, a.storeID)
+	result, err := readAdmittedAgreement(ctx, agreement, a.storeID)
 	if err != nil {
 		return nil, err
 	}
-	if result.StoreID != a.storeID || (result.Proposal != nil && result.Proposal.Relation != a.relation) {
+	if result.Proposal != nil && result.Proposal.Relation != a.relation {
 		return nil, errors.New("agreement owner relation mismatch")
 	}
 	return result, nil

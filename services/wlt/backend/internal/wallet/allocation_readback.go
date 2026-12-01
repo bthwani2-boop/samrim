@@ -41,9 +41,9 @@ func (r allocationReadback) validFor(actor, checkout string) bool {
 		(a.State != "ALLOCATED" && a.State != "RELEASED") {
 		return false
 	}
-	total, totalOK := allocationAmount(a.TotalYER)
-	wallet, walletOK := allocationAmount(a.WalletYER)
-	cash, cashOK := allocationAmount(a.CashYER)
+	total, totalOK := parseInt64YER(a.TotalYER)
+	wallet, walletOK := parseInt64YER(a.WalletYER)
+	cash, cashOK := parseInt64YER(a.CashYER)
 	// Subtraction after range admission avoids overflowing wallet + cash.
 	if !totalOK || !walletOK || !cashOK || total == 0 ||
 		wallet > total || cash != total-wallet {
@@ -61,7 +61,7 @@ func (r allocationReadback) validFor(actor, checkout string) bool {
 	}
 }
 
-func allocationAmount(raw string) (int64, bool) {
+func parseInt64YER(raw string) (int64, bool) {
 	if !decimalYER.MatchString(raw) {
 		return 0, false
 	}

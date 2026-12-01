@@ -42,7 +42,7 @@ var fundingIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 // The immutable key is the exact PostgreSQL UTC instant and ASCII funding ID.
 func (entry fundingTransaction) valid() bool {
-	amount, ok := allocationAmount(entry.AmountYER)
+	amount, ok := parseInt64YER(entry.AmountYER)
 	return ok && amount > 0 && fundingIDPattern.MatchString(entry.FundingID) &&
 		validFinancialInstant(entry.PostedAt) && entry.PostedAt.Location() == time.UTC &&
 		(entry.ReversesFundingID == nil ||

@@ -96,10 +96,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			return
 		}
 		serveAuthorizedRead(w, r, identity.finance, func(ctx context.Context, _ string) (any, error) {
-			if agreement == nil {
-				return nil, errors.New("agreement read unavailable")
-			}
-			return agreement(ctx, store)
+			return readAdmittedAgreement(ctx, agreement, store)
 		}, false)
 	})
 	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {

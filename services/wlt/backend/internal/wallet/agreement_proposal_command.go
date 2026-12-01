@@ -33,44 +33,25 @@ type AgreementProposalReceipt struct {
 func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) {
 	if !storeIDRule.MatchString(input.StoreID) || !agreementOperationID.MatchString(input.OperationID) ||
 		input.ExpectedVersion < 0 || input.ExpectedVersion >= 9007199254740991 ||
-		(input.Collector != "PLATFORM_MANAGED" && input.Collector != "STORE_MANAGED") ||
 		!validAgreementReason(input.Reason) || len(input.FulfillmentModes) < 1 || len(input.FulfillmentModes) > 3 {
 		return AgreementProposal{}, false
 	}
 	input.ProposedEffectiveAt = input.ProposedEffectiveAt.UTC()
-	// PostgreSQL stores microseconds. Reject a timestamp that would be
-	// rounded before comparison with a future replay of the original input.
-	if !validFinancialInstant(input.ProposedEffectiveAt) {
-		return AgreementProposal{}, false
-	}
 	input.FulfillmentModes = slices.Clone(input.FulfillmentModes)
-	seen := make(map[string]bool, len(input.FulfillmentModes))
-	for _, mode := range input.FulfillmentModes {
-		if seen[mode] || (mode != "BTHWANI_CAPTAIN" && mode != "PARTNER_CAPTAIN" && mode != "CUSTOMER_PICKUP") {
-			return AgreementProposal{}, false
-		}
-		seen[mode] = true
-	}
-	switch input.FeeModel {
-	case "COMMISSION":
-		if input.CommissionBasisPoints == nil || input.SubscriptionAmountYER != nil || input.SubscriptionPeriodDays != nil {
-			return AgreementProposal{}, false
-		}
+	if input.CommissionBasisPoints != nil {
 		points := *input.CommissionBasisPoints
-		if points < 0 || points > 10000 {
-			return AgreementProposal{}, false
-		}
 		input.CommissionBasisPoints = &points
-	case "SUBSCRIPTION":
-		if input.CommissionBasisPoints != nil || input.SubscriptionAmountYER == nil || input.SubscriptionPeriodDays == nil {
-			return AgreementProposal{}, false
-		}
-		amount, period := *input.SubscriptionAmountYER, *input.SubscriptionPeriodDays
-		if amount < 1 || period < 1 {
-			return AgreementProposal{}, false
-		}
-		input.SubscriptionAmountYER, input.SubscriptionPeriodDays = &amount, &period
-	default:
+	}
+	if input.SubscriptionAmountYER != nil {
+		amount := *input.SubscriptionAmountYER
+		input.SubscriptionAmountYER = &amount
+	}
+	if input.SubscriptionPeriodDays != nil {
+		days := *input.SubscriptionPeriodDays
+		input.SubscriptionPeriodDays = &days
+	}
+	if !validAgreementTerms(input.FeeModel, input.Collector, input.CommissionBasisPoints,
+		input.SubscriptionAmountYER, input.SubscriptionPeriodDays, input.FulfillmentModes, input.ProposedEffectiveAt) {
 		return AgreementProposal{}, false
 	}
 	return input, true
