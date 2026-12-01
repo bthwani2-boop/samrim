@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { createCommercialAgreementController } from "./commercial-agreement-controller.ts";
+
+test("both agreement consumers pass verified workspace admission; the renderer has no independent request lifetime", () => {
+  const source = name => readFileSync(new URL(name, import.meta.url), "utf8");
+  assert.match(source("./commercial-agreement.tsx"), /controller\.bindWorkspace\(access\)/);
+  assert.match(source("./commercial-agreement.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
+  assert.doesNotMatch(source("./commercial-agreement.tsx"), /new AbortController|setTimeout\(/);
+  assert.match(source("./wallet-screen.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
+  assert.match(source("../navigation/merchant-store-directory.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
+  assert.match(source("../navigation/merchant-workspace.tsx"), /<WalletScreen[^>]*access=\{access\}/);
+});
+
+const actorId = "merchant-a", storeId = "store-a";
+const absent = { storeId, proposal: null };
+const proposal = {
+  storeId, proposal: { version: 3, operationId: "agreement-3", storeRelation: "DIRECT",
+    feeModel: "SUBSCRIPTION", collector: "STORE_MANAGED", currency: "YER",
+    commissionBasisPoints: null, subscriptionAmountYer: "9223372036854775807", subscriptionPeriodDays: 30,
+    fulfillmentModes: ["CUSTOMER_PICKUP"], proposedEffectiveAt: "2026-12-02T00:00:00Z",
+    reviewState: "REVIEW_APPROVED_PENDING_ACTIVATION" },
+};
+const turn = () => new Promise(resolve => setImmediate(resolve));
+function fixture(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-01T00:00:00Z") });
+  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const admitted = { foreground: true, enabled: true, busy: false, session,
+    standing: { session, value: { actorId, stores: [{ id: storeId }] } } };
+  let parent = { ...admitted, foreground: false };
+  const listeners = new Set(), reads = [];
+  const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
+  const owner = createCommercialAgreementController(actorId, storeId,
+    (actor, id, signal) => new Promise((resolve, reject) => reads.push({ actor, id, signal, resolve, reject })));
+  const stop = owner.bindWorkspace(source);
+  t.after(stop);
+  return { admitted, listeners, reads, source, owner, stop, publish, setParent(next) { parent = next; }, view: owner.getSnapshot,
+    async answer(value = absent) { reads.at(-1).resolve(value); await turn(); },
+    async open(value = absent) { publish(admitted); await this.answer(value); },
+  };
+}
+
+test("agreement admission is current actor and Store, with explicit absence and exact financial proposal", async t => {
+  const f = fixture(t);
+  const hidden = f.view();
+  assert.equal(hidden, f.owner.getServerSnapshot());
+  f.owner.refresh(hidden);
+  f.publish({ ...f.admitted, busy: true });
+  f.publish({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [{ id: "other-store" }] } } });
+  f.publish({ ...f.admitted, session: { ...f.admitted.session, actorId: "foreign" } });
+  assert.equal(f.reads.length, 0);
+  await f.open();
+  assert.deepEqual(f.view(), { state: "ready", review: absent });
+  const first = f.view();
+  f.owner.refresh(first);
+  const loading = f.view();
+  assert.equal(loading.state, "loading");
+  f.owner.refresh(loading);
+  assert.equal(f.reads.length, 2);
+  await f.answer(proposal);
+  assert.deepEqual(f.view(), { state: "ready", review: proposal });
+  assert.equal(f.view().review.proposal.subscriptionAmountYer, "9223372036854775807");
+  assert.ok(Object.isFrozen(f.view()) && Object.isFrozen(f.view().review) &&
+    Object.isFrozen(f.view().review.proposal) && Object.isFrozen(f.view().review.proposal.fulfillmentModes));
+  f.owner.refresh(first);
+  assert.equal(f.reads.length, 2);
+});
+
+test("blur, revoked Store and teardown retire requests, suppress old responses and reread on renewed admission", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const first = f.reads[0];
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(first.signal.aborted, true);
+  assert.equal(f.view().state, "hidden");
+  f.publish(f.admitted);
+  first.resolve(proposal);
+  await turn();
+  assert.equal(f.view().state, "loading");
+  await f.answer();
+  const old = f.view();
+  f.publish({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [] } } });
+  assert.equal(f.view().state, "hidden");
+  f.owner.refresh(old);
+  assert.equal(f.reads.length, 2);
+  f.publish(f.admitted);
+  const pending = f.reads.at(-1);
+  f.stop();
+  assert.equal(pending.signal.aborted, true);
+  pending.reject(new Error("retired"));
+  await turn();
+  assert.equal(f.view().state, "hidden");
+  assert.equal(f.listeners.size, 0);
+});
+
+test("deadline aborts current read, ignores a late reply, and explicit retry rejects foreign or malformed owner data", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const first = f.reads[0];
+  t.mock.timers.tick(8000);
+  assert.equal(first.signal.aborted, true);
+  const error = f.view();
+  assert.equal(error.state, "error");
+  f.owner.refresh(error);
+  first.resolve(proposal);
+  await turn();
+  assert.equal(f.view().state, "loading");
+  await f.answer({ ...absent, storeId: "other-store" });
+  assert.equal(f.view().state, "error");
+  f.owner.refresh(f.view());
+  await f.answer({ ...proposal, proposal: { ...proposal.proposal, reviewState: "ACTIVE" } });
+  assert.equal(f.view().state, "error");
+  f.owner.refresh(f.view());
+  f.reads.at(-1).reject(Error("unavailable"));
+  await turn();
+  assert.equal(f.view().state, "error");
+  f.owner.refresh(f.view());
+  await f.answer();
+  assert.equal(f.view().state, "ready");
+});
+
+test("monotonic deadline rejects delayed timer delivery on both response and error", async t => {
+  const f = fixture(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  f.publish(f.admitted);
+  now = 8000;
+  await f.answer();
+  assert.equal(f.view().state, "error");
+  assert.equal(f.reads[0].signal.aborted, true);
+  f.owner.refresh(f.view());
+  now = 16000;
+  f.reads.at(-1).reject(Error("late error"));
+  await turn();
+  assert.equal(f.view().state, "error");
+  assert.equal(f.reads.at(-1).signal.aborted, true);
+});
+
+test("reentrant parent concealment and replacement never dispatch the superseded generation", async t => {
+  const f = fixture(t);
+  let first = true;
+  const unsubscribe = f.owner.subscribe(() => {
+    if (first && f.view().state === "loading") {
+      first = false;
+      f.publish({ ...f.admitted, foreground: false });
+      f.publish(f.admitted);
+    }
+  });
+  t.after(unsubscribe);
+  f.publish(f.admitted);
+  assert.equal(f.reads.length, 1);
+  assert.equal(f.reads[0].signal.aborted, false);
+  await f.answer();
+  assert.equal(f.view().state, "ready");
+});
+
+test("subscription setup failure and old disposal cannot retire the replacement binding", async t => {
+  const f = fixture(t);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /already mounted/);
+  const retained = [...f.listeners][0];
+  f.stop();
+  assert.throws(() => f.owner.bindWorkspace({ getSnapshot: f.source.getSnapshot, subscribe() { throw Error("setup failed"); } }), /setup failed/);
+  const cleanup = f.owner.bindWorkspace(f.source);
+  t.after(cleanup);
+  f.publish(f.admitted);
+  await f.answer();
+  const current = f.view();
+  retained();
+  f.stop();
+  assert.equal(f.view(), current);
+  cleanup();
+  assert.equal(f.view().state, "hidden");
+});
+
+test("scope must still be admitted even when a parent update notification is delayed", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  f.setParent({ ...f.admitted, foreground: false });
+  await f.answer(proposal);
+  assert.equal(f.view().state, "hidden");
+  assert.equal(f.reads[0].signal.aborted, true);
+  f.publish(f.admitted);
+  f.setParent({ ...f.admitted, enabled: false });
+  f.reads.at(-1).reject(Error("owner denied"));
+  await turn();
+  assert.equal(f.view().state, "hidden");
+  f.publish(f.admitted);
+  f.setParent({ ...f.admitted, busy: true });
+  t.mock.timers.tick(8000);
+  assert.equal(f.view().state, "hidden");
+  f.publish(f.admitted);
+  await f.answer();
+  f.setParent({ ...f.admitted, foreground: false });
+  f.owner.refresh(f.view());
+  assert.equal(f.reads.length, 4);
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(f.view().state, "hidden");
+});
+
+test("retirement at deadline cannot overwrite a replacement generation", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  f.reads[0].signal.addEventListener("abort", () => {
+    f.publish({ ...f.admitted, foreground: false });
+    f.publish(f.admitted);
+  }, { once: true });
+  t.mock.timers.tick(8000);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.view().state, "loading");
+  assert.equal(f.reads[1].signal.aborted, false);
+  await f.answer();
+  assert.equal(f.view().state, "ready");
+});
+
+test("authority withdrawn before dispatch suppresses the read without needing a second parent event", t => {
+  const f = fixture(t);
+  const unsubscribe = f.owner.subscribe(() => {
+    if (f.view().state === "loading") f.setParent({ ...f.admitted, enabled: false });
+  });
+  t.after(unsubscribe);
+  f.publish(f.admitted);
+  assert.equal(f.reads.length, 0);
+  assert.equal(f.view().state, "hidden");
+});

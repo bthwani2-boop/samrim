@@ -101,7 +101,7 @@ export default function MerchantStoreDirectory({
           </Pressable>
           {preparationOpen ? <>
             <InventorySummary key={currentTeamScope} actorId={actorId} storeId={selected.id} />
-            <CommercialAgreement key={JSON.stringify([actorId, selected.id, "agreement"])} actorId={actorId} storeId={selected.id} />
+            <CommercialAgreement access={access} key={JSON.stringify([actorId, selected.id, "agreement"])} actorId={actorId} storeId={selected.id} />
           </> : null}
         </View>
         <MerchantPublicLink key={`${actorId}:${selected.id}:public`} actorId={actorId}

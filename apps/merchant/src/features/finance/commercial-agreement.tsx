@@ -2,11 +2,13 @@ import { DshPublicError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
+import { createCommercialAgreementController } from "./commercial-agreement-controller";
 
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
@@ -48,29 +50,19 @@ const stateLabels = {
 } as const;
 const modes = { BTHWANI_CAPTAIN: "كابتن بثواني", PARTNER_CAPTAIN: "كابتن المتجر", CUSTOMER_PICKUP: "استلام العميل" } as const;
 
-function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: string }) {
+function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorkspaceAccess; actorId: string; storeId: string }) {
   const { theme } = useMobileAppearance();
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<CommercialAgreementReview | "error" | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit retry restarts the scoped owner read.
-  useEffect(() => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => { controller.abort(); setResult("error"); }, 8000);
-    setResult(null);
-    void readMerchantCommercialAgreement(actorId, storeId, controller.signal).then(review => {
-      if (!controller.signal.aborted) setResult(review);
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult("error");
-    }).finally(() => clearTimeout(timeout));
-    return () => { clearTimeout(timeout); controller.abort(); };
-  }, [actorId, storeId, attempt]);
-  const proposal = result && result !== "error" ? result.proposal : null;
+  const controller = useMemo(() => createCommercialAgreementController(actorId, storeId, readMerchantCommercialAgreement), [actorId, storeId]);
+  const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
+  const proposal = view.state === "ready" ? view.review.proposal : null;
+  if (view.state === "hidden") return <Text style={{ color: theme.colorSecondary }}>تُحجب بيانات الاتفاقية حتى التحقق من صلاحية الحساب والمتجر.</Text>;
   const line = (value: string) => <Text style={{ color: theme.color }}>{value}</Text>;
   return (
     <View style={{ gap: 10 }} testID="merchant-commercial-agreement">
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 19, fontWeight: "700" }}>آخر مقترح للاتفاقية المالية</Text>
       {line("المقترح لا يعني اتفاقية نافذة أو رصيدًا مستحقًا.")}
-      {result === null ? line("جارٍ التحقق من WLT…") : result === "error" ?
+      {view.state === "loading" ? line("جارٍ التحقق من WLT…") : view.state === "error" ?
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذر التحقق من الاتفاقية أو صلاحية المتجر.</Text> :
         !proposal ? line("لا يوجد مقترح مسجل لهذا المتجر.") : (
           <View style={{ gap: 8 }}>
@@ -84,7 +76,7 @@ function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: stri
             {line("موعد النفاذ المقترح (UTC): " + proposal.proposedEffectiveAt)}
           </View>
         )}
-      <Pressable accessibilityRole="button" disabled={result === null} onPress={() => { setResult(null); setAttempt(value => value + 1); }}
+      <Pressable accessibilityRole="button" disabled={view.state === "loading"} onPress={() => controller.refresh(view)}
         style={{ minHeight: 44, justifyContent: "center" }}>
         <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
       </Pressable>
@@ -92,7 +84,7 @@ function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: stri
   );
 }
 
-export default function CommercialAgreement({ actorId = "", storeId = "" }: { actorId?: string; storeId?: string } = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
-  return <AgreementDetails key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
+export default function CommercialAgreement({ access, actorId = "", storeId = "" }: { access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string } = {}) {
+  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
+  return <AgreementDetails key={JSON.stringify([actorId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
 }

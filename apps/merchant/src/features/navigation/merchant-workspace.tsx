@@ -322,7 +322,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             <InsightsScreen key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
               initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
           ) : section === "wallet" ? (
-            <WalletScreen key={actorId} actorId={actorId} stores={stores} />
+            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />
           ) : section === "account" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
