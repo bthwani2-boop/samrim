@@ -574,3 +574,52 @@ test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before 
     assert.doesNotMatch(result.stdout, /EXPO_WEB_SMOKE_PASS/);
   }
 });
+
+
+test("shared SSR transport admits only consistent HTTP response framing", async t => {
+  const server = createServer((req, res) => {
+    switch (req.url) {
+      case "/no-content": res.writeHead(204); res.end(); break;
+      case "/no-content-length": res.writeHead(204, { "Content-Length": "0" }); res.end(); break;
+      case "/no-content-transfer": res.writeHead(204, { "Transfer-Encoding": "chunked" }); res.end(); break;
+      case "/reset": res.writeHead(205, { "Content-Length": "0" }); res.end(); break;
+      case "/reset-chunked": res.writeHead(205, { "Transfer-Encoding": "chunked" }); res.end(); break;
+      case "/reset-content": res.writeHead(205, { "Content-Length": "4" }); res.end("body"); break;
+      case "/reset-content-chunked": res.writeHead(205, { "Transfer-Encoding": "chunked" }); res.end("body"); break;
+      case "/not-modified": res.writeHead(304, { "Content-Length": "4" }); res.end(); break;
+      case "/unsupported-transfer": res.writeHead(200, { "Transfer-Encoding": "gzip, chunked" }); res.end("body"); break;
+      default: res.writeHead(200, { "Content-Length": "4" }); res.end("body");
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(async () => {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  for (const [route, status] of [["/no-content", 204], ["/reset", 205], ["/reset-chunked", 205], ["/not-modified", 304]]) {
+    const response = await requestSsr(base + route, { maxBytes: 0 });
+    assert.equal(response.status, status);
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
+  const head = await requestSsr(base + "/", { method: "HEAD", maxBytes: 0 });
+  assert.equal(head.headers.get("content-length"), "4");
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal(await (await requestSsr(base + "/")).text(), "body");
+  assert.equal(await (await requestSsr(base + "/", { method: "POST" })).text(), "body");
+  for (const [route, expected] of [
+    ["/no-content-length", /Invalid SSR 204 response framing/],
+    ["/no-content-transfer", /Invalid SSR 204 response framing/],
+    ["/reset-content", /Invalid SSR 205 content length/],
+    ["/reset-content-chunked", /Unexpected content in bodyless SSR response/],
+    ["/unsupported-transfer", /Unsupported SSR transfer coding/],
+  ]) {
+    await t.test(route, async () => {
+      await assert.rejects(() => requestSsr(base + route), expected);
+    });
+  }
+});

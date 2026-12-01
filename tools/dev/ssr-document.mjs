@@ -260,15 +260,16 @@ export function assertNoSsrEnvironmentFiles(app) {
 }
 
 const singletonFields = new Set([
-  "content-type", "location", "content-encoding", "content-security-policy",
-  "content-security-policy-report-only", "x-frame-options", "x-content-type-options",
-  "referrer-policy", "permissions-policy", "x-powered-by",
+  "content-type", "location", "content-encoding", "content-length", "transfer-encoding",
+  "content-security-policy", "content-security-policy-report-only", "x-frame-options",
+  "x-content-type-options", "referrer-policy", "permissions-policy", "x-powered-by",
 ]);
-const criticalTrailer = new Set([...singletonFields, "cache-control", "content-length", "transfer-encoding"]);
+const criticalTrailer = new Set([...singletonFields, "cache-control"]);
 const responseLimit = 64 * 1024 * 1024;
 
-// Native HTTP preserves field occurrences before Fetch/Headers can combine them.
-// The caller receives only a complete, bounded response from an explicit loopback.
+// Native HTTP owns parsing and chunk decoding; admit its complete response
+// before constructing Fetch's normalized representation. RFC 9110 §§8.6,
+// 9.3.2, 15.3.6 and RFC 9112 §§6.1, 6.3 distinguish metadata from content.
 export async function requestSsr(reference, {
   method = "GET", headers, signal = AbortSignal.timeout(15000), maxBytes = responseLimit,
 } = {}) {
@@ -283,6 +284,7 @@ export async function requestSsr(reference, {
     request.end();
   });
   try {
+    const status = message.statusCode;
     const distinct = message.headersDistinct;
     const normalized = new Headers();
     for (const [name, values] of Object.entries(distinct)) {
@@ -290,20 +292,40 @@ export async function requestSsr(reference, {
         "Multiple occurrences of HTTP singleton field: " + name);
       for (const value of values) normalized.append(name, value);
     }
-    assert.ok(!normalized.has("content-encoding") || normalized.get("content-encoding") === "identity",
+    const contentLength = normalized.get("content-length");
+    const transferEncoding = normalized.get("transfer-encoding");
+    const contentEncoding = normalized.get("content-encoding");
+    const metadataOnly = method.toUpperCase() === "HEAD" || status === 304;
+    const bodyless = metadataOnly || status === 204 || status === 205;
+
+    // HEAD and 304 may carry metadata for a hypothetical representation.
+    // 204 forbids both framing fields; 205 may frame only empty content.
+    assert.ok(status !== 204 || (contentLength === null && transferEncoding === null),
+      "Invalid SSR 204 response framing");
+    assert.ok(status !== 205 || contentLength === null || /^0+$/.test(contentLength),
+      "Invalid SSR 205 content length");
+    assert.ok(contentLength === null || transferEncoding === null,
+      "Conflicting SSR response framing");
+    assert.ok(transferEncoding === null || transferEncoding.toLowerCase() === "chunked",
+      "Unsupported SSR transfer coding");
+    assert.ok(contentEncoding === null || contentEncoding === "identity",
       "Unsupported SSR content coding");
+
     const chunks = [];
     let size = 0;
     for await (const chunk of message) {
+      assert.ok(!bodyless || chunk.length === 0, "Unexpected content in bodyless SSR response");
       size += chunk.length;
       assert.ok(size <= maxBytes, "SSR response exceeds admitted size");
       chunks.push(chunk);
     }
     assert.ok(message.complete, "Incomplete SSR HTTP response");
+    assert.ok(metadataOnly || contentLength === null || Number(contentLength) === size,
+      "Inconsistent SSR response framing");
     assert.ok(Object.keys(message.trailersDistinct).every(name => !criticalTrailer.has(name)),
       "Critical SSR response field in trailers");
-    const status = message.statusCode;
-    const body = method === "HEAD" || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks, size);
+
+    const body = bodyless ? null : Buffer.concat(chunks, size);
     const response = new Response(body, { status, headers: normalized });
     const media = admittedMedia(response);
     // Reject invalid bytes before any consumer can silently replace them.
