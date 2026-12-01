@@ -85,7 +85,7 @@ func scanAddress(row interface{ Scan(...any) error }) (Address, error) {
 func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	after := params.Get("after")
-	if err != nil || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+	if err != nil ||
 		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !addressIDRule.MatchString(after))) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
@@ -136,8 +136,7 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
-	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

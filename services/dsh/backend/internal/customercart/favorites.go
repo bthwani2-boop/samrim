@@ -52,10 +52,6 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	if r.URL.ForceQuery || (!write && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)) {
-		fail(w, 400, "INVALID_REQUEST")
-		return
-	}
 	var desired bool
 	if write {
 		var ok bool

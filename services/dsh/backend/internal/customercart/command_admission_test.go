@@ -3,6 +3,7 @@ package customercart
 import (
 	"context"
 	"database/sql"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -279,5 +280,39 @@ func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "{\"actorId\":\"customer-a\",\"storeId\":\"store-a\",\"version\":0,\"lines\":[]}\n" ||
 		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("success=%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestCustomerReadRepresentationAdmission(t *testing.T) {
+	handler, err := NewHandler(&sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/carts", "/v1/carts/store-a", "/v1/carts/store-a/merchandise-estimate?expectedVersion=0", "/v1/carts/store-a/serviceability?addressId=" + commandAdmissionAddressID, "/v1/customers/me/favorite-stores", "/v1/customers/me/favorite-stores/store-a", "/v1/addresses", "/v1/addresses/" + commandAdmissionAddressID} {
+		t.Run(path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				alter func(*http.Request)
+				want  int
+			}{
+				{"valid", func(*http.Request) {}, 401},
+				{"media", func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }, 400},
+				{"encoding", func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }, 400},
+				{"trailer declaration", func(r *http.Request) { r.Header.Set("Trailer", "X-Extra") }, 400},
+				{"trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Extra": []string{"value"}} }, 400},
+				{"undeclared content", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("x")); r.ContentLength = 0 }, 400},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "extra" }, 400},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest("GET", path, nil)
+					tc.alter(req)
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					if w.Code != tc.want {
+						t.Fatalf("got %d want %d", w.Code, tc.want)
+					}
+				})
+			}
+		})
 	}
 }

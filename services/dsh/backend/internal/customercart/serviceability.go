@@ -32,7 +32,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	address := params.Get("addressId")
-	if err != nil || r.URL.ForceQuery || len(params) != 1 || len(params["addressId"]) != 1 || !resourceRule.MatchString(store) || !addressIDRule.MatchString(address) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !resourceRule.MatchString(store) || !addressIDRule.MatchString(address) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

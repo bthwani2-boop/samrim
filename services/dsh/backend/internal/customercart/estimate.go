@@ -71,8 +71,7 @@ func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 }
 
 func validExpectedVersion(r *http.Request) (int64, bool) {
-	if !resourceRule.MatchString(r.PathValue("storeID")) || r.URL.ForceQuery ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !resourceRule.MatchString(r.PathValue("storeID")) {
 		return 0, false
 	}
 	// Reject malformed encoded selectors; URL.Query silently drops errors.

@@ -1,6 +1,7 @@
 package jsonwire
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -207,5 +208,86 @@ func TestCommandRequiresCompleteFraming(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestEmptyRepresentation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		alter func(*http.Request)
+		want  bool
+	}{
+		{"empty", func(*http.Request) {}, true},
+		{"nil", func(r *http.Request) { r.Body = nil }, true},
+		{"query", func(r *http.Request) { r.URL.RawQuery = "after=a" }, true},
+		{"force query", func(r *http.Request) { r.URL.ForceQuery = true }, false},
+		{"unknown length", func(r *http.Request) { r.ContentLength = -1 }, false},
+		{"length", func(r *http.Request) { r.ContentLength = 1 }, false},
+		{"transfer", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }, false},
+		{"empty media header", func(r *http.Request) { r.Header.Set("Content-Type", "") }, false},
+		{"late trailer", func(r *http.Request) { r.Body = &lateCommandTrailer{Reader: strings.NewReader(""), request: r} }, false},
+		{"read failure", func(r *http.Request) { r.Body = io.NopCloser(failingReader{}) }, false},
+		{"cancelled", func(r *http.Request) {
+			ctx, cancel := context.WithCancel(r.Context())
+			cancel()
+			*r = *r.WithContext(ctx)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/read", nil)
+			tc.alter(r)
+			if got := ReadEmpty(r); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native-http2=%t", h2), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if ReadEmpty(r) {
+					w.WriteHeader(204)
+				} else {
+					w.WriteHeader(400)
+				}
+			}))
+			server.EnableHTTP2 = h2
+			if h2 {
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			for _, tc := range []struct {
+				media string
+				body  string
+				want  int
+			}{{"", "", 204}, {"application/json", "", 400}, {"", "x", 400}} {
+				req, err := http.NewRequest("GET", server.URL+"/read?after=a", strings.NewReader(tc.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.media != "" {
+					req.Header.Set("Content-Type", tc.media)
+				}
+				res, err := server.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != tc.want || (res.ProtoMajor == 2) != h2 {
+					t.Fatalf("status %d protocol %s", res.StatusCode, res.Proto)
+				}
+			}
+		})
+	}
+}
+
+func TestCancelledCommandRepresentation(t *testing.T) {
+	r := httptest.NewRequest("POST", "/command", strings.NewReader("{}"))
+	r.Header.Set("Content-Type", "application/json")
+	ctx, cancel := context.WithCancel(r.Context())
+	cancel()
+	if _, ok := ReadCommand(httptest.NewRecorder(), r.WithContext(ctx), 2); ok {
+		t.Fatal("cancelled command admitted")
 	}
 }

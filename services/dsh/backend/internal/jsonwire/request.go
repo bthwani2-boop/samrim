@@ -31,11 +31,14 @@ func MediaType(values []string) bool {
 
 // The native HTTP server decodes framing. Admit only the complete declared
 // representation, never authority or representation metadata in trailers.
+func admitsRepresentation(r *http.Request) bool {
+	return r.Context().Err() == nil && r.URL != nil && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
+}
+
 func admitsCommand(r *http.Request, limit int64) bool {
-	return limit > 0 && MediaType(r.Header.Values("Content-Type")) &&
-		len(r.Header.Values("Content-Encoding")) == 0 &&
-		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
-		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0 &&
+	return limit > 0 && admitsRepresentation(r) && MediaType(r.Header.Values("Content-Type")) &&
+		r.URL.RawQuery == "" &&
 		r.Body != nil && r.ContentLength >= -1 && r.ContentLength != 0 && r.ContentLength <= limit &&
 		(len(r.TransferEncoding) == 0 || (len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1))
 }
@@ -57,4 +60,20 @@ func ReadCommand(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 		return nil, false
 	}
 	return body, true
+}
+
+// ReadEmpty admits a complete bodyless request. Query fields belong to the
+// endpoint contract, not the representation profile.
+func ReadEmpty(r *http.Request) bool {
+	if !admitsRepresentation(r) || r.ContentLength != 0 ||
+		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+		return false
+	}
+	if r.Body != nil {
+		var probe [1]byte
+		if n, err := io.ReadFull(r.Body, probe[:]); n != 0 || err != io.EOF {
+			return false
+		}
+	}
+	return admitsRepresentation(r)
 }
