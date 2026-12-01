@@ -1,113 +1,156 @@
-import { type MerchantStoreProfile, type MerchantStoreProfileChange, validMerchantStoreProfileChange } from "@bthwani/dsh";
+import { DshPublicError, type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { randomUUID } from "expo-crypto";
-import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
+import { useLayoutEffect, useRef, useState } from "react";
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
+import { claimProfileChange, openProfileRecovery, type ProfileRecovery, type ProfileRecoveryPort, settleProfileChange } from "./store-profile-recovery";
 import { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
-type Snapshot = { scope: string; profile: MerchantStoreProfile | null; loading: boolean; message: string };
+const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const recoveryPort: ProfileRecoveryPort = {
+  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
+  write: async (key, value) => {
+    if (Platform.OS === "web") window.localStorage.setItem(key, value);
+    else await SecureStore.setItemAsync(key, value, secureOptions);
+  },
+  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
+  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
+  randomUUID,
+};
 
-export default function StoreProfile({ storeId="",actorId="",onUpdated }: Readonly<{
-  storeId?:string; actorId?:string; onUpdated?: (()=>void) | undefined;
-}> = {}) {
-  const {theme}=useMobileAppearance();
-  const [snapshot,setSnapshot]=useState<Snapshot>({scope:"",profile:null,loading:false,message:""});
-  const [name,setName]=useState("");
-  const [description,setDescription]=useState("");
-  const [saving,setSaving]=useState(false);
-  const [pending,setPending]=useState<MerchantStoreProfileChange|null>(null);
-  const [reload,setReload]=useState(0);
-  const scope=JSON.stringify([actorId,storeId,reload]);
-  const active=useRef<AbortController|null>(null);
-  const busy=useRef(false);
+type Props = Readonly<{ storeId: string; actorId: string; onUpdated?: (() => void) | undefined }>;
+type ViewState = {
+  revision: number;
+  profile: MerchantStoreProfile | null;
+  recovery: ProfileRecovery | null;
+  loading: boolean;
+  message: string;
+};
 
-  useEffect(()=>{
-    if(!actorId || !storeId) return;
-    const controller=new AbortController();
-    active.current=controller;
-    busy.current=false;
+function StoreProfileScope({ storeId, actorId, onUpdated }: Props) {
+  const { theme } = useMobileAppearance();
+  const [view, setView] = useState<ViewState>({ revision: -1, profile: null, recovery: null, loading: true, message: "" });
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  const active = useRef<AbortController | null>(null);
+  const busy = useRef(false);
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    active.current = controller;
+    busy.current = false;
     setSaving(false);
-    setPending(null);
     setName("");
     setDescription("");
-    setSnapshot({scope,profile:null,loading:true,message:""});
-    void readStoreProfile(storeId,actorId,controller.signal).then(profile=>{
-      if(controller.signal.aborted || active.current!==controller) return;
+    setView({ revision: reload, profile: null, recovery: null, loading: true, message: "" });
+    const current = () => !controller.signal.aborted && active.current === controller;
+    void Promise.all([
+      readStoreProfile(storeId, actorId, controller.signal),
+      openProfileRecovery(recoveryPort, { actorId, storeId }),
+    ]).then(([profile, recovery]) => {
+      if (!current()) return;
       setName(profile.name);
       setDescription(profile.description);
-      setSnapshot({scope,profile,loading:false,message:""});
-    }).catch(()=>{
-      if(!controller.signal.aborted && active.current===controller) setSnapshot({scope,profile:null,loading:false,message:"تعذّر تأكيد بيانات المتجر من DSH."});
+      setView({ revision: reload, profile, recovery, loading: false, message: "" });
+    }).catch(() => {
+      if (current()) setView({ revision: reload, profile: null, recovery: null, loading: false, message: "تعذّر التحقق من بيانات المتجر أو سجل استرداد الحفظ. أعد القراءة." });
     });
-    return ()=>{controller.abort();if(active.current===controller) active.current=null;};
-  },[actorId,storeId,scope]);
+    return () => { controller.abort(); if (active.current === controller) active.current = null; };
+  }, [storeId, actorId, reload]);
 
-  const visible=snapshot.scope===scope?snapshot:null;
-  const profile=visible?.profile;
-  const draft=profile?{operationId:"profile-draft",expectedVersion:profile.version,name:name.trim(),description:description.trim()}:null;
-  const changed=Boolean(profile && draft && (draft.name!==profile.name || draft.description!==profile.description));
-  const canSave=visible!==null && !saving && Boolean(pending || (profile && !profile.published && changed && validMerchantStoreProfileChange(draft)));
-  const text={color:theme.color};
-  const secondary={color:theme.colorSecondary};
-  const control={minHeight:44,borderColor:theme.borderColor,borderWidth:1,borderRadius:10,padding:12};
+  const { profile, recovery } = view;
+  const pending = recovery?.record && !recovery.record.attempt.settled ? recovery.record : null;
+  const draft = profile ? { operationId: "profile-draft", expectedVersion: pending?.expectedVersion ?? profile.version, name: name.trim(), description: description.trim() } : null;
+  const changed = !!profile && !!draft && (draft.name !== profile.name || draft.description !== profile.description);
+  const canSave = view.revision === reload && !saving && !!recovery && !!profile && !profile.published && (pending !== null || changed) && validMerchantStoreProfileChange(draft);
+  const control = { minHeight: 44, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 10, padding: 12 };
+
+  function refresh() {
+    if (busy.current) return;
+    active.current?.abort();
+    setView({ revision: reload, profile: null, recovery: null, loading: true, message: "" });
+    setReload(value => value + 1);
+  }
 
   async function save() {
-    const controller=active.current;
-    if(!controller || controller.signal.aborted || busy.current || !canSave) return;
-    const command=pending??(draft?{...draft,operationId:randomUUID()}:null);
-    if(!command) return;
-    busy.current=true;
+    const controller = active.current;
+    if (!controller || controller.signal.aborted || busy.current || !canSave || !recovery || !draft) return;
+    busy.current = true;
     setSaving(true);
-    setPending(command);
-    setSnapshot(previous=>({...previous,message:""}));
-    const current=()=>!controller.signal.aborted && active.current===controller;
-    let acknowledged=false;
+    const current = () => !controller.signal.aborted && active.current === controller;
+    let acknowledged = false;
+    let claimed: ProfileRecovery | null = null;
     try {
-      await saveStoreProfile(storeId,actorId,command,controller.signal);
-      acknowledged=true;
-      if(!current()) return;
-      // A replay can return a historical receipt, so only a fresh owner read is displayed.
-      const fresh=await readStoreProfile(storeId,actorId,controller.signal);
-      if(!current()) return;
+      const result = await claimProfileChange(recoveryPort, recovery, draft, controller.signal);
+      claimed = result.recovery;
+      controller.signal.throwIfAborted();
+      let conflict = false;
+      try {
+        await saveStoreProfile(storeId, actorId, result.command, controller.signal);
+        acknowledged = true;
+      } catch (error) {
+        // The owner checks the original operation under lock before its version.
+        // Only this exact rejection proves that this versioned write did not commit.
+        if (!(error instanceof DshPublicError && error.status === 409 && error.code === "STORE_PROFILE_VERSION_CONFLICT")) throw error;
+        conflict = true;
+      }
+      await settleProfileChange(recoveryPort, result.recovery);
+      if (!current()) return;
+      const [fresh, reopened] = await Promise.all([
+        readStoreProfile(storeId, actorId, controller.signal),
+        openProfileRecovery(recoveryPort, { actorId, storeId }),
+      ]);
+      if (!current()) return;
       setName(fresh.name);
       setDescription(fresh.description);
-      setPending(null);
-      setSnapshot({scope,profile:fresh,loading:false,message:"تم تأكيد بيانات المتجر لدى DSH."});
+      setView({ revision: reload, profile: fresh, recovery: reopened, loading: false, message: conflict ? "رفض DSH الإصدار القديم. راجع أحدث البيانات قبل الحفظ مجددًا." : "تم تأكيد الحفظ لدى DSH وقراءة أحدث بيانات المتجر." });
       onUpdated?.();
-    } catch(error) {
-      if(!current()) return;
-      const status=error && typeof error==="object" && "status" in error?error.status:undefined;
-      const code=error && typeof error==="object" && "code" in error?error.code:undefined;
-      if(!acknowledged && !pending && (status===400 || status===401 || status===403 || (status===409 && code==="STORE_PROFILE_VERSION_CONFLICT"))) {
-        setPending(null);
-        setSnapshot({scope,profile:null,loading:false,message:"لم يُقبل التعديل. اقرأ أحدث بيانات المتجر قبل المحاولة مجددًا."});
+    } catch (error) {
+      if (!current()) return;
+      if (!claimed && error instanceof Error && error.message === "PROFILE_RECOVERY_MISMATCH") {
+        setView(previous => ({ ...previous, message: "أدخل الاسم والوصف الأصليين للعملية المعلقة؛ لا يمكن استبدالها بعملية جديدة." }));
       } else {
-        // Never generate a different operation after an ambiguous dispatch.
-        setSnapshot({scope,profile:null,loading:false,message:"لم تتأكد النتيجة. أعد التحقق من العملية نفسها."});
+        // Denial or an unknown receipt is not proof that the original write failed.
+        // Reopen the durable record and revalidate the owner before any retry.
+        setName("");
+        setDescription("");
+        setView({ revision: reload, profile: null, recovery: null, loading: false, message: acknowledged
+          ? "أقرّ DSH الحفظ، لكن تعذّر إكمال الاسترداد أو قراءة أحدث البيانات. أعد القراءة."
+          : "لم تتأكد نتيجة العملية. أعد القراءة للتحقق من سجل الاسترداد دون إنشاء عملية بديلة." });
       }
     } finally {
-      if(current()){busy.current=false;setSaving(false);}
+      if (current()) { busy.current = false; setSaving(false); }
     }
   }
 
-  if(!actorId || !storeId) return <Text style={secondary}>اختر متجرًا من متاجري لعرض بياناته.</Text>;
-  return <View testID="merchant-store-profile" style={{gap:10,padding:16,borderWidth:1,borderColor:theme.borderColor,borderRadius:14,backgroundColor:theme.surface}}>
-    <Text accessibilityRole="header" style={{...text,fontSize:20,fontWeight:"700"}}>بيانات المتجر</Text>
-    {!visible || visible.loading?<ActivityIndicator accessibilityLabel="جارٍ قراءة بيانات المتجر" color={theme.interactiveText}/>:null}
-    {visible?.message?<Text accessibilityRole="alert" style={{color:theme.warningText}}>{visible.message}</Text>:null}
-    {profile?<>
-      <Text style={secondary}>معرّف المتجر: {profile.storeId} · الإصدار {profile.version}</Text>
-      <Text style={text}>اسم المتجر</Text>
-      <TextInput accessibilityLabel="اسم المتجر" value={name} onChangeText={setName} editable={!profile.published&&!pending&&!saving} maxLength={120} style={{...control,...text}}/>
-      <Text style={text}>وصف المتجر</Text>
-      <TextInput accessibilityLabel="وصف المتجر" value={description} onChangeText={setDescription} editable={!profile.published&&!pending&&!saving} multiline maxLength={1000} style={{...control,...text,minHeight:88,textAlignVertical:"top"}}/>
-      {profile.published?<Text style={secondary}>بيانات المتجر المنشور للقراءة فقط ضمن هذه الصلاحية.</Text>:null}
-    </>:null}
-    {profile && !profile.published || pending?<Pressable accessibilityRole="button" accessibilityState={{disabled:!canSave}} disabled={!canSave} style={{...control,opacity:canSave?1:0.5}} onPress={()=>void save()}>
-      <Text style={{color:theme.interactiveText}}>{pending?"التحقق من الحفظ السابق":"حفظ بيانات المتجر"}</Text>
-    </Pressable>:null}
-    {!pending&&!saving&&!visible?.loading?<Pressable accessibilityRole="button" style={control} onPress={()=>setReload(value=>value+1)}>
-      <Text style={{color:theme.interactiveText}}>تحديث بيانات المتجر</Text>
-    </Pressable>:null}
+  return <View testID="merchant-store-profile" style={{ gap: 10, padding: 16, borderWidth: 1, borderRadius: 14, borderColor: theme.borderColor, backgroundColor: theme.surface }}>
+    <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>بيانات المتجر</Text>
+    {view.loading ? <ActivityIndicator accessibilityLabel="جارٍ قراءة بيانات المتجر" color={theme.interactiveText} /> : null}
+    {view.message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{view.message}</Text> : null}
+    {pending ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>توجد عملية حفظ معلقة بالإصدار {pending.expectedVersion}. لاستردادها أدخل الاسم والوصف نفسيهما. لا يُحفظ النص محليًا.</Text> : null}
+    {profile ? <>
+      <Text style={{ color: theme.colorSecondary }}>معرّف المتجر: {profile.storeId} · الإصدار {profile.version}</Text>
+      <Text style={{ color: theme.color }}>اسم المتجر</Text>
+      <TextInput accessibilityLabel="اسم المتجر" value={name} onChangeText={setName} editable={!profile.published && !saving} maxLength={120} style={{ ...control, color: theme.color }} />
+      <Text style={{ color: theme.color }}>وصف المتجر</Text>
+      <TextInput accessibilityLabel="وصف المتجر" value={description} onChangeText={setDescription} editable={!profile.published && !saving} multiline maxLength={1000} style={{ ...control, color: theme.color, minHeight: 88, textAlignVertical: "top" }} />
+      {profile.published ? <Text style={{ color: theme.colorSecondary }}>بيانات المتجر المنشور للقراءة فقط. {pending ? "لا يمكن تأكيد العملية المعلقة بهذه الصلاحية." : ""}</Text> : null}
+      {!profile.published ? <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave} style={{ ...control, opacity: canSave ? 1 : 0.5 }} onPress={() => void save()}>
+        <Text style={{ color: theme.interactiveText }}>{pending ? "التحقق من الحفظ السابق" : "حفظ بيانات المتجر"}</Text>
+      </Pressable> : null}
+    </> : null}
+    {!saving && !view.loading ? <Pressable accessibilityRole="button" style={control} onPress={refresh}>
+      <Text style={{ color: theme.interactiveText }}>تحديث بيانات المتجر</Text>
+    </Pressable> : null}
   </View>;
+}
+
+export default function StoreProfile({ storeId = "", actorId = "", onUpdated }: Readonly<{ storeId?: string; actorId?: string; onUpdated?: (() => void) | undefined }> = {}) {
+  const { theme } = useMobileAppearance();
+  if (!actorId || !storeId) return <Text style={{ color: theme.colorSecondary }}>اختر متجرًا من متاجري لعرض بياناته.</Text>;
+  return <StoreProfileScope key={JSON.stringify([actorId, storeId])} storeId={storeId} actorId={actorId} onUpdated={onUpdated} />;
 }
