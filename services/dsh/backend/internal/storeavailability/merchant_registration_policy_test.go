@@ -64,6 +64,7 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 		{"operator without policy right", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permissionDenied: true}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 403},
 		{"invalid city", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/CITY_INVALID/store-registration-policy/MARKETPLACE", true, "", "", 400},
 		{"invalid relation", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/SHADOW", true, "", "", 400},
+		{"invalid PATCH relation", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/SHADOW", true, "", "", 400},
 		{"query injected", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE?actorId=other", true, "", "", 400},
 		{"HEAD disallowed", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "HEAD", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 405},
 		{"invalid JSON", fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, "PATCH", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, `{"unexpected":"field"}`, "", 400},
@@ -310,6 +311,91 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if err = independent.QueryRowContext(ctx, "SELECT published FROM "+schema+".stores WHERE id=$1", registered.Store.ID).Scan(&published); err != nil || published {
 		t.Fatalf("closed policy changed existing Store publication: %v %v", published, err)
 	}
+	// Recheck current authority across reads and before command dispatch.
+	for _, tc := range []struct {
+		name, method, secondActor string
+		resolveErr, permissionErr error
+		want                      int
+	}{
+		{"current unchanged", "GET", "", nil, nil, 200},
+		{"current revoked", "GET", "", ErrUnauthorized, nil, 401},
+		{"current other actor", "GET", "operator-b", nil, nil, 403},
+		{"current permission lost", "GET", "", nil, ErrForbidden, 403},
+		{"current identity unavailable", "GET", "", ErrIdentityUnavailable, nil, 503},
+		{"command revoked", "PATCH", "", ErrUnauthorized, nil, 401},
+		{"command other actor", "PATCH", "operator-b", nil, nil, 403},
+		{"command permission lost", "PATCH", "", nil, ErrForbidden, 403},
+		{"command identity unavailable", "PATCH", "", ErrIdentityUnavailable, nil, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := &fulfillmentTransportIdentity{secondActor: tc.secondActor, secondResolveErr: tc.resolveErr, secondPermissionErr: tc.permissionErr}
+			scoped, err := NewMerchantStoreRegistrar(id, grants)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := NewStoreRegistrationPolicyHandler(scoped)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := endpoint
+			var body []byte
+			if tc.method == "PATCH" {
+				target = strings.Replace(endpoint, "MARKETPLACE", "DIRECT", 1)
+				command := registrationPolicyFixture()
+				command.OperationID = "authority-" + strings.ReplaceAll(tc.name, " ", "-")
+				body, err = json.Marshal(command)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := httptest.NewRequest(tc.method, target, bytes.NewReader(body))
+			r.Header.Set("Authorization", "Bearer verified")
+			if tc.method == "PATCH" {
+				r.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want || id.resolves != 2 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("status=%d want=%d resolves=%d body=%s", w.Code, tc.want, id.resolves, w.Body.String())
+			}
+			if tc.want != 200 && (bytes.Contains(w.Body.Bytes(), []byte(first.TermsText)) || bytes.Contains(w.Body.Bytes(), []byte("\"policy\":"))) {
+				t.Error("revoked authority received private policy evidence")
+			}
+		})
+	}
+	// A failed owner read must not release an invented current policy.
+	closed, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unavailableGrants, err := NewPostgresStoreGrants(closed, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailableOwner, err := NewMerchantStoreRegistrar(fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, unavailableGrants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailableHandler, err := NewStoreRegistrationPolicyHandler(unavailableOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest("GET", endpoint, nil)
+	request.Header.Set("Authorization", "Bearer synthetic")
+	response := httptest.NewRecorder()
+	unavailableHandler.ServeHTTP(response, request)
+	if response.Code != 503 || bytes.Contains(response.Body.Bytes(), []byte(first.TermsText)) {
+		t.Fatalf("failed owner read admitted: %d %s", response.Code, response.Body.String())
+	}
+
+	var directCommands int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_registration_policy_commands WHERE relation='DIRECT'").Scan(&directCommands); err != nil || directCommands != 0 {
+		t.Errorf("stale authorization persisted %d commands: %v", directCommands, err)
+	}
+
 }
 
 func TestRegistrationRevisionExactDomain(t *testing.T) {
