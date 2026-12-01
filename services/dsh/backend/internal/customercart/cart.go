@@ -14,6 +14,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
@@ -56,11 +57,10 @@ type Handler struct {
 	identity Identity
 }
 
-var schemaRule = regexp.MustCompile(`^dsh_test_[a-z0-9_]{1,50}$`)
 var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
-	if db == nil || identity == nil || !schemaRule.MatchString(schema) {
+	if db == nil || identity == nil || !ownerschema.Isolated(schema) {
 		return nil, errors.New("Customer Cart requires isolated DSH owner and Identity")
 	}
 	h := &Handler{db: db, schema: schema, identity: identity}

@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"regexp"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -16,7 +16,7 @@ import (
 func SeedFreshSyntheticRegistration(ctx context.Context, tx *sql.Tx, schema string) error {
 	if tx == nil || os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
 		os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") != "true" ||
-		!regexp.MustCompile("^dsh_test_[a-z0-9_]{1,54}$").MatchString(schema) {
+		!ownerschema.Isolated(schema) {
 		return errors.New("synthetic registration bootstrap scope denied")
 	}
 	var database string
@@ -124,7 +124,7 @@ const (
 // ordinary ACL grants. PostgreSQL records ownership cluster-wide in pg_shdepend;
 // namespace CREATE must also be absent across the connected database.
 func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) error {
-	if db == nil || schema == "dsh" || !postgresSchemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return errors.New("DSH development database scope invalid")
 	}
 	var admitted bool

@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -20,10 +20,8 @@ type PostgresRepository struct {
 	schema string
 }
 
-var isolatedSchema = regexp.MustCompile("^dsh_test_[a-z0-9_]+$")
-
 func NewPostgresRepository(db *sql.DB, schema string) (*PostgresRepository, error) {
-	if db == nil || len(schema) > 63 || !isolatedSchema.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresRepository{db: db, schema: schema}, nil

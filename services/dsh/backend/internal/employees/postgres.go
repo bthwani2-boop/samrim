@@ -14,10 +14,9 @@ import (
 )
 
 var (
-	isolatedSchema = regexp.MustCompile(`^dsh_test_[a-z0-9_]{1,54}$`)
-	recordID       = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
-	errConflict    = errors.New("employee registration operation already used")
-	errScope       = errors.New("employee employer scope denied")
+	recordID    = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+	errConflict = errors.New("employee registration operation already used")
+	errScope    = errors.New("employee employer scope denied")
 )
 
 const pageSize = 30

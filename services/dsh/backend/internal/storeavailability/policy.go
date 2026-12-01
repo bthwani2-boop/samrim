@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -24,7 +25,7 @@ type PostgresPolicySource struct {
 }
 
 func NewPostgresPolicySource(db *sql.DB, schema string) (*PostgresPolicySource, error) {
-	if db == nil || !postgresSchemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresPolicySource{db: db, schema: schema}, nil

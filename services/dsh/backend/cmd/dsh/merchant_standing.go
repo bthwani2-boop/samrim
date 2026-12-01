@@ -5,15 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"regexp"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 const isolatedDSHVerifierURL = "https://identity:3343"
-
-var isolatedDSHSchema = regexp.MustCompile(`^dsh_test_[a-z0-9_]+$`)
 
 func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing http.Handler) (http.Handler, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING") != "true" {
@@ -21,7 +19,7 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
 		os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) || listen != "0.0.0.0:8080" ||
+		!ownerschema.Isolated(schema) || listen != "0.0.0.0:8080" ||
 		os.Getenv("DSH_IDENTITY_VERIFIER_URL") != isolatedDSHVerifierURL {
 		return nil, fmt.Errorf("Merchant standing requires an isolated Docker schema and trusted Identity TLS")
 	}

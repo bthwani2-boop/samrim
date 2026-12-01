@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
@@ -24,7 +25,7 @@ func isolatedAvailabilityTransport(listen string, getenv func(string) string) bo
 }
 
 func verifyAvailabilityContainerDatabase(ctx context.Context, db *sql.DB, schema string) error {
-	if db == nil || !isolatedDSHSchema.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return errors.New("Store availability database identity unverified")
 	}
 	var verified bool

@@ -9,6 +9,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/employees"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen string, existing http.Handler) (http.Handler, error) {
@@ -17,7 +18,7 @@ func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen str
 	}
 	// Use the same verified DSH transport as protected Store availability.
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) || !isolatedAvailabilityTransport(listen, os.Getenv) {
+		!ownerschema.Isolated(schema) || !isolatedAvailabilityTransport(listen, os.Getenv) {
 		return nil, errors.New("employee directory requires isolated DSH schema and verified transport")
 	}
 	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))

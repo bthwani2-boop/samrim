@@ -316,3 +316,19 @@ func TestCustomerReadRepresentationAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomerCartOwnerSchemaDomain(t *testing.T) {
+	for _, size := range []int{1, 50, 51, 54, 55} {
+		schema := "dsh_test_" + strings.Repeat("a", size)
+		handler, err := NewHandler(&sql.DB{}, schema, commandAdmissionIdentity{})
+		want := size <= 54
+		if (err == nil && handler != nil) != want {
+			t.Errorf("schema length %d: admitted=%v want=%v", len(schema), err == nil, want)
+		}
+	}
+	for _, schema := range []string{"dsh", "public", "dsh_test_", "identity_test_dev", "dsh_test_a.b", "dsh_test_ع", "dsh_test_A", "dsh_test_a\x00"} {
+		if handler, err := NewHandler(&sql.DB{}, schema, commandAdmissionIdentity{}); err == nil || handler != nil {
+			t.Errorf("invalid isolated schema admitted: %q", schema)
+		}
+	}
+}

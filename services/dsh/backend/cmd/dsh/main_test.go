@@ -523,6 +523,8 @@ func TestDSHServingAddressAdmission(t *testing.T) {
 		{"local in Docker", "127.0.0.1:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
 		{"missing isolation", "0.0.0.0:8080", "true", "", "dsh_test_dev", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
 		{"protected schema", "0.0.0.0:8080", "true", "true", "dsh", "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
+		{"maximum schema", "0.0.0.0:8080", "true", "true", "dsh_test_" + strings.Repeat("a", 54), "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, "0.0.0.0:8080"},
+		{"truncated schema", "0.0.0.0:8080", "true", "true", "dsh_test_" + strings.Repeat("a", 55), "bthwani_dsh_dev", "postgres", isolatedDSHVerifierURL, ""},
 		{"foreign database", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_refoundation", "postgres", isolatedDSHVerifierURL, ""},
 		{"foreign DB host", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "outside.invalid", isolatedDSHVerifierURL, ""},
 		{"plaintext verifier", "0.0.0.0:8080", "true", "true", "dsh_test_dev", "bthwani_dsh_dev", "postgres", "http://identity:3302", ""},

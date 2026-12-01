@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 
 	"github.com/lib/pq"
 )
@@ -20,7 +21,7 @@ type PostgresStoreGrants struct {
 }
 
 func NewPostgresStoreGrants(db *sql.DB, schema string) (*PostgresStoreGrants, error) {
-	if db == nil || !postgresSchemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresStoreGrants{db: db, schema: schema}, nil

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -19,8 +19,6 @@ type Owner struct {
 	DB     *sql.DB
 	Schema string
 }
-
-var identifier = regexp.MustCompile(`^(dsh|dsh_test_[a-z0-9_]{1,54})$`)
 
 // Fresh bootstrap and synthetic import are isolated developer-only operations. Do not accept a similarly
 // named production/donor database even when it contains a dsh_test_* schema.
@@ -33,8 +31,7 @@ func isRegressionFixtureDatabase(name string) bool {
 }
 
 func (o *Owner) isIsolatedTestOwner() bool {
-	return o != nil && o.DB != nil && identifier.MatchString(o.Schema) &&
-		strings.HasPrefix(o.Schema, "dsh_test_") && len(o.Schema) > len("dsh_test_") &&
+	return o != nil && o.DB != nil && ownerschema.Isolated(o.Schema) &&
 		os.Getenv("BTHWANI_ISOLATED_TEST_MODE") == "true"
 }
 
@@ -50,7 +47,7 @@ func requireRefoundationDatabase(ctx context.Context, tx *sql.Tx) error {
 }
 
 func New(db *sql.DB, schema string) (*Owner, error) {
-	if db == nil || !identifier.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, errors.New("invalid DSH schema identifier")
 	}
 	return &Owner{DB: db, Schema: schema}, nil

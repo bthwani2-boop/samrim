@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -31,7 +32,7 @@ func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Han
 		return public, nil
 	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) {
+		!ownerschema.Isolated(schema) {
 		return nil, fmt.Errorf("protected Store operations require a dedicated dsh_test_* database schema")
 	}
 	listen := os.Getenv("DSH_LISTEN_ADDR")
@@ -93,7 +94,7 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 		return public, nil
 	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
+		!ownerschema.Isolated(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
 		return nil, fmt.Errorf("Customer Cart requires isolated DSH schema and loopback-only transport")
 	}
 	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
@@ -223,7 +224,7 @@ func admitDSHServingAddress(schema string, getenv func(string) string) (string, 
 	case "true":
 		if address != "0.0.0.0:8080" ||
 			getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-			!isolatedDSHSchema.MatchString(schema) ||
+			!ownerschema.Isolated(schema) ||
 			getenv("REF_POSTGRES_DB") != storeavailability.DevelopmentDatabase ||
 			!isolatedAvailabilityTransport(address, getenv) {
 			return "", denied

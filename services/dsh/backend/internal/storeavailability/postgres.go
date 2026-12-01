@@ -3,8 +3,8 @@ package storeavailability
 import (
 	"database/sql"
 	"errors"
-	"regexp"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -15,10 +15,8 @@ type PostgresRepository struct {
 	schema string
 }
 
-var postgresSchemaRule = regexp.MustCompile(`^(dsh|dsh_test_[a-z0-9_]{1,54})$`)
-
 func NewPostgresRepository(db *sql.DB, schema string) (*PostgresRepository, error) {
-	if db == nil || !postgresSchemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresRepository{db: db, schema: schema}, nil

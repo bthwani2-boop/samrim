@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -68,7 +69,7 @@ type MerchantStoreRegistrar struct {
 }
 
 func NewMerchantStoreRegistrar(identity IdentitySessions, grants *PostgresStoreGrants) (*MerchantStoreRegistrar, error) {
-	if identity == nil || grants == nil || grants.db == nil || !postgresSchemaRule.MatchString(grants.schema) {
+	if identity == nil || grants == nil || grants.db == nil || !ownerschema.Valid(grants.schema) {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	return &MerchantStoreRegistrar{identity: identity, grants: grants}, nil

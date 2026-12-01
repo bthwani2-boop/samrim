@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -18,7 +19,7 @@ type PostgresInterestRepository struct {
 }
 
 func NewPostgresInterestRepository(db *sql.DB, schema string) (*PostgresInterestRepository, error) {
-	if db == nil || len(schema) > 63 || !isolatedSchema.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresInterestRepository{db: db, schema: schema}, nil

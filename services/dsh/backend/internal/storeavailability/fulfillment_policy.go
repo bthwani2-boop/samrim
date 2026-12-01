@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -47,7 +48,7 @@ func canonicalFulfillmentModes(modes []string) ([]string, bool) {
 }
 
 func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, write bool) (*sql.Tx, error) {
-	if source == nil || source.db == nil || !strings.HasPrefix(source.schema, "dsh_test_") {
+	if source == nil || source.db == nil || !ownerschema.Isolated(source.schema) {
 		return nil, ErrPolicyUnavailable
 	}
 	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}

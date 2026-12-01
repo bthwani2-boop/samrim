@@ -14,6 +14,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
@@ -73,7 +74,7 @@ func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool
 }
 
 func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identitySessions) (http.Handler, error) {
-	if db == nil || !isolatedSchema.MatchString(schema) || identity == nil {
+	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
 	var ready bool

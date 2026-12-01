@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -19,7 +20,6 @@ var (
 	ErrInvalid     = errors.New("INVALID_REQUEST")
 	ErrNotFound    = errors.New("NOT_FOUND")
 	ErrUnavailable = errors.New("OWNER_UNAVAILABLE")
-	schemaRule     = regexp.MustCompile("^dsh_test_[a-z0-9_]+$")
 	idRule         = regexp.MustCompile("^captain-standing-[1-9][0-9]{0,18}$")
 )
 
@@ -46,7 +46,7 @@ type Repository struct {
 }
 
 func NewRepository(db *sql.DB, schema string) (*Repository, error) {
-	if db == nil || len(schema) > 63 || !schemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return nil, ErrInvalid
 	}
 	return &Repository{db: db, table: pq.QuoteIdentifier(schema) + ".actor_notifications"}, nil

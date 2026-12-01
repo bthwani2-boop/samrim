@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -92,7 +93,7 @@ func NewMerchantCatalogDraftHistoryHandler(identity IdentitySessions, db *sql.DB
 }
 
 func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema string, kind merchantCatalogReadKind) (http.Handler, error) {
-	if identity == nil || db == nil || !postgresSchemaRule.MatchString(schema) {
+	if identity == nil || db == nil || !ownerschema.Valid(schema) {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
