@@ -39,20 +39,39 @@ function unwrap(node) {
   return node;
 }
 
-// Keep the full statically visible string domain, including an unknown
-// alternative. A mixed property name must never erase a known obligation.
+// Analyze only authored string expressions. Opaque values remain unknown;
+// exhausting the finite-domain budget is a distinct, rejecting outcome.
+const domainLimit = 32;
+const exhausted = Symbol("exhausted string domain");
+
+function union(left, right) {
+  const values = [...new Set([...left, ...right])];
+  return values.includes(exhausted) || values.length > domainLimit ? [exhausted] : values;
+}
+
+function concatenate(left, right) {
+  if (left.includes(exhausted) || right.includes(exhausted) ||
+      left.length * right.length > domainLimit) return [exhausted];
+  return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
+}
+
 function strings(value) {
   const node = unwrap(value);
   if (!node) return [null];
   if (node.type === "StringLiteral") return [node.value];
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0) return [node.quasis[0].value.cooked];
+  if (node.type === "TemplateLiteral") {
+    let domain = [node.quasis[0].value.cooked];
+    for (let index = 0; index < node.expressions.length; index++) {
+      domain = concatenate(concatenate(domain, strings(node.expressions[index])),
+        [node.quasis[index + 1].value.cooked]);
+    }
+    return domain;
+  }
   if (node.type === "ConditionalExpression") {
-    return [...new Set([...strings(node.consequent), ...strings(node.alternate)])];
+    return union(strings(node.consequent), strings(node.alternate));
   }
   if (node.type === "BinaryExpression" && node.operator === "+") {
-    const left = strings(node.left), right = strings(node.right);
-    if (left.length * right.length > 32) return [null];
-    return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
+    return concatenate(strings(node.left), strings(node.right));
   }
   return [null];
 }
@@ -64,7 +83,7 @@ function propertyNames(node, computed = false) {
 
 function propertyName(node, computed = false) {
   const names = propertyNames(node, computed);
-  return names.length === 1 ? names[0] : null;
+  return names.length === 1 && typeof names[0] === "string" ? names[0] : null;
 }
 
 function documentRoot(program) {
@@ -227,6 +246,7 @@ export function sourceViolations(source, filename) {
       enter(path) {
         const { node, parent } = path;
         const names = authorityNames(node, parent);
+        if (names.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
         if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
         if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
         if (path.isJSXOpeningElement()) {
@@ -240,6 +260,7 @@ export function sourceViolations(source, filename) {
         }
         if ((path.isObjectProperty() || path.isObjectMethod()) && path.parentPath.isObjectExpression()) {
           const keys = propertyNames(node.key, node.computed);
+          if (keys.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
           for (const name of keys) {
             checkValue(name, node.value, node, name === "direction" && keys.length === 1 && httpMessageOptions(path));
           }
@@ -249,7 +270,6 @@ export function sourceViolations(source, filename) {
         }
       },
     });
-
   } catch (error) {
     issue(error.node, "authored source lexical analysis failed");
   }

@@ -311,3 +311,30 @@ test("every statically visible directional property alternative retains its admi
     'import {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(reply,{[compact?"direction":"direction"]:"response"});',
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
+
+test("bounded literal domains distinguish unknown input from incomplete analysis", () => {
+  const wide = `(a?"text":b?"b":c?"c":d?"d":e?"e":"f")+(g?"Align":h?"h":i?"i":j?"j":k?"k":"l")`;
+  for (const source of [
+    'const style={[`text${"Align"}`]:"right"};',
+    'const style={[`text${x?"Align":"Color"}`]:"right"};',
+    'Native[`I18n${"Manager"}`];',
+    'Router[`Locale${"Provider"}`];',
+    'const {[`force${"RTL"}`]:mutate}=Native;',
+    'I18nManager[`is${unknown}`];',
+    'const style={textAlign:`cen${unknown}`};',
+    `style[${wide}]="left";`,
+    `const style={[${wide}]:"center"};`,
+    `Native[${wide}];`,
+    `const {[${wide}]:value}=Native;`,
+    `const style={[x?(${wide}):"color"]:"center"};`,
+  ]) rejected(source);
+  for (const source of [
+    'const style={textAlign:`cen${"ter"}`};',
+    'const style={[`text${x?"Align":"Color"}`]:"center"};',
+    'I18nManager[`is${"RTL"}`];',
+    'const style={textAlign:`${x?"auto":"center"}`};',
+    'const result=collection[unknown];',
+    'const style={[`background${unknown}`]:"red"};',
+    'const style={[`background${"Color"}`]:"red"};',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
