@@ -6,10 +6,41 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
+
+// Faults occur at the real HTTP session boundary; the existing native command
+// and its actual isolated PostgreSQL journal remain unchanged by the fixture.
+func sandboxFaultIdentity(t *testing.T, token string, observe func(int32) (string, time.Time, int)) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions/current" || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Errorf("unexpected sandbox authority request: %s %s", r.Method, r.URL.Path)
+		}
+		actor, expiry, status := observe(calls.Add(1))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if status != http.StatusOK {
+			code := "OWNER_UNAVAILABLE"
+			if status == http.StatusUnauthorized {
+				code = "UNAUTHORIZED"
+				w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"actorId": actor, "role": "customer", "sessionExpiresAt": expiry.Format(time.RFC3339Nano)})
+	}))
+	return server, &calls
+}
 
 func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identityDB *sql.DB,
 	sandboxDSN, identity, wallet, revoked, customer, other, merchant string,
@@ -28,6 +59,34 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		return runSandboxFunding(ctx, "reverse-sandbox-funding", []string{reference}, strings.NewReader(token+"\r\n"), output,
 			func(key string) string { return env[key] })
 	}
+	// Exercise the command's externally observable receipt, including denials,
+	// with the same operation identity and the real owner database.
+	fault := func(command string, args []string, failAt int32, status int, switched bool, expected string) {
+		t.Helper()
+		owner, reads := sandboxFaultIdentity(t, customer, func(call int32) (string, time.Time, int) {
+			actor := "wallet-two"
+			observed := http.StatusOK
+			if call >= failAt {
+				observed = status
+				if switched {
+					actor = "wallet-one"
+				}
+			}
+			return actor, time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), observed
+		})
+		defer owner.Close()
+		var out strings.Builder
+		err := runSandboxFunding(ctx, command, args, strings.NewReader(customer+"\n"), &out, func(key string) string {
+			if key == "WLT_IDENTITY_ORIGIN" {
+				return owner.URL
+			}
+			return env[key]
+		})
+		if err == nil || !strings.Contains(err.Error(), expected) || out.Len() != 0 || reads.Load() != failAt {
+			t.Errorf("sandbox authority released or misclassified result: command=%s calls=%d stdout=%q err=%v expected=%q", command, reads.Load(), out.String(), err, expected)
+		}
+	}
+
 	command := "SELECT wlt.post_sandbox_customer_funding('denied-command', 'wallet-two', 9)"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
@@ -108,8 +167,27 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
+	// A current session must be rechecked even on a business denial, and a
+	// committed posting must not release its receipt after session loss.
+	fault("post-sandbox-funding", []string{"concurrent-credit", "8"}, 2, http.StatusUnauthorized, false, "current Customer session")
+	fault("reverse-sandbox-funding", []string{"missing-credit"}, 2, http.StatusUnauthorized, false, "current Customer session")
+	fault("post-sandbox-funding", []string{"revoked-before-post", "9"}, 2, http.StatusUnauthorized, false, "current Customer session")
+	var authorityCount int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference='revoked-before-post'").Scan(&authorityCount); err != nil || authorityCount != 0 {
+		t.Fatalf("revoked precommit changed durable journal: %d %v", authorityCount, err)
+	}
+	fault("post-sandbox-funding", []string{"interrupted-credit", "9"}, 3, http.StatusUnauthorized, false, "unconfirmed")
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='sandbox-interrupted-credit' AND actor_id='wallet-two' AND amount_yer=9").Scan(&authorityCount); err != nil || authorityCount != 1 {
+		t.Fatalf("postcommit unknown must preserve one credit: %d %v", authorityCount, err)
+	}
+	fault("post-sandbox-funding", []string{"interrupted-credit", "9"}, 3, http.StatusOK, true, "unconfirmed")
+	fault("post-sandbox-funding", []string{"interrupted-credit", "9"}, 3, http.StatusServiceUnavailable, false, "unconfirmed")
+
 	if err := run(customer, "interrupted-credit", "9", lostConfirmation{}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("expected lost result delivery, got %v", err)
+	}
+	if err := run(customer, "interrupted-credit", "9", shortSandboxConfirmation{}); !errors.Is(err, io.ErrShortWrite) || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("short receipt must remain unconfirmed: %v", err)
 	}
 	var replay strings.Builder
 	if err := run(customer, "interrupted-credit", "9", &replay); err != nil || replay.String() != "REPLAYED\n" {
@@ -190,6 +268,13 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	if err := json.Unmarshal(body, &balance); err != nil || balance["balanceYer"] != "57" || balance["availableYer"] != "57" {
 		t.Fatalf("released funds must be available again: %s", body)
 	}
+	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusUnauthorized, false, "unconfirmed")
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='sandbox_reversal-interrupted-credit' AND reverses_funding_id='sandbox-interrupted-credit'").Scan(&authorityCount); err != nil || authorityCount != 1 {
+		t.Fatalf("postcommit unknown must preserve one reversal: %d %v", authorityCount, err)
+	}
+	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusOK, true, "unconfirmed")
+	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusServiceUnavailable, false, "unconfirmed")
+
 	if err := reverse(customer, "interrupted-credit", lostConfirmation{}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("expected lost reversal confirmation, got %v", err)
 	}
@@ -280,6 +365,11 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	})
 	t.Log("WLT sandbox funding, reversal and provider-confirmed credit: Identity binding, least privilege, concurrency, lost confirmations and durable HTTP readback passed")
 }
+
+// Fault injection for an incomplete CLI delivery, not a replacement writer.
+type shortSandboxConfirmation struct{}
+
+func (shortSandboxConfirmation) Write(p []byte) (int, error) { return len(p) - 1, nil }
 
 type lostConfirmation struct{}
 

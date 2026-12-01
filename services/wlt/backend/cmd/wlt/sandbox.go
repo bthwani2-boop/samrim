@@ -57,6 +57,12 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(output, state)
-	return err
+	written, err := fmt.Fprintln(output, state)
+	if err == nil && written != len(state)+1 {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return fmt.Errorf("sandbox receipt delivery unconfirmed; retry the same reference and payload: %w", err)
+	}
+	return nil
 }
