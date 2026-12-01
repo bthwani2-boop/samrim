@@ -362,3 +362,37 @@ test("both HTTP directions reject lone escaped surrogates in every JSON string p
     }
   }
 });
+
+test("absolute JSON admission deadline rejects late complete and empty-chunk streams in both directions", async t => {
+  for (const direction of ["request", "response"]) {
+    for (const mode of ["late payload", "empty chunks"]) {
+      await t.test(direction + " " + mode, async () => {
+        let pulls = 0;
+        let cancels = 0;
+        const stream = new ReadableStream({
+          pull(controller) {
+            pulls++;
+            if (mode === "late payload" || pulls <= 10) {
+              const start = performance.now();
+              while (performance.now() - start < (mode === "late payload" ? 35 : 4)) {
+                // A ready producer can consume elapsed time before timer callbacks run.
+              }
+            }
+            if (mode === "empty chunks" && pulls <= 10) controller.enqueue(new Uint8Array(0));
+            else if (pulls === 1 || mode === "empty chunks" && pulls === 11) controller.enqueue(encoder.encode("{}"));
+            else controller.close();
+          },
+          cancel() { cancels++; },
+        }, { highWaterMark: 0 });
+        const message = direction === "request"
+          ? new Request("http://127.0.0.1/api", { method: "POST", body: stream, duplex: "half", headers })
+          : new Response(stream, { headers });
+        assert.equal(await readBoundedJSON(message, {
+          direction, signal: new AbortController().signal, maxBytes: 32, timeoutMs: 5,
+        }), null);
+        assert.equal(cancels, 1);
+        assert.equal(stream.locked, false);
+      });
+    }
+  }
+});
