@@ -151,8 +151,8 @@ paths:
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
     patch:
       operationId: changeMerchantStoreProfile
-      summary: Change name and description of an owned unpublished Store
-      description: Requires a current Merchant session and exact ownership. Full name and description replacement, version check, immutable operation replay. No change to Store ownership, location, category, relation or publication.
+      summary: Change an owned unpublished Store profile or recover its exact committed receipt
+      description: Requires a current Merchant session and exact ownership. Fresh changes require an unpublished Store and the current expected version. Exact committed commands replay the original unpublished profile snapshot even after publication; no new write occurs. Read GET for current publication and version. An owned published Store with no prior command rejects the fresh write with STORE_PROFILE_PUBLISHED; this is a current-state rejection, not a terminal operation receipt. Foreign or revoked access is never a definitive receipt. No change to Store ownership, location, category, relation or publication.
       security: [{ OpaqueSession: [] }]
       requestBody:
         required: true

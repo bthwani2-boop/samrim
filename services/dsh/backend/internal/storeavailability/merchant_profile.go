@@ -13,7 +13,10 @@ import (
 	"github.com/lib/pq"
 )
 
-var ErrStoreProfileVersionConflict = errors.New("STORE_PROFILE_VERSION_CONFLICT")
+var (
+	ErrStoreProfileVersionConflict = errors.New("STORE_PROFILE_VERSION_CONFLICT")
+	ErrStoreProfilePublished       = errors.New("STORE_PROFILE_PUBLISHED")
+)
 
 // Store profile is an owned draft projection, not publication or location authority.
 type MerchantStoreProfile struct {
@@ -36,7 +39,8 @@ type MerchantStoreProfileResult struct {
 }
 
 func validProfileText(s string, min, max int) bool {
-	return utf8.ValidString(s) && s == strings.TrimSpace(s) && utf8.RuneCountInString(s) >= min && utf8.RuneCountInString(s) <= max && !strings.ContainsFunc(s, unicode.IsControl)
+	length := utf8.RuneCountInString(s)
+	return utf8.ValidString(s) && s == strings.TrimSpace(s) && length >= min && length <= max && !strings.ContainsFunc(s, unicode.IsControl)
 }
 func validateProfileChange(c MerchantStoreProfileChange) bool {
 	return operationIDRule.MatchString(c.OperationID) && c.ExpectedVersion >= 1 && c.ExpectedVersion < 9007199254740991 && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
@@ -96,8 +100,9 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	// Serialize operation identity across all stores of this actor. The Store
-	// row lock also serializes concurrent profile changes/publication.
+
+	// Serialize the actor-scoped operation key and the owned Store row before
+	// deciding replay versus a fresh draft-only mutation.
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84933,hashtext($1))", actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
@@ -105,34 +110,46 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
-	if p.Published {
-		return MerchantStoreProfileResult{}, ErrForbidden
-	}
+	schema := pq.QuoteIdentifier(s.grants.schema)
 	var priorStore, priorName, priorDescription string
 	var priorExpected, priorVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
+	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+schema+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
 	replay := err == nil
-	if replay {
+	switch {
+	case replay:
 		if priorStore != storeID || priorExpected != change.ExpectedVersion || priorName != change.Name || priorDescription != change.Description {
 			return MerchantStoreProfileResult{}, ErrOperationConflict
 		}
-		p.Name, p.Description, p.Version = priorName, priorDescription, priorVersion
-	} else {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
-		}
-		if p.Version != change.ExpectedVersion {
+		// Commands were committed only for unpublished Stores. A receipt
+		// describes the original mutation, never current publication state.
+		p = MerchantStoreProfile{StoreID: storeID, ActorID: actor, Name: priorName, Description: priorDescription, Version: priorVersion}
+	case !errors.Is(err, sql.ErrNoRows):
+		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
+	default:
+		// Publication denies a fresh write, but is not a terminal command
+		// receipt: a future withdrawal may reopen profile editing.
+		if p.Published || p.Version != change.ExpectedVersion {
+			current, authErr := s.actor(ctx, token)
+			if authErr != nil || current != actor {
+				return MerchantStoreProfileResult{}, ErrUnauthorized
+			}
+			if p.Published {
+				return MerchantStoreProfileResult{}, ErrStoreProfilePublished
+			}
 			return MerchantStoreProfileResult{}, ErrStoreProfileVersionConflict
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(s.grants.schema)+`.stores SET name=$1,description=$2,profile_version=profile_version+1,updated_at=now() WHERE id=$3 AND owner_actor_id=$4 AND NOT published AND profile_version=$5`, change.Name, change.Description, storeID, actor, p.Version)
-		if err != nil {
+		result, updateErr := tx.ExecContext(ctx, `UPDATE `+schema+`.stores SET name=$1,description=$2,profile_version=profile_version+1,updated_at=now() WHERE id=$3 AND owner_actor_id=$4 AND NOT published AND profile_version=$5`, change.Name, change.Description, storeID, actor, p.Version)
+		if updateErr != nil {
 			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 		}
-		n, err := result.RowsAffected()
-		if err != nil || n != 1 {
+		n, countErr := result.RowsAffected()
+		if countErr != nil {
+			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
+		}
+		if n != 1 {
 			return MerchantStoreProfileResult{}, ErrStoreProfileVersionConflict
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.store_profile_commands(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, actor, change.OperationID, storeID, p.Version, p.Version+1, p.Name, p.Description, change.Name, change.Description); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+schema+`.store_profile_commands(actor_id,operation_id,store_id,expected_version,result_version,old_name,old_description,result_name,result_description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, actor, change.OperationID, storeID, p.Version, p.Version+1, p.Name, p.Description, change.Name, change.Description); err != nil {
 			return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 		}
 		p.Name, p.Description, p.Version = change.Name, change.Description, p.Version+1
@@ -155,7 +172,8 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 	mux := http.NewServeMux()
 	serve := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if !registrationPublicID.MatchString(r.PathValue("storeID")) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		storeID := r.PathValue("storeID")
+		if !registrationPublicID.MatchString(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}
@@ -167,7 +185,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
 		if r.Method == http.MethodGet {
-			profile, err := service.ReadStoreProfile(ctx, token, r.PathValue("storeID"))
+			profile, err := service.ReadStoreProfile(ctx, token, storeID)
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -190,16 +208,17 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}
-		result, err := service.ChangeStoreProfile(ctx, token, r.PathValue("storeID"), change)
-		if errors.Is(err, ErrStoreProfileVersionConflict) {
-			writeJSON(w, 409, map[string]string{"code": "STORE_PROFILE_VERSION_CONFLICT"})
-			return
-		}
-		if err != nil {
+		result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
+		switch {
+		case errors.Is(err, ErrStoreProfilePublished):
+			writeJSON(w, 403, map[string]string{"code": ErrStoreProfilePublished.Error()})
+		case errors.Is(err, ErrStoreProfileVersionConflict):
+			writeJSON(w, 409, map[string]string{"code": ErrStoreProfileVersionConflict.Error()})
+		case err != nil:
 			writeFailure(w, err)
-			return
+		default:
+			writeJSON(w, 200, result)
 		}
-		writeJSON(w, 200, result)
 	}
 	mux.HandleFunc("GET /v1/stores/{storeID}/profile", serve)
 	mux.HandleFunc("PATCH /v1/stores/{storeID}/profile", serve)

@@ -76,7 +76,7 @@ const failurePolicies = {
   startMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
   advanceMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
   getMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"] } },
-  changeMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"], 409: ["STORE_PROFILE_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
+  changeMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"], 403: ["STORE_OPERATION_FORBIDDEN", "STORE_PROFILE_PUBLISHED"], 409: ["STORE_PROFILE_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listCompanyEmployees: employeeRead,
   getCompanyEmployee: employeeDetail,
   getCompanyEmployeeRegistrationAudit: employeeDetail,

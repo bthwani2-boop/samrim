@@ -1,8 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
-import { claimProfileChange, openProfileRecovery, settleProfileChange } from "./store-profile-recovery.ts";
+import { claimProfileChange, openProfileRecovery, profileRejection, settleProfileChange } from "./store-profile-recovery.ts";
+
+test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", () => {
+  assert.equal(profileRejection(new DshPublicError(409, "STORE_PROFILE_VERSION_CONFLICT")), "version");
+  assert.equal(profileRejection(new DshPublicError(403, "STORE_PROFILE_PUBLISHED")), "published");
+  for (const error of [
+    new DshPublicError(403, "STORE_OPERATION_FORBIDDEN"),
+    new DshPublicError(401, "UNAUTHENTICATED"),
+    new DshPublicError(409, "IDEMPOTENCY_KEY_REUSED"),
+    new DshPublicError(503, "OPERATION_RESULT_UNKNOWN"),
+    new DshPublicError(409, "STORE_PROFILE_PUBLISHED"),
+    { status: 403, code: "STORE_PROFILE_PUBLISHED" },
+  ]) assert.equal(profileRejection(error), null);
+});
 
 function fixture() {
   const storage = new Map();

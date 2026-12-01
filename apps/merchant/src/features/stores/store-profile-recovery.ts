@@ -1,4 +1,4 @@
-import {type MerchantStoreProfileChange,
+import {DshPublicError, type MerchantStoreProfileChange,
   parseRegistrationAttempt, prepareMerchantStoreProfileChange,
   type RegistrationAttempt,
   sameRegistrationGeneration,
@@ -14,6 +14,15 @@ export type ProfileRecoveryPort = {
 type RecordValue = Readonly<{ expectedVersion: number; attempt: RegistrationAttempt }>;
 export type ProfileRecovery = Readonly<{ key: string; record: RecordValue | null }>;
 type Draft = Omit<MerchantStoreProfileChange, "operationId">;
+
+// Distinguish current publication denial from a terminal stale-version
+// rejection. A later withdrawal may admit the original pending command.
+export function profileRejection(error: unknown): "version" | "published" | null {
+  if (!(error instanceof DshPublicError)) return null;
+  if (error.status === 409 && error.code === "STORE_PROFILE_VERSION_CONFLICT") return "version";
+  if (error.status === 403 && error.code === "STORE_PROFILE_PUBLISHED") return "published";
+  return null;
+}
 
 function parse(raw: string | null): RecordValue | null {
   if (raw === null) return null;

@@ -143,6 +143,49 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 	if err != nil || actualName != name || actualDescription != description || owner != "merchant-a" || relation != "DIRECT" || city != "sanaa" || vertical != "grocery" || published || version != 2 || count != 1 {
 		t.Fatalf("durable state mismatch: %v version=%d count=%d", err, version, count)
 	}
+	// Establish a synthetic publication transition; this tests recovery after
+	// publication, not the independent publication authority.
+	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".stores SET published=true WHERE id='store-a'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(call("PATCH", "store-a", change, 200), &replay); err != nil || !replay.Replay || replay.Profile != first.Profile {
+		t.Fatalf("published replay lost immutable receipt: %+v %v", replay, err)
+	}
+	if err = json.Unmarshal(call("GET", "store-a", "", 200), &read); err != nil || !read.Published || read.Version != first.Profile.Version {
+		t.Fatalf("current published profile not preserved: %+v %v", read, err)
+	}
+	call("PATCH", "store-a", strings.Replace(change, description, "different", 1), 409)
+	nextCommand := MerchantStoreProfileChange{OperationID: "profile-operation-003", ExpectedVersion: 2, Name: "Next draft", Description: description}
+	nextBody, err := json.Marshal(nextCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected := call("PATCH", "store-a", string(nextBody), 403)
+	var failure map[string]string
+	if err = json.Unmarshal(rejected, &failure); err != nil || failure["code"] != "STORE_PROFILE_PUBLISHED" {
+		t.Fatalf("published fresh rejection not explicit: %s %v", rejected, err)
+	}
+	call("PATCH", "store-c", change, 403)
+	err = db.QueryRowContext(ctx, "SELECT published,profile_version,(SELECT count(*) FROM "+schema+".store_profile_commands) FROM "+schema+".stores WHERE id='store-a'").Scan(&published, &version, &count)
+	if err != nil || !published || version != 2 || count != 1 {
+		t.Fatalf("recovery changed published Store: %v version=%d count=%d", err, version, count)
+	}
+	// Publication denial is not a terminal receipt. On lawful withdrawal
+	// the same command/version can be admitted without creating a new key.
+	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".stores SET published=false WHERE id='store-a'"); err != nil {
+		t.Fatal(err)
+	}
+	var next MerchantStoreProfileResult
+	if err = json.Unmarshal(call("PATCH", "store-a", string(nextBody), 200), &next); err != nil || next.Replay || next.Profile.Version != 3 || next.Profile.Name != nextCommand.Name {
+		t.Fatalf("withdrawn publication did not admit original pending command: %+v %v", next, err)
+	}
+	if err = json.Unmarshal(call("PATCH", "store-a", change, 200), &replay); err != nil || !replay.Replay || replay.Profile != first.Profile {
+		t.Fatalf("old receipt changed after subsequent mutation: %+v %v", replay, err)
+	}
+	err = db.QueryRowContext(ctx, "SELECT profile_version,(SELECT count(*) FROM "+schema+".store_profile_commands) FROM "+schema+".stores WHERE id='store-a'").Scan(&version, &count)
+	if err != nil || version != 3 || count != 2 {
+		t.Fatalf("second command mismatch: %v version=%d count=%d", err, version, count)
+	}
 	for _, q := range []string{"UPDATE " + schema + ".store_profile_commands SET result_name='tampered'", "DELETE FROM " + schema + ".store_profile_commands"} {
 		if _, err = db.ExecContext(ctx, q); err == nil {
 			t.Fatal("immutable command mutation accepted")
