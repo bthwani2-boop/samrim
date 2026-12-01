@@ -32,23 +32,25 @@ type agreementDecisionReceipt struct {
 
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
 
-// NewIsolatedAgreementCommandHandler is the authenticated transport of the
-// existing WLT command owner. It is NOT mounted by the read-only serving
-// binary. The owner independently admits the database principal on every
-// transaction; constructing this handler grants no database permission.
-func NewIsolatedAgreementCommandHandler(db *sql.DB, identityOrigin, dshOrigin string) (http.Handler, error) {
-	if db == nil || !validLoopbackOwnerOrigin(identityOrigin) || !validLoopbackOwnerOrigin(dshOrigin) {
-		return nil, errors.New("isolated agreement command dependencies unavailable")
+// NewIsolatedAgreementCommandHandler uses the admitted isolated peer pair.
+// The existing command principal is checked independently on each transaction.
+func NewIsolatedAgreementCommandHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool) (http.Handler, error) {
+	if db == nil {
+		return nil, errors.New("isolated agreement command database unavailable")
+	}
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	if err != nil {
+		return nil, err
 	}
 	return agreementCommandRoutes(
 		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return RecordMerchantAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d)
+			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
 		},
 		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return RecordFinanceAgreementDecision(ctx, db, identityOrigin, dshOrigin, token, d)
+			return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
 		},
 		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
-			return RecordFinanceAgreementProposal(ctx, db, identityOrigin, dshOrigin, token, p)
+			return recordAgreementProposal(ctx, db, peers, token, p)
 		},
 	), nil
 }

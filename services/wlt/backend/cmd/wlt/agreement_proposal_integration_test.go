@@ -18,13 +18,13 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, identityOrigin, dshOrigin)
+	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, identityOrigin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, identityOrigin, dshOrigin)
+	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, identityOrigin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	blocked := proposal
 	blocked.StoreID, blocked.OperationID = "proposal-lock", "proposal-lock-01"
 	err = duringStoreWait(blocked.StoreID, func() error {
-		_, err := wallet.RecordFinanceAgreementProposal(ctx, executor, identityOrigin, dshOrigin, proposer, blocked)
+		_, err := wallet.RecordFinanceAgreementProposal(ctx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
 		return err
 	}, func() {
 		executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='proposal-lock'")
@@ -123,7 +123,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	missing := wallet.AgreementDecision{StoreID: blocked.StoreID, Version: 1, ProposalOperationID: blocked.OperationID,
 		OperationID: "review-missing-01", Decision: "FINANCE_APPROVED", Reason: "synthetic review"}
 	err = duringStoreWait(missing.StoreID, func() error {
-		_, err := wallet.RecordFinanceAgreementDecision(ctx, executor, identityOrigin, dshOrigin, proposer, missing)
+		_, err := wallet.RecordFinanceAgreementDecision(ctx, executor, identityOrigin, dshOrigin, proposer, missing, false)
 		return err
 	}, func() {
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-proposer' AND permission='finance'")

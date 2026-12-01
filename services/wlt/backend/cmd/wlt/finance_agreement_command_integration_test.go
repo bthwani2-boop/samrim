@@ -20,13 +20,13 @@ import (
 // Use the real Identity and the isolated durable WLT owner transaction.
 func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, origin, dshOrigin, merchant, finance, other, proposer, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, origin, dshOrigin)
+	commandHandler, err := wallet.NewIsolatedAgreementCommandHandler(executor, origin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, origin, dshOrigin)
+	readerHandler, err := wallet.NewIsolatedAgreementCommandHandler(reader, origin, dshOrigin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	}
 	results := make(chan outcome, 1)
 	go func() {
-		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, revoked, decision("finance-revoked", "FINANCE_APPROVED"))
+		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, revoked, decision("finance-revoked", "FINANCE_APPROVED"), false)
 		results <- outcome{state, err}
 	}()
 	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
@@ -205,7 +205,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	}
 	transfer := make(chan outcome, 1)
 	go func() {
-		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, finance, decision("finance-transfer", "FINANCE_APPROVED"))
+		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, finance, decision("finance-transfer", "FINANCE_APPROVED"), false)
 		transfer <- outcome{state, err}
 	}()
 	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")

@@ -9,9 +9,11 @@ import (
 	"unicode/utf8"
 )
 
-// Only admitted owner endpoints participate in Merchant financial evidence.
-// Missing configuration denies this read without changing other wallet routes.
-func merchantStandingEndpoint(containerMode bool, origins []string) (string, error) {
+// Admit DSH's canonical origin for the selected isolated execution mode.
+// Read-only consumers may omit it; agreement commands require it.
+const merchantStandingPath = "/v1/stores/mine"
+
+func admitDSHOrigin(containerMode bool, origins []string) (string, error) {
 	if len(origins) == 0 || (len(origins) == 1 && origins[0] == "") {
 		return "", nil
 	}
@@ -26,7 +28,7 @@ func merchantStandingEndpoint(containerMode bool, origins []string) (string, err
 	} else if !validLoopbackOwnerOrigin(origin) {
 		return "", errors.New("WLT requires the isolated DSH loopback origin")
 	}
-	return origin + "/v1/stores/mine", nil
+	return origin, nil
 }
 
 type merchantStoreStanding struct {

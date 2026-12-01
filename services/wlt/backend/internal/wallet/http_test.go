@@ -809,7 +809,7 @@ func TestFinanceStoreStandingRequiresExactOwnerFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 			if status != tc.want || calls.Load() != 1 {
 				t.Fatalf("standing status=%d calls=%d", status, calls.Load())
 			}
@@ -924,7 +924,7 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
 				t.Errorf("Identity admission status=%d want=%d", status, want)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 			if status != want || (tc.admitted && standing.OwnerActorID != tc.actor) || (!tc.admitted && standing != (financialStanding{})) {
 				t.Errorf("DSH standing admission status=%d want=%d", status, want)
 			}
@@ -1026,7 +1026,7 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 							t.Fatal("rejection disclosed relation")
 						}
 					case "financial standing":
-						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a")
+						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
 						got = result
 						if standing != (financialStanding{}) {
 							t.Fatal("rejection disclosed standing")

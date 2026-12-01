@@ -28,12 +28,16 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	if err != nil {
 		return nil, err
 	}
-	dsh, err := merchantStandingEndpoint(containerMode, dshOrigin)
+	dsh, err := admitDSHOrigin(containerMode, dshOrigin)
 	if err != nil {
 		return nil, err
 	}
+	merchantEndpoint := ""
+	if dsh != "" {
+		merchantEndpoint = dsh + merchantStandingPath
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", merchantAgreementHandler(identity, dsh, agreement))
+	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", merchantAgreementHandler(identity, merchantEndpoint, agreement))
 	mux.HandleFunc("/v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
