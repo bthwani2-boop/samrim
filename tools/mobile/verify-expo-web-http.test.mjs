@@ -318,6 +318,38 @@ test("shared SSR media admission rejects malformed or combined Content-Type fiel
   ]) assert.throws(() => mimeEssence(new Response(null, { headers: { "content-type": header } })), undefined, header);
 });
 
+test("SSR admits only unambiguous UTF-8 text on the actual HTTP boundary", async () => {
+  const arabic = "بثواني";
+  const document = '<html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body>' + arabic + '</body></html>';
+  const server = createServer((request, response) => {
+    const cases = {
+      "/valid": ["text/html; Charset=\"UTF-8\"", Buffer.from(document)],
+      "/legacy": ["text/html; charset=windows-1252", Buffer.from(document)],
+      "/duplicate": ["text/html; charset=utf-8; CHARSET=windows-1252", Buffer.from(document)],
+      "/same": ["text/html; charset=utf-8; CHARSET=utf-8", Buffer.from(document)],
+      "/bad-utf8": ["text/html; charset=utf-8", Buffer.concat([Buffer.from(document), Buffer.from([0xc0, 0xaf])])],
+      "/bad-json": ["application/json", Buffer.from([0x22, 0xff, 0x22])],
+    };
+    const [media, bytes] = cases[request.url];
+    response.setHeader("Content-Type", media);
+    response.end(bytes);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const base = "http://127.0.0.1:" + server.address().port;
+    const good = await requestSsr(base + "/valid");
+    assertHtmlDocument(await good.text(), { body: arabic, route: "/valid" });
+    for (const route of ["/legacy", "/duplicate", "/same", "/bad-utf8", "/bad-json"]) {
+      await assert.rejects(() => requestSsr(base + route), /Content-Type|UTF-8/, route);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 test("shared SSR MIME admission rejects adversarial empty parameters within a bounded time", () => {
   const moduleUrl = new URL("../dev/ssr-document.mjs", import.meta.url).href;
   const source = [
