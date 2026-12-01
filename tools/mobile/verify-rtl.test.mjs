@@ -303,3 +303,44 @@ test("lexical aliases retain global Web direction authority without capturing sh
     'const root=document.body;function f(root){root.dir="ltr";}',
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
+
+test("document authority is preserved through finite lexical selection and standard Document writes", () => {
+  for (const source of [
+    'document.dir="ltr";',
+    'const doc=window.document;doc.dir="ltr";',
+    'const {document:doc}=window;doc.dir="ltr";',
+    'const {documentElement:root}=document;root.dir="ltr";',
+    'const {body:{style}}=document;style.direction="ltr";',
+    'const {body:root=document.documentElement}=document;root.lang="en";',
+    'const {body:root}=document;const next=root;next.setAttribute("dir","ltr");',
+    'const root=condition?document.body:document.documentElement;root.dir="ltr";',
+    'const root=condition?document.body:local;root.lang="en";',
+    'const root=local??document.body;root.dir="ltr";',
+    'const root=condition&&document.body;root.dir="ltr";',
+    'const key="documentElement";document[key].dir="ltr";',
+    'const key="body";const {[key]:root}=document;root.dir="ltr";',
+    'const root=document.body;const key="dir";root[key]="ltr";',
+    'const root=document.body;const method="setAttribute";root[method]("dir","ltr");',
+    'const doc=document;delete doc.dir;',
+    'const doc=document;doc[unknown]=value;',
+    'const doc=document;[doc.dir]=values;',
+  ]) rejected(source);
+  for (const source of [
+    'const doc=document;const direction=doc.dir;',
+    'document.title="Store";',
+    'const {body:root}=local;root.dir="ltr";',
+    'const {body:root}=document;root.appendChild(link);',
+    'const {body:{style}}=document;style.color="red";',
+    'const root=condition?local:another;root.dir="ltr";',
+    'const root=document.body&&local;root.dir="ltr";',
+    'const {body:root}=document;function f(root){root.dir="ltr";}',
+    'const {body:root}=document;const {dir}=root;',
+    'const key="title";document[key]="Store";',
+    'const root=document.body;const method="setAttribute";root[method]("id","root");',
+    'const doc={dir:"auto"};doc.dir="ltr";',
+    'let root=local;root=another;root.dir="ltr";',
+    'let root;root?.appendChild(link);',
+    'const { ...local }=document;local.dir="ltr";',
+    'const [local]=collection;local.dir="ltr";',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
