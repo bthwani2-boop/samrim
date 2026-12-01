@@ -39,28 +39,32 @@ function unwrap(node) {
   return node;
 }
 
-// An authored directional value is admitted only when all its literal
-// alternatives are known and allowed. Unknown values are not guessed.
+// Keep the full statically visible string domain, including an unknown
+// alternative. A mixed property name must never erase a known obligation.
 function strings(value) {
   const node = unwrap(value);
-  if (!node) return null;
+  if (!node) return [null];
   if (node.type === "StringLiteral") return [node.value];
   if (node.type === "TemplateLiteral" && node.expressions.length === 0) return [node.quasis[0].value.cooked];
   if (node.type === "ConditionalExpression") {
-    const left = strings(node.consequent), right = strings(node.alternate);
-    return left && right && left.length + right.length <= 32 ? [...left, ...right] : null;
+    return [...new Set([...strings(node.consequent), ...strings(node.alternate)])];
   }
   if (node.type === "BinaryExpression" && node.operator === "+") {
     const left = strings(node.left), right = strings(node.right);
-    return left && right && left.length * right.length <= 32 ? left.flatMap(a => right.map(b => a + b)) : null;
+    if (left.length * right.length > 32) return [null];
+    return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
   }
-  return null;
+  return [null];
+}
+
+function propertyNames(node, computed = false) {
+  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return [node.name];
+  return strings(node);
 }
 
 function propertyName(node, computed = false) {
-  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return node.name;
-  const values = strings(node);
-  return values?.length === 1 ? values[0] : null;
+  const names = propertyNames(node, computed);
+  return names.length === 1 ? names[0] : null;
 }
 
 function documentRoot(program) {
@@ -96,14 +100,14 @@ function rootAttributesValid(opening) {
   return true;
 }
 
-function authorityName(node, parent) {
-  if (memberTypes.has(node.type)) return propertyName(node.property, node.computed);
+function authorityNames(node, parent) {
+  if (memberTypes.has(node.type)) return propertyNames(node.property, node.computed);
   if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return propertyName(node.key, node.computed);
+    return propertyNames(node.key, node.computed);
   }
-  if (node.type === "ImportSpecifier") return propertyName(node.imported);
-  if (node.type === "Identifier" || node.type === "JSXIdentifier") return node.name;
-  return null;
+  if (node.type === "ImportSpecifier") return propertyNames(node.imported);
+  if (node.type === "Identifier" || node.type === "JSXIdentifier") return [node.name];
+  return [];
 }
 
 // Classify assignment targets using their grammar, never their immediate parent.
@@ -146,24 +150,23 @@ function writeTargets(tree) {
   return targets;
 }
 
-function nativeAuthorityIssue(node, parent, managers, writes) {
-  const name = authorityName(node, parent);
+function nativeAuthorityIssue(node, parent, managers, writes, names) {
   if (node.type === "ImportSpecifier") {
     // A named manager import is admitted solely for readonly property access.
-    return mutationNames.has(name);
+    return names.some(name => mutationNames.has(name));
   }
   if (memberTypes.has(node.type)) {
     const object = unwrap(node.object);
     if (object?.type === "Identifier" && managers.has(object.name)) {
       const invoked = ["CallExpression", "OptionalCallExpression"].includes(parent?.type) && parent.callee === node;
-      return !readonlyNames.has(name) || writes.has(node) || invoked;
+      return names.some(name => !readonlyNames.has(name)) || writes.has(node) || invoked;
     }
-    return name === "I18nManager" || mutationNames.has(name);
+    return names.some(name => name === "I18nManager" || mutationNames.has(name));
   }
   if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return name === "I18nManager" || mutationNames.has(name);
+    return names.some(name => name === "I18nManager" || mutationNames.has(name));
   }
-  if (node.type !== "Identifier" || !managers.has(name)) return false;
+  if (node.type !== "Identifier" || !managers.has(node.name)) return false;
   // Bare manager references, aliases, destructuring and passing the mutable
   // manager elsewhere are not admitted.
   if (parent?.type === "ImportSpecifier") return false;
@@ -214,8 +217,7 @@ export function sourceViolations(source, filename) {
   function checkValue(name, value, node, messageDirection = false) {
     const permitted = messageDirection ? httpDirectionValues : allowedValues.get(name);
     if (!permitted) return;
-    const values = strings(value);
-    if (!values?.length || values.some(literal => !permitted.has(literal))) {
+    if (strings(value).some(literal => !permitted.has(literal))) {
       issue(node, messageDirection ? "unverified HTTP message direction" : "physical or unverified layout direction: " + name);
     }
   }
@@ -224,8 +226,9 @@ export function sourceViolations(source, filename) {
     traverse(tree, {
       enter(path) {
         const { node, parent } = path;
-        if (nativeAuthorityIssue(node, parent, managers, writes)) issue(node, "runtime native RTL override or unverified native manager access");
-        if (authorityName(node, parent) === "LocaleProvider") issue(node, "Expo Router manual LocaleProvider");
+        const names = authorityNames(node, parent);
+        if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
+        if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
         if (path.isJSXOpeningElement()) {
           if (propertyName(node.name) === "html" && node !== root) issue(node, "noncanonical HTML document root");
           for (const attr of node.attributes) {
@@ -235,13 +238,18 @@ export function sourceViolations(source, filename) {
             checkValue(name, attr.value, attr);
           }
         }
-        if (path.isObjectProperty() && path.parentPath.isObjectExpression()) {
-          const name = propertyName(node.key, node.computed);
-          checkValue(name, node.value, node, name === "direction" && httpMessageOptions(path));
+        if ((path.isObjectProperty() || path.isObjectMethod()) && path.parentPath.isObjectExpression()) {
+          const keys = propertyNames(node.key, node.computed);
+          for (const name of keys) {
+            checkValue(name, node.value, node, name === "direction" && keys.length === 1 && httpMessageOptions(path));
+          }
         }
-        if (writes.has(node)) checkValue(propertyName(node.property, node.computed), writes.get(node), node);
+        if (writes.has(node)) {
+          for (const name of propertyNames(node.property, node.computed)) checkValue(name, writes.get(node), node);
+        }
       },
     });
+
   } catch (error) {
     issue(error.node, "authored source lexical analysis failed");
   }

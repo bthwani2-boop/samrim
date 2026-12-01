@@ -280,3 +280,34 @@ test("HTTP framing options use the actual lexical owner, never presentation dire
     'readJSON(reply,{direction:"response"}); function consume(readJSON){return readJSON(reply,{direction:"response"});}';
   assert.equal(sourceViolations(mixed, screen).length, 1);
 });
+
+
+test("every statically visible directional property alternative retains its admission rule", () => {
+  for (const source of [
+    'const style={[compact?"textAlign":"color"]:"right"};',
+    'style[compact?"textAlign":"color"]="left";',
+    'style[compact?"text"+"Align":unknown]="left";',
+    'const style={textAlign:"cen"+unknown};',
+    'const style={textAlign:(a?"a":b?"b":c?"c":d?"d":e?"e":"f")+(g?"g":h?"h":i?"i":j?"j":k?"k":"l")};',
+    'const style={[compact?"writingDirection":"other"]:unknown};',
+    'const style={get direction(){return "rtl"}};',
+    'const style={set [compact?"textAlign":"color"](value){}};',
+    'const style={["flex"+"Direction"](){return "row-reverse"}};',
+    'Native[compact?"I18nManager":"View"];',
+    'Native[compact?"I18nManager":unknown];',
+    'Router[compact?"LocaleProvider":"Stack"];',
+    'const {[compact?"forceRTL":"isRTL"]:mutate}=native;',
+    'const {[compact?"LocaleProvider":"Stack"]:Provider}=Router;',
+    'I18nManager[compact?"isRTL":unknown];',
+    'I18nManager[compact?"isRTL":"doLeftAndRightSwapInRTL"]=false;',
+    'import {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(reply,{[compact?"direction":"other"]:"response"});',
+  ]) rejected(source);
+  for (const source of [
+    'const style={[compact?"textAlign":"color"]:"center"};',
+    'style[compact?"textAlign":"color"]="auto";',
+    'const style={[compact?"color":"backgroundColor"]:"red"};',
+    'I18nManager[compact?"isRTL":"doLeftAndRightSwapInRTL"];',
+    'const style={get color(){return "red"}};',
+    'import {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(reply,{[compact?"direction":"direction"]:"response"});',
+  ]) assert.deepEqual(sourceViolations(source, screen), [], source);
+});
