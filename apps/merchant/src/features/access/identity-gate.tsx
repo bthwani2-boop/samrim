@@ -13,7 +13,7 @@ import {
   signOutOfAdmission,
   submitAdmissionCode,
 } from "./admission-transport";
-import { createMerchantEntryAccess } from "./entry-access";
+import { createMerchantEntryAccess, merchantWorkspaceAdmitted } from "./entry-access";
 
 function errorMessage(error: unknown) {
   if (error instanceof IdentityClientError) {
@@ -39,8 +39,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, owner.open), [owner]));
   const { foreground, enabled, session, standing, busy, entryUncertain, error, standingError, phone, ticket, code } = view;
   const message = error ? errorMessage(error) : "";
-  const workspaceVisible = Boolean(foreground && enabled && session && standing && !busy &&
-    standing.session === session && Date.parse(session.sessionExpiresAt) > Date.now());
+  const workspaceVisible = merchantWorkspaceAdmitted(view);
   const refresh = () => owner.refresh(view);
 
   const fieldStyle = {
@@ -151,7 +150,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
           pointerEvents={workspaceVisible ? "auto" : "none"}
           accessibilityElementsHidden={!workspaceVisible}
           importantForAccessibility={workspaceVisible ? "auto" : "no-hide-descendants"}>
-          <MerchantWorkspace actorId={standing.session.actorId} stores={standing.value.stores}
+          <MerchantWorkspace access={owner} actorId={standing.session.actorId} stores={standing.value.stores}
             onRefresh={refresh} onSignOut={() => { if (workspaceVisible) owner.signOut(view); }} />
         </View>
       ) : null}

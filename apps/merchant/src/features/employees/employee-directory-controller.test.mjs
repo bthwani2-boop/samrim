@@ -532,3 +532,61 @@ test("late correction confirmation cannot expose an employee after foreground lo
   assert.equal(f.view().profileOutcome, null);
   assert.equal(f.view().profileHistory, null);
 });
+
+test("parent workspace admission alone controls directory reads, cancellation and current Store scope", async t => {
+  const f = await fixture(t);
+  f.unmount();
+  const calls = [];
+  const reads = [];
+  const c = createEmployeeDirectoryController({ ...f.options,
+    readEmployees: (_actor, _store, signal) => new Promise(resolve => { calls.push(signal); reads.push(resolve); }),
+  });
+  const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const admitted = { foreground: true, enabled: true, busy: false, session,
+    standing: { session, value: { actorId: actor, stores: [{ id: "store-a" }] } } };
+  let view = { ...admitted, busy: true };
+  const listeners = new Set();
+  const source = { getSnapshot: () => view, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const publish = next => { view = next; for (const fn of listeners) fn(); };
+  const cleanup = c.bindWorkspace(source);
+  t.after(cleanup);
+  assert.equal(calls.length, 0);
+  publish(admitted);
+  assert.equal(calls.length, 1);
+  publish({ ...admitted, foreground: false });
+  assert.equal(calls[0].aborted, true);
+  reads[0]({ items: [employee], nextCursor: null });
+  await turn();
+  assert.equal(c.getSnapshot().foreground, false);
+  assert.deepEqual(c.getSnapshot().items, []);
+  publish({ ...admitted, standing: { session, value: { actorId: actor, stores: [{ id: "store-b" }] } } });
+  assert.equal(calls.length, 1);
+  publish({ ...admitted, session: { ...session, actorId: "foreign" } });
+  assert.equal(calls.length, 1);
+  publish(admitted);
+  assert.equal(calls.length, 2);
+  reads[1]({ items: [employee], nextCursor: null });
+  await turn();
+  assert.deepEqual(c.getSnapshot().items, [employee]);
+  cleanup();
+  assert.equal(listeners.size, 0);
+  publish(admitted);
+  assert.equal(calls.length, 2);
+});
+
+test("retirement during controller publication cannot dispatch stale employee reads or profile corrections", async t => {
+  let corrections = 0;
+  const f = await fixture(t, { correctEmployeeProfile: async () => { corrections++; } });
+  await f.c.openDetail(f.view(), id);
+  f.c.editProfile(f.view(), "displayName", "Updated synthetic employee");
+  f.c.editProfile(f.view(), "reason", "Approved correction");
+  assert.equal(f.c.canCorrectProfile(f.view()), true);
+  const unsub = f.c.subscribe(() => { if (f.view().busy) f.c.suspend(); });
+  t.after(unsub);
+  await f.c.correctProfile(f.view());
+  assert.equal(corrections, 0);
+  assert.equal(f.view().foreground, false);
+  await f.c.resume();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.view().foreground, false);
+});

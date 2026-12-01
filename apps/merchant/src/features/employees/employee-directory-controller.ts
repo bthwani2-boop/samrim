@@ -5,6 +5,7 @@ import {
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
+import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import type * as EmployeeTransport from "./employee-transport";
 
 type ProfileOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
@@ -28,7 +29,7 @@ type DirectoryView = Readonly<{
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
 type Session = { controller: AbortController; request: Request | null; refresh: boolean };
-type Mount = { endState: EmployeeEndState | undefined };
+type Mount = { endState: EmployeeEndState | undefined; admitted: () => boolean };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
@@ -63,7 +64,7 @@ export function createEmployeeDirectoryController({
     for (const listener of listeners) listener();
   }
   function current(s: Session, r?: Request) {
-    return session === s && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
+    return session === s && !!lifetime?.admitted() && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
   }
   function publish(s: Session, changes: Partial<DirectoryView>) {
     if (!current(s)) return false;
@@ -92,6 +93,7 @@ export function createEmployeeDirectoryController({
     const r = begin(s, "read");
     publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
     try {
+      if (!current(s, r)) return;
       const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState);
       if (current(s, r)) publish(s, { items: cursor ? [...view.items, ...page.items] : page.items, cursor: page.nextCursor, ready: true });
     } catch {
@@ -113,6 +115,7 @@ export function createEmployeeDirectoryController({
     await load(s, view.endState);
   }
   async function restore(s: Session) {
+    if (!current(s)) return;
     try {
       const recovery = await openEmployeeRegistrationRecovery(recoveryPort, "merchant", actorId);
       // A directory denial that occurred during restore may not be undone by it.
@@ -138,15 +141,15 @@ export function createEmployeeDirectoryController({
     notify({ ...initialView, endState: lifetime.endState });
   }
   async function resume() {
-    if (!lifetime || session) return;
+    if (!lifetime || session || !lifetime.admitted()) return;
     const s: Session = { controller: new AbortController(), request: null, refresh: false };
     session = s;
     notify({ ...initialView, foreground: true, endState: lifetime.endState });
     await Promise.all([load(s, view.endState), restore(s)]);
   }
-  function mount(foreground = true) {
+  function mount(foreground = true, admitted = () => true) {
     if (lifetime) throw new Error("Employee directory already mounted");
-    const currentMount: Mount = { endState: undefined };
+    const currentMount: Mount = { endState: undefined, admitted };
     lifetime = currentMount;
     if (foreground) void resume();
     else notify(initialView);
@@ -156,6 +159,37 @@ export function createEmployeeDirectoryController({
       retire();
       notify(initialView);
     };
+  }
+  // The verified parent owns interaction and Store admission; a hidden child
+  // has no independent platform subscription or permission to resume.
+  function bindWorkspace(source: MerchantWorkspaceAccess) {
+    const admitted = () => {
+      const parent = source.getSnapshot();
+      return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
+        !!parent.standing?.value.stores.some(store => store.id === storeId);
+    };
+    const unmount = mount(false, admitted);
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    const reconcile = () => {
+      if (disposed) return;
+      if (admitted()) void resume();
+      else suspend();
+    };
+    function stop() {
+      if (disposed) return;
+      disposed = true;
+      try { unsubscribe?.(); }
+      finally { unmount(); }
+    }
+    try {
+      unsubscribe = source.subscribe(reconcile);
+      reconcile();
+      return stop;
+    } catch (error) {
+      stop();
+      throw error;
+    }
   }
   async function selectFilter(expected: DirectoryView, endState: EmployeeEndState | undefined) {
     const s = admitted(expected);
@@ -177,6 +211,7 @@ export function createEmployeeDirectoryController({
     if (!s || !view.items.some(item => item.id === id)) return;
     const r = begin(s, "read");
     try {
+      if (!current(s, r)) return;
       const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal);
       if (!current(s, r)) return;
       const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal);
@@ -229,6 +264,7 @@ export function createEmployeeDirectoryController({
     publish(s, { profileDraft: change, message: "" });
     let result: ProfileOutcome = "confirmed";
     try {
+      if (!current(s, r)) return;
       await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal);
     } catch (error) {
       result = "unknown";
@@ -260,6 +296,7 @@ export function createEmployeeDirectoryController({
     const id = expected.detail.employee.id;
     const r = begin(s, "read", true);
     try {
+      if (!current(s, r)) return;
       const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion);
       if (!current(s, r)) return;
       const change = expected.profileOutcome === "unknown" ? expected.profileDraft : null;
@@ -300,6 +337,7 @@ export function createEmployeeDirectoryController({
     publish(s, { message: "", outcome: null });
     let reload = false;
     try {
+      if (!current(s, r)) return;
       const claimed = await claimEmployeeRegistration(recoveryPort, expected.recovery, expected.draft, r.controller.signal);
       if (!current(s, r)) return;
       if (claimed.status !== "claimed") {
@@ -358,7 +396,7 @@ export function createEmployeeDirectoryController({
   return {
     getSnapshot: () => view, getServerSnapshot: () => initialView,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
+    bindWorkspace, mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
     editProfile, canCorrectProfile, correctProfile, loadProfileHistory,
   };
 }

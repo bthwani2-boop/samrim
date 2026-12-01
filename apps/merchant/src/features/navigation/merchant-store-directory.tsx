@@ -2,6 +2,7 @@ import type { MerchantOwnedStore } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import InventorySummary from "../catalog/inventory-summary";
 import EmployeesScreen from "../employees/employees-screen";
 import CommercialAgreement from "../finance/commercial-agreement";
@@ -31,8 +32,9 @@ function relationLabel(store: MerchantOwnedStore) {
 }
 
 export default function MerchantStoreDirectory({
-  actorId, stores, filters, selectedStoreId, onFilterChange, onOpenStore, onCloseStore, onOpenCatalog, onOpenReport, onRefresh,
+  access, actorId, stores, filters, selectedStoreId, onFilterChange, onOpenStore, onCloseStore, onOpenCatalog, onOpenReport, onRefresh,
 }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   stores: readonly MerchantOwnedStore[];
   filters: MerchantDirectoryFilters;
@@ -110,7 +112,7 @@ export default function MerchantStoreDirectory({
           onPress={()=>setTeamScope(current=>current===currentTeamScope?null:currentTeamScope)}>
           <Text style={{color:theme.interactiveText}}>{teamScope===currentTeamScope?"إغلاق سجل الموظفين":"إدارة موظفي التاجر"}</Text>
         </Pressable>
-        {teamScope===currentTeamScope?<EmployeesScreen actorId={actorId} storeId={selected.id}/>:null}
+        {teamScope===currentTeamScope?<EmployeesScreen access={access} actorId={actorId} storeId={selected.id}/>:null}
       </View>
     );
   }

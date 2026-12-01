@@ -25,6 +25,14 @@ type Request = { controller: AbortController; deadline: number; timer: ReturnTyp
 function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
+export function merchantWorkspaceAdmitted(view: Entry) {
+  const session = view.session, standing = view.standing;
+  return Boolean(view.foreground && view.enabled && !view.busy && session && standing &&
+    session.role === "merchant" && expiry(session) > Date.now() &&
+    standing.session === session && standing.value.actorId === session.actorId);
+}
+export type MerchantWorkspaceAccess = Pick<ReturnType<typeof createMerchantEntryAccess>, "getSnapshot" | "subscribe">;
+
 function verified(value: unknown) {
   const session = parseVerifiedIdentitySession(value);
   if (session.role !== "merchant" || expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");

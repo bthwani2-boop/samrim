@@ -6,6 +6,7 @@ import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPrivateCatalog from "../catalog/merchant-private-catalog";
 import EmployeesScreen from "../employees/employees-screen";
 import WalletScreen from "../finance/wallet-screen";
@@ -24,7 +25,8 @@ import {
   workspaceStoreId,
 } from "./merchant-workspace-model";
 
-export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOut }: Readonly<{
+export default function MerchantWorkspace({ access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
   onRefresh: () => void;
@@ -273,7 +275,7 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
           ) : section === "stores" ? (
             <>
               <MerchantStoreDirectory key={JSON.stringify([actorId, scopedStoreId])}
-                actorId={actorId} stores={stores}
+                access={access} actorId={actorId} stores={stores}
                 filters={{
                   query: location.query ?? defaultMerchantDirectoryFilters.query,
                   publication: location.publication ?? defaultMerchantDirectoryFilters.publication,
@@ -314,7 +316,7 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
                   ))}
                 </View>
               )}
-              {staffStore ? <EmployeesScreen key={JSON.stringify([actorId, staffStore.id])} actorId={actorId} storeId={staffStore.id} /> : null}
+              {staffStore ? <EmployeesScreen access={access} key={JSON.stringify([actorId, staffStore.id])} actorId={actorId} storeId={staffStore.id} /> : null}
             </View>
           ) : section === "insights" ? (
             <InsightsScreen key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}

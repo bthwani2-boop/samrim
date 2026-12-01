@@ -4,8 +4,9 @@ import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { createEmployeeDirectoryController } from "./employee-directory-controller";
 import { correctEmployeeProfile, readEmployeeDetail, readEmployeeHistory, readEmployees, saveEmployee } from "./employee-transport";
@@ -25,47 +26,13 @@ const filters = [[undefined, "كل السجلات"], ["NO_END_DATE", "دون ت�
 const profileLabels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"]] as const;
 const labels = [...profileLabels, ["startDate", "بداية العمل (YYYY-MM-DD)"]] as const;
 
-function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; storeId: string }>) {
+function MerchantEmployees({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
   const controller = useMemo(() => createEmployeeDirectoryController({
     actorId, storeId, recoveryPort, readEmployees, readEmployeeDetail, saveEmployee, readEmployeeHistory, correctEmployeeProfile,
   }), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
-  useLayoutEffect(() => {
-    if (Platform.OS === "web") {
-      const foreground = () => document.visibilityState === "visible" && document.hasFocus();
-      const unmount = controller.mount(foreground());
-      const reconcile = () => {
-        if (foreground()) void controller.resume();
-        else controller.suspend();
-      };
-      const conceal = () => controller.suspend();
-      window.addEventListener("focus", reconcile);
-      window.addEventListener("blur", conceal);
-      document.addEventListener("visibilitychange", reconcile);
-      return () => {
-        window.removeEventListener("focus", reconcile);
-        window.removeEventListener("blur", conceal);
-        document.removeEventListener("visibilitychange", reconcile);
-        unmount();
-      };
-    }
-    let interacting = true;
-    const unmount = controller.mount(AppState.currentState === "active");
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active" && interacting) void controller.resume();
-      else controller.suspend();
-    });
-    const blur = Platform.OS === "android" ? AppState.addEventListener("blur", () => {
-      interacting = false;
-      controller.suspend();
-    }) : undefined;
-    const focus = Platform.OS === "android" ? AppState.addEventListener("focus", () => {
-      interacting = true;
-      if (AppState.currentState === "active") void controller.resume();
-    }) : undefined;
-    return () => { listener.remove(); blur?.remove(); focus?.remove(); unmount(); };
-  }, [controller]);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
 
   const { items, cursor, endState, detail, ready, busy, directoryError, message, draft, recovery, locked, profileDraft, profileOutcome, profileHistory } = view;
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
@@ -170,7 +137,7 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
   </View>;
 }
 
-export default function EmployeesScreen({ actorId, storeId }: Readonly<{ actorId?: string; storeId?: string }> = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
-  return <MerchantEmployees key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
+export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string }> = {}) {
+  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
+  return <MerchantEmployees access={access} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
 }
