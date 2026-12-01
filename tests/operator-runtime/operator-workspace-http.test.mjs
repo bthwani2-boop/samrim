@@ -18,6 +18,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let actorMismatch = false;
   let revoked = false;
   let revokeCalls = 0;
+  let revokeReply = "normal";
   let optionsCalls = 0;
   let authenticationCalls = 0;
   let refreshCalls = 0;
@@ -165,6 +166,11 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
     if (route === "/v1/sessions/current") {
       if (request.method === "DELETE") {
+        if (revokeReply === "malformed-401") return send(401, { code: "UNAUTHORIZED" });
+        if (revokeReply === "malformed-204") {
+          response.writeHead(204);
+          return response.end();
+        }
         revokeCalls++;
         revoked = true;
         response.writeHead(204, { "Cache-Control": "no-store" });
@@ -561,8 +567,21 @@ test("production Operator UI rechecks isolated Identity grants on every document
       headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
     });
     assert.equal(unconfirmed.status, 503, "Identity outage must not be reported as a successful logout");
+    assert.equal(unconfirmed.headers.get("set-cookie"), null, "unknown revocation retains the retry credential");
     assert.equal(revokeCalls, 0);
     ownerAvailable = true;
+    // A status without the canonical Identity receipt is not evidence of revocation.
+    for (const mode of ["malformed-401", "malformed-204"]) {
+      revokeReply = mode;
+      const unknown = await fetch(`${base}/api/auth/session`, {
+        method: "POST",
+        headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      });
+      assert.equal(unknown.status, 503, mode);
+      assert.equal(unknown.headers.get("set-cookie"), null, mode);
+      assert.equal(revokeCalls, 0);
+    }
+    revokeReply = "normal";
 
     const logout = await fetch(`${base}/api/auth/session`, {
       method: "POST",
