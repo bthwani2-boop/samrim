@@ -1168,6 +1168,52 @@ test("Identity discard protects against a synchronous native bridge failure", as
   assert.equal(released, true);
 });
 
+test("Identity reader ownership preserves complete receipts and releases failed acquisition", async () => {
+  const current = principal();
+  const issued = admission();
+  const cases = [
+    { status: 200, body: JSON.stringify(current), run: () => readVerifiedIdentitySession(origin, bearer), expected: current },
+    { status: 201, body: JSON.stringify(issued), run: () => admitCurrentCustomerAsMerchant(origin, bearer), expected: issued },
+    { status: 204, body: "", run: () => revokeVerifiedIdentitySession(origin, bearer), expected: undefined },
+    { status: 401, body: '{"error":"UNAUTHORIZED"}', run: () => readVerifiedIdentitySession(origin, bearer), denial: true },
+    { status: 200, body: "{", run: () => readVerifiedIdentitySession(origin, bearer), invalid: true },
+  ];
+  for (const entry of cases) {
+    let releases = 0;
+    let cancellations = 0;
+    let reads = 0;
+    const bytes = new TextEncoder().encode(entry.body);
+    const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store",
+      "WWW-Authenticate": 'Bearer realm="identity"' });
+    await withFetch(async () => ({
+      status: entry.status, ok: entry.status < 300, headers,
+      body: { getReader() { return {
+        read: async () => reads++ === 0 && bytes.length > 0
+          ? { done: false, value: bytes } : { done: true },
+        cancel() { cancellations++; return Promise.resolve(); },
+        releaseLock() { releases++; throw new Error("native release failed"); },
+      }; } },
+    }), async () => {
+      if (entry.denial) await rejectsAs(entry.run, 401, "UNAUTHORIZED");
+      else if (entry.invalid) await rejectsAs(entry.run, 502, "OWNER_RESPONSE_INVALID");
+      else assert.deepEqual(await entry.run(), entry.expected);
+    });
+    assert.equal(releases, 1);
+    assert.equal(cancellations, 0, "complete byte stream is not cancelled");
+  }
+  let cancelled = 0;
+  await withFetch(async () => ({
+    status: 200, ok: true,
+    headers: new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" }),
+    body: {
+      locked: false,
+      getReader() { throw new Error("native acquisition failed"); },
+      cancel() { cancelled++; return Promise.resolve(); },
+    },
+  }), () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer), 502, "OWNER_RESPONSE_INVALID"));
+  assert.equal(cancelled, 1, "failed acquisition must discard the unowned body");
+});
+
 test("optional persistent enrollment has a finite header deadline and does not publish a late grant", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const current = principal();
