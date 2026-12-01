@@ -19,6 +19,22 @@ func respond(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
+
+// admitAuthorization is the single HTTP ingress for protected Identity routes.
+// It only admits the credential representation; owner operations independently
+// verify current session, role, permission and durable authority.
+func admitAuthorization(w http.ResponseWriter, headers http.Header) (string, [32]byte, bool) {
+	values := headers.Values("Authorization")
+	if len(values) == 1 {
+		if digest, err := bearerDigest(values[0]); err == nil {
+			return values[0], digest, true
+		}
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
+	respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	return "", [32]byte{}, false
+}
+
 func noStore(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -139,27 +155,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
 	}
-	// Header.Get silently selects one value when multiple Authorization headers
-	// arrive. Refuse ambiguous credentials before making any owner read.
-	authorizations := r.Header.Values("Authorization")
-	if len(authorizations) != 1 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	authorization, _, admitted := admitAuthorization(w, r.Header)
+	if !admitted {
 		return
 	}
 	var principal Principal
 	var admission MerchantAdmission
 	var err error
 	if isMerchantAdmission {
-		admission, err = h.verifier.AdmitMerchant(ctx, authorizations[0])
+		admission, err = h.verifier.AdmitMerchant(ctx, authorization)
 	} else if isMerchantReentry {
-		admission, err = h.verifier.ResumeMerchant(ctx, authorizations[0])
+		admission, err = h.verifier.ResumeMerchant(ctx, authorization)
 	} else if logout {
-		err = h.verifier.Revoke(ctx, authorizations[0])
+		err = h.verifier.Revoke(ctx, authorization)
 	} else if isSession {
-		principal, err = h.verifier.Verify(ctx, authorizations[0])
+		principal, err = h.verifier.Verify(ctx, authorization)
 	} else {
-		principal, err = h.verifier.VerifyPermission(ctx, authorizations[0], permission)
+		principal, err = h.verifier.VerifyPermission(ctx, authorization, permission)
 	}
 	if errors.Is(err, ErrUnauthorized) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)

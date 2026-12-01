@@ -105,15 +105,13 @@ func NewOperatorPermissionReviewHandler(owner *PostgresReader, allowOtherOperato
 			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 			return
 		}
-		authorizations := r.Header.Values("Authorization")
-		if len(authorizations) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-			respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+		authorization, _, admitted := admitAuthorization(w, r.Header)
+		if !admitted {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		result, err := owner.ReviewOperatorPermissions(ctx, authorizations[0], r.PathValue("actorId"), allowOtherOperators)
+		result, err := owner.ReviewOperatorPermissions(ctx, authorization, r.PathValue("actorId"), allowOtherOperators)
 		switch {
 		case errors.Is(err, ErrOperatorAdminInvalid):
 			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})

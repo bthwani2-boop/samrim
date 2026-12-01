@@ -40,16 +40,8 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	headers := r.Header.Values("Authorization")
-	if len(headers) != 1 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-		return
-	}
-	digest, err := bearerDigest(headers[0])
-	if err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	_, digest, admitted := admitAuthorization(w, r.Header)
+	if !admitted {
 		return
 	}
 	if h == nil || h.owner == nil {
@@ -59,6 +51,7 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	var result any
+	var err error
 	status := http.StatusOK
 	switch {
 	case start:

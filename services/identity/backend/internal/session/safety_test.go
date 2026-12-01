@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -81,5 +82,77 @@ func TestSessionAndPermissionRejectDuplicateAuthorization(t *testing.T) {
 				t.Fatalf("duplicate bearer must fail 401: %d %s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestProtectedIdentityRoutesShareCanonicalAuthorization(t *testing.T) {
+	token, _ := testToken(62)
+	authorization := "Bearer " + token
+	reader := permissionReaderFunc{
+		lookup: func(context.Context, [32]byte) (Principal, error) {
+			t.Fatal("invalid credential reached reader")
+			return Principal{}, nil
+		},
+		permission: func(context.Context, [32]byte, string) (Principal, error) {
+			t.Fatal("invalid credential reached permission reader")
+			return Principal{}, nil
+		},
+	}
+	manager := &operatorPermissionManagerSpy{}
+	persistent := &persistentHTTPFixture{t: t}
+	for _, route := range []struct {
+		method, path, body string
+		handler            http.Handler
+	}{
+		{"GET", "/v1/sessions/current", "", NewHandler(NewVerifier(reader))},
+		{"DELETE", "/v1/sessions/current", "", NewHandler(NewVerifier(reader))},
+		{"GET", "/v1/operators/me/permissions/operations", "", NewHandler(NewVerifier(reader))},
+		{"POST", "/v1/actors/me/merchant-role", "", NewHandler(NewVerifier(reader))},
+		{"POST", "/v1/actors/me/merchant-session", "", NewHandler(NewVerifier(reader))},
+		{"POST", CaptainAdmitPath, "", NewCaptainHandler(nil)},
+		{"POST", CaptainReentryPath, "", NewCaptainHandler(nil)},
+		{"POST", PersistentStartPath, "", NewPersistentSessionHandler(persistent)},
+		{"POST", PersistentRefreshPath, "", NewPersistentSessionHandler(persistent)},
+		{"DELETE", PersistentRefreshPath, "", NewPersistentSessionHandler(persistent)},
+		{"GET", "/v1/operators/synthetic-operator-b/permissions", "", NewOperatorPermissionReviewHandler(nil, false)},
+		{"PATCH", "/v1/operators/synthetic-operator-b/permissions/operations", validOperatorAdminBody(), NewOperatorPermissionManagementHandler(manager)},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			for _, values := range [][]string{nil, {""}, {authorization, authorization}, {authorization + "="}, {"Bearer " + strings.Repeat("A", 42) + "B"}, {"bearer " + token}, {authorization + " "}, {authorization + "," + authorization}, {"Bearer invalid"}} {
+				r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+				r.SetPathValue("actorId", "synthetic-operator-b")
+				if route.body != "" {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				for _, value := range values {
+					r.Header.Add("Authorization", value)
+				}
+				w := httptest.NewRecorder()
+				route.handler.ServeHTTP(w, r)
+				if w.Code != 401 || w.Header().Get("WWW-Authenticate") != `Bearer realm="identity"` || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("status=%d", w.Code)
+				}
+			}
+		})
+	}
+	if manager.called != 0 || persistent.calls != 0 {
+		t.Fatal("invalid credential reached mutation owner")
+	}
+}
+
+func TestPermissionReviewRejectsMalformedAuthorizationBeforeTarget(t *testing.T) {
+	token, _ := testToken(62)
+	for _, tc := range []struct {
+		auth string
+		want int
+	}{{"Bearer invalid", 401}, {"Bearer " + token, 400}} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/operators/invalid/permissions", nil)
+		req.SetPathValue("actorId", "invalid actor!")
+		req.Header.Set("Authorization", tc.auth)
+		rec := httptest.NewRecorder()
+		NewOperatorPermissionReviewHandler(nil, false).ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("status=%d want=%d", rec.Code, tc.want)
+		}
 	}
 }

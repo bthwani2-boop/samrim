@@ -70,17 +70,8 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	authorizations := r.Header.Values("Authorization")
-	if len(authorizations) != 1 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-		return
-	}
-	// Even if a future caller injects a permissive manager implementation,
-	// malformed credentials never pass through the mutation transport.
-	if _, err := bearerDigest(authorizations[0]); err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	authorization, _, admitted := admitAuthorization(w, r.Header)
+	if !admitted {
 		return
 	}
 	raw, ok := readJSONRequest(w, r, maxBody)
@@ -99,7 +90,7 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	result, err := h.owner.ManageOperatorPermission(ctx, authorizations[0], cmd)
+	result, err := h.owner.ManageOperatorPermission(ctx, authorization, cmd)
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
