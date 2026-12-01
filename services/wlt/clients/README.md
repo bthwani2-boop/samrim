@@ -39,10 +39,11 @@ decoded text cannot establish the original bytes or a bounded read. A
 fatal UTF-8 decoder and raw BOM rejection preserve the original wire
 evidence. Native runtime compatibility and authenticated Android behavior
 require actual device proof, not a simulated bridge.
-The shared document admission rejects duplicate object names and numeric wire
-values that are not exact safe integers, before a rounded value can become
-financial evidence. Equivalent integral decimal and exponent representations
-remain admissible; field-specific bounds and schema validation still apply.
+The existing shared HTTP JSON parser rejects duplicate object names, unpaired
+Unicode surrogates and wire numbers that would round to unsafe or different
+integers. WLT separately rejects every nonintegral JSON number. Equivalent
+integral decimal and exponent representations remain admissible; field-specific
+bounds and schema validation still apply.
 Parsers validate scope, response shape and exact whole-YER decimal amounts. Funding history uses exact UTC PostgreSQL microsecond instants (years 0001–9999, excluding the zero instant) for timestamps and cursors; no rounding or change to valid owner-issued cursors.
 An absent allocation is not permission to replay an uncertain write.
 

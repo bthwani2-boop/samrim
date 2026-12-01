@@ -365,6 +365,11 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
     '{"nested":{"a\\"b":1,"a\\u0022b":2}}',
     '{"nested":{"😀":1,"\\ud83d\\ude00":2}}',
     '{"__proto__":1,"__proto__":2}',
+    '{"name":"\\ud800"}',
+    '{"\\udfff":"value"}',
+    '{"nested":[{"name":"\\ud83dx"}]}',
+    '{"nested":{"value":1.25}}',
+    '{"items":[0.125]}',
     '{"version":2.00000000000000001}',
     '{"nested":{"period":30.00000000000000001}}',
     '{"items":[{"fee":1e-9999}]}',
@@ -377,6 +382,7 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
     'null',
   ];
   const good = {
+    unicode: { "😀": "صنعاء", paired: "\uD83D\uDE00", escaped: "\\ud800" },
     actorId: "wallet-one",
     items: [{ fundingId: "one" }, { fundingId: "two" }],
     nested: { 'a"b': "string with { [ \" : }", other: { 'a"b': 2 } },
@@ -543,6 +549,19 @@ test("financial owner admission requires original bytes and unambiguous UTF-8 me
     await assert.rejects(() => readAgreement(signal), { status: 502 });
     assert.equal(next.body.locked, false);
   }
+  const headerValues = new Headers(opts.headers);
+  let mediaReads = 0;
+  next = {
+    status: 200, body: new Response(payload).body,
+    headers: { get(name) {
+      if (name.toLowerCase() === "content-type") {
+        return ++mediaReads === 1 ? "application/json; charset=latin1" : "application/json";
+      }
+      return headerValues.get(name);
+    }},
+  };
+  await assert.rejects(() => readAgreement(signal), { status: 502 });
+  assert.equal(next.body.locked, false);
   for (const type of ["application/json", "application/json; charset=UTF-8", 'application/json; charset="utf-8"']) {
     next = new Response(payload, { headers: { ...opts.headers, "Content-Type": type } });
     assert.deepEqual(await readAgreement(signal), agreement);

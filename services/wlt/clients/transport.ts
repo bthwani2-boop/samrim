@@ -1,3 +1,4 @@
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid } from "./validation.ts";
@@ -111,13 +112,11 @@ function admitFrame(response: Response, limit: number, statuses: readonly number
   if (!statuses.includes(response.status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") {
     throw new WltReadError(503);
   }
-  const media = headers.get("Content-Type");
-  if (media?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    throw new WltReadError(503);
-  }
-  // Financial JSON has exactly one media type and, when declared, UTF-8.
-  if (!/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media)) {
-    throw new WltReadError(502);
+  // The shared predicate decides admission from its first observed media
+  // value. Further reads only classify an already rejected response.
+  if (!admitsJSONMediaType(headers)) {
+    const media = headers.get("Content-Type");
+    throw new WltReadError(media?.split(";")[0]?.trim().toLowerCase() === "application/json" ? 502 : 503);
   }
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
@@ -134,59 +133,25 @@ function admitFrame(response: Response, limit: number, statuses: readonly number
   return { limit: declared ?? limit, declared };
 }
 
-// WLT's numeric JSON fields are bounded integers; monetary values are decimal
-// strings. A safe rounded Number alone cannot prove the wire value was integral.
-function exactWireInteger(lexeme: string): boolean {
-  if (!Number.isSafeInteger(Number(lexeme))) return false;
-  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
-  const [whole = "", fraction = ""] = coefficient.split(".");
-  const digits = whole.replace(/^-/, "") + fraction;
-  if (!/[1-9]/.test(digits)) return true;
-  const scale = Number(exponent) - fraction.length;
-  // A negative decimal shift is integral only when all discarded digits are
-  // zero. Bound the slice by the existing digits, even for enormous exponents.
-  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
-}
-
-// Use the native parser for syntax and values; inspect the same bounded wire
-// document for information it loses: duplicate names and exact integer values.
-// Strings are indivisible tokens; the stack scopes member names to each object.
+// The shared parser owns wire syntax, unique member names, Unicode scalars
+// and exact integral representations. WLT alone limits every numeric field
+// to safe integers; whole-YER amounts remain decimal strings.
 function admitDocument(text: string): unknown {
-  const parsed: unknown = JSON.parse(text);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new WltReadError(502);
-  const stack: (Set<string> | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
-    switch (lexeme) {
-      case "{":
-        stack.push(new Set<string>());
-        break;
-      case "[":
-        stack.push(null);
-        break;
-      case "}":
-      case "]":
-        stack.pop();
-        break;
-      default: {
-        if (lexeme[0] !== '"') {
-          if (!exactWireInteger(lexeme)) throw new WltReadError(502);
-          break;
-        }
-        // Native syntax validation establishes that a string followed by a
-        // colon is a member name. Decode it with the same native parser.
-        let after = token.index + lexeme.length;
-        while (after < text.length && /[ \t\r\n]/.test(text.charAt(after))) after++;
-        if (text.charAt(after) !== ":") break;
-        const names = stack.at(-1);
-        const name: string = JSON.parse(lexeme);
-        if (!names || names.has(name)) throw new WltReadError(502);
-        names.add(name);
-      }
+  const document = parseJSONDocument(text);
+  if (!document || typeof document !== "object" || Array.isArray(document)) {
+    throw new WltReadError(502);
+  }
+  const pending: unknown[] = Object.values(document);
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === "number" && !Number.isSafeInteger(value)) {
+      throw new WltReadError(502);
+    }
+    if (value !== null && typeof value === "object") {
+      for (const child of Object.values(value)) pending.push(child);
     }
   }
-  return parsed;
+  return document;
 }
 
 function decodeFinancialBytes(bytes: Uint8Array): string {
