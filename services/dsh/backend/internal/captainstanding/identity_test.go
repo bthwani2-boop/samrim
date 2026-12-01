@@ -25,14 +25,14 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 		cases = append(cases, decision{name: role, path: session, body: fmt.Sprintf(`{"actorId":%q,"role":%q,"sessionExpiresAt":%q}`, actorID, role, expires), role: role, status: 200})
 	}
 	cases = append(cases,
-		decision{name: "session rejected", path: session, status: 401, want: ErrUnauthorized},
+		decision{name: "session rejected", path: session, status: 401, body: `{"error":"UNAUTHORIZED"}`, want: ErrUnauthorized},
 		decision{name: "session forbidden upstream", path: session, status: 403, want: ErrOwnerUnavailable},
 		decision{name: "session unavailable", path: session, status: 503, want: ErrOwnerUnavailable},
 		decision{name: "operations granted", path: operations, status: 200, body: `{"actorId":"actor-17","permission":"operations"}`},
 		decision{name: "foreign grant", path: operations, status: 200, body: `{"actorId":"actor-18","permission":"operations"}`, want: ErrForbidden},
 		decision{name: "wrong scope", path: operations, status: 200, body: `{"actorId":"actor-17","permission":"finance"}`, want: ErrForbidden},
-		decision{name: "grant rejected", path: operations, status: 401, want: ErrUnauthorized},
-		decision{name: "grant forbidden", path: operations, status: 403, want: ErrForbidden},
+		decision{name: "grant rejected", path: operations, status: 401, body: `{"error":"UNAUTHORIZED"}`, want: ErrUnauthorized},
+		decision{name: "grant forbidden", path: operations, status: 403, body: `{"error":"FORBIDDEN"}`, want: ErrForbidden},
 		decision{name: "grant unavailable", path: operations, status: 503, want: ErrOwnerUnavailable},
 	)
 	for _, tc := range cases {
@@ -45,6 +45,9 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
+				if tc.status == 401 {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
+				}
 				w.WriteHeader(tc.status)
 				fmt.Fprint(w, tc.body)
 			}))

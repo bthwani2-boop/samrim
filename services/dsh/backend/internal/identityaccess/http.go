@@ -96,21 +96,23 @@ func validBearer(token string) bool {
 		base64.RawURLEncoding.EncodeToString(decoded) == token
 }
 
-// Pointer fields reject absent/null required members; the native JSON v2
-// decoder rejects duplicate names, malformed Unicode and unexpected fields.
+// Zero values of every required member are invalid; no success result can
+// be produced from a missing or null member. JSON v2 rejects duplicate names,
+// malformed Unicode and unexpected fields.
 type sessionReply struct {
-	ActorID          *string    `json:"actorId"`
-	Role             *string    `json:"role"`
-	SessionExpiresAt *time.Time `json:"sessionExpiresAt"`
+	ActorID          string    `json:"actorId"`
+	Role             string    `json:"role"`
+	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
 }
 
 type permissionReply struct {
-	ActorID    *string `json:"actorId"`
-	Permission *string `json:"permission"`
+	ActorID    string `json:"actorId"`
+	Permission string `json:"permission"`
 }
 
-// Admit one complete bounded, unencoded JSON document with an unambiguous
-// no-store policy. Late metadata must not revise the admission decision.
+// The Identity contract is the authority for both successful decisions and
+// denials. An incomplete or invalid response is owner unavailability, not a
+// confirmed rejection. Admit one bounded, unencoded JSON document.
 func decodeOwnerReply(ctx context.Context, response *http.Response, destination any) error {
 	cache, media := response.Header.Values("Cache-Control"), response.Header.Values("Content-Type")
 	length := response.ContentLength
@@ -137,8 +139,8 @@ func decodeOwnerReply(ctx context.Context, response *http.Response, destination 
 		(length >= 0 && int64(len(body)) != length) || ctx.Err() != nil {
 		return ErrIdentityUnavailable
 	}
-	for _, name := range []string{"Cache-Control", "Content-Type", "Content-Encoding"} {
-		if _, present := response.Trailer[name]; present {
+	for _, name := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
+		if _, present := response.Trailer[http.CanonicalHeaderKey(name)]; present {
 			return ErrIdentityUnavailable
 		}
 	}
@@ -162,40 +164,52 @@ func (identity *IdentitySessionHTTP) read(ctx context.Context, endpoint, token s
 		return ErrIdentityUnavailable
 	}
 	defer response.Body.Close()
-	if ctx.Err() != nil {
-		return ErrIdentityUnavailable
+
+	if response.StatusCode == http.StatusOK {
+		return decodeOwnerReply(ctx, response, destination)
 	}
+	var code string
+	var decision error
 	switch response.StatusCode {
 	case http.StatusUnauthorized:
-		return ErrUnauthorized
-	case http.StatusForbidden:
-		if permission {
-			return ErrForbidden
+		challenges := response.Header.Values("WWW-Authenticate")
+		if len(challenges) != 1 || challenges[0] != `Bearer realm="identity"` {
+			return ErrIdentityUnavailable
 		}
-		return ErrIdentityUnavailable
-	case http.StatusOK:
-		return decodeOwnerReply(ctx, response, destination)
+		code, decision = "UNAUTHORIZED", ErrUnauthorized
+	case http.StatusForbidden:
+		if !permission {
+			return ErrIdentityUnavailable
+		}
+		code, decision = "FORBIDDEN", ErrForbidden
 	default:
 		return ErrIdentityUnavailable
 	}
+	var denial struct {
+		Error string `json:"error"`
+	}
+	if err := decodeOwnerReply(ctx, response, &denial); err != nil || denial.Error != code {
+		return ErrIdentityUnavailable
+	}
+	return decision
 }
 
 func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, token string) (VerifiedActor, error) {
-	if identity == nil || identity.client == nil || !validBearer(token) {
+	if identity == nil || identity.client == nil {
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	if !validBearer(token) {
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	var reply sessionReply
 	if err := identity.read(ctx, identity.endpoint, token, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
-	if reply.ActorID == nil || reply.Role == nil || reply.SessionExpiresAt == nil {
+	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	if !ValidActorID(*reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
-		return VerifiedActor{}, ErrUnauthorized
-	}
 	var role ActorRole
-	switch *reply.Role {
+	switch reply.Role {
 	case "merchant":
 		role = MerchantRole
 	case "operator":
@@ -205,9 +219,9 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 	case "captain":
 		role = CaptainRole
 	default:
-		return VerifiedActor{}, ErrUnauthorized
+		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	return VerifiedActor{Subject: *reply.ActorID, Role: role}, nil
+	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant
@@ -231,10 +245,16 @@ func (identity *IdentitySessionHTTP) RequireOperatorPermission(ctx context.Conte
 	if err := identity.read(ctx, identity.permissionBase+permission, token, &reply, true); err != nil {
 		return err
 	}
-	if reply.ActorID == nil || reply.Permission == nil {
+	if !ValidActorID(reply.ActorID) {
 		return ErrIdentityUnavailable
 	}
-	if *reply.ActorID != verifiedActorID || *reply.Permission != permission {
+	// Recognize all Identity scopes in evidence, but only request DSH scopes.
+	switch reply.Permission {
+	case "operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies":
+	default:
+		return ErrIdentityUnavailable
+	}
+	if reply.ActorID != verifiedActorID || reply.Permission != permission {
 		return ErrForbidden
 	}
 	return nil

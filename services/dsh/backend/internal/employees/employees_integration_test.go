@@ -78,7 +78,9 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		}
 		actor, known := actors[token]
 		if !known || (actor.id == "hr-current" && revoked.Load()) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 			w.WriteHeader(401)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "UNAUTHORIZED"})
 			return
 		}
 		switch r.URL.Path {
@@ -87,6 +89,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		case "/v1/operators/me/permissions/hr":
 			if actor.id != "hr-current" {
 				w.WriteHeader(403)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "FORBIDDEN"})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"actorId": "hr-current", "permission": "hr"})
