@@ -1,10 +1,17 @@
 # WLT — isolated Go runtime
 
-WLT owns financial facts. The [owner HTTP contract](../contracts/openapi/README.md)
-describes the current read-only serving routes and separately isolated
-agreement command routes. The serving binary in [cmd/wlt](cmd/wlt/) exposes
-only reads and development health; it does not activate agreements,
-authorize checkout, capture payments, settle balances or transfer money.
+WLT is the authoritative read/write financial owner. The
+[owner HTTP contract](../contracts/openapi/README.md) defines financial
+reads and transactional agreement commands. The existing isolated
+read/write handler in [wallet](internal/wallet/agreement_command_http.go)
+mounts both; the daily development binary in [cmd/wlt](cmd/wlt/) currently
+mounts only reads and development health under its interim reader admission.
+This is not the approved final runtime boundary. Follow the
+[WLT transition decision](../../../governance/engineering.md#local-development-data-lifecycle)
+for the least-privilege read/write runtime and required proof.
+Neither the current reader nor the isolated agreement commands activate
+agreements, authorize checkout, capture payments, settle balances or
+transfer money.
 
 ## Runtime configuration and admission
 
