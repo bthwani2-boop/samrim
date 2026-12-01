@@ -4,7 +4,7 @@ import { getDocumentAsync } from "expo-document-picker";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
-import { csvPreviewByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
+import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
@@ -13,6 +13,7 @@ type Interaction = "review" | "run" | "draft";
 type Lease = { isCurrent: () => boolean; release: () => void };
 type ReviewAttempt = { controller: AbortController; lease: Lease };
 type PreviewRow = ReturnType<typeof previewCatalogCsv>[number];
+type ReviewSource = ReturnType<typeof createCatalogImportSource>;
 type DraftSelection = { row: PreviewRow; lease: Lease };
 
 function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
@@ -25,8 +26,10 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
   const [selected, setSelected] = useState<DraftSelection | null>(null);
   const [notice, setNotice] = useState("");
   const [sourceSha256,setSourceSha256]=useState("");
+  const [source, setSource] = useState<ReviewSource | null>(null);
+  const sourceRef = useRef<ReviewSource | null>(null);
   const [reviewController, setReviewController] = useState<AbortController | null>(null);
-  const reviewedRows = useRef<readonly PreviewRow[]>([]);
+  const reviewedRows = useRef<readonly PreviewRow[]>(rows);
   const active = useRef<ReviewAttempt | null>(null);
   const interaction = useRef<Lease | null>(null);
   const mounted = useRef(false);
@@ -38,6 +41,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       interaction.current = null;
       active.current?.controller.abort();
       active.current = null;
+      sourceRef.current = null;
     };
   }, []);
 
@@ -59,9 +63,15 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     return lease;
   }
 
+  function retainSource(next: ReviewSource | null) {
+    sourceRef.current = next;
+    setSource(next);
+  }
+
   function clearPreview() {
-    reviewedRows.current = [];
-    setRows([]);
+    const empty: PreviewRow[] = [];
+    reviewedRows.current = empty;
+    setRows(empty);
     setSourceSha256("");
     setPage(0);
     setFilter("all");
@@ -90,16 +100,59 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     selection.lease.release();
   }
 
-  async function choose() {
+  // Both the picker and a subsequent refresh use the same review lifecycle.
+  // Old owner observations are withdrawn synchronously before either starts.
+  function startReview(): ReviewAttempt | null {
     const lease = begin("review");
-    if (!lease) return;
-    const controller = new AbortController();
-    const attempt = { controller, lease };
+    if (!lease) return null;
+    const attempt = { controller: new AbortController(), lease };
     active.current = attempt;
-    const { signal } = controller;
     setError("");
     setNotice("");
     clearPreview();
+    return attempt;
+  }
+
+  function reviewDeadline(attempt: ReviewAttempt) {
+    setReviewController(attempt.controller);
+    return setTimeout(() => attempt.controller.abort(), 120000);
+  }
+
+  async function review(attempt: ReviewAttempt, input: ReviewSource) {
+    const { signal } = attempt.controller;
+    const reviewed = await reviewCatalogImportRows(input.rows, actorId, storeId, signal, readMerchantCatalogPage);
+    signal.throwIfAborted();
+    if (active.current !== attempt || !attempt.lease.isCurrent() || sourceRef.current !== input) return;
+    reviewedRows.current = reviewed;
+    setSourceSha256(input.sourceSha256);
+    setRows(reviewed);
+  }
+
+  function reviewFailed(attempt: ReviewAttempt, cause: unknown) {
+    if (active.current !== attempt || !attempt.lease.isCurrent()) return;
+    if (attempt.controller.signal.aborted) {
+      setError("انتهت مهلة فحص الكتالوج؛ لم تُعرض نتائج جزئية. أعد المحاولة.");
+      return;
+    }
+    const code = cause instanceof Error ? cause.message : "";
+    setError(code === "CSV_LIMIT" ? "يتجاوز الملف حد المعاينة المحلية: 8 ميغابايت أو 5000 سجل، أو تعذّر التحقق من حجمه."
+      : code === "CATALOG_EXPORT_LIMIT" ? "تعذّرت مطابقة جميع عروض المتجر ضمن حد القراءة؛ لم تُعرض نتائج جزئية."
+      : code.startsWith("CSV_") ? "ملف CSV غير صالح. استخدم الأعمدة المحددة بترميز UTF-8."
+      : "تعذّرت قراءة الملف أو التحقق من صلاحية المتجر لدى DSH.");
+  }
+
+  function finishReview(attempt: ReviewAttempt) {
+    if (active.current !== attempt || !attempt.lease.isCurrent()) return;
+    active.current = null;
+    setReviewController(null);
+    attempt.lease.release();
+  }
+
+  async function choose() {
+    const attempt = startReview();
+    if (!attempt) return;
+    retainSource(null);
+    const { signal } = attempt.controller;
     let webUri: string | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -115,44 +168,48 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       signal.throwIfAborted();
       if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
       if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
-      setReviewController(controller);
-      timeout = setTimeout(() => controller.abort(), 120000);
+      timeout = reviewDeadline(attempt);
       // Verify the current Store grant before accessing any selected file content.
       await readMerchantCatalogPage(storeId, actorId, signal, { limit: 1 });
       signal.throwIfAborted();
       const file = Platform.OS === "web" ? asset.file : new (await import("expo-file-system")).File(asset.uri);
       signal.throwIfAborted();
       if (!file) throw new Error("CSV_FORMAT");
-      const {source,bytes} = await readCatalogCsv(file, signal);
+      const {source: inputText,bytes} = await readCatalogCsv(file, signal);
       signal.throwIfAborted();
       const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)),b=>b.toString(16).padStart(2,"0")).join("");
       signal.throwIfAborted();
-      const reviewed = await reviewCatalogImportRows(previewCatalogCsv(source), actorId, storeId, signal, readMerchantCatalogPage);
-      signal.throwIfAborted();
-      reviewedRows.current = reviewed;
-      setSourceSha256(sourceDigest);
-      setRows(reviewed);
+      const input = createCatalogImportSource(inputText, sourceDigest);
+      if (active.current !== attempt || !attempt.lease.isCurrent()) return;
+      retainSource(input);
+      await review(attempt, input);
     } catch (cause) {
-      if (active.current !== attempt || !lease.isCurrent()) return;
-      if (signal.aborted) { setError("انتهت مهلة فحص الكتالوج؛ لم تُعرض نتائج جزئية. أعد المحاولة."); return; }
-      const code = cause instanceof Error ? cause.message : "";
-      setError(code === "CSV_LIMIT" ? "يتجاوز الملف حد المعاينة المحلية: 8 ميغابايت أو 5000 سجل، أو تعذّر التحقق من حجمه."
-        : code === "CATALOG_EXPORT_LIMIT" ? "تعذّرت مطابقة جميع عروض المتجر ضمن حد القراءة؛ لم تُعرض نتائج جزئية."
-        : code.startsWith("CSV_") ? "ملف CSV غير صالح. استخدم الأعمدة المحددة بترميز UTF-8."
-        : "تعذّرت قراءة الملف أو التحقق من صلاحية المتجر لدى DSH.");
+      reviewFailed(attempt, cause);
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
       try {
         if (webUri) URL.revokeObjectURL(webUri);
       } finally {
-        if (active.current === attempt && lease.isCurrent()) {
-          active.current = null;
-          setReviewController(null);
-          lease.release();
-        }
+        finishReview(attempt);
       }
     }
   }
+
+  async function refresh(input: ReviewSource) {
+    if (sourceRef.current !== input) return;
+    const attempt = startReview();
+    if (!attempt) return;
+    const timeout = reviewDeadline(attempt);
+    try {
+      await review(attempt, input);
+    } catch (cause) {
+      reviewFailed(attempt, cause);
+    } finally {
+      clearTimeout(timeout);
+      finishReview(attempt);
+    }
+  }
+
 
   const held = rows.filter(row => row.reason === "owner-review").length;
   const existing = rows.filter(row => row.reason === "existing-store-name").length;
@@ -175,6 +232,16 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       accessibilityState={{ busy, disabled: activity !== null }} disabled={activity !== null} onPress={() => void choose()} style={button}>
       <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ فحص الملف…" : "اختيار ملف CSV وفحصه"}</Text>
     </Pressable>
+    {source ? <Pressable accessibilityRole="button" accessibilityLabel="إعادة التحقق من الملف نفسه لدى DSH"
+      accessibilityState={{ disabled: activity !== null }} disabled={activity !== null}
+      onPress={() => void refresh(source)} style={button}>
+      <Text style={{ color: theme.interactiveText }}>إعادة التحقق من الملف نفسه</Text>
+    </Pressable> : null}
+    {source ? <Pressable accessibilityRole="button" accessibilityLabel="مسح الملف والمعاينة"
+      accessibilityState={{ disabled: activity !== null }} disabled={activity !== null}
+      onPress={() => { if (!interaction.current && mounted.current && sourceRef.current === source) { retainSource(null); clearPreview(); setError(""); setNotice(""); } }} style={button}>
+      <Text style={{ color: theme.interactiveText }}>مسح الملف والمعاينة</Text>
+    </Pressable> : null}
     {reviewController ? <Pressable accessibilityRole="button" accessibilityLabel="إلغاء مراجعة الملف"
       onPress={cancelReview} style={button}>
       <Text style={{ color: theme.interactiveText }}>إلغاء مراجعة الملف</Text>
@@ -184,7 +251,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     <CatalogImportRun key={JSON.stringify([actorId,storeId])} actorId={actorId} storeId={storeId}
       rows={rows} sourceSha256={sourceSha256}
       blocked={activity === "review" || activity === "draft"} running={activity === "run"}
-      beginRun={() => begin("run")?.release ?? null}
+      beginRun={() => reviewedRows.current === rows ? begin("run")?.release ?? null : null}
       onChanged={() => { clearPreview(); onChanged?.(); }} />
     {selected !== null ? (() => {
       const row = selected.row;
@@ -195,7 +262,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
         <MerchantCatalogDraftForm key={JSON.stringify([actorId, storeId, row.editableDraft.id, row.editableDraft.draftVersion])}
           actorId={actorId} storeId={storeId} draft={row.editableDraft} priceStockOnly
           initialPriceStock={{ priceYer: row.priceYer, stockUnits: Number(row.stockUnits) }}
-          onSaved={() => { if (selected.lease.isCurrent()) { setNotice("أكد DSH حفظ تعديل المسودة غير المنشورة. افحص الملف مجددًا لقراءة أحدث بيانات المتجر."); onChanged?.(); } }}
+          onSaved={() => { if (selected.lease.isCurrent()) { setNotice("أكد DSH حفظ تعديل المسودة غير المنشورة. أعد التحقق من الملف نفسه لقراءة أحدث بيانات المتجر."); onChanged?.(); } }}
           onCreated={() => closeDraft(selected, true)} />
         <Pressable accessibilityRole="button" onPress={() => closeDraft(selected)} style={button}>
           <Text style={{ color: theme.interactiveText }}>العودة إلى المعاينة</Text>
@@ -238,9 +305,6 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
           accessibilityState={{ disabled: (page+1)*25 >= visible.length }}
           onPress={() => setPage(p => Math.min(Math.max(0, Math.ceil(visible.length/25)-1), p+1))} style={button}>
           <Text style={{ color: theme.interactiveText }}>التالي</Text>
-        </Pressable>
-        <Pressable accessibilityRole="button" disabled={activity !== null} accessibilityState={{ disabled: activity !== null }} onPress={() => { if (!interaction.current && mounted.current && reviewedRows.current === rows) clearPreview(); }} style={button}>
-          <Text style={{ color: theme.interactiveText }}>مسح المعاينة</Text>
         </Pressable>
       </View>
     </> : null}

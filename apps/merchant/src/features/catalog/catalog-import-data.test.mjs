@@ -235,3 +235,38 @@ test("file decoding and direct CSV admission agree on one optional UTF-8 BOM", a
     }
   }
 });
+
+test("re-review retains the exact local source and re-resolves all owner observations", async () => {
+  const { createCatalogImportSource, buildImportManifest } = await import("./catalog-import-data.ts");
+  const source = createCatalogImportSource(header + "قهوة,100,2\nشاي,200,3\nماء,0,1", "a".repeat(64));
+  assert.ok(Object.isFrozen(source));
+  assert.ok(Object.isFrozen(source.rows));
+  assert.ok(source.rows.every(Object.isFrozen));
+  const offer = (id, name, draftVersion, extra = {}) => ({
+    id, name, storeId:"store-a", productId:"p-"+id, variantId:"v-"+id, priceYer:"20",
+    stockUnits:1, draftVersion, published:false, available:false, productActive:false,
+    variantSellable:false, requiredAttributesValid:false, ...extra,
+  });
+  const signal = new AbortController().signal;
+  const read = items => async () => ({ actorId:"merchant-a", storeId:"store-a", items });
+  const first = await reviewCatalogImportRows(source.rows,"merchant-a","store-a",signal,
+    read([offer("of-a","قهوة",7)]));
+  assert.equal(first[0].editableDraft.draftVersion,7);
+  assert.equal(first[1].reason,"owner-review");
+  await assert.rejects(reviewCatalogImportRows(source.rows,"merchant-a","store-a",signal,
+    async () => { throw new Error("revoked"); }), /revoked/);
+  const second = await reviewCatalogImportRows(source.rows,"merchant-a","store-a",signal,
+    read([offer("of-a","قهوة",8,{published:true}),offer("of-b","شاي",2)]));
+  assert.equal(second[0].editableDraft,undefined);
+  assert.equal(second[0].match.published,true);
+  assert.equal(second[1].editableDraft.draftVersion,2);
+  assert.equal(second[2].reason,"invalid");
+  assert.equal(first[0].editableDraft.draftVersion,7);
+  assert.deepEqual(source.rows.map(row=>row.reason),["owner-review","owner-review","invalid"]);
+  const manifest = buildImportManifest(second,source.sourceSha256,new Set([2,3]));
+  assert.equal(manifest.sourceSha256,"a".repeat(64));
+  assert.equal(manifest.rows[0].offerId,undefined);
+  assert.equal(manifest.rows[1].offerId,"of-b");
+  assert.equal(manifest.rows[1].expectedVersion,2);
+  assert.throws(()=>createCatalogImportSource(header+"قهوة,1,0","invalid"),/CSV_FORMAT/);
+});

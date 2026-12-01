@@ -118,7 +118,7 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
             if(current.processed!==current.total)throw new Error("INCOMPLETE");
             await write(key,null);
             signal.throwIfAborted();setRecovery({key,attempt:null});setResult(null);setSelected(new Set());
-            setMessage("تم إغلاق متابعة الدفعة المكتملة. اختر الملف من جديد قبل أي تعديل آخر.");onChanged?.();
+            setMessage("تم إغلاق متابعة الدفعة المكتملة. أعد التحقق من الملف أو اختر ملفًا قبل أي تعديل آخر.");onChanged?.();
           }else if(action==="read"){
             const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,offset);
             signal.throwIfAborted();setResult(current);

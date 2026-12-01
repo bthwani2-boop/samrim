@@ -149,6 +149,16 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
   });
 }
 
+// Retain only the locally parsed input and its original byte digest for the
+// current mounted Store review. Owner observations must never become source.
+export function createCatalogImportSource(input: string, sourceSha256: string) {
+  if (!/^[a-f0-9]{64}$/.test(sourceSha256)) throw new Error("CSV_FORMAT");
+  return Object.freeze({
+    sourceSha256,
+    rows: Object.freeze(previewCatalogCsv(input).map(row => Object.freeze(row))),
+  });
+}
+
 export function isCatalogImportDraft(offer: MerchantCatalogOffer): boolean {
   return offer.published === false && offer.available === false && offer.productActive === false &&
     offer.variantSellable === false && offer.requiredAttributesValid === false &&
