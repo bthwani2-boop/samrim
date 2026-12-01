@@ -2,7 +2,8 @@ package session
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -21,65 +22,38 @@ func NewOperatorInitialRegistrationHandler(owner *OperatorPasskeyAuth) http.Hand
 	return &operatorInitialRegistrationHandler{owner: owner}
 }
 
-func parseInitialRegistrationBody(r io.Reader, finish bool) (string, string, json.RawMessage, error) {
-	decoder := json.NewDecoder(r)
-	start, err := decoder.Token()
-	if err != nil || start != json.Delim('{') {
-		return "", "", nil, ErrUnauthorized
-	}
-	var proof, ceremonyID string
-	var credential json.RawMessage
-	seen := map[string]bool{}
-	for decoder.More() {
-		field, e := decoder.Token()
-		name, valid := field.(string)
-		if e != nil || !valid || seen[name] {
+func parseInitialRegistrationBody(r io.Reader, finish bool) (string, string, jsontext.Value, error) {
+	// Options and completion have distinct closed request schemas. Raw
+	// credential objects retain browser extension fields and original bytes,
+	// while native JSON v2 rejects malformed or ambiguous nested values.
+	if !finish {
+		var body struct {
+			Proof string `json:"proof"`
+		}
+		if err := jsonv2.UnmarshalRead(r, &body, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return "", "", nil, ErrUnauthorized
 		}
-		seen[name] = true
-		switch name {
-		case "proof":
-			err = decoder.Decode(&proof)
-		case "ceremonyId":
-			if !finish {
-				return "", "", nil, ErrUnauthorized
-			}
-			err = decoder.Decode(&ceremonyID)
-		case "credential":
-			if !finish {
-				return "", "", nil, ErrUnauthorized
-			}
-			err = decoder.Decode(&credential)
-		default:
+		if _, ok := decodeInitialProof(body.Proof); !ok {
 			return "", "", nil, ErrUnauthorized
 		}
-		if err != nil {
-			return "", "", nil, ErrUnauthorized
-		}
+		return body.Proof, "", nil, nil
 	}
-	end, err := decoder.Token()
-	if err != nil || end != json.Delim('}') || !seen["proof"] {
+	var body struct {
+		Proof      string         `json:"proof"`
+		CeremonyID string         `json:"ceremonyId"`
+		Credential jsontext.Value `json:"credential"`
+	}
+	if err := jsonv2.UnmarshalRead(r, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		body.Credential.Kind() != '{' {
 		return "", "", nil, ErrUnauthorized
 	}
-	var extra any
-	if err = decoder.Decode(&extra); err != io.EOF {
+	if _, ok := decodeInitialProof(body.Proof); !ok {
 		return "", "", nil, ErrUnauthorized
 	}
-	if _, ok := decodeInitialProof(proof); !ok {
+	if _, ok := decodeInitialProof(body.CeremonyID); !ok {
 		return "", "", nil, ErrUnauthorized
 	}
-	if finish {
-		if !seen["ceremonyId"] || !seen["credential"] || len(credential) == 0 ||
-			string(credential) == "null" {
-			return "", "", nil, ErrUnauthorized
-		}
-		if _, ok := decodeInitialProof(ceremonyID); !ok {
-			return "", "", nil, ErrUnauthorized
-		}
-	} else if len(seen) != 1 {
-		return "", "", nil, ErrUnauthorized
-	}
-	return proof, ceremonyID, credential, nil
+	return body.Proof, body.CeremonyID, body.Credential, nil
 }
 
 func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
