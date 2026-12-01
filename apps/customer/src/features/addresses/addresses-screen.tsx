@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
 import AddressEditor from "./address-editor";
+import { parseDraftCoordinates } from "./address-location-selection";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 
 type Draft = { id:string; expectedVersion:number; cityId:string; label:string; details:string; latitude:string; longitude:string };
@@ -18,10 +19,11 @@ const toDraft = (a:CustomerAddress):Draft => ({id:a.id,expectedVersion:a.version
   latitude:String(a.latitude),longitude:String(a.longitude)});
 const fresh = ():Draft => ({id:`addr-${randomUUID().replaceAll("-","")}`,expectedVersion:0,cityId:"",label:"",details:"",latitude:"",longitude:""});
 function toChange(d:Draft):CustomerAddressChange|undefined {
+  const pin = parseDraftCoordinates(d.latitude,d.longitude);
+  if (!pin) return undefined;
   return normalizeCustomerAddressChange({
     cityId:d.cityId,label:d.label,details:d.details,
-    latitude:d.latitude.trim()?Number(d.latitude):NaN,
-    longitude:d.longitude.trim()?Number(d.longitude):NaN,expectedVersion:d.expectedVersion,
+    ...pin,expectedVersion:d.expectedVersion,
   });
 }
 export default function AddressesScreen() {
@@ -212,7 +214,7 @@ export default function AddressesScreen() {
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}
           {!pending?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map}} disabled={busy} style={button} onPress={()=>setMap(v=>!v)}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
-          {map&&!pending?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor onSelect={pin=>{updateDraft(old=>old?{...old,latitude:String(pin.latitude),longitude:String(pin.longitude)}:null);setMap(false);}}/></View>:null}
+          {map&&!pending?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={JSON.stringify([draft.id,draft.latitude,draft.longitude])} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} onSelect={pin=>{updateDraft(old=>old?{...old,latitude:String(pin.latitude),longitude:String(pin.longitude)}:null);setMap(false);}}/></View>:null}
           <Pressable accessibilityRole="button" disabled={busy||(!pending&&!toChange(draft))} style={button} onPress={()=>void save()}>
             <Text style={{color:theme.interactiveText}}>{busy?"جارٍ التحقق…":pending?"إعادة نفس الحفظ":"حفظ لدى DSH"}</Text>
           </Pressable>
