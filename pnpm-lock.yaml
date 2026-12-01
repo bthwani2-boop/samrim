@@ -729,6 +729,10 @@ importers:
         version: 7.0.2
 
   services/dsh:
+    dependencies:
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../../packages/http-json
     devDependencies:
       typescript:
         specifier: 7.0.2

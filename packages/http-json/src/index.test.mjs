@@ -440,3 +440,14 @@ test("integer-only wire profile preserves exact integers and rejects all fractio
   }
   assert.deepEqual(parseJSONDocument('{"latitude":15.35}'), {latitude:15.35});
 });
+
+test("wire number policy distinguishes decoded member and enclosing object names", () => {
+  const policy = (member, parent) => member === "latitude" || member === "longitude" ||
+    (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer";
+  const raw = '{"latitude":15.3694,"evidence":{"distanceMetres":125.625},"distanceFeeEstimate":{"distanceMetres":126},"version":2}';
+  assert.deepEqual(parseJSONDocument(raw, policy), JSON.parse(raw));
+  assert.deepEqual(parseJSONDocument('{"\\u0065vidence":{"distanceMetres":1.00000000000000001}}', policy), {evidence:{distanceMetres:1}});
+  for (const raw of ['{"version":1.25}','{"distanceFeeEstimate":{"distanceMetres":126.00000000000000001}}','{"evidence":[{"distanceMetres":1.25}]}','{"latitude":[1.25]}','{"evidence":{"distanceMetres":1e9999}}']) {
+    assert.throws(() => parseJSONDocument(raw, policy), /Invalid JSON wire number/);
+  }
+});

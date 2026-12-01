@@ -906,6 +906,8 @@ test("DSH bounded JSON preserves exact integer wire values and rejects duplicate
   for (const raw of [
     '{"version":2.00000000000000001}',
     '{"version":1e-999999}',
+    '{"evidence":[{"distanceMetres":1.25}]}',
+    '{"latitude":[1.25]}',
     '{"version":9007199254740992}',
     '{"version":1.5}',
     '{"version":1e999999}',

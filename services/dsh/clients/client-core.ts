@@ -1,3 +1,5 @@
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
   readonly status: number;
@@ -182,65 +184,6 @@ export async function consumeOwnerResponse<T>(
   }
 }
 
-// Native JSON parsing owns syntax. One bounded token pass establishes the
-// original document's interoperable member names, scalar strings and numbers
-// before lossy native decoding can hide ambiguity.
-function exactWireInteger(lexeme: string): boolean {
-  if (!Number.isSafeInteger(Number(lexeme))) return false;
-  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
-  const [whole = "", fraction = ""] = coefficient.split(".");
-  const digits = whole.replace(/^-/, "") + fraction;
-  if (!/[1-9]/.test(digits)) return true;
-  const scale = Number(exponent) - fraction.length;
-  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
-}
-
-function admitOwnerDocument(text: string): unknown {
-  const document: unknown = JSON.parse(text);
-  type ObjectFrame = { names: Set<string>; name?: string; parentName: string | undefined };
-  const stack: (ObjectFrame | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
-    const frame = stack.at(-1);
-    switch (lexeme) {
-      case "{":
-        stack.push({ names: new Set(), parentName: frame?.name });
-        continue;
-      case "[":
-        stack.push(null);
-        continue;
-      case "}":
-      case "]":
-        stack.pop();
-        continue;
-    }
-
-    if (lexeme.startsWith('"')) {
-      const value = JSON.parse(lexeme) as string;
-      // UTF-8 decoding cannot reject lone surrogates introduced by JSON escapes.
-      if (!utf8Within(value, 3 * value.length)) throw new Error("Invalid DSH owner Unicode string");
-      let next = token.index + lexeme.length;
-      while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-      if (text.charAt(next) === ":") {
-        if (!frame || frame.names.has(value)) throw new Error("Duplicate DSH owner member");
-        frame.names.add(value);
-        frame.name = value;
-      }
-      continue;
-    }
-
-    // The owner contracts admit decimals only for coordinates and measured
-    // evidence distance. Money, counters and versions remain exact integers.
-    const decimal = frame?.name === "latitude" || frame?.name === "longitude" ||
-      (frame?.name === "distanceMetres" && frame.parentName === "evidence");
-    if (decimal ? !Number.isFinite(Number(lexeme)) : !exactWireInteger(lexeme)) {
-      throw new Error("Invalid DSH owner number");
-    }
-  }
-  return document;
-}
-
 type OwnerFrame = { ceiling: number; expected: number | null };
 
 function admitOwnerFrame(
@@ -248,8 +191,7 @@ function admitOwnerFrame(
 ): OwnerFrame {
   if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0 ||
       !Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid DSH owner reply bounds");
-  const media = headers.get("Content-Type");
-  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media) ||
+  if (!admitsJSONMediaType(headers) ||
       (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
     throw new Error("Invalid DSH owner representation");
   }
@@ -274,7 +216,10 @@ function decodeOwnerBytes(bytes: Uint8Array, maxTextLength: number): unknown {
   if (!decoder.fatal) throw new Error("DSH owner strict UTF-8 decoder unavailable");
   const text = decoder.decode(bytes);
   if (text.length > maxTextLength) throw new Error("Oversized DSH owner reply");
-  return admitOwnerDocument(text);
+  // Only the owner contract's coordinates and measured evidence use binary64.
+  return parseJSONDocument(text, (member, parent) =>
+    member === "latitude" || member === "longitude" ||
+    (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer");
 }
 
 // One native byte-stream owner for public, private and same-origin DSH replies.

@@ -53,12 +53,16 @@ function admitFrame(headers: Headers, options: Options): Frame | null {
   return { ceiling: maxBytes, expected: null };
 }
 
+type NumberProfile = "integer" | "decimal" | "finite";
+type NumberPolicy = NumberProfile | ((member: string | undefined, parent: string | undefined) => NumberProfile);
+
 /** Preserve integral wire meaning before binary64 rounding can disguise a
  * fraction or underflow as a valid revision, count or quantity. Non-integral
  * finite values remain binary64 decimals; the domain owner checks their range. */
-function admitsWireNumber(lexeme: string, numbers: "integer" | "decimal"): boolean {
+function admitsWireNumber(lexeme: string, numbers: NumberProfile): boolean {
   const value = Number(lexeme);
   if (!Number.isFinite(value)) return false;
+  if (numbers === "finite") return true;
   if (!Number.isInteger(value)) return numbers === "decimal";
   if (!Number.isSafeInteger(value)) return false;
 
@@ -74,21 +78,24 @@ function admitsWireNumber(lexeme: string, numbers: "integer" | "decimal"): boole
 }
 
 /** Admit the original JSON text after its transport has bounded and decoded it. */
-export function parseJSONDocument(text: string, numbers: "integer" | "decimal" = "decimal"): unknown {
+export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal"): unknown {
   // Native JSON owns grammar. Check every original string and number token
   // before returning the parsed document, including names, values and arrays.
   const value: unknown = JSON.parse(text);
-  const objects: (Set<string> | null)[] = [];
+  type ObjectFrame = { names: Set<string>; member?: string; parent: string | undefined };
+  const objects: (ObjectFrame | null)[] = [];
   const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
   for (const { 0: lexeme, index } of text.matchAll(tokens)) {
+    const frame = objects.at(-1);
     switch (lexeme) {
-      case "{": objects.push(new Set<string>()); continue;
+      case "{": objects.push({ names: new Set<string>(), parent: frame?.member }); continue;
       case "[": objects.push(null); continue;
       case "}":
       case "]": objects.pop(); continue;
     }
     if (!lexeme.startsWith('"')) {
-      if (!admitsWireNumber(lexeme, numbers)) throw new Error("Invalid JSON wire number");
+      const profile = typeof numbers === "function" ? numbers(frame?.member, frame?.parent) : numbers;
+      if (!admitsWireNumber(lexeme, profile)) throw new Error("Invalid JSON wire number");
       continue;
     }
     const decoded = JSON.parse(lexeme) as string;
@@ -98,9 +105,9 @@ export function parseJSONDocument(text: string, numbers: "integer" | "decimal" =
     let next = index + lexeme.length;
     while (/[ \t\r\n]/.test(text.charAt(next))) next++;
     if (text.charAt(next) !== ":") continue;
-    const names = objects.at(-1);
-    if (!names || names.has(decoded)) throw new Error("Ambiguous JSON member");
-    names.add(decoded);
+    if (!frame || frame.names.has(decoded)) throw new Error("Ambiguous JSON member");
+    frame.names.add(decoded);
+    frame.member = decoded;
   }
   return value;
 }
