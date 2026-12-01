@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/commandjson"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 // decodeCustomerCommand is the single Customer owner body admission boundary.
@@ -20,6 +20,6 @@ func decodeCustomerCommand(w http.ResponseWriter, r *http.Request, limit int64, 
 		(len(site) == 1 && strings.EqualFold(site[0], "cross-site")) {
 		return false
 	}
-	body, ok := commandjson.Read(w, r, limit)
+	body, ok := jsonwire.ReadCommand(w, r, limit)
 	return ok && jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)) == nil
 }

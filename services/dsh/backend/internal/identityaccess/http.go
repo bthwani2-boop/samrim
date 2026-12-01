@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 const (
@@ -117,22 +118,13 @@ func decodeOwnerReply(ctx context.Context, response *http.Response, destination 
 	cache, media := response.Header.Values("Cache-Control"), response.Header.Values("Content-Type")
 	length := response.ContentLength
 	if len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") ||
-		len(media) != 1 || len(response.Header.Values("Content-Encoding")) != 0 ||
+		!jsonwire.MediaType(media) || len(response.Header.Values("Content-Encoding")) != 0 ||
 		response.Uncompressed || length < -1 || length == 0 || length > maxIdentityReplyBytes {
 		return ErrIdentityUnavailable
 	}
 	if enc := response.TransferEncoding; len(enc) != 0 &&
 		(len(enc) != 1 || enc[0] != "chunked" || length != -1) {
 		return ErrIdentityUnavailable
-	}
-	mediaType, parameters, err := mime.ParseMediaType(media[0])
-	if err != nil || mediaType != identityJSONMediaType {
-		return ErrIdentityUnavailable
-	}
-	for name, value := range parameters {
-		if name != "charset" || !strings.EqualFold(value, "utf-8") {
-			return ErrIdentityUnavailable
-		}
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxIdentityReplyBytes+1))
 	if err != nil || len(body) == 0 || len(body) > maxIdentityReplyBytes ||

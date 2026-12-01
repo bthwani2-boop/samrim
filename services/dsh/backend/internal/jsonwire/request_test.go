@@ -1,4 +1,4 @@
-package commandjson
+package jsonwire
 
 import (
 	"errors"
@@ -59,7 +59,7 @@ func TestReadRepresentation(t *testing.T) {
 			if tc.encoding != "" {
 				r.Header.Set("Content-Encoding", tc.encoding)
 			}
-			data, ok := Read(httptest.NewRecorder(), r, 2)
+			data, ok := ReadCommand(httptest.NewRecorder(), r, 2)
 			if ok != tc.valid {
 				t.Fatalf("valid=%v want=%v", ok, tc.valid)
 			}
@@ -90,7 +90,7 @@ func TestReadBodyFailures(t *testing.T) {
 			r := httptest.NewRequest("POST", "/command", tc.body)
 			r.ContentLength = -1
 			r.Header.Set("Content-Type", "application/json")
-			if b, ok := Read(httptest.NewRecorder(), r, 2); ok || b != nil {
+			if b, ok := ReadCommand(httptest.NewRecorder(), r, 2); ok || b != nil {
 				t.Fatalf("invalid body admitted: %q", b)
 			}
 		})
@@ -103,7 +103,7 @@ func TestReadBodyFailures(t *testing.T) {
 		} else {
 			r.Body = nil
 		}
-		if _, ok := Read(httptest.NewRecorder(), r, 2); ok {
+		if _, ok := ReadCommand(httptest.NewRecorder(), r, 2); ok {
 			t.Fatal("invalid envelope admitted")
 		}
 	}

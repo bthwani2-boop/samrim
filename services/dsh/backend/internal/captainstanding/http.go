@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/commandjson"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 const (
@@ -57,7 +57,7 @@ func errorReply(w http.ResponseWriter, err error) {
 // Native JSON v2 rejects duplicate names, malformed Unicode and case-mismatched
 // members. Presence and null are checked separately from Go zero values.
 func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, dst any, required ...string) error {
-	body, ok := commandjson.Read(w, r, limit)
+	body, ok := jsonwire.ReadCommand(w, r, limit)
 	if !ok {
 		return ErrInvalidChange
 	}

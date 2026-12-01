@@ -13,8 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/commandjson"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
@@ -233,7 +233,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 // and the separate persisted request hash representation unchanged.
 func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bool) {
 	var input registration
-	body, ok := commandjson.Read(w, r, registrationBodyLimit)
+	body, ok := jsonwire.ReadCommand(w, r, registrationBodyLimit)
 	if !ok || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
 		return registration{}, false
 	}

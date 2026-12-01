@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/commandjson"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 // NewHandler exposes owner-guarded availability reads and updates.
@@ -130,7 +130,7 @@ func NewMerchantStandingHandler(identity IdentitySessions, reader MerchantStoreL
 
 // Decode a single bounded JSON object using the native strict decoder.
 func decodeUniqueJSON(w http.ResponseWriter, r *http.Request, limit int64, target any) error {
-	body, ok := commandjson.Read(w, r, limit)
+	body, ok := jsonwire.ReadCommand(w, r, limit)
 	body = bytes.Trim(body, " \t\r\n")
 	if !ok || len(body) == 0 || body[0] != '{' || jsonv2.Unmarshal(body, target, jsonv2.RejectUnknownMembers(true)) != nil {
 		return ErrInvalidChange
