@@ -37,15 +37,41 @@ test("Android blur hides an active app, focus requires active state and cleanup 
   const retained = native.handlers.get("focus");
   native.emit("blur");
   assert.equal(log.active(), false);
+  // A repeat active-state notification is not a window focus event.
+  native.emit("change", "active");
+  assert.equal(log.active(), false);
+  native.emit("change", "background");
+  native.emit("change", "active");
+  assert.equal(log.active(), false);
   native.emit("focus");
+  assert.equal(log.active(), true);
   native.emit("change", "background");
   native.emit("focus");
+  assert.equal(log.active(), false);
   native.emit("change", "active");
   stop();
   stop();
   retained();
-  assert.deepEqual(log.events, ["sync", "hide", "sync", "hide", "hide", "sync", "stop"]);
+  assert.deepEqual(log.events, ["sync", "hide", "hide", "hide", "hide", "sync", "hide", "hide", "sync", "stop"]);
   assert.equal(native.handlers.size, 0);
+});
+test("native owner work starts only after all platform listeners are installed", () => {
+  const log = record();
+  const native = nativeState();
+  const add = native.addEventListener.bind(native);
+  native.addEventListener = (name, listener) => {
+    if (name === "change") {
+      listener("active");
+      assert.equal(log.active(), false);
+      assert.deepEqual(log.events, []);
+    }
+    if (name === "blur") throw new Error("subscription unavailable");
+    return add(name, listener);
+  };
+  assert.throws(() => bindCustomerForeground("android", native, log.open), /subscription unavailable/);
+  assert.deepEqual(log.events, ["stop"]);
+  assert.equal(native.handlers.size, 0);
+  assert.equal(log.active(), false);
 });
 test("inactive native entry and browser without DOM fail closed", () => {
   const native = nativeState("background");
@@ -86,8 +112,9 @@ test("Web uses both visibility and focus; blur and disposal invalidate the owner
   }
 });
 
-test("private checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
+test("Customer admission, checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
   const paths = [
+    "./identity-gate.tsx",
     "../addresses/addresses-screen.tsx",
     "../checkout/delivery-address-review.tsx",
     "../checkout/checkout-review-form.tsx",
