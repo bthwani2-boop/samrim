@@ -544,3 +544,61 @@ func TestDSHServingAddressAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicDSHServerBoundsIncompleteBody(t *testing.T) {
+	results := make(chan error, 2)
+	srv := publicDSHServer("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.ReadAll(r.Body)
+		results <- err
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- srv.Serve(listener) }()
+	t.Cleanup(func() {
+		srv.Close()
+		if err := <-exited; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err = io.WriteString(conn, "POST /probe HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{"); err != nil {
+		t.Fatal(err)
+	}
+	if srv.ReadHeaderTimeout != 5*time.Second || srv.ReadTimeout != 10*time.Second || srv.WriteTimeout != 20*time.Second || srv.IdleTimeout != 30*time.Second {
+		t.Error("native public listener must bound header, complete read, response and idle")
+	}
+	wait := srv.ReadTimeout + 3*time.Second
+	if srv.ReadTimeout == 0 {
+		wait = 500 * time.Millisecond
+	}
+	select {
+	case err = <-results:
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() {
+			t.Fatalf("incomplete body did not time out: %v", err)
+		}
+	case <-time.After(wait):
+		t.Fatal("incomplete body retained handler beyond admission deadline")
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	res, err := client.Post("http://"+listener.Addr().String()+"/probe", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent || <-results != nil {
+		t.Fatal("complete successor failed")
+	}
+}

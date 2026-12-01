@@ -119,6 +119,16 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 // deadline for both HTTP servers, leaving time for the owner DB to close.
 const servingDrainTimeout = 8 * time.Second
 
+func publicDSHServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		// Allow the full bounded read and the longest current owner operation
+		// (eight seconds), then bound response delivery on the native connection.
+		WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second,
+	}
+}
+
 type servingEndpoint struct {
 	server   *http.Server
 	listener net.Listener
@@ -345,9 +355,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		server := &http.Server{
-			Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
-		}
+		server := publicDSHServer(addr, handler)
 		endpoints, err := bindDSHServers(server, secureCaptain)
 		if err != nil {
 			return err
