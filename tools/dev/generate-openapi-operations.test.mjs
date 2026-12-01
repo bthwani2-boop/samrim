@@ -120,6 +120,8 @@ const retainedOperations = {
     ["listCurrentMerchantStores", "GET", "/v1/stores/mine"],
     ["listOperatorCaptainInterest", "GET", "/v1/operators/captain-interest"],
     ["listOperatorCaptainStandings", "GET", "/v1/operators/captains"],
+    ["listOperatorCatalogCategories", "GET", "/v1/operators/verticals/{verticalID}/categories"],
+    ["changeOperatorCatalogCategory", "PUT", "/v1/operators/verticals/{verticalID}/categories/{categoryID}"],
     ["listOperatorStorePublicationReview", "GET", "/v1/operators/cities/{cityID}/store-publication-review/{relation}"],
     ["listOperatorStoreRegistrationPolicyHistory", "GET", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history"],
     ["listPublicCities", "GET", "/v1/public/cities"],

@@ -197,7 +197,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"service_city_delivery_policy_commands": {"acting_actor_id"},
 			"stores":                                {"owner_actor_id"}, "customer_favorite_stores": {"actor_id"},
 			"store_profile_commands": {"actor_id"}, "catalog_draft_commands": {"actor_id"},
-			"catalog_draft_edit_commands": {"actor_id"}, "catalog_import_runs": {"actor_id"},
+			"catalog_draft_edit_commands": {"actor_id"}, "catalog_import_runs": {"actor_id"}, "catalog_category_commands": {"actor_id"},
 			"store_operational_availability": {"changed_by_actor"}, "store_operational_audit": {"acting_actor_id"},
 			"store_operational_limits": {"changed_by_actor"}, "store_operational_limits_audit": {"acting_actor_id"},
 			"store_operational_policy_commands": {"acting_actor_id"}, "city_fulfillment_policy_versions": {"acting_actor_id"},

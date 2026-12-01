@@ -51,6 +51,8 @@ export {
   isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings, operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
 } from "./operator-captains.ts";
+export type { CatalogCategory, CatalogCategoryChange, CatalogCategoryPage, CatalogCategoryReceipt } from "./operator-catalog-categories.ts";
+export { changeOperatorCatalogCategory, listOperatorCatalogCategories, parseCatalogCategoryPage, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
 export { isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";

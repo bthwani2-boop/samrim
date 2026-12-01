@@ -42,6 +42,10 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
+  /v1/operators/verticals/{verticalID}/categories:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
+  /v1/operators/verticals/{verticalID}/categories/{categoryID}:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
   /v1/stores/{storeID}/catalog:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog'
   /v1/stores/{storeID}/catalog/{offerID}:
@@ -325,6 +329,46 @@ components:
         availableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         unavailableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         stockoutOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    CatalogCategory:
+      type: object
+      additionalProperties: false
+      required: [id, verticalId, parentId, name, active, version]
+      properties:
+        id: { $ref: '#/components/schemas/PublicId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        active: { type: boolean }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CatalogCategoryPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogCategory' } }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
+    CatalogCategoryChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedVersion, name, active, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        active: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    CatalogCategoryReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, operationId, category, replay]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        category: { $ref: '#/components/schemas/CatalogCategory' }
+        replay: { type: boolean }
     MerchantCatalogPage:
       type: object
       additionalProperties: false
@@ -985,7 +1029,7 @@ components:
       properties:
         code:
           type: string
-          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
+          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
     PublicVertical:
       type: object
       additionalProperties: false

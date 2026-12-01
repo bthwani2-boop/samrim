@@ -1,0 +1,157 @@
+package storeavailability
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type categoryIdentity struct {
+	role        ActorRole
+	grant       bool
+	revokeAfter int
+	checks      int
+}
+
+func (i *categoryIdentity) ResolveCurrentSession(context.Context, string) (VerifiedActor, error) {
+	return VerifiedActor{Subject: "operator-category", Role: i.role}, nil
+}
+func (i *categoryIdentity) RequireOperatorPermission(_ context.Context, _ string, _ string, permission string) error {
+	i.checks++
+	if permission != "catalog" || !i.grant || (i.revokeAfter > 0 && i.checks >= i.revokeAfter) {
+		return ErrForbidden
+	}
+	return nil
+}
+func categoryMux(i IdentitySessions, g *PostgresStoreGrants) http.Handler {
+	m := http.NewServeMux()
+	h := NewOperatorCatalogCategoriesHandler(i, g)
+	m.Handle("GET /v1/operators/verticals/{verticalID}/categories", h)
+	m.Handle("PUT /v1/operators/verticals/{verticalID}/categories/{categoryID}", h)
+	return m
+}
+func categoryRequest(h http.Handler, method, path, body string, auth bool) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, "/v1/operators/verticals/"+path, strings.NewReader(body))
+	if auth {
+		r.Header.Set("Authorization", "Bearer test")
+	}
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+func categoryBody(op string, version int, parent string, active bool) string {
+	return fmt.Sprintf(`{"operationId":%q,"expectedVersion":%d,"parentId":%s,"name":"Category","active":%t,"reason":"Catalog correction"}`, op, version, parent, active)
+}
+func TestOperatorCatalogCategoryAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		method, path, body string
+		auth, grant        bool
+		role               ActorRole
+		want               int
+	}{
+		{"GET", "food/categories", "", false, true, OperatorRole, 401},
+		{"GET", "food/categories", "", true, false, OperatorRole, 403},
+		{"GET", "food/categories", "", true, true, MerchantRole, 403},
+		{"GET", "food/categories?after=x&after=y", "", true, true, OperatorRole, 400},
+		{"GET", "food/categories?actorId=x", "", true, true, OperatorRole, 400},
+		{"PUT", "food/categories/leaf", `{"operationId":"command-1","expectedVersion":0,"name":"x","reason":"x"}`, true, true, OperatorRole, 400},
+		{"PUT", "food/categories/leaf", categoryBody("command-1", 0, `"leaf"`, true), true, true, OperatorRole, 400},
+		{"PUT", "food/categories/leaf", strings.Replace(categoryBody("command-1", 0, "null", true), `"active":true`, `"active":true,"active":false`, 1), true, true, OperatorRole, 400},
+		{"PUT", "food/categories/leaf", categoryBody("command-1", 0, "null", true), true, false, OperatorRole, 403},
+	} {
+		i := &categoryIdentity{role: tc.role, grant: tc.grant}
+		w := categoryRequest(categoryMux(i, nil), tc.method, tc.path, tc.body, tc.auth)
+		if w.Code != tc.want {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
+	db, ctx, schema, _ := merchantFixture(t, "taxonomy", 45*time.Second)
+	if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".verticals(id,active) VALUES('food',true),('retail',true)"); err != nil {
+		t.Fatal(err)
+	}
+	grants, err := NewPostgresStoreGrants(db, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &categoryIdentity{role: OperatorRole, grant: true}
+	h := categoryMux(i, grants)
+	put := func(path, body string, status int) catalogCategoryReceipt {
+		t.Helper()
+		w := categoryRequest(h, "PUT", path, body, true)
+		if w.Code != status {
+			t.Fatalf("%s: %d want %d: %s", path, w.Code, status, w.Body.String())
+		}
+		var r catalogCategoryReceipt
+		if status == 200 {
+			if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return r
+	}
+	root := categoryBody("command-root", 0, "null", true)
+	first := put("food/categories/root", root, 200)
+	if first.Replay || first.Category.Version != 1 || first.Category.ID != "root" {
+		t.Fatal(first)
+	}
+	put("retail/categories/foreign", categoryBody("command-foreign", 0, `"root"`, true), 409)
+	put("food/categories/child", categoryBody("command-child", 0, `"root"`, true), 200)
+	put("food/categories/leaf", categoryBody("command-leaf", 0, `"child"`, true), 200)
+	put("food/categories/root", categoryBody("command-disable", 1, "null", false), 409)
+	put("food/categories/root", categoryBody("command-cycle", 1, `"leaf"`, true), 409)
+	put("food/categories/root", categoryBody("command-root", 1, "null", true), 409)
+	put("food/categories/root", categoryBody("command-stale", 0, "null", true), 409)
+	put("food/categories/root", categoryBody("command-update", 1, "null", true), 200)
+	replay := put("food/categories/root", root, 200)
+	if !replay.Replay || replay.Category.Version != 1 {
+		t.Fatal(replay)
+	}
+	for n := 0; n < 20; n++ {
+		put(fmt.Sprintf("food/categories/item-%02d", n), categoryBody(fmt.Sprintf("command-item-%02d", n), 0, "null", true), 200)
+	}
+	read := func(path string) catalogCategoryPage {
+		t.Helper()
+		w := categoryRequest(h, "GET", path, "", true)
+		var page catalogCategoryPage
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		return page
+	}
+	p := read("food/categories")
+	if len(p.Items) != 20 || p.NextCursor != p.Items[19].ID || p.ActorID != "operator-category" {
+		t.Fatal(p)
+	}
+	p = read("food/categories?after=" + p.NextCursor)
+	if len(p.Items) != 3 || p.NextCursor != "" {
+		t.Fatal(p)
+	}
+	if len(read("retail/categories").Items) != 0 {
+		t.Fatal("cross vertical")
+	}
+	i.checks = 0
+	i.revokeAfter = 2
+	put("food/categories/denied", categoryBody("command-denied", 0, "null", true), 403)
+	i.revokeAfter = 0
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_categories WHERE id='denied'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("revocation did not roll back: %d %v", count, err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM "+schema+".catalog_category_commands WHERE category_id='root'"); err == nil {
+		t.Fatal("mutable command evidence")
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".catalog_categories SET parent_id='leaf',version=version+1 WHERE id='root'"); err == nil {
+		t.Fatal("mutable tree edge")
+	}
+}

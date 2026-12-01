@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: 82562a8fd09069d44c28458606c1c0c534fd20b57fe7a2c7d3317d85e66400c9
+// Normalized OpenAPI SHA-256: 7018af6e0a1b46d7f1e41d3d35d2cf5a956ab9bb5e5025e744e3391ee31ea44d
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -9,6 +9,7 @@ export const dshOperations = {
   changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
   changeMerchantEmployeeProfile: { method: "PATCH", path: "/v1/stores/{storeID}/employees/{id}" },
   changeMerchantStoreProfile: { method: "PATCH", path: "/v1/stores/{storeID}/profile" },
+  changeOperatorCatalogCategory: { method: "PUT", path: "/v1/operators/verticals/{verticalID}/categories/{categoryID}" },
   changeOperatorStoreRegistrationPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
   createCurrentMerchantCatalogDraft: { method: "POST", path: "/v1/stores/{storeID}/catalog" },
   dshHealth: { method: "GET", path: "/health" },
@@ -51,6 +52,7 @@ export const dshOperations = {
   listMerchantEmployees: { method: "GET", path: "/v1/stores/{storeID}/employees" },
   listOperatorCaptainInterest: { method: "GET", path: "/v1/operators/captain-interest" },
   listOperatorCaptainStandings: { method: "GET", path: "/v1/operators/captains" },
+  listOperatorCatalogCategories: { method: "GET", path: "/v1/operators/verticals/{verticalID}/categories" },
   listOperatorStorePublicationReview: { method: "GET", path: "/v1/operators/cities/{cityID}/store-publication-review/{relation}" },
   listOperatorStoreRegistrationPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history" },
   listPublicCities: { method: "GET", path: "/v1/public/cities" },

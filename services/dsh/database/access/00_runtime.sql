@@ -32,7 +32,7 @@ BEGIN
                     END))
         OR (SELECT count(*) FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 39
+            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 41
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -57,6 +57,7 @@ GRANT SELECT ON
     __SCHEMA__.store_profile_commands, __SCHEMA__.products, __SCHEMA__.variants,
     __SCHEMA__.offers, __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
+    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
     __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
     __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,
@@ -78,6 +79,7 @@ GRANT INSERT ON
     __SCHEMA__.products, __SCHEMA__.variants, __SCHEMA__.offers,
     __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
+    __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
     __SCHEMA__.store_operational_commands, __SCHEMA__.store_operational_audit,
     __SCHEMA__.store_operational_limits, __SCHEMA__.store_operational_limits_audit,
@@ -108,6 +110,8 @@ GRANT UPDATE (active) ON __SCHEMA__.service_cities, __SCHEMA__.verticals TO bthw
 GRANT UPDATE (sellable) ON __SCHEMA__.variants TO bthwani_dsh_runtime;
 GRANT UPDATE (version) ON __SCHEMA__.store_registration_terms TO bthwani_dsh_runtime;
 GRANT UPDATE (display_name, department, job_title, profile_version) ON __SCHEMA__.employees TO bthwani_dsh_runtime;
+
+GRANT UPDATE (name,active,version) ON __SCHEMA__.catalog_categories TO bthwani_dsh_runtime;
 
 -- Only replaceable relationship collections may be deleted.
 GRANT DELETE ON __SCHEMA__.customer_favorite_stores, __SCHEMA__.customer_cart_lines,
