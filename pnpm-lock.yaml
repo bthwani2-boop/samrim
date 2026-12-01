@@ -394,6 +394,9 @@ importers:
 
   apps/customer:
     dependencies:
+      '@bthwani/device-readiness':
+        specifier: workspace:*
+        version: link:../../packages/device-readiness
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
@@ -533,6 +536,9 @@ importers:
 
   apps/merchant:
     dependencies:
+      '@bthwani/device-readiness':
+        specifier: workspace:*
+        version: link:../../packages/device-readiness
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh

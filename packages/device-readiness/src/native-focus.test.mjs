@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDeviceLocationController, createDeviceNotificationController } from "./index.ts";
-import { bindNativeDeviceFocus } from "./native-focus.ts";
+import { bindNativeDeviceFocus } from "./route-foreground.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function notificationHarness(platform = "android", permission = { granted: false }) {
@@ -188,4 +188,16 @@ test("Captain location and notification readiness share the same active native b
   assert.equal(owner.getSnapshot().kind, "checking");
   assert.equal(listeners.size, 0);
   assert.equal(reads, 2);
+});
+
+test("native owner disposal failure cannot retain any subscription", () => {
+  const listeners = new Map();
+  const native = { currentState: "active", addEventListener(name, handler) {
+    listeners.set(name, handler);
+    return { remove() { listeners.delete(name); } };
+  } };
+  const owner = { focus() { return { setActive() {}, dispose() { throw Error("owner disposal failed"); } }; } };
+  const stop = bindNativeDeviceFocus("android", native, owner);
+  assert.throws(stop, /owner disposal failed/);
+  assert.equal(listeners.size, 0);
 });

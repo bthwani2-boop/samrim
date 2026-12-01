@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { type CaptainStanding, listActorNotifications, markActorNotificationRead, type NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";

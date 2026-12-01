@@ -1,5 +1,5 @@
 import { createDeviceNotificationController, describeDeviceNotification, deviceNotificationCopy } from "@bthwani/device-readiness";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import * as Notifications from "expo-notifications";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";

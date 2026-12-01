@@ -1,3 +1,4 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
@@ -7,7 +8,6 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { bindCustomerForeground } from "../../src/features/access/customer-foreground";
 import { acknowledgeNotification, readNotifications } from "../../src/features/notifications/inbox-transport";
 
 const titles: Record<NotificationKind, string> = {
@@ -20,7 +20,7 @@ export default function NotificationsInbox() {
   const { theme } = useMobileAppearance();
   const [state, setState] = useState<InboxState<NotificationKind>>(emptyNotificationInbox);
   const lifecycle = useRef<ReturnType<typeof createNotificationInbox<NotificationKind>> | null>(null);
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, active => {
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
     const owner = createNotificationInbox({ active, read: readNotifications, acknowledge: acknowledgeNotification }, setState);
     lifecycle.current = owner;
     return {

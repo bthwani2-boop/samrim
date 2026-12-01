@@ -1,3 +1,4 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import {
   type CheckoutFulfillmentMode,
   type CheckoutSalesChannel,
@@ -12,7 +13,6 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { verifyAddressSession } from "../addresses/address-transport";
 import { type CartDisplayScope, createCartDisplayLifetime } from "../cart/cart-session";
 import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
@@ -98,7 +98,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
 
   // Reuse the cart presentation lifetime: all private review evidence has
   // one earliest deadline per foreground entry, including conflicts.
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, foreground => {
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, foreground => {
     const lifetime = createCartDisplayLifetime(foreground, entry => {
       const controller = new AbortController();
       let checking = false;

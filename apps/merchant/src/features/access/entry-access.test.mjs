@@ -1,0 +1,379 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
+import { MerchantStandingError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
+import { createMerchantEntryAccess } from "./entry-access.ts";
+
+const start = Date.parse("2026-12-01T00:00:00Z");
+const guest = { enabled: true, session: null };
+const session = (actorId = "merchant-a", ms = 100_000) => ({
+  actorId, role: "merchant", sessionExpiresAt: new Date(start + ms).toISOString(),
+});
+const admitted = (actorId = "merchant-a", ms = 100_000) => ({ enabled: true, session: session(actorId, ms) });
+const standing = actorId => ({ actorId, stores: [] });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function harness(t, initial = "active", platform = "android") {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: start });
+  const reads = [], standings = [], codes = [], verifies = [], leaves = [], listeners = new Map();
+  const defer = (signal, args, list) => new Promise((resolve, reject) => list.push({ signal, args, resolve, reject }));
+  const owner = createMerchantEntryAccess({
+    read: signal => defer(signal, [], reads),
+    standing: (signal, actor) => defer(signal, [actor], standings),
+    requestCode: (phone, signal) => defer(signal, [phone], codes),
+    verify: (ticket, code, signal) => defer(signal, [ticket, code], verifies),
+    leave: (signal, actor) => defer(signal, [actor], leaves),
+  });
+  const native = { currentState: initial, addEventListener(name, callback) {
+    listeners.set(name, callback);
+    return { remove() { listeners.delete(name); } };
+  } };
+  const focus = () => bindRouteForeground(platform, native, owner.open);
+  const stop = focus();
+  t.after(stop);
+  return {
+    owner, reads, standings, codes, verifies, leaves, stop, focus, listeners,
+    state: owner.getSnapshot,
+    emit(name, value) {
+      if (name === "change") native.currentState = value;
+      listeners.get(name)(value);
+    },
+    async answer(value) { reads.at(-1).resolve(value); await settle(); },
+    async stand(value) { standings.at(-1).resolve(value); await settle(); },
+    async admit(actor = "merchant-a", ms = 100_000) {
+      await this.answer(admitted(actor, ms));
+      assert.deepEqual(standings.at(-1).args, [actor]);
+      await this.stand(standing(actor));
+    },
+    async enterCode(ticket = "ticket") {
+      owner.setPhone(owner.getSnapshot(), "771234567");
+      owner.requestCode(owner.getSnapshot());
+      assert.deepEqual(codes.at(-1).args, ["+967771234567"]);
+      codes.at(-1).resolve(ticket);
+      await settle();
+      owner.setCode(owner.getSnapshot(), "123456");
+    },
+  };
+}
+function visible(view) {
+  return view.foreground && view.enabled && view.session && view.standing &&
+    view.standing.session === view.session && !view.busy;
+}
+
+test("merchant gate uses the single route boundary and no private AppState listeners", () => {
+  const source = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  assert.match(source, /useFocusEffect\(useCallback\(\(\) => bindRouteForeground\(Platform.OS, AppState, owner.open\)/);
+  assert.match(source, /useSyncExternalStore\(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot\)/);
+  assert.doesNotMatch(source, /AppState\.addEventListener|AppState\.currentState|setInterval|setTimeout/);
+});
+
+test("Android blur withdraws the current private workspace and late responses do not revive it", async t => {
+  const h = harness(t, null);
+  assert.equal(h.reads.length, 0);
+  h.emit("change", "active");
+  await h.admit();
+  const a = h.state();
+  assert.ok(visible(a));
+  h.emit("blur");
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, a.standing);
+  assert.equal(h.state().foreground, false);
+  h.owner.signOut(a);
+  assert.equal(h.leaves.length, 0);
+  h.emit("change", "active");
+  assert.equal(h.reads.length, 1);
+  h.emit("focus");
+  await h.answer(admitted("merchant-a"));
+  const pending = h.standings.at(-1);
+  h.emit("blur");
+  assert.equal(pending.signal.aborted, true);
+  pending.resolve(standing("merchant-a"));
+  await settle();
+  assert.equal(h.state().session, null);
+  h.emit("focus");
+  await h.admit("merchant-a");
+  assert.ok(visible(h.state()));
+  h.stop();
+  assert.equal(h.state().foreground, false);
+  assert.equal(h.listeners.size, 0);
+});
+
+test("silent current-owner revalidation withdraws a different actor before its DSH response", async t => {
+  const h = harness(t);
+  await h.admit();
+  const old = h.state();
+  t.mock.timers.tick(30_000);
+  assert.ok(visible(h.state()));
+  await h.answer(admitted("merchant-b"));
+  assert.equal(h.state().standing, null);
+  assert.equal(h.state().session, null);
+  h.owner.signOut(old);
+  assert.equal(h.leaves.length, 0);
+  await h.stand(standing("merchant-b"));
+  assert.ok(visible(h.state()));
+  assert.equal(h.state().session.actorId, "merchant-b");
+  const current = h.state();
+  h.owner.signOut(current);
+  assert.deepEqual(h.leaves[0].args, ["merchant-b"]);
+  h.leaves[0].resolve();
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+});
+
+test("same-actor silent poll may be interrupted by verified logout, never by a stale receipt", async t => {
+  const h = harness(t);
+  await h.admit();
+  t.mock.timers.tick(30_000);
+  const shown = h.state();
+  h.owner.signOut(shown);
+  assert.equal(h.reads.at(-1).signal.aborted, true);
+  assert.deepEqual(h.leaves[0].args, ["merchant-a"]);
+  h.reads.at(-1).resolve(admitted());
+  h.leaves[0].reject(new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().entryUncertain, true);
+  assert.equal(h.state().error.code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(h.standings.length, 1);
+  h.owner.signOut(shown);
+  assert.equal(h.leaves.length, 1);
+});
+
+test("owner receipt cannot restore a foreign or expired verified workspace", async t => {
+  const h = harness(t);
+  await h.answer(admitted());
+  await h.stand(standing("merchant-b"));
+  assert.equal(h.state().session.actorId, "merchant-a");
+  assert.equal(h.state().standingError, true);
+  assert.ok(!visible(h.state()));
+  h.owner.refresh(h.state());
+  await h.answer(admitted("merchant-a", 10_000));
+  t.mock.timers.tick(10_000);
+  await h.stand(standing("merchant-a"));
+  assert.equal(h.state().session, null);
+  assert.ok(!visible(h.state()));
+  h.owner.refresh(h.state());
+  await h.answer({ enabled: false, session: null });
+  assert.equal(h.state().enabled, false);
+  h.owner.requestCode(h.state());
+  assert.equal(h.codes.length, 0);
+});
+
+test("guest proof and old input callbacks cannot cross focus loss or verification actor substitution", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  h.owner.setPhone(h.state(), "wrong");
+  h.owner.requestCode(h.state());
+  assert.equal(h.codes.length, 0);
+  const first = h.state();
+  await h.enterCode("first");
+  const old = h.state();
+  h.owner.verify(old);
+  h.emit("blur");
+  h.emit("focus");
+  await h.answer(guest);
+  h.verifies[0].resolve(session());
+  await settle();
+  h.owner.setPhone(first, "733333333");
+  assert.equal(h.state().phone, "");
+  await h.enterCode("second");
+  h.owner.setCode(old, "999999");
+  assert.equal(h.state().code, "123456");
+  h.owner.verify(h.state());
+  h.verifies[1].resolve(session());
+  await settle();
+  await h.answer(admitted("merchant-b"));
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().error.code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(h.standings.length, 0);
+});
+
+test("approved phone proof is consumed and only matching current DSH standing admits workspace", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.setCode(h.state(), "abc");
+  h.owner.verify(h.state());
+  assert.equal(h.verifies.length, 0);
+  h.owner.setCode(h.state(), "123456");
+  h.owner.verify(h.state());
+  h.verifies[0].reject(new IdentityClientError(400, "INVALID_CODE"));
+  await settle();
+  assert.equal(h.state().ticket, "ticket");
+  h.owner.editPhone(h.state());
+  assert.equal(h.state().ticket, "");
+  await h.enterCode("new");
+  h.owner.verify(h.state());
+  h.verifies[1].resolve(session());
+  await settle();
+  assert.equal(h.state().ticket, "");
+  await h.admit();
+  assert.ok(visible(h.state()));
+  assert.equal(h.state().phone, "");
+});
+
+test("timeouts release route presentation without replaying credential operations", async t => {
+  const h = harness(t);
+  t.mock.timers.tick(20_000);
+  assert.equal(h.reads[0].signal.aborted, true);
+  h.reads[0].resolve(admitted());
+  await settle();
+  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().session, null);
+  h.owner.refresh(h.state());
+  await h.admit("merchant-a", 120_000);
+  h.owner.signOut(h.state());
+  t.mock.timers.tick(20_000);
+  assert.equal(h.leaves[0].signal.aborted, true);
+  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  h.leaves[0].resolve();
+  await settle();
+  assert.equal(h.leaves.length, 1);
+  assert.equal(h.state().session, null);
+});
+
+test("current installed recovery is explicit; ordinary guest never revokes a credential", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 0);
+  await h.enterCode();
+  h.owner.verify(h.state());
+  h.verifies[0].reject(new IdentityClientError(409, "SIGN_OUT_REQUIRED"));
+  await settle();
+  assert.equal(h.state().entryUncertain, true);
+  assert.equal(h.state().ticket, "");
+  h.owner.signOut(h.state());
+  assert.deepEqual(h.leaves[0].args, [null]);
+  h.leaves[0].resolve();
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().entryUncertain, false);
+});
+
+test("merchant owner denial discards private standing; temporary DSH failure only conceals it", async t => {
+  const h = harness(t);
+  await h.admit();
+  const old = h.state().standing;
+  h.owner.refresh(h.state());
+  await h.answer(admitted());
+  h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+  await settle();
+  assert.equal(h.state().standing, old);
+  assert.ok(!visible(h.state()));
+  h.owner.refresh(h.state());
+  await h.answer(admitted());
+  h.standings.at(-1).reject(new IdentityClientError(403, "FORBIDDEN"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+});
+
+test("invalid issued role consumes the phone proof; a delayed deadline cannot admit an owner result", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.verify(h.state());
+  h.verifies[0].resolve({ ...session(), role: "customer" });
+  await settle();
+  assert.equal(h.state().ticket, "");
+  assert.equal(h.state().error.code, "PHONE_CHALLENGE_CONSUMED");
+  assert.equal(h.state().entryUncertain, true);
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  h.owner.refresh(h.state());
+  clock = 20_000;
+  h.reads.at(-1).reject(new Error("late failure"));
+  await settle();
+  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().session, null);
+});
+
+test("expiry withdraws a rendered workspace and refuses a command before the timer fires", async t => {
+  const h = harness(t);
+  const publications = [];
+  const stop = h.owner.subscribe(() => publications.push(h.state()));
+  assert.equal(h.owner.getServerSnapshot().foreground, false);
+  await h.admit("merchant-a", 10_000);
+  const old = h.state();
+  assert.ok(Object.isFrozen(old));
+  assert.equal(publications.at(-1), old);
+  stop();
+  t.mock.timers.setTime(start + 10_001);
+  h.owner.signOut(old);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().session, null);
+  assert.equal(h.reads.length, 2);
+  assert.equal(publications.at(-1), old);
+  await h.answer(guest);
+});
+
+test("a newly focused route cannot be interrupted by retained stop callbacks", async t => {
+  const h = harness(t);
+  await h.admit();
+  const oldDispose = h.stop;
+  const nextDispose = h.focus();
+  t.after(nextDispose);
+  oldDispose();
+  assert.equal(h.state().foreground, true);
+  await h.admit("merchant-b");
+  assert.ok(visible(h.state()));
+  nextDispose();
+  assert.equal(h.state().foreground, false);
+});
+
+test("expiry aborts a pending silent read and starts a fresh concealed owner read", async t => {
+  const h = harness(t);
+  await h.admit("merchant-a", 35_000);
+  t.mock.timers.tick(30_000);
+  const pending = h.reads.at(-1);
+  assert.ok(visible(h.state()));
+  t.mock.timers.tick(5_000);
+  assert.equal(pending.signal.aborted, true);
+  assert.equal(h.state().session, null);
+  assert.equal(h.reads.length, 3);
+  pending.resolve(admitted("merchant-b"));
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().standing, null);
+});
+
+test("DSH Store denial drops the previous private projection without inventing Identity denial", async t => {
+  const h = harness(t);
+  await h.admit();
+  h.owner.refresh(h.state());
+  await h.answer(admitted());
+  h.standings.at(-1).reject(new MerchantStandingError(403, "STORE_ACCESS_DENIED"));
+  await settle();
+  assert.equal(h.state().session.actorId, "merchant-a");
+  assert.equal(h.state().standing, null);
+  assert.ok(!visible(h.state()));
+  h.owner.refresh(h.state());
+  await h.answer({ enabled: false, session: session() });
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().error.code, "OWNER_RESPONSE_INVALID");
+});
+
+test("retiring the route during concealment cannot dispatch logout in the replacement visit", async t => {
+  const h = harness(t);
+  await h.admit();
+  const expected = h.state();
+  let replaced = false;
+  const unsubscribe = h.owner.subscribe(() => {
+    if (replaced || h.state().session !== null) return;
+    replaced = true;
+    h.stop();
+    const next = h.focus();
+    t.after(next);
+  });
+  t.after(unsubscribe);
+  h.owner.signOut(expected);
+  assert.ok(replaced);
+  assert.equal(h.leaves.length, 0);
+  await h.admit("merchant-b");
+  assert.ok(visible(h.state()));
+});

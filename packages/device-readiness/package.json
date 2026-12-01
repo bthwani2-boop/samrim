@@ -7,7 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./native-focus": "./src/native-focus.ts"
+    "./route-foreground": "./src/route-foreground.ts"
   },
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",

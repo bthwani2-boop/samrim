@@ -1,5 +1,5 @@
 import { createDeviceLocationController } from "@bthwani/device-readiness";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";

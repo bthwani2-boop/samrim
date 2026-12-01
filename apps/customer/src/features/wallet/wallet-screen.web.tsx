@@ -1,8 +1,8 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, SafeAreaView } from "react-native";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { readCustomerAdmission } from "../access/customer-session-transport";
 import WalletContent from "./wallet-content";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle";
@@ -13,7 +13,7 @@ export default function WalletScreen() {
   const { theme } = useMobileAppearance();
   const [view, setView] = useState(emptyWalletView);
   const lifecycle = useRef<ReturnType<typeof createWalletLifecycle> | null>(null);
-  useFocusEffect(useCallback(() => bindCustomerForeground("web", AppState, active => {
+  useFocusEffect(useCallback(() => bindRouteForeground("web", AppState, active => {
     const owner = createWalletLifecycle({
       active,
       readBalance: (signal, actor) => readVerifiedWallet(readCustomerAdmission, signal, actor),

@@ -1,9 +1,9 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CustomerAddress, DeliveryServiceability } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession } from "../addresses/address-transport";
 import { serviceCityLabel } from "../location/serviceability";
 
@@ -55,7 +55,7 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
     },15000);
     return ()=>{clearInterval(timer);clear();};
   },[actorId,storeId,acceptExpiry,clear,retry]));
-  useFocusEffect(useCallback(()=>bindCustomerForeground(Platform.OS,AppState,foreground=>{
+  useFocusEffect(useCallback(()=>bindRouteForeground(Platform.OS,AppState,foreground=>{
     return {
       sync:()=>{if(foreground()&&!scope.current)reload();},
       hide:clear,

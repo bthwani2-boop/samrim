@@ -1,0 +1,244 @@
+import { type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
+import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
+
+type Port = Readonly<{
+  read: typeof readAdmission;
+  standing: typeof readMerchantStanding;
+  requestCode: typeof requestAdmissionCode;
+  verify: typeof submitAdmissionCode;
+  leave: typeof signOutOfAdmission;
+}>;
+type Standing = Readonly<{ session: VerifiedIdentitySession; value: MerchantDSHStanding }>;
+export type Entry = Readonly<{
+  foreground: boolean; visit: object; enabled: boolean | null; session: VerifiedIdentitySession | null;
+  standing: Standing | null; busy: boolean; entryUncertain: boolean;
+  error: unknown; standingError: boolean; phone: string; ticket: string; code: string;
+}>;
+const emptyProof = { phone: "", ticket: "", code: "" };
+const initial: Entry = Object.freeze({
+  foreground: false, visit: {}, enabled: null, session: null, standing: null, busy: false,
+  entryUncertain: false, error: null, standingError: false, ...emptyProof,
+});
+const deadlineMs = 20_000;
+type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; silent: boolean };
+function expiry(session: VerifiedIdentitySession) {
+  return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
+}
+function verified(value: unknown) {
+  const session = parseVerifiedIdentitySession(value);
+  if (session.role !== "merchant" || expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+  return Object.freeze(session);
+}
+function denied(error: unknown) {
+  return error instanceof IdentityClientError && (error.status === 401 || error.status === 403);
+}
+function uncertain(error: unknown) {
+  return error instanceof IdentityClientError &&
+    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED"].includes(error.code);
+}
+function guest(view: Entry) {
+  return view.foreground && view.enabled === true && !view.session && !view.entryUncertain;
+}
+
+// Own only route presentation and ephemeral proof. The existing admission
+// transport owns serialization, credentials, recovery and Identity effects.
+export function createMerchantEntryAccess(port: Port) {
+  let view = initial;
+  const listeners = new Set<() => void>();
+  let scope: object | undefined;
+  let interactive = () => false;
+  let current: Request | undefined;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let periodic: ReturnType<typeof setInterval> | undefined;
+  function publish(change: Partial<Entry>) {
+    view = Object.freeze({ ...view, ...change });
+    for (const notify of listeners) notify();
+  }
+  function active() { return Boolean(scope) && interactive() && view.foreground; }
+  function currentVisit(visit: object) { return active() && view.visit === visit; }
+  function retire(request: Request, abort = false) {
+    if (current !== request) return false;
+    current = undefined;
+    clearTimeout(request.timer);
+    if (abort) request.controller.abort();
+    return true;
+  }
+  function clearExpiry() { clearTimeout(expiryTimer); expiryTimer = undefined; }
+  function conceal(discard = false) {
+    clearExpiry();
+    publish({ session: null, ...(discard ? { standing: null } : {}), entryUncertain: true, standingError: false, ...emptyProof });
+  }
+  function suspend() {
+    if (current) retire(current, true);
+    clearExpiry();
+    clearInterval(periodic);
+    periodic = undefined;
+    // Same-actor pending owner work can remain mounted but is never visible
+    // until a fresh Identity and DSH admission. Do not lose its recovery ID.
+    publish({ ...initial, visit: {}, enabled: view.enabled, standing: view.standing, entryUncertain: true });
+  }
+  function timeout(request: Request, kind: string) {
+    if (!retire(request, true)) return;
+    const visit = view.visit;
+    conceal(kind === "leave" || kind === "verify");
+    if (currentVisit(visit)) publish({ busy: false, error: new IdentityClientError(0, kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") });
+  }
+  async function run(kind: "read" | "request" | "verify" | "leave",
+    action: (signal: AbortSignal, check: () => void) => Promise<Partial<Entry>>, silent = false,
+    reconcile?: () => string | undefined) {
+    if (!active() || current) return;
+    const visit = view.visit;
+    const controller = new AbortController();
+    const request: Request = { controller, deadline: performance.now() + deadlineMs, silent,
+      timer: setTimeout(() => timeout(request, kind), deadlineMs) };
+    current = request;
+    function check() {
+      if (current !== request || !active()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+      if (performance.now() >= request.deadline) timeout(request, kind);
+      controller.signal.throwIfAborted();
+    }
+    publish({ busy: !silent, error: null });
+    try {
+      check();
+      const change = await action(controller.signal, check);
+      check();
+      if (!retire(request)) return;
+      publish({ ...change, busy: false });
+      if (reconcile && currentVisit(visit) && !current) void read(false, reconcile());
+    } catch (error) {
+      if (current !== request) return;
+      if (performance.now() >= request.deadline) { timeout(request, kind); return; }
+      if (!retire(request)) return;
+      if (kind === "read" || kind === "leave" || uncertain(error)) {
+        conceal(kind === "leave" || denied(error) || uncertain(error));
+      }
+      if (currentVisit(visit)) publish({ error, busy: false });
+    }
+  }
+  function arm(session: VerifiedIdentitySession) {
+    clearExpiry();
+    expiryTimer = setTimeout(() => {
+      if (!active() || view.session !== session) return;
+      if (current) retire(current, true);
+      const visit = view.visit;
+      conceal();
+      if (currentVisit(visit)) void read();
+    }, Math.min(2_147_483_647, Math.max(0, expiry(session) - Date.now())));
+  }
+  async function read(silent = false, expectedActor?: string) {
+    if (!active() || current) return;
+    await run("read", async (signal, check) => {
+      const result = await port.read(signal);
+      check();
+      const session = result.session ? verified(result.session) : null;
+      if (session && !result.enabled) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+      if (expectedActor !== undefined && session?.actorId !== expectedActor) {
+        throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+      }
+      if (!session) {
+        clearExpiry();
+        return { enabled: result.enabled, session: null, standing: null, entryUncertain: false, standingError: false,
+          ...(result.enabled ? {} : emptyProof) };
+      }
+      // Withdraw old evidence as soon as Identity proves a changed actor,
+      // even if the subsequent DSH projection stalls.
+      if ((view.session && view.session.actorId !== session.actorId) ||
+          (view.standing && view.standing.session.actorId !== session.actorId)) {
+        conceal(true);
+        check();
+      }
+      try {
+        const standing = standingFrom(await port.standing(signal, session.actorId));
+        check();
+        if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
+        if (expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+        arm(session);
+        return { enabled: true, session, standing: { session, value: standing }, entryUncertain: false, standingError: false, ...emptyProof };
+      } catch (error) {
+        check();
+        if (denied(error)) throw error;
+        arm(session);
+        // DSH denial withdraws Store facts, not Identity's current role decision.
+        const scopeDenied = error instanceof MerchantStandingError && (error.status === 401 || error.status === 403);
+        return { enabled: true, session, entryUncertain: false, standingError: true,
+          ...(scopeDenied ? { standing: null } : {}), ...emptyProof };
+      }
+    }, silent);
+  }
+  function canAct(expected: Entry) { return active() && !current && expected === view; }
+  return {
+    getSnapshot: () => view,
+    getServerSnapshot: () => initial,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    open(isActive: () => boolean) {
+      suspend();
+      const token = {};
+      scope = token;
+      interactive = isActive;
+      return {
+        sync() {
+          if (scope !== token || !isActive()) return;
+          if (!view.foreground) {
+            publish({ foreground: true, visit: {} });
+            if (scope !== token || !active()) return;
+            periodic = setInterval(() => {
+              if (view.session || view.entryUncertain) void read(true);
+            }, 30_000);
+            void read();
+          } else if (view.session || view.entryUncertain) void read(true);
+        },
+        hide() { if (scope === token) suspend(); },
+        stop() { if (scope === token) { scope = undefined; suspend(); } },
+      };
+    },
+    refresh(expected: Entry) {
+      if (!canAct(expected)) return;
+      conceal();
+      if (currentVisit(expected.visit)) void read();
+    },
+    setPhone(expected: Entry, phone: string) {
+      if (active() && !current && guest(view) && expected.visit === view.visit && !view.ticket) publish({ phone });
+    },
+    setCode(expected: Entry, code: string) {
+      if (active() && !current && guest(view) && expected.visit === view.visit && view.ticket && view.ticket === expected.ticket) publish({ code });
+    },
+    editPhone(expected: Entry) {
+      if (canAct(expected) && guest(view)) publish({ ticket: "", code: "", error: null });
+    },
+    requestCode(expected: Entry) {
+      if (!canAct(expected) || !guest(view)) return;
+      const phone = normalizeYemeniMobile(view.phone);
+      if (!phone) { publish({ error: new IdentityClientError(400, "INVALID_REQUEST") }); return; }
+      void run("request", async signal => ({ ticket: await port.requestCode(phone, signal), code: "" }));
+    },
+    verify(expected: Entry) {
+      if (!canAct(expected) || !guest(view) || !view.ticket || !/^\d{6}$/.test(view.code)) return;
+      let actor: string | undefined;
+      void run("verify", async (signal, check) => {
+        const received = await port.verify(expected.ticket, expected.code, signal);
+        check();
+        try { actor = verified(received).actorId; }
+        catch { throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED"); }
+        return { session: null, standing: null, entryUncertain: true, ...emptyProof };
+      }, false, () => actor);
+    },
+    signOut(expected: Entry) {
+      if (!active() || expected !== view || !view.enabled) return;
+      const actor = view.session?.actorId ?? null;
+      if (actor === null && !view.entryUncertain) return;
+      if (view.session && expiry(view.session) <= Date.now()) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
+      if (current && !current.silent) return;
+      if (current) retire(current, true);
+      conceal(true);
+      if (!currentVisit(expected.visit)) return;
+      void run("leave", async signal => {
+        await port.leave(signal, actor);
+        return { session: null, standing: null, entryUncertain: true, ...emptyProof };
+      }, false, () => undefined);
+    },
+  };
+}

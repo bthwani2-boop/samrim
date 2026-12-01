@@ -1,3 +1,4 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
@@ -5,7 +6,6 @@ import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
 import AddressEditor from "./address-editor";
@@ -111,7 +111,7 @@ export default function AddressesScreen() {
     });
     return clear;
   },[clear,retry,id,discardOnDenial,admitExpiry]));
-  useFocusEffect(useCallback(()=>bindCustomerForeground(Platform.OS,AppState,foreground=>{
+  useFocusEffect(useCallback(()=>bindRouteForeground(Platform.OS,AppState,foreground=>{
     return {
       sync:()=>{if(foreground()&&!scope.current)reload();},
       hide:clear,

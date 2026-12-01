@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");

@@ -1,10 +1,10 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
 import { customerAuthDestination } from "./auth-return-path";
-import { bindCustomerForeground } from "./customer-foreground";
 import {
   readCustomerAdmission,
   requestCustomerCode,
@@ -112,7 +112,7 @@ export default function CustomerIdentityGate() {
     }, true);
   }, [run, conceal]);
 
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, isActive => {
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isActive => {
     foreground.current = isActive;
     return {
       sync: () => refresh(),

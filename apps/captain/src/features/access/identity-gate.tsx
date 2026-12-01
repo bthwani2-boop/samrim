@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError, normalizeYemeniMobile } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";

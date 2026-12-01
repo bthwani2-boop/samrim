@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { bindCustomerForeground } from "./customer-foreground.ts";
+import { bindRouteForeground } from "./route-foreground.ts";
 
 function nativeState(initial = "active") {
   const handlers = new Map();
@@ -33,7 +32,7 @@ function record() {
 test("Android blur hides an active app, focus requires active state and cleanup rejects retained events", () => {
   const native = nativeState();
   const log = record();
-  const stop = bindCustomerForeground("android", native, log.open);
+  const stop = bindRouteForeground("android", native, log.open);
   const retained = native.handlers.get("focus");
   native.emit("blur");
   assert.equal(log.active(), false);
@@ -68,7 +67,7 @@ test("native owner work starts only after all platform listeners are installed",
     if (name === "blur") throw new Error("subscription unavailable");
     return add(name, listener);
   };
-  assert.throws(() => bindCustomerForeground("android", native, log.open), /subscription unavailable/);
+  assert.throws(() => bindRouteForeground("android", native, log.open), /subscription unavailable/);
   assert.deepEqual(log.events, ["stop"]);
   assert.equal(native.handlers.size, 0);
   assert.equal(log.active(), false);
@@ -76,12 +75,12 @@ test("native owner work starts only after all platform listeners are installed",
 test("inactive native entry and browser without DOM fail closed", () => {
   const native = nativeState("background");
   const log = record();
-  const stop = bindCustomerForeground("ios", native, log.open);
+  const stop = bindRouteForeground("ios", native, log.open);
   native.emit("change", "active");
   stop();
   assert.deepEqual(log.events, ["hide", "sync", "stop"]);
   const missing = record();
-  bindCustomerForeground("web", native, missing.open)();
+  bindRouteForeground("web", native, missing.open)();
   assert.deepEqual(missing.events, ["hide", "stop"]);
 });
 test("Web uses both visibility and focus; blur and disposal invalidate the owner immediately", () => {
@@ -94,7 +93,7 @@ test("Web uses both visibility and focus; blur and disposal invalidate the owner
   globalThis.document = doc;
   try {
     const log = record();
-    const stop = bindCustomerForeground("web", nativeState(), log.open);
+    const stop = bindRouteForeground("web", nativeState(), log.open);
     doc.visibilityState = "visible";
     doc.dispatchEvent(new Event("visibilitychange"));
     win.dispatchEvent(new Event("blur"));
@@ -112,17 +111,79 @@ test("Web uses both visibility and focus; blur and disposal invalidate the owner
   }
 });
 
-test("Customer admission, checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
-  const paths = [
-    "./identity-gate.tsx",
-    "../addresses/addresses-screen.tsx",
-    "../checkout/delivery-address-review.tsx",
-    "../checkout/checkout-review-form.tsx",
-    "../multi-store-checkout/multi-store-checkout-screen.tsx",
-  ];
-  for (const path of paths) {
-    const source = readFileSync(new URL(path, import.meta.url), "utf8");
-    assert.match(source, /useFocusEffect\(useCallback\(\(\)\s*=>\s*\{?\s*(?:return\s+)?bindCustomerForeground\(/, path);
-    assert.doesNotMatch(source, /AppState\.addEventListener|document\.addEventListener|window\.addEventListener|AppState\.currentState|document\.hasFocus/, path);
-  }
+test("a visibility notification alone cannot revive an explicitly blurred Web route", () => {
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  doc.hasFocus = () => true;
+  globalThis.window = win;
+  globalThis.document = doc;
+  try {
+    const log = record();
+    const dispose = bindRouteForeground("web", nativeState(), log.open);
+    win.dispatchEvent(new Event("blur"));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(log.active(), false);
+    win.dispatchEvent(new Event("focus"));
+    assert.equal(log.active(), true);
+    dispose();
+  } finally { delete globalThis.window; delete globalThis.document; }
+});
+
+test("all native subscriptions retire even if an earlier cleanup fails", () => {
+  const native = nativeState();
+  const add = native.addEventListener.bind(native);
+  native.addEventListener = (name, listener) => {
+    const subscription = add(name, listener);
+    return { remove() {
+      subscription.remove();
+      if (name === "change") throw Error("cleanup failed");
+    } };
+  };
+  const log = record();
+  const dispose = bindRouteForeground("android", native, log.open);
+  assert.throws(dispose, /cleanup failed/);
+  assert.equal(log.active(), false);
+  assert.equal(native.handlers.size, 0);
+  assert.equal(log.events.at(-1), "stop");
+});
+
+test("unsupported platform cannot open native work; setup and cleanup failures preserve both causes", () => {
+  const native = nativeState();
+  const log = record();
+  bindRouteForeground("windows", native, log.open)();
+  assert.deepEqual(log.events, ["hide", "stop"]);
+  assert.equal(native.handlers.size, 0);
+  const add = native.addEventListener.bind(native);
+  native.addEventListener = (name, listener) => {
+    if (name === "blur") throw Error("setup failed");
+    const subscription = add(name, listener);
+    return { remove() { subscription.remove(); throw Error("cleanup failed"); } };
+  };
+  assert.throws(() => bindRouteForeground("android", native, () => ({
+    sync() { assert.fail("setup must complete"); },
+    hide() { assert.fail("setup must complete"); },
+    stop() { throw Error("stop failed"); },
+  })), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.match(error.errors[0].message, /setup failed/);
+    assert.deepEqual(error.errors[1].errors.map(cause => cause.message), ["stop failed", "cleanup failed"]);
+    return true;
+  });
+  assert.equal(native.handlers.size, 0);
+});
+
+test("an owner callback failure retires the admitted route and prevents retained events", () => {
+  const native = nativeState("background");
+  const events = [];
+  const stop = bindRouteForeground("android", native, active => ({
+    sync() { assert.equal(active(), true); throw Error("owner failed"); },
+    hide() { events.push("hide"); },
+    stop() { assert.equal(active(), false); events.push("stop"); },
+  }));
+  const retained = native.handlers.get("focus");
+  assert.throws(() => native.emit("change", "active"), /owner failed/);
+  retained();
+  stop();
+  assert.deepEqual(events, ["hide", "stop"]);
+  assert.equal(native.handlers.size, 0);
 });

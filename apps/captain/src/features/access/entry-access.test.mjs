@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/native-focus";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { createCaptainEntryAccess } from "./entry-access.ts";
