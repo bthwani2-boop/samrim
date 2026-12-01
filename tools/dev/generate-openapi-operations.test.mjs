@@ -68,6 +68,37 @@ test("owner actor schemas share the same Unicode contract and references", () =>
   assert.deepEqual(schemas[0], schemas[2]);
 });
 
+test("DSH employee Store paths use the canonical PublicId schema", () => {
+  const folder = path.join(root, "services", "dsh", "contracts", "openapi");
+  const entry = YAML.parse(readFileSync(path.join(folder, "dsh.openapi.yaml"), "utf8"));
+  const schema = entry.components.schemas.PublicId;
+  assert.equal(schema.type, "string");
+  assert.equal(schema.minLength, 1);
+  assert.equal(schema.maxLength, 64);
+  const employees = YAML.parse(readFileSync(path.join(folder, "paths", "employees.yaml"), "utf8"));
+  let count = 0;
+  for (const [route, item] of Object.entries(employees.paths)) {
+    if (!route.includes("{storeID}")) continue;
+    for (const operation of Object.values(item)) {
+      if (!operation.operationId) continue;
+      const parameter = operation.parameters.find(p => p.name === "storeID" && p.in === "path");
+      assert.equal(parameter?.required, true, operation.operationId);
+      assert.deepEqual(parameter.schema, { $ref: "../dsh.openapi.yaml#/components/schemas/PublicId" }, operation.operationId);
+      count++;
+    }
+  }
+  assert.ok(count > 0);
+  for (const name of readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml"))) {
+    const doc = YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"));
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      assert.notEqual(value.pattern, schema.pattern, name + ": inline PublicId grammar");
+      for (const child of Object.values(value)) visit(child);
+    };
+    visit(doc);
+  }
+});
+
 // Compatibility floor, not another source of current operations. New owner operations
 // need not change a count; deleting or changing a previously admitted endpoint
 // requires deliberate consumer migration and an explicit compatibility-test update.

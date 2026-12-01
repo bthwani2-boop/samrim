@@ -193,7 +193,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: cursor
           in: query
           schema: { $ref: '#/components/schemas/EmployeeId' }
@@ -235,7 +235,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
       requestBody:
         required: true
         content:
@@ -270,7 +270,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
@@ -298,7 +298,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
@@ -333,7 +333,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
@@ -365,7 +365,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
