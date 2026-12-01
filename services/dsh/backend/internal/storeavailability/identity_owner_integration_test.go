@@ -159,6 +159,9 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	t.Run("Financial standing", func(t *testing.T) {
 		verifyFinancialStanding(t, ctx, db, identity, grants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenA, store)
 	})
+	t.Run("Commerce vertical lifecycle", func(t *testing.T) {
+		verifyVerticalLifecycle(t, ctx, db, identity, grants, identitySchema, dshSchema, operator, tokenOperator, tokenA, tokenCustomer)
+	})
 	dshServer := httptest.NewServer(mux)
 	defer dshServer.Close()
 	cityPolicyHandler, err := NewCityPolicyHandler(identity, policies, policies)
@@ -649,4 +652,97 @@ func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, iden
 	read(tokenOperator, store, 403)
 	read(tokenOperator, "absent-finance-store", 403)
 	t.Log("DSH_FINANCIAL_STANDING_PASS real_identity=true real_postgres=true unpublished=true published=true owner_transfer=true permission_revocation=true")
+}
+
+func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, tokenOperator, tokenMerchant, tokenCustomer string) {
+	t.Helper()
+	server := httptest.NewServer(verticalMux(identity, grants))
+	defer server.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method, path, token, body string, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("vertical registry %s %s got %d want %d body=%s err=%v", method, path, resp.StatusCode, want, data, err)
+		}
+		return data
+	}
+	path := "/v1/operators/verticals"
+	id := "joined-catalog"
+	item := path + "/" + id
+	create := verticalCommand("joined-vertical-create", 0, true)
+	disable := verticalCommand("joined-vertical-disable", 1, false)
+	var before int64
+	if err := db.QueryRowContext(ctx, "SELECT revision FROM "+dshSchema+".public_revision WHERE singleton").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodGet, path, "", "", 401)
+	for _, token := range []string{tokenMerchant, tokenCustomer, tokenOperator} {
+		request(http.MethodGet, path, token, "", 403)
+		request(http.MethodPut, item, token, create, 403)
+	}
+	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'catalog')", operator)
+	request(http.MethodGet, path, tokenOperator, "", 200)
+	receipt := func(command string, version int64, active, replay bool) {
+		t.Helper()
+		var got catalogVerticalReceipt
+		data := request(http.MethodPut, item, tokenOperator, command, 200)
+		if err := json.Unmarshal(data, &got); err != nil || got.ActorID != operator || got.Vertical != (catalogVertical{ID: id, Active: active, Version: version}) || got.Replay != replay {
+			t.Fatalf("vertical receipt mismatch: %s err=%v", data, err)
+		}
+	}
+	receipt(create, 1, true, false)
+	receipt(disable, 2, false, false)
+	receipt(create, 1, true, true)
+	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-stale", 1, true), 409)
+	var page catalogVerticalPage
+	if err := json.Unmarshal(request(http.MethodGet, path, tokenOperator, "", 200), &page); err != nil || page.ActorID != operator {
+		t.Fatalf("registry page actor mismatch: %+v err=%v", page, err)
+	}
+	found := false
+	for _, v := range page.Items {
+		found = found || v == (catalogVertical{ID: id, Active: false, Version: 2})
+	}
+	if !found {
+		t.Fatal("disabled vertical missing from private registry")
+	}
+	exec("UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='catalog'", operator)
+	request(http.MethodGet, path, tokenOperator, "", 403)
+	request(http.MethodPut, item, tokenOperator, create, 403)
+	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-denied", 2, true), 403)
+	var version, revision, receipts int64
+	var active bool
+	if err := db.QueryRowContext(ctx, "SELECT version,active FROM "+dshSchema+".verticals WHERE id=$1", id).Scan(&version, &active); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT revision FROM "+dshSchema+".public_revision WHERE singleton").Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".catalog_vertical_commands WHERE vertical_id=$1 AND actor_id=$2", id, operator).Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 || active || revision != before+2 || receipts != 2 {
+		t.Fatalf("vertical durable readback version=%d active=%t revision=%d receipts=%d", version, active, revision, receipts)
+	}
+	t.Log("DSH_VERTICAL_LIFECYCLE_PASS real_identity=true real_postgres=true exact_replay=true permission_revocation=true")
 }

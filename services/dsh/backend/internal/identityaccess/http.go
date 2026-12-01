@@ -223,7 +223,7 @@ func (identity *IdentitySessionHTTP) RequireOperatorPermission(ctx context.Conte
 		return ErrIdentityUnavailable
 	}
 	switch permission {
-	case "operations", "platform_policies", "hr", "merchant", "finance":
+	case "operations", "platform_policies", "hr", "merchant", "finance", "catalog":
 	default:
 		return ErrForbidden
 	}

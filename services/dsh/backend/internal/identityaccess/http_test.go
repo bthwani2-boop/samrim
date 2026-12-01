@@ -124,7 +124,7 @@ func TestOwnerWireAdmission(t *testing.T) {
 			cases = append(cases, reply{"wrong actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", "actor-2", 1), "", ErrForbidden}, reply{"wrong permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "finance", 1), "", ErrForbidden},
 				reply{"unknown permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "administrator", 1), "", ErrIdentityUnavailable},
 				reply{"invalid grant actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable},
-				reply{"known non-DSH scope", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "catalog", 1), "", ErrForbidden})
+				reply{"known non-DSH scope", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "marketing", 1), "", ErrForbidden})
 		} else {
 			cases = append(cases, reply{"expired", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "2099", "2000", 1), "", ErrIdentityUnavailable}, reply{"unknown role", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operator", "administrator", 1), "", ErrIdentityUnavailable}, reply{"bad actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable})
 		}
@@ -324,7 +324,7 @@ func TestOwnerFramingAndTransport(t *testing.T) {
 }
 
 func TestAllDSHGrantScopes(t *testing.T) {
-	for _, scope := range []string{"operations", "platform_policies", "hr", "merchant", "finance"} {
+	for _, scope := range []string{"operations", "platform_policies", "hr", "merchant", "finance", "catalog"} {
 		t.Run(scope, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/operators/me/permissions/"+scope {
