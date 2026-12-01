@@ -32,7 +32,7 @@ BEGIN
                     END))
         OR (SELECT count(*) FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 38
+            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 39
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -65,7 +65,8 @@ GRANT SELECT ON
     __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
     __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
-    __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit
+    __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit,
+    __SCHEMA__.employee_profile_changes
 TO bthwani_dsh_runtime;
 
 -- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
@@ -85,8 +86,12 @@ GRANT INSERT ON
     __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
     __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
-    __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit
+    __SCHEMA__.captain_interest, __SCHEMA__.employee_registration_audit,
+    __SCHEMA__.employee_profile_changes
 TO bthwani_dsh_runtime;
+
+GRANT INSERT (employer_kind, employer_id, display_name, department, job_title, start_date)
+ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 
 -- Mutable owner state. Command and audit rows remain append-only.
 GRANT UPDATE ON
@@ -101,6 +106,7 @@ TO bthwani_dsh_runtime;
 GRANT UPDATE (active) ON __SCHEMA__.service_cities, __SCHEMA__.verticals TO bthwani_dsh_runtime;
 GRANT UPDATE (sellable) ON __SCHEMA__.variants TO bthwani_dsh_runtime;
 GRANT UPDATE (version) ON __SCHEMA__.store_registration_terms TO bthwani_dsh_runtime;
+GRANT UPDATE (display_name, department, job_title, profile_version) ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 
 -- Only replaceable relationship collections may be deleted.
 GRANT DELETE ON __SCHEMA__.customer_favorite_stores, __SCHEMA__.customer_cart_lines,

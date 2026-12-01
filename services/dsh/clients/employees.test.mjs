@@ -10,7 +10,7 @@ const token = "synthetic-test-session";
 const id = index => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 const employee = index => ({
   id: id(index), displayName: `Employee ${index}`, department: "Operations",
-  jobTitle: "Coordinator", startDate: "2026-11-20", endDate: null,
+  jobTitle: "Coordinator", startDate: "2026-11-20", endDate: null, version: 1,
 });
 const json = (body, status = 200) => Response.json(body, {
   status, headers: { "Cache-Control": "no-store" },

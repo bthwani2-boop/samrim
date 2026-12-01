@@ -1,11 +1,13 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: b846d6869a109246c35292381560994aa290d19e173225d03cf3a1666c4494e2
+// Normalized OpenAPI SHA-256: e2239325a0a5568d884ab0ec442b099378855e3753f3bd639ed7cf359794d7ff
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
+  changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
+  changeMerchantEmployeeProfile: { method: "PATCH", path: "/v1/stores/{storeID}/employees/{id}" },
   changeMerchantStoreProfile: { method: "PATCH", path: "/v1/stores/{storeID}/profile" },
   changeOperatorStoreRegistrationPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
   createCurrentMerchantCatalogDraft: { method: "POST", path: "/v1/stores/{storeID}/catalog" },
@@ -36,6 +38,7 @@ export const dshOperations = {
   getPublicStore: { method: "GET", path: "/v1/public/stores/{id}" },
   getStoreOperationalAvailability: { method: "GET", path: "/v1/stores/{storeID}/availability" },
   listCityStoreOperationalPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-availability-policy/history" },
+  listCompanyEmployeeProfileChanges: { method: "GET", path: "/v1/operators/employees/{id}/profile-changes" },
   listCompanyEmployees: { method: "GET", path: "/v1/operators/employees" },
   listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
@@ -43,6 +46,7 @@ export const dshOperations = {
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
   listCurrentMerchantStoreCatalog: { method: "GET", path: "/v1/stores/{storeID}/catalog" },
   listCurrentMerchantStores: { method: "GET", path: "/v1/stores/mine" },
+  listMerchantEmployeeProfileChanges: { method: "GET", path: "/v1/stores/{storeID}/employees/{id}/profile-changes" },
   listMerchantEmployees: { method: "GET", path: "/v1/stores/{storeID}/employees" },
   listOperatorCaptainInterest: { method: "GET", path: "/v1/operators/captain-interest" },
   listOperatorCaptainStandings: { method: "GET", path: "/v1/operators/captains" },

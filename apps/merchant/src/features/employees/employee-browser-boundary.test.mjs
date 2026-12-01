@@ -10,7 +10,7 @@ const id = "00000000-0000-4000-8000-000000000001";
 const cursor = "00000000-0000-4000-8000-000000000000";
 const employee = {
   id, displayName: "Synthetic employee", department: "Operations",
-  jobTitle: "Coordinator", startDate: "2026-01-01", endDate: null,
+  jobTitle: "Coordinator", startDate: "2026-01-01", endDate: null, version: 1,
 };
 const ended = { ...employee, endDate: "2027-01-01" };
 const audit = { employeeId: id, registeredByActorId: actor, recordedAt: "2026-11-24T18:00:00Z" };

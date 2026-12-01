@@ -291,3 +291,56 @@ func TestEmployeeRegistrationUnicodeOwnerDomain(t *testing.T) {
 		})
 	}
 }
+
+func TestEmployeeProfileCorrectionWire(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	const valid = `{"expectedVersion":1,"profile":{"displayName":" Employee ","department":"Operations","jobTitle":"Coordinator"},"reason":"Correct assignment"}`
+	for _, tc := range []struct {
+		name, body, query string
+		want              int
+	}{
+		{"valid requires authorization", valid, "", 401},
+		{"zero version", strings.Replace(valid, "\"expectedVersion\":1", "\"expectedVersion\":0", 1), "", 400},
+		{"overflow", strings.Replace(valid, "\"expectedVersion\":1", "\"expectedVersion\":9007199254740991", 1), "", 400},
+		{"null version", strings.Replace(valid, "\"expectedVersion\":1", "\"expectedVersion\":null", 1), "", 400},
+		{"unknown identity grant", strings.Replace(valid, "{", "{\"role\":\"operator\",", 1), "", 400},
+		{"unknown lifecycle field", strings.Replace(valid, "{", "{\"endDate\":null,", 1), "", 400},
+		{"duplicate profile", strings.Replace(valid, "\"displayName\":", "\"displayName\":\"Other\",\"displayName\":", 1), "", 400},
+		{"case variant", strings.Replace(valid, "department", "Department", 1), "", 400},
+		{"blank reason", strings.Replace(valid, "Correct assignment", "  ", 1), "", 400},
+		{"bad query", valid, "?employerId=other", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPatch, "/v1/operators/employees/"+id+tc.query, strings.NewReader(tc.body))
+			r.SetPathValue("id", id)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			a := employeeAccess{identity: employeeRecheckIdentity{readErr: identityaccess.ErrUnauthorized}, actor: "operator-a"}
+			a.changeProfile(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("status=%d want=%d: %s", w.Code, tc.want, w.Body)
+			}
+		})
+	}
+}
+
+func TestEmployeeProfileHistorySelector(t *testing.T) {
+	const id = "00000000-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		query  string
+		before int64
+		ok     bool
+	}{
+		{"", 0, true}, {"?beforeVersion=2", 2, true}, {"?beforeVersion=9007199254740991", 9007199254740991, true},
+		{"?", 0, false}, {"?beforeVersion=1", 0, false}, {"?beforeVersion=02", 0, false}, {"?beforeVersion=+2", 0, false},
+		{"?beforeVersion=9007199254740992", 0, false}, {"?beforeVersion=2&beforeVersion=3", 0, false},
+		{"?beforeVersion=2&", 0, false}, {"?employerId=other", 0, false},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/operators/employees/"+id+"/profile-changes"+tc.query, nil)
+		r.SetPathValue("id", id)
+		got, before, ok := profileHistorySelectors(r)
+		if ok != tc.ok || (ok && (got != id || before != tc.before)) {
+			t.Fatalf("%s: %s %d %t", tc.query, got, before, ok)
+		}
+	}
+}

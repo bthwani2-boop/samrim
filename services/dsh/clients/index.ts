@@ -26,8 +26,8 @@ export type { CheckoutFulfillmentMode, CheckoutRecipientPurpose, CheckoutSalesCh
 export { parseCustomerCheckoutReview, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 export type { EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
 export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
-export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";
-export { getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployees, listMerchantEmployees, normalizeEmployeeRegistrationDraft, parseEmployeeDetail, parseEmployeePage, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
+export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeProfileChange, EmployeeProfileEvent, EmployeeProfileFields, EmployeeProfileHistory, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";
+export { changeCompanyEmployeeProfile, changeMerchantEmployeeProfile, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges, listCompanyEmployees, listMerchantEmployeeProfileChanges, listMerchantEmployees, normalizeEmployeeProfileChange, normalizeEmployeeRegistrationDraft, parseEmployeeDetail, parseEmployeePage, parseEmployeeProfileEvent, parseEmployeeProfileHistory, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
 export type { FavoriteStorePage, FavoriteStoreState } from "./favorite-stores.ts";
 export { getCustomerFavoriteStore, isFavoriteStoreId, listCustomerFavoriteStores, parseFavoriteStorePage, parseFavoriteStoreState, setCustomerFavoriteStore } from "./favorite-stores.ts";
 export { dshOperations } from "./generated/dsh-operations.ts";
@@ -48,8 +48,8 @@ export type {
 } from "./operator-captains.ts";
 export {
   captainStandingStatuses, changeOperatorCaptainStanding, getOperatorCaptainStanding,
-  isCaptainStandingActorId, isOperatorCaptainCursor, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
-  listOperatorCaptainStandings, operatorCaptainStandingChangeFrom,
+  isCaptainStandingActorId, isOperatorCaptainCursor,
+  listOperatorCaptainStandings, operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
 } from "./operator-captains.ts";
 export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";

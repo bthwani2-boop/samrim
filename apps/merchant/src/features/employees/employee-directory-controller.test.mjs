@@ -9,7 +9,7 @@ import { createEmployeeDirectoryController } from "./employee-directory-controll
 const actor = "fixture-merchant-a";
 const id = "00000000-0000-4000-8000-000000000001";
 const draft = { displayName: "Synthetic employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-01-01" };
-const employee = { id, ...draft, endDate: null };
+const employee = { id, ...draft, endDate: null, version: 1 };
 const detail = { employee, audit: { employeeId: id, registeredByActorId: actor, recordedAt: "2026-11-24T18:00:00Z" } };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 

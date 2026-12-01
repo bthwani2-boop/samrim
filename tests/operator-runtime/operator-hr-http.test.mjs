@@ -11,7 +11,7 @@ const directory = "/v1/operators/employees";
 const employeeId = index => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 const records = Array.from({ length: 31 }, (_, index) => ({
   id: employeeId(index + 1), displayName: `Synthetic HR employee ${String(index + 1).padStart(2, "0")}`,
-  department: "Synthetic HR department", jobTitle: "Synthetic HR job", startDate: "2026-01-01", endDate: null,
+  department: "Synthetic HR department", jobTitle: "Synthetic HR job", startDate: "2026-01-01", endDate: null, version: 1,
 }));
 const ended = { ...records[0], id: employeeId(32), displayName: "Synthetic ended employee", endDate: "2026-02-01" };
 const audit = { employeeId: records[0].id, registeredByActorId: auditActor, recordedAt: "2026-01-01T12:00:00Z" };
@@ -25,6 +25,7 @@ test("production Operator HR documents preserve scope, paging and final authoriz
   let listFailure = null;
   let auditFailure = null;
   let detailFailure = null;
+  let historyFailure = null;
   let malformedPage = false;
   const calls = [];
   const owner = createServer((request, response) => {
@@ -57,6 +58,9 @@ test("production Operator HR documents preserve scope, paging and final authoriz
     }
     if (url.pathname === `${directory}/${records[0].id}/registration-audit`) {
       return auditFailure ? send(...auditFailure) : send(200, audit);
+    }
+    if (url.pathname === `${directory}/${records[0].id}/profile-changes`) {
+      return historyFailure ? send(...historyFailure) : send(200, { items: [], nextBeforeVersion: null });
     }
     if (url.pathname === `${directory}/${records[0].id}`) {
       return detailFailure ? send(...detailFailure) : send(200, records[0]);
@@ -99,6 +103,7 @@ test("production Operator HR documents preserve scope, paging and final authoriz
   const read = (route, query = {}) => ({ path: route, query });
   const detail = `${directory}/${records[0].id}`;
   const event = `${detail}/registration-audit`;
+  const history = `${detail}/profile-changes`;
   await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)], {
     cwd: app, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true", OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
       OPERATOR_PASSKEY_BROWSER_ORIGIN: base, OPERATOR_PASSKEY_IDENTITY_ORIGIN: origin, OPERATOR_POLICY_DSH_ORIGIN: origin },
@@ -165,11 +170,16 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       const confirmed = await document(route);
       assert.match(confirmed.text, /Synthetic HR employee 01/);
       assert.match(confirmed.text, /synthetic-registrar/);
-      requestPaths([read(event), read(detail)]);
+      assert.match(confirmed.text, /لا توجد تصحيحات مسجلة/);
+      requestPaths([read(event), read(history), read(detail)]);
       detailFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       noPrivate(await document(route));
-      requestPaths([read(event), read(detail)]);
+      requestPaths([read(event), read(history), read(detail)]);
       detailFailure = null;
+      historyFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
+      noPrivate(await document(route));
+      requestPaths([read(event), read(history)]);
+      historyFailure = null;
       auditFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       noPrivate(await document(route));
       requestPaths([read(event)]);
@@ -178,13 +188,13 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       assert.match(unverifiedAudit.text, /Synthetic HR employee 01/);
       assert.doesNotMatch(unverifiedAudit.html, /synthetic-registrar/);
       assert.ok(unverifiedAudit.text.includes("تعذّرت قراءة حدث التسجيل من DSH."));
-      requestPaths([read(event), read(detail)]);
+      requestPaths([read(event), read(history), read(detail)]);
       auditFailure = [404, { code: "EMPLOYEE_NOT_FOUND" }];
       const noAudit = await document(route);
       assert.match(noAudit.text, /Synthetic HR employee 01/);
       assert.doesNotMatch(noAudit.html, /synthetic-registrar/);
       assert.ok(noAudit.text.includes("لا يوجد حدث تسجيل مثبت لهذا السجل."));
-      requestPaths([read(event), read(detail)]);
+      requestPaths([read(event), read(history), read(detail)]);
       auditFailure = null;
       noPrivate(await document(`${path}/invalid`));
       requestPaths([]);

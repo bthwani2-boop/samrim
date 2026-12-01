@@ -34,6 +34,7 @@ func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen str
 	mux.Handle("/v1/stores/{storeID}/employees", handler)
 	mux.Handle("/v1/stores/{storeID}/employees/{id}", handler)
 	mux.Handle("/v1/stores/{storeID}/employees/{id}/registration-audit", handler)
+	mux.Handle("/v1/stores/{storeID}/employees/{id}/profile-changes", handler)
 	mux.Handle("/", existing)
 	return mux, nil
 }

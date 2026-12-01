@@ -80,8 +80,10 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 	}
 	var ready bool
 	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_database() IN ('bthwani_refoundation',$3)
-		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL`,
-		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase).Scan(&ready)
+		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL
+		AND pg_catalog.to_regclass($4) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+			WHERE attrelid=pg_catalog.to_regclass($1) AND attname='profile_version' AND NOT attisdropped)`,
+		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes").Scan(&ready)
 	if err != nil || !ready {
 		return nil, errors.New("isolated employee directory migration unavailable")
 	}
@@ -127,6 +129,8 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		mux.HandleFunc("GET "+route.root, authorize(route.merchant, employeeAccess.list))
 		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, employeeAccess.detail))
 		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, employeeAccess.audit))
+		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, employeeAccess.history))
+		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, employeeAccess.changeProfile))
 		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +312,9 @@ const (
 	registrationUnconfirmed failureCode = "EMPLOYEE_REGISTRATION_UNCONFIRMED"
 	ownerUnavailable        failureCode = "EMPLOYEE_OWNER_UNAVAILABLE"
 	identityUnavailable     failureCode = "IDENTITY_OWNER_UNAVAILABLE"
+	profileInvalid          failureCode = "EMPLOYEE_PROFILE_INVALID"
+	profileConflict         failureCode = "EMPLOYEE_PROFILE_CONFLICT"
+	profileUnconfirmed      failureCode = "EMPLOYEE_PROFILE_UNCONFIRMED"
 )
 
 // The owner chooses a stable error code, never an independent HTTP status.
@@ -318,13 +325,13 @@ func failure(w http.ResponseWriter, code failureCode) {
 		status = http.StatusUnauthorized
 	case scopeForbidden:
 		status = http.StatusForbidden
-	case queryInvalid, registrationInvalid:
+	case queryInvalid, registrationInvalid, profileInvalid:
 		status = http.StatusBadRequest
 	case employeeNotFound:
 		status = http.StatusNotFound
-	case operationReused:
+	case operationReused, profileConflict:
 		status = http.StatusConflict
-	case registrationUnconfirmed, ownerUnavailable, identityUnavailable:
+	case registrationUnconfirmed, profileUnconfirmed, ownerUnavailable, identityUnavailable:
 	default:
 		code = ownerUnavailable
 	}

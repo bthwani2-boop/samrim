@@ -25,6 +25,9 @@ const employeeDetail: FailurePolicy = { field: "code", statuses: { ...employeeRe
 const employeeWrite: FailurePolicy = { field: "code", statuses: {
   ...employeeRead.statuses, 400: ["EMPLOYEE_REGISTRATION_INVALID"], 409: ["EMPLOYEE_OPERATION_REUSED"],
 } };
+const employeeProfileWrite: FailurePolicy = { field: "code", statuses: {
+  ...employeeDetail.statuses, 400: ["EMPLOYEE_PROFILE_INVALID", "EMPLOYEE_QUERY_INVALID"], 409: ["EMPLOYEE_PROFILE_CONFLICT"],
+} };
 const customerRead = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
   503: ["OWNER_UNAVAILABLE", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
@@ -81,6 +84,10 @@ const failurePolicies = {
   getCompanyEmployee: employeeDetail,
   getCompanyEmployeeRegistrationAudit: employeeDetail,
   registerCompanyEmployee: employeeWrite,
+  changeCompanyEmployeeProfile: employeeProfileWrite,
+  listCompanyEmployeeProfileChanges: employeeDetail,
+  changeMerchantEmployeeProfile: employeeProfileWrite,
+  listMerchantEmployeeProfileChanges: employeeDetail,
   listMerchantEmployees: employeeRead,
   getMerchantEmployee: employeeDetail,
   getMerchantEmployeeRegistrationAudit: employeeDetail,

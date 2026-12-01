@@ -21,6 +21,7 @@ var (
 )
 
 const pageSize = 30
+const maxProfileVersion int64 = 9007199254740991
 
 type employee struct {
 	ID          string  `json:"id"`
@@ -29,6 +30,7 @@ type employee struct {
 	JobTitle    string  `json:"jobTitle"`
 	StartDate   string  `json:"startDate"`
 	EndDate     *string `json:"endDate"`
+	Version     int64   `json:"version"`
 }
 
 type registration struct {
@@ -95,9 +97,12 @@ func scanEmployee(row rowScanner) (employee, error) {
 	var record employee
 	var start time.Time
 	var end sql.NullTime
-	err := row.Scan(&record.ID, &record.DisplayName, &record.Department, &record.JobTitle, &start, &end)
+	err := row.Scan(&record.ID, &record.DisplayName, &record.Department, &record.JobTitle, &start, &end, &record.Version)
 	if err != nil {
 		return employee{}, err
+	}
+	if record.Version < 1 || record.Version > maxProfileVersion {
+		return employee{}, errors.New("invalid employee profile version")
 	}
 	record.StartDate = start.Format(time.DateOnly)
 	if end.Valid {
@@ -113,7 +118,7 @@ func (d directory) get(ctx context.Context, id string) (employee, error) {
 		return employee{}, err
 	}
 	defer tx.Rollback()
-	record, err := scanEmployee(tx.QueryRowContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date
+	record, err := scanEmployee(tx.QueryRowContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date,profile_version
 		FROM `+pq.QuoteIdentifier(d.schema)+`.employees WHERE employer_kind=$2 AND employer_id=$3 AND id=$1`, id, d.scope.kind, d.scope.id))
 	if err != nil {
 		return employee{}, err
@@ -163,7 +168,7 @@ func (d directory) list(ctx context.Context, cursor, endState string) (page, err
 		return page{}, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date
+	rows, err := tx.QueryContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date,profile_version
 		FROM `+pq.QuoteIdentifier(d.schema)+`.employees WHERE employer_kind=$3 AND employer_id=$4
 		AND ($1='' OR id>NULLIF($1,'')::uuid) AND ($5='' OR ($5='NO_END_DATE' AND end_date IS NULL) OR ($5='HAS_END_DATE' AND end_date IS NOT NULL)) ORDER BY id LIMIT $2`, cursor, pageSize+1, d.scope.kind, d.scope.id, endState)
 	if err != nil {
