@@ -492,11 +492,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, base+"checkout-exact-big", nil)
-		request.Header.Set("Authorization", "Bearer "+pendingToken)
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		go func() { rec := httptest.NewRecorder(); handler.ServeHTTP(rec, request); pending <- rec }()
-		waitForWalletQuery(t, ctx, reader, "wlt.customer_order_payment_readback")
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_order_payment_readback", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, base+"checkout-exact-big", nil)
+			request.Header.Set("Authorization", "Bearer "+pendingToken)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, request)
+			return rec
+		})
 		digest := sha256.Sum256(bytes.Repeat([]byte{13}, 32))
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.auth_sessions SET revoked_at=now() WHERE token_digest=$1", digest[:])
 		if err = lock.Rollback(); err != nil {
@@ -581,11 +583,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 				t.Fatal(err)
 			}
-			pending := make(chan *httptest.ResponseRecorder, 1)
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-			req.Header.Set("Authorization", "Bearer "+finance)
-			go func() { rec := httptest.NewRecorder(); handler.ServeHTTP(rec, req); pending <- rec }()
-			waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+			pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+finance)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				return rec
+			})
 			executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='store-a'")
 			defer executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-one' WHERE id='store-a'")
 			if err = lock.Rollback(); err != nil {
@@ -641,15 +645,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-		request.Header.Set("Authorization", "Bearer "+finance)
-		go func() {
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+			request.Header.Set("Authorization", "Bearer "+finance)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, request)
-			pending <- rec
-		}()
-		waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+			return rec
+		})
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-reader' AND permission='finance'")
 		if err = lock.Rollback(); err != nil {
 			t.Fatal(err)
@@ -788,18 +790,18 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Rollback()
-		if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN ACCESS EXCLUSIVE MODE"); err != nil {
+		// Lock the balance projection's reservation input, not the journal
+		// whose trigger definition is inspected during catalog admission.
+		if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/wallets/me", nil)
-		req.Header.Set("Authorization", "Bearer "+one)
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
+			req.Header.Set("Authorization", "Bearer "+one)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
-			pending <- recorder
-		}()
-		waitForWalletQuery(t, ctx, reader, "wlt.customer_wallet_availability")
+			return recorder
+		})
 		remove := createFixtureOwnedObject(t, ctx, reader)
 		if err := lock.Rollback(); err != nil {
 			t.Fatal(err)
@@ -824,20 +826,16 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Rollback()
-		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN ACCESS EXCLUSIVE MODE"); err != nil {
+		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/wallets/me", nil)
-		req.Header.Set("Authorization", "Bearer "+one)
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
+			req.Header.Set("Authorization", "Bearer "+one)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
-			pending <- recorder
-		}()
-
-		waitForWalletQuery(t, ctx, reader, "wlt.customer_wallet_availability")
+			return recorder
+		})
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.auth_sessions SET revoked_at=now() WHERE token_digest=$1", digest[:])
 		if err = lock.Rollback(); err != nil {
 			t.Fatal(err)
@@ -859,26 +857,64 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 }
 
-func waitForWalletQuery(t *testing.T, ctx context.Context, reader *sql.DB, statement string) {
+// Observe the actual operation waiting on the exact fixture transaction.
+// Catalog admission queries and unrelated or stale sessions are not evidence.
+// Every started operation is cancelled and joined on fixture failure.
+func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, statement string, run func(context.Context) T) <-chan T {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
+	var blocker int
+	if err := lock.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	observer, err := reader.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	operationCtx, cancelOperation := context.WithCancel(ctx)
+	result := make(chan T, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancelOperation()
+		if err := lock.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			t.Error("fixture lock cleanup failed", err)
+		}
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Error("blocked wallet operation did not settle after cancellation")
+		}
+	})
+	go func() {
+		defer close(finished)
+		result <- run(operationCtx)
+	}()
+	wait, cancelWait := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelWait()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		var blocked bool
-		err := reader.QueryRowContext(wait, `SELECT EXISTS (
-			SELECT 1 FROM pg_stat_activity WHERE usename = current_user AND wait_event_type = 'Lock'
-			AND strpos(query, $1) > 0)`, statement).Scan(&blocked)
+		err := observer.QueryRowContext(wait, `SELECT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_stat_activity
+			WHERE usename=current_user AND datname=current_database()
+			AND pid<>pg_backend_pid() AND state='active' AND wait_event_type='Lock'
+			AND query LIKE 'SELECT %' AND strpos(query,$1)>0
+			AND $2::integer=ANY(pg_catalog.pg_blocking_pids(pid)))`, statement, blocker).Scan(&blocked)
 		if err != nil {
-			t.Fatal(err)
+			cancelOperation()
+			t.Fatalf("cannot observe actual wallet lock: %v", err)
 		}
 		if blocked {
-			return
+			return result
 		}
 		select {
+		case <-finished:
+			cancelOperation()
+			t.Fatal("wallet operation settled before reaching its actual fixture lock")
 		case <-wait.Done():
-			t.Fatal("wallet query did not reach the PostgreSQL lock after initial Identity verification")
+			cancelOperation()
+			t.Fatal("wallet operation did not reach its actual fixture lock")
 		case <-tick.C:
 		}
 	}

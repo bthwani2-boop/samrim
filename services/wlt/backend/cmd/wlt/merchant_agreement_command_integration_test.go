@@ -126,12 +126,10 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		state string
 		err   error
 	}
-	result := make(chan outcome, 1)
-	go func() {
-		state, err := run(executor, merchant, decision("command-rollback"))
-		result <- outcome{state, err}
-	}()
-	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
+	result := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
+		state, err := wallet.RecordMerchantAgreementDecision(operationCtx, executor, origin, dshOrigin, merchant, decision("command-rollback"), false)
+		return outcome{state, err}
+	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-rollback'")
 	if err = lock.Commit(); err != nil {
 		t.Fatal(err)
@@ -253,15 +251,13 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-	request.Header.Set("Authorization", "Bearer "+merchant)
-	pending := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
+	pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer "+merchant)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, request)
-		pending <- rec
-	}()
-	waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+		return rec
+	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-store'")
 	if err := lock.Rollback(); err != nil {
 		t.Fatal(err)

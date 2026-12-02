@@ -168,12 +168,10 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 		state string
 		err   error
 	}
-	results := make(chan outcome, 1)
-	go func() {
-		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, revoked, decision("finance-revoked", "FINANCE_APPROVED"), false)
-		results <- outcome{state, err}
-	}()
-	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
+	results := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
+		state, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, origin, dshOrigin, revoked, decision("finance-revoked", "FINANCE_APPROVED"), false)
+		return outcome{state, err}
+	})
 	executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-command-revoked' AND permission='finance'")
 	if err = lock.Commit(); err != nil {
 		t.Fatal(err)
@@ -197,12 +195,10 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	if _, err = transferLock.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:finance-transfer',0))"); err != nil {
 		t.Fatal(err)
 	}
-	transfer := make(chan outcome, 1)
-	go func() {
-		state, err := wallet.RecordFinanceAgreementDecision(ctx, executor, origin, dshOrigin, finance, decision("finance-transfer", "FINANCE_APPROVED"), false)
-		transfer <- outcome{state, err}
-	}()
-	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
+	transfer := blockedWalletOperation(t, ctx, executor, transferLock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
+		state, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, origin, dshOrigin, finance, decision("finance-transfer", "FINANCE_APPROVED"), false)
+		return outcome{state, err}
+	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='finance-transfer'")
 	if err = transferLock.Commit(); err != nil {
 		t.Fatal(err)

@@ -418,12 +418,15 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Fatal(err)
 	}
 	defer lock.Rollback()
-	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN ACCESS EXCLUSIVE MODE"); err != nil {
+	// SHARE permits the catalog's AccessShareLock but blocks the actual
+	// INSERT's RowExclusiveLock, so revocation follows the admitted write wait.
+	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- run(other, "revoked-in-flight", "9", io.Discard) }()
-	waitForWalletQuery(t, ctx, sandbox, "wlt.post_sandbox_customer_funding")
+	done := blockedWalletOperation(t, ctx, sandbox, lock, "wlt.post_sandbox_customer_funding", func(operationCtx context.Context) error {
+		return runSandboxFunding(operationCtx, "post-sandbox-funding", []string{"revoked-in-flight", "9"}, strings.NewReader(other+"\r\n"), io.Discard,
+			func(key string) string { return env[key] })
+	})
 	executeFixture(t, ctx, identityDB, "UPDATE identity_test_wlt.auth_sessions SET revoked_at=now() WHERE actor_id='wallet-empty'")
 	if err := lock.Rollback(); err != nil {
 		t.Fatal(err)
