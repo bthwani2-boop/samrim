@@ -14,7 +14,7 @@ Actual acceptance and remaining work belong to [private issue #9](https://github
 | --- | --- |
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
-| Runtime composition | One fresh Compose project, `bthwani-dev`; retained `bthwani` data stays separate |
+| Runtime composition | One base Compose model: committed-image `bthwani-dev` and isolated local-source `bthwani-live`; retained `bthwani` data stays separate |
 | Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
@@ -323,18 +323,38 @@ identities are distinct. Live API ports are 3211, 3212 and 3213 on Lenovo loopba
 (Mailpit 3236). Forward these with native SSH and configure only the intended
 local application session to use the forwarded live endpoints.
 
-After fresh provisioning, verify the live model and start admitted services
-explicitly. From Surface:
+After fresh provisioning, verify the live model, actual image identity,
+isolation and effective configuration. From Surface:
 
 ```powershell
 $live = @('--context','bthwani-lenovo','compose','--project-name','bthwani-live',
     '--env-file','infra/.env.live','-f','infra/compose.yaml','-f','infra/compose.live.yaml')
 docker @live ps
+```
+
+When an owner is not running the intended local source, explicitly build it
+and reconcile only that owner after image admission, storage compatibility
+and restart authority. For example, DSH:
+
+```powershell
+docker @live build dsh
+# After image admission and authorization:
+docker @live up -d --no-build --no-deps --pull never --wait dsh
+```
+
+Once all watched owners are admitted, running and aligned to the intended
+source, start one foreground native Watch session:
+
+```powershell
 docker @live watch --no-up --prune=false identity dsh wlt
 ```
 
-Watch requires the already provisioned isolated live services to be running.
-Never pass the serving project or serving environment to Watch.
+The [native Watch command](https://docs.docker.com/reference/cli/docker/compose/watch/)
+with --no-up skips initial build and startup. Reconcile affected owners
+explicitly if files changed while Watch was stopped. A running container
+or newly started watcher does not prove source alignment. Never pass the
+serving project or serving environment to Watch; do not start a second
+watcher for the same live project.
 
 To initialize the synthetic Sanaa registration references once in an empty
 live DSH registry, use the existing owner command. It refuses existing
@@ -467,8 +487,18 @@ the local Payment Mock image or admit it for development.
 
 ## Local Docker verification and CI
 
-Use the existing native checks, not duplicate validators. Run the
-development Compose proof on Surface in Git Bash with Windows OpenSSH:
+Use the existing native checks, not duplicate validators. To verify just
+the resolved serving/live models and rejection cases without creating
+runtime resources, use the existing `--development-model` mode on Surface
+in Git Bash with Windows OpenSSH:
+
+```bash
+PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
+  bash tests/infra/test-owner-postgres-output.sh --development-model
+```
+
+For the disposable PostgreSQL lifecycle proof, use the full development
+Compose mode:
 
 ```bash
 PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
