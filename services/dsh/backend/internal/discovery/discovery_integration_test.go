@@ -105,7 +105,7 @@ func readDiscoveryJSON(t *testing.T, server *httptest.Server, path string, statu
 }
 
 func TestOwnerBackedMarketplaceVisibility(t *testing.T) {
-	_, server := seededDiscoveryFixture(t)
+	owner, server := seededDiscoveryFixture(t)
 	var raw json.RawMessage
 	readDiscoveryJSON(t, server, "/v1/public/stores?city_id=sanaa", 200, &raw)
 	var listed page[publicStore]
@@ -135,6 +135,25 @@ func TestOwnerBackedMarketplaceVisibility(t *testing.T) {
 	if detail.ID != "direct-sanaa" {
 		t.Fatal("published Direct link not accessible")
 	}
+	const description = "متجر سلع منزلية في صنعاء"
+	if _, err := owner.DB.ExecContext(t.Context(), "INSERT INTO "+pq.QuoteIdentifier(owner.Schema)+
+		".stores(id,owner_actor_id,city_id,vertical_id,relation,name,description,published) VALUES ('profile-sanaa','merchant-a','sanaa','grocery','DIRECT','Store with profile',$1,true)", description); err != nil {
+		t.Fatal(err)
+	}
+	profilePath := "/v1/public/stores/profile-sanaa"
+	base := readDiscoveryPage(t, server, profilePath, 200)
+	if _, present := base["description"]; present {
+		t.Fatalf("unqualified public detail exposed description: %v", base)
+	}
+	profile := readDiscoveryPage(t, server, profilePath+"?profile=1", 200)
+	if profile["description"] != description || len(profile) != len(base)+1 {
+		t.Fatalf("unexpected published profile: %v", profile)
+	}
+	readDiscoveryPage(t, server, profilePath+"?profile=1&profile=1", 400)
+	if _, err := owner.DB.ExecContext(t.Context(), "UPDATE "+pq.QuoteIdentifier(owner.Schema)+".stores SET published=false WHERE id='profile-sanaa'"); err != nil {
+		t.Fatal(err)
+	}
+	readDiscoveryPage(t, server, profilePath+"?profile=1", 404)
 	for _, id := range []string{"draft-sanaa", "disabled-vertical-store"} {
 		var failure map[string]string
 		readDiscoveryJSON(t, server, "/v1/public/stores/"+id, 404, &failure)

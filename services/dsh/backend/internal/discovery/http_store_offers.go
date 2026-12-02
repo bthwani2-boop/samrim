@@ -3,7 +3,6 @@ package discovery
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -31,21 +30,37 @@ func (s *Server) visibleStore(ctx context.Context, query func(context.Context, s
 	}
 	return store, rows.Close()
 }
-func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id string) {
-	if s.Owner == nil || s.Owner.DB == nil {
-		errorJSON(w, 503, "OWNER_UNAVAILABLE")
+func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id string, includeProfile bool) {
+	tx, err := s.Owner.viewTx(ctx)
+	if err != nil {
+		publicOfferReadError(w, err)
 		return
 	}
-	st, e := s.visibleStore(ctx, s.Owner.DB.QueryContext, id)
-	if errors.Is(e, sql.ErrNoRows) {
-		errorJSON(w, 404, "NOT_FOUND")
+	defer tx.Rollback()
+	st, err := s.visibleStore(ctx, tx.QueryContext, id)
+	if err != nil {
+		publicOfferReadError(w, err)
 		return
 	}
-	if e != nil {
-		errorJSON(w, 503, "OWNER_UNAVAILABLE")
+	detail := struct {
+		publicStore
+		Description string `json:"description,omitempty"`
+	}{publicStore: st}
+	if includeProfile {
+		// The description and publication decision share the same owner
+		// snapshot. Directory and older detail clients keep the base projection.
+		err = tx.QueryRowContext(ctx, "SELECT description FROM "+pq.QuoteIdentifier(s.Owner.Schema)+".stores WHERE id=$1", id).
+			Scan(&detail.Description)
+		if err != nil {
+			errorJSON(w, 503, "OWNER_UNAVAILABLE")
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		publicOfferReadError(w, err)
 		return
 	}
-	jsonResponse(w, 200, st)
+	jsonResponse(w, 200, detail)
 }
 
 // All public Offer reads use the same Store and catalog eligibility predicate.

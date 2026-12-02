@@ -62,7 +62,7 @@ export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, 
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
-export type { MarketplaceOffer, PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicVertical } from "./public-discovery.ts";
+export type { MarketplaceOffer, PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicStoreDetail, PublicVertical } from "./public-discovery.ts";
 export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
   isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,

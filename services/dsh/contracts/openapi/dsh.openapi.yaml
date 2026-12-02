@@ -714,6 +714,11 @@ components:
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
         name: { type: string, minLength: 1, maxLength: 120 }
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Public Store profile description, present only in an opted-in detail read.
         cityId: { $ref: '#/components/schemas/PublicId' }
         verticalId: { $ref: '#/components/schemas/PublicId' }
         orderabilityStatus:
@@ -1122,7 +1127,9 @@ components:
         items:
           type: array
           maxItems: 50
-          items: { $ref: '#/components/schemas/PublicStore' }
+          items:
+            $ref: '#/components/schemas/PublicStore'
+            not: { required: [description] }
         revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     MarketplaceOffer:

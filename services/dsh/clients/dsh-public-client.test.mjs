@@ -276,6 +276,34 @@ test("DIRECT linked detail is read without claiming marketplace listing", async 
   }, async () => assert.equal((await getPublicStore(base, "direct-sanaa")).id, "direct-sanaa"));
 });
 
+test("public detail only accepts a Store description in the requested profile projection", async () => {
+  const description = "وصف المتجر للعامة";
+  await withFetch(async url => {
+    assert.equal(new URL(url).search, "?profile=1");
+    return json({ ...store, description });
+  }, async () => assert.equal((await getPublicStore(base, store.id, undefined, { includeProfile: true })).description, description));
+  await withFetch(async () => json({ ...store, description }),
+    () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => json({ ...store, description: "ز".repeat(1001) }),
+    () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => json({ ...store, description, ownerActorId: "private" }),
+    () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), 502, "OWNER_RESPONSE_INVALID"));
+});
+
+test("public profile rollout preserves the unqualified owner read and respects withdrawal", async () => {
+  const queries = [];
+  await withFetch(async url => {
+    const search = new URL(url).search;
+    queries.push(search);
+    return search ? json({ error: "INVALID_REQUEST" }, 400) : json(store);
+  }, async () => assert.deepEqual(await getPublicStore(base, store.id, undefined, { includeProfile: true }), store));
+  assert.deepEqual(queries, ["?profile=1", ""]);
+  await withFetch(async url => {
+    assert.equal(new URL(url).search, "?profile=1");
+    return json({ error: "NOT_FOUND" }, 404);
+  }, () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), 404, "NOT_FOUND"));
+});
+
 test("owner 409 stale cursor and other explicit owner errors propagate safely", async () => {
   await withFetch(async () => json({ error: "STALE_CURSOR" }, 409),
     () => rejectsAs(() => listPublicStores(base, "sanaa", { cursor: "outdated" }), 409, "STALE_CURSOR"));
