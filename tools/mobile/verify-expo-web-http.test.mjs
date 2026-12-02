@@ -33,6 +33,16 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
 });
 
+test("SSR document direction and language belong to the Arabic root, not the body", () => {
+  for (const attributes of ['dir="ltr"', 'dir="auto"', 'dir="rtl"', 'lang="en"', 'lang=""', 'lang="ar"']) {
+    const html = document(page.body).replace("<body>", "<body " + attributes + ">");
+    assert.throws(() => assertHtmlDocument(html, page), /body.*direction or language/i, attributes);
+  }
+  const mixed = document('<main>' + page.body + '<span dir="ltr" lang="en">+967</span><bdi>ABC</bdi></main>')
+    .replace("<body>", '<body style="margin:0">');
+  assert.doesNotThrow(() => assertHtmlDocument(mixed, page));
+});
+
 test("SSR product text must belong to the active document rather than nonrendered markup", () => {
   const text = page.body;
   const excluded = [

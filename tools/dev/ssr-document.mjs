@@ -81,23 +81,30 @@ function assertServerRendering(doc, route) {
 }
 
 export function assertHtmlDocument(html, { body, title, route }) {
-  const doc = child(parseDocument(html), "html");
-  assert.ok(doc?.sourceCodeLocation?.startTag && attr(doc, "lang")?.toLowerCase() === "ar",
+  const document = parseDocument(html);
+  const root = child(document, "html");
+  const rendered = root && child(root, "body");
+
+  // The Arabic root supplies the inherited document language and direction.
+  // Local mixed-direction content is valid; a second body-level owner is not.
+  assert.ok(root?.sourceCodeLocation?.startTag && attr(root, "lang")?.toLowerCase() === "ar",
     route + ": missing Arabic document");
-  assert.equal(attr(doc, "dir")?.toLowerCase(), "rtl", route + ": missing RTL document");
-  const head = child(doc, "head");
-  const rendered = child(doc, "body");
+  assert.equal(attr(root, "dir")?.toLowerCase(), "rtl", route + ": missing RTL document");
   assert.ok(rendered?.sourceCodeLocation?.startTag, route + ": missing rendered body");
-  assertServerRendering(doc, route);
+  assert.ok(attr(rendered, "dir") === undefined && attr(rendered, "lang") === undefined,
+    route + ": body must inherit document direction or language without overrides");
+
+  assertServerRendering(root, route);
   assert.ok(bodyText(rendered).includes(body), route + ": required product body text missing");
   if (title) {
+    const head = child(root, "head");
     const titleNode = head && child(head, "title");
     assert.equal(titleNode?.childNodes?.map(item => item.value ?? "").join(""), title,
       route + ": wrong document title");
   }
   assert.doesNotMatch(html, /Requiring unknown module|EXPO_UNKNOWN_MODULE/i,
     route + ": Metro module error in document");
-  return doc;
+  return root;
 }
 
 // The HTTP/SSR contract admits actual classic/module entry points, not fetch

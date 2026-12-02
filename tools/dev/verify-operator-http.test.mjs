@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isolatedSsrEnvironment, requestSsr } from "./ssr-document.mjs";
@@ -142,12 +145,33 @@ test("404 recovery must be a real Arabic link to the public root", () => {
     '<object>' + link + '</object>',
   ]) assert.throws(() => assertOperatorDocument(html(body + invalid + script), notFound));
 });
-test("native invocation rejects unknown arguments and pins development mode", () => {
-  assert.throws(() => operatorInvocation(["--unknown"]));
-  const invocation = operatorInvocation(["--dev"]);
-  assert.equal(invocation.mode, "dev");
-  assert.equal(invocation.env.NODE_ENV, "development");
-  assert.equal(invocation.development, true);
+test("native invocation admits only isolated development and production inputs", (t) => {
+  const app = mkdtempSync(join(tmpdir(), "operator-invocation-"));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  assert.throws(() => operatorInvocation(["--unknown"], app), /Use no arguments/);
+  assert.throws(() => operatorInvocation(["--dev"], app), /frozen workspace dependencies/);
+
+  const nextCli = join(app, "node_modules", "next", "dist", "bin", "next");
+  mkdirSync(dirname(nextCli), { recursive: true });
+  writeFileSync(nextCli, "");
+  const development = operatorInvocation(["--dev"], app);
+  assert.equal(development.app, app);
+  assert.equal(development.nextCli, nextCli);
+  assert.equal(development.mode, "dev");
+  assert.equal(development.env.NODE_ENV, "development");
+  assert.equal(development.development, true);
+
+  assert.throws(() => operatorInvocation([], app), /production HTTP smoke/);
+  mkdirSync(join(app, ".next"));
+  writeFileSync(join(app, ".next", "BUILD_ID"), "fixture");
+  const production = operatorInvocation([], app);
+  assert.equal(production.mode, "start");
+  assert.equal(production.env.NODE_ENV, "production");
+  assert.equal(production.development, false);
+
+  writeFileSync(join(app, ".env.local"), "");
+  assert.throws(() => operatorInvocation(["--dev"], app), /Owner-connected environment file/);
+  assert.throws(() => operatorInvocation([], app), /Owner-connected environment file/);
 });
 
 test("real child startup failure is rejected and closed", async () => {
