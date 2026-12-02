@@ -394,3 +394,18 @@ test("withdrawal during metadata persistence or before reading never dispatches 
   f.publish({ ...f.admitted, foreground: false });
   assert.equal(f.view().snapshot, null);
 });
+
+test("availability recovery rejects noncanonical calendar values before admitting stored metadata", async () => {
+  const { values, port } = storage();
+  const opened = await openAvailabilityRecovery(port, actorId, storeId);
+  const attempt = { operationId: randomUUID(), fingerprint: "a".repeat(64) };
+  for (const pausedUntil of ["2099-02-30T12:00:00Z", "2099-01-01", "2099-01-01T24:00:00Z", "2099-01-01T00:00:00", "2099-01-01T00:00:00Z\n"]) {
+    const raw = JSON.stringify({ expectedVersion: 3, pausedUntil, attempt });
+    values.set(opened.key, raw);
+    await assert.rejects(openAvailabilityRecovery(port, actorId, storeId), /AVAILABILITY_RECOVERY_INVALID/);
+    assert.equal(values.get(opened.key), raw);
+  }
+  const pausedUntil = "2099-01-01T00:00:00.123456789012+03:00";
+  values.set(opened.key, JSON.stringify({ expectedVersion: 3, pausedUntil, attempt }));
+  assert.equal((await openAvailabilityRecovery(port, actorId, storeId)).record.pausedUntil, pausedUntil);
+});
