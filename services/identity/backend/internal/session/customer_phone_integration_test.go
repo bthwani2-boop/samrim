@@ -27,7 +27,9 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = owner.issuePhoneChallenge(ctx, key, phone); !errors.Is(err, errPhoneLimit) {
+	var limit *phoneChallengeLimit
+	if _, _, err = owner.issuePhoneChallenge(ctx, key, phone); !errors.As(err, &limit) ||
+		limit.retryAfterSeconds < 1 || limit.retryAfterSeconds > 60 {
 		t.Fatal("phone cooldown did not reject:", err)
 	}
 	badCode := "000000"
@@ -84,10 +86,9 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec("UPDATE "+schema+".customer_phone_challenges SET issued_at=clock_timestamp()-interval '2 minutes' WHERE phone=$1", phone)
 	reentry, reentryCode, err := owner.issuePhoneChallenge(ctx, key, phone)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("verified proof should allow an immediate sequential request:", err)
 	}
 	issued, err := owner.verifyPhoneChallenge(ctx, key, reentry, reentryCode)
 	if err != nil {
@@ -139,13 +140,16 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if _, err = reader.Lookup(ctx, renewedAccess); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("suspended Customer kept a usable session: %v", err)
 	}
-	exec("UPDATE "+schema+".customer_phone_challenges SET issued_at=clock_timestamp()-interval '2 minutes' WHERE phone=$1", phone)
 	suspended, suspendedCode, err := owner.issuePhoneChallenge(ctx, key, phone)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = owner.verifyPhoneChallenge(ctx, key, suspended, suspendedCode); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("suspended Customer regained a session:", err)
+	}
+	if _, _, err = owner.issuePhoneChallenge(ctx, key, phone); !errors.As(err, &limit) ||
+		limit.retryAfterSeconds <= 60 || limit.retryAfterSeconds > 900 {
+		t.Fatal("successful proof must not clear the aggregate send limit:", err)
 	}
 	// An SMTP error occurs after the challenge was committed but before its
 	// ticket was returned. The unknown-delivery ticket must be unusable, and

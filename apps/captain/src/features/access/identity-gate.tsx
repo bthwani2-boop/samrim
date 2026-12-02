@@ -18,7 +18,9 @@ function admissionError(error: unknown) {
       case "CAPTAIN_NOT_APPROVED": return "أهلية الكابتن غير معتمدة لدى بثواني.";
       case "CAPTAIN_NOT_ACTIVE": return "حساب الكابتن موقوف أو غير نشط.";
       case "VERIFICATION_REQUIRED": return "يلزم التحقق من الهوية أولًا.";
-      case "PHONE_CHALLENGE_LIMIT": return "تجاوزت محاولات التحقق المسموح بها.";
+      case "PHONE_CHALLENGE_LIMIT": return error.retryAfterSeconds === undefined
+        ? "انتظر قليلًا قبل طلب رمز آخر."
+        : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
       case "OPERATION_RESULT_UNKNOWN": return "نتيجة العملية غير مؤكدة. تحقق من حالة الحساب قبل إعادة المحاولة.";
       case "PHONE_CHALLENGE_CONSUMED": return "استخدمت خدمة الهوية الرمز بالفعل، لكن تعذّر إكمال دخول الكابتن. اطلب رمزًا جديدًا.";
       case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة أو تحقق غير مكتمل. سجّل الخروج أو أعد التحقق من حالة الحساب قبل طلب رمز آخر.";

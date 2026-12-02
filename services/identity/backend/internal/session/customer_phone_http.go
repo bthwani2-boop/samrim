@@ -97,8 +97,10 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 		return
 	}
 	ticket, code, err := h.owner.issuePhoneChallenge(ctx, h.key, input.Phone)
+	var limit *phoneChallengeLimit
 	switch {
-	case errors.Is(err, errPhoneLimit):
+	case errors.As(err, &limit):
+		w.Header().Set("Retry-After", strconv.Itoa(limit.retryAfterSeconds))
 		phoneError(w, http.StatusTooManyRequests, "PHONE_CHALLENGE_LIMIT")
 		return
 	case err != nil:

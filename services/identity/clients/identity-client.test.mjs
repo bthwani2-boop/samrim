@@ -1756,6 +1756,17 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   }
 });
 
+test("phone challenge preserves only a bounded Retry-After header", async () => {
+  const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
+  for (const [header, retryAfterSeconds] of [["47", 47], ["900", 900], ["901", undefined], ["3, 4", undefined]]) {
+    await withFetch(async () => new Response('{"error":"PHONE_CHALLENGE_LIMIT"}', {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": header },
+    }), () => assert.rejects(issue, error => error.code === "PHONE_CHALLENGE_LIMIT" &&
+      error.retryAfterSeconds === retryAfterSeconds));
+  }
+});
+
 test("Identity preserves only rejection codes admitted by the dispatched operation", async () => {
   const read = () => readVerifiedIdentitySession(origin,bearer);
   const review = () => reviewOriginalOperatorPermissions(origin,bearer,"operator-a");

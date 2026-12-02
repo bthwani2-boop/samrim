@@ -14,7 +14,9 @@ import {
 
 function friendlyError(error: unknown): string {
   if (error instanceof IdentityClientError) {
-    if (error.code === "PHONE_CHALLENGE_LIMIT") return "انتظر قليلًا قبل طلب رمز آخر.";
+    if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
+      ? "انتظر قليلًا قبل طلب رمز آخر."
+      : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت صلاحية المحاولة.";
     if (error.code === "SIGN_OUT_REQUIRED") return "سجّل الخروج قبل تبديل الحساب.";
     if (error.code === "CUSTOMER_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق قبل تسجيل الخروج.";

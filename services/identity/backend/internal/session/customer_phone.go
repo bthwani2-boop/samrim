@@ -17,8 +17,13 @@ var (
 	syntheticPhone = regexp.MustCompile(`^\+9677[01237][0-9]{7}$`)
 	phoneTicket    = regexp.MustCompile(`^[a-f0-9]{48}$`)
 	phoneCode      = regexp.MustCompile(`^[0-9]{6}$`)
-	errPhoneLimit  = errors.New("phone challenge rate limited")
 )
+
+type phoneChallengeLimit struct {
+	retryAfterSeconds int
+}
+
+func (e *phoneChallengeLimit) Error() string { return "phone challenge rate limited" }
 
 func digestPhoneCode(key []byte, ticket, code string) []byte {
 	mac := hmac.New(sha256.New, key)
@@ -43,7 +48,8 @@ func (r *PostgresReader) issuePhoneChallenge(ctx context.Context, key []byte, ph
 	}
 	defer tx.Rollback()
 	// One row per phone bounds generation across concurrent senders and
-	// invalidates old tickets on resend. Use database time after contention.
+	// invalidates old tickets on resend. A consumed proof can skip the resend
+	// cooldown while still spending from the same per-phone send window.
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO customer_phone_challenges AS c
 		  (phone,ticket,code_digest,window_started_at,sends,issued_at,expires_at)
@@ -54,11 +60,22 @@ func (r *PostgresReader) issuePhoneChallenge(ctx context.Context, key []byte, ph
 		    THEN clock_timestamp() ELSE c.window_started_at END,
 		  sends=CASE WHEN c.window_started_at<=clock_timestamp()-interval '15 minutes' THEN 1 ELSE c.sends+1 END,
 		  attempts=0, consumed=false, issued_at=clock_timestamp(), expires_at=clock_timestamp()+interval '5 minutes'
-		WHERE c.issued_at<=clock_timestamp()-interval '1 minute'
+		WHERE (c.issued_at<=clock_timestamp()-interval '1 minute' OR (c.consumed AND c.attempts>0))
 		  AND (c.sends<3 OR c.window_started_at<=clock_timestamp()-interval '15 minutes')
 		RETURNING ticket`, phone, ticket, digestPhoneCode(key, ticket, code)).Scan(&ticket)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", errPhoneLimit
+		// ON CONFLICT keeps the row locked even when the update is refused.
+		var seconds int
+		err = tx.QueryRowContext(ctx, `
+			SELECT GREATEST(1,ceil(EXTRACT(EPOCH FROM (GREATEST(
+				CASE WHEN consumed AND attempts>0 THEN issued_at ELSE issued_at+interval '1 minute' END,
+				CASE WHEN sends>=3 THEN window_started_at+interval '15 minutes' ELSE issued_at END
+			)-clock_timestamp()))))::integer
+			FROM customer_phone_challenges WHERE phone=$1`, phone).Scan(&seconds)
+		if err != nil {
+			return "", "", err
+		}
+		return "", "", &phoneChallengeLimit{retryAfterSeconds: seconds}
 	}
 	if err != nil {
 		return "", "", err

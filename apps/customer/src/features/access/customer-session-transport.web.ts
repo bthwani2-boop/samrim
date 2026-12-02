@@ -46,7 +46,7 @@ async function webRequest(method: "GET" | "POST" | "DELETE", status: number, sig
     if (!reply.ok) {
       const value = record(body);
       if (Object.keys(value).length !== 1 || typeof value.code !== "string" || !/^[A-Z0-9_]{1,64}$/.test(value.code)) throw invalid();
-      throw new IdentityClientError(reply.status, value.code);
+      throw new IdentityClientError(reply.status, value.code, reply.headers.get("Retry-After"));
     }
     return body;
   } finally { discardResponse(reply); }

@@ -37,6 +37,9 @@ paths:
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+            Retry-After:
+              description: Minimum seconds before requesting another code.
+              schema: {type: integer, minimum: 1}
         '503':
           description: Owner or delivery unavailable.
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}

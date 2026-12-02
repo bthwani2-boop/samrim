@@ -128,7 +128,13 @@ async function cleanup(target: Config, bearer: string, refresh?: string) {
 function ownerFailure(error: unknown, writing: boolean) {
   if (error instanceof identity.IdentityClientError || error instanceof dsh.DshPublicError || error instanceof dsh.MerchantStandingError) {
     if (error.code === "OPERATION_RESULT_UNKNOWN") return failure(error.code, 503);
-    if (error.status >= 400 && error.status < 500) return failure(error.code, error.status);
+    if (error.status >= 400 && error.status < 500) {
+      const response = failure(error.code, error.status);
+      if (error instanceof identity.IdentityClientError && error.retryAfterSeconds !== undefined) {
+        response.headers.set("Retry-After", String(error.retryAfterSeconds));
+      }
+      return response;
+    }
   }
   if (error instanceof WltReadError && [401, 403].includes(error.status)) return failure("STORE_ACCESS_DENIED", error.status);
   return failure(writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE", 503);

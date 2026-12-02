@@ -18,7 +18,9 @@ import { createMerchantEntryAccess, merchantInstalledRecoveryAvailable, merchant
 function errorMessage(error: unknown) {
   if (error instanceof IdentityClientError) {
     if (error.code === "PHONE_CHALLENGE_CONSUMED") return "انتهت صلاحية محاولة التحقق. أعد التحقق من الجلسة قبل طلب رمز جديد.";
-    if (error.code === "PHONE_CHALLENGE_LIMIT") return "انتظر قليلًا قبل طلب رمز آخر.";
+    if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
+      ? "انتظر قليلًا قبل طلب رمز آخر."
+      : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا.";
     if (error.code === "MERCHANT_NOT_ACTIVE") return "دخول التاجر غير متاح لهذا الحساب. تواصل مع الدعم.";
     if (error.code === "SESSION_BINDING_UNVERIFIED") return "تعذّر إثبات ارتباط الجلسة المحفوظة بخدمة الهوية الحالية.";

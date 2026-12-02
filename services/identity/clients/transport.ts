@@ -5,12 +5,17 @@ import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
 export class IdentityClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryAfterSeconds?: number;
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, retryAfter?: string | null) {
     super(code);
     this.name = "IdentityClientError";
     this.status = status;
     this.code = code;
+    if (status === 429 && code === "PHONE_CHALLENGE_LIMIT" &&
+        typeof retryAfter === "string" && /^[1-9][0-9]{0,2}$/.test(retryAfter) && Number(retryAfter) <= 900) {
+      this.retryAfterSeconds = Number(retryAfter);
+    }
   }
 }
 
@@ -264,7 +269,7 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
   if (scope.mutation && status >= 500) {
     throw new IdentityClientError(status, "OPERATION_RESULT_UNKNOWN");
   }
-  if (code !== undefined) throw new IdentityClientError(status, code);
+  if (code !== undefined) throw new IdentityClientError(status, code, reply.headers.get("Retry-After"));
   if (status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
   throw invalidReply(scope);
 }

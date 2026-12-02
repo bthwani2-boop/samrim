@@ -31,7 +31,9 @@ function credentials(target: Config, response: Response, bearer = "", seconds = 
 }
 function ownerFailure(cause: unknown): Response {
   if (cause instanceof IdentityClientError && cause.status >= 400 && cause.status < 500) {
-    return error(cause.code, cause.status);
+    const response = error(cause.code, cause.status);
+    if (cause.retryAfterSeconds !== undefined) response.headers.set("Retry-After", String(cause.retryAfterSeconds));
+    return response;
   }
   return error("OWNER_UNAVAILABLE", 503);
 }
