@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 script="tests/infra/verify-owner-postgres-ci.sh"
 resolve_compose_model() {
   command docker compose \
-    --project-name bthwani-dev-model --env-file infra/.env.example \
+    --project-name bthwani-live --env-file infra/.env.example \
     -f infra/compose.yaml --profile '*' config --no-path-resolution --format json
 }
 
@@ -24,7 +24,10 @@ validate_compose_model() {
       (.depends_on | exact_keys($names)) and
       all(.depends_on[]; .condition == "service_healthy" and .required == true);
     def owner($name; $port; $published; $dependencies):
-      .image == ("bthwani/"+$name+":dev") and .pull_policy == "never" and .build == null and
+      .image == ("bthwani/"+$name+":live") and .pull_policy == "never" and
+      .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile","target":"live"} and
+      (.develop | if .watch[0].exec == {"command":null} then del(.watch[0].exec) else . end) ==
+        {"watch":[{"path":("../services/"+$name),"action":"rebuild"}]} and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
       (.networks | exact_keys(["api","database"])) and
@@ -34,9 +37,10 @@ validate_compose_model() {
       ready($dependencies) and loopback_port($published;$port) and
       .healthcheck.test == ["CMD","wget","-q","-O","/dev/null",("http://127.0.0.1:"+($port|tostring)+"/health")];
     . as $model |
+    .name == "bthwani-live" and
     (.services | exact_keys(["postgres","identity","dsh","wlt","mailpit","payment-mock"])) and
     all(.services[];
-      .restart == "unless-stopped" and .build == null and
+      .restart == "unless-stopped" and
       .privileged != true and .network_mode == null and .pid == null and .ipc == null and
       .devices == null and .device_cgroup_rules == null and .cap_add == null and
       .volumes_from == null and .container_name == null and .extra_hosts == null and
@@ -53,7 +57,7 @@ validate_compose_model() {
     .secrets.postgres_admin == {"name":($model.name+"_postgres_admin"),"environment":"POSTGRES_ADMIN_PASSWORD"} and
     (.services.postgres |
       (.image | test("^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$")) and
-      .build == null and (.profiles // [] | length) == 0 and
+      .build == null and .develop == null and (.profiles // [] | length) == 0 and
       (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
       .command == null and .entrypoint == null and
       .environment == {"POSTGRES_USER":"postgres","POSTGRES_DB":"postgres",
@@ -62,18 +66,22 @@ validate_compose_model() {
       .volumes == [{"type":"volume","source":"postgres-data","target":"/var/lib/postgresql","volume":{}}] and
       .healthcheck.test == ["CMD","pg_isready","-h","127.0.0.1","-U","postgres","-d","postgres"]) and
     (.services.identity |
-      owner("identity";3302;"3201";["postgres"]) and trust("identity") and
+      owner("identity";3302;"3211";["postgres"]) and trust("identity") and
+      .environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT == "bthwani-live" and
+      (.environment | exact_keys(["BTHWANI_ISOLATED_CONTAINER_MODE","BTHWANI_ISOLATED_TEST_MODE","IDENTITY_DB_SCHEMA","IDENTITY_DEV_LISTEN_ADDR","IDENTITY_DSH_CAPTAIN_STANDING_CA","IDENTITY_DSH_CAPTAIN_STANDING_URL","IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION","IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY","IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN","IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR","IDENTITY_ISOLATED_VERIFIER_TLS_CERT","IDENTITY_ISOLATED_VERIFIER_TLS_KEY","IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT","IDENTITY_OPERATOR_PASSKEY_ORIGINS","IDENTITY_OPERATOR_PASSKEY_RPID","IDENTITY_SYNTHETIC_PHONE_AUTH","IDENTITY_SYNTHETIC_PHONE_HMAC_KEY","IDENTITY_SYNTHETIC_PHONE_SMTP","IDENTITY_SYNTHETIC_PHONE_SMTP_CA","IDENTITY_SYNTHETIC_YEMEN_PHONES","IDENTITY_TEST_DATABASE_URL"])) and
       .environment.IDENTITY_ISOLATED_VERIFIER_TLS_CERT == "/run/identity-trust/server.pem" and
       .environment.IDENTITY_ISOLATED_VERIFIER_TLS_KEY == "/run/identity-trust/server-key.pem") and
     (.services.dsh |
-      owner("dsh";8080;"3202";["postgres","identity"]) and trust("dsh") and
+      owner("dsh";8080;"3212";["postgres","identity"]) and trust("dsh") and
+      .environment.DSH_LOCAL_DEVELOPMENT_PROJECT == "bthwani-live" and
+      (.environment | exact_keys(["BTHWANI_ISOLATED_CONTAINER_MODE","BTHWANI_ISOLATED_TEST_MODE","DSH_DB_HOST","DSH_DB_SCHEMA","DSH_ENABLE_ISOLATED_CAPTAIN_INTEREST","DSH_ENABLE_ISOLATED_CAPTAIN_STANDING","DSH_ENABLE_ISOLATED_CUSTOMER_CART","DSH_ENABLE_ISOLATED_EMPLOYEES","DSH_ENABLE_ISOLATED_MERCHANT_STANDING","DSH_ENABLE_ISOLATED_STORE_AVAILABILITY","DSH_IDENTITY_VERIFIER_URL","DSH_ISOLATED_CAPTAIN_TLS_CERT","DSH_ISOLATED_CAPTAIN_TLS_KEY","DSH_LISTEN_ADDR","DSH_LOCAL_DEVELOPMENT_PROJECT","DSH_PUBLIC_CORS_ORIGINS","REF_POSTGRES_DB","REF_POSTGRES_PASSWORD","REF_POSTGRES_USER","SSL_CERT_FILE"])) and
       .environment.REF_POSTGRES_DB == "bthwani_dsh_dev" and
       .environment.REF_POSTGRES_USER == "bthwani_dsh_runtime" and
       .environment.DSH_DB_HOST == "postgres" and
       .environment.DSH_IDENTITY_VERIFIER_URL == "https://identity:3343" and
       .environment.SSL_CERT_FILE == "/run/dsh-trust/identity-ca.pem") and
     (.services.wlt |
-      owner("wlt";8080;"3203";["postgres","identity","dsh"]) and
+      owner("wlt";8080;"3213";["postgres","identity","dsh"]) and
       (.volumes // [] | length) == 0 and
       (.environment | exact_keys(["BTHWANI_ISOLATED_TEST_MODE","BTHWANI_ISOLATED_CONTAINER_MODE","WLT_DEV_LISTEN_ADDR","WLT_DATABASE_URL","WLT_IDENTITY_ORIGIN","WLT_DSH_ORIGIN"])) and
       .environment.WLT_DATABASE_URL != null and
@@ -81,8 +89,8 @@ validate_compose_model() {
       .environment.WLT_DSH_ORIGIN == "http://dsh:8080") and
     (.services.mailpit |
       .profiles == ["phone"] and (.image | test("^axllent/mailpit:[^@]+@sha256:[a-f0-9]{64}$")) and
-      .build == null and (.networks | exact_keys(["api"])) and trust("mailpit") and
-      loopback_port("3226";8025) and .command == ["--smtp-require-tls",
+      .build == null and .develop == null and (.networks | exact_keys(["api"])) and trust("mailpit") and
+      loopback_port("3236";8025) and .command == ["--smtp-require-tls",
         "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
     (.services["payment-mock"] | del(.logging,.restart) == {
       "profiles":["payment-test"],"image":"bthwani/payment-mock:dev",
@@ -93,33 +101,6 @@ validate_compose_model() {
 }
 
 
-# Derive the complete permitted live model from the validated serving model.
-# Normalize only the native Compose no-op watch exec default.
-validate_live_model() {
-  jq -e --argjson base "$1" '
-    def live_model:
-      .name = "bthwani-live" |
-      reduce ["identity","dsh","wlt"][] as $owner (.;
-        .services[$owner].image = ("bthwani/"+$owner+":live") |
-        .services[$owner].build = {
-          "context":("../services/"+$owner),"dockerfile":"backend/Dockerfile","target":"live"
-        } |
-        .services[$owner].develop = {
-          "watch":[{"path":("../services/"+$owner),"action":"rebuild"}]
-        }) |
-      .services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT = "bthwani-live" |
-      .services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "bthwani-live" |
-      reduce ["identity","dsh","wlt","mailpit"][] as $owner (.;
-        .services[$owner].ports[0].published |= ((tonumber+10)|tostring)) |
-      .volumes |= with_entries(.value.name = ("bthwani-live_"+.key)) |
-      .networks |= with_entries(.value.name = ("bthwani-live_"+.key)) |
-      .secrets.postgres_admin.name = "bthwani-live_postgres_admin";
-    reduce ["identity","dsh","wlt"][] as $owner (.;
-      if .services[$owner].develop.watch[0].exec == {"command":null}
-      then del(.services[$owner].develop.watch[0].exec)
-      else . end) == ($base | live_model)
-  ' >/dev/null
-}
 # Prove the actual canonical Compose database lifecycle on a disposable project.
 # This is a test, never a retained-environment provisioner or runtime launcher.
 verify_compose_postgres() (
@@ -132,7 +113,26 @@ verify_compose_postgres() (
   label="com.docker.compose.project=$project"
   volume="${project}_postgres-data"
   export POSTGRES_ADMIN_PASSWORD="$password"
-  local -a compose=(docker compose --project-name "$project" --env-file infra/.env.example -f infra/compose.yaml)
+  # The live model has fixed external storage identities. Project-name override
+  # alone is not isolation. Project only its PostgreSQL service into a unique,
+  # in-memory disposable Compose model; never give live storage to a test.
+  local fixture_model resolved
+  fixture_model="$(jq -ce --arg project "$project" '
+    {name:$project, services:{postgres:.services.postgres},
+      networks:{database:(.networks.database | .name=($project+"_database"))},
+      volumes:{"postgres-data":(.volumes["postgres-data"] | .name=($project+"_postgres-data"))},
+      secrets:{postgres_admin:(.secrets.postgres_admin | .name=($project+"_postgres_admin"))}}
+  ' <<< "$model")"
+  compose_fixture() {
+    printf '%s\n' "$fixture_model" |
+      command docker compose --project-name "$project" --env-file infra/.env.example -f - "$@"
+  }
+  resolved="$(compose_fixture config --no-path-resolution --format json)"
+  jq -e --argjson expected "$fixture_model" '. == $expected' <<< "$resolved" >/dev/null
+  inventory="$(docker volume ls -q --filter "name=^$volume$")" || exit 2
+  [[ -z "$inventory" ]]
+  inventory="$(docker network ls -q --filter "name=^${project}_database$")" || exit 2
+  [[ -z "$inventory" ]]
 
   project_inventory() {
     # A denied/failed inventory is not an empty inventory.
@@ -180,7 +180,7 @@ verify_compose_postgres() (
   }
   trap dispose_proof EXIT
   echo "COMPOSE_POSTGRES isolated project=$project"
-  if bad="$("${compose[@]}" up -d --no-build --no-deps --pull never postgres 2>&1)"; then
+  if bad="$(compose_fixture up -d --no-build --no-deps --pull never postgres 2>&1)"; then
     echo 'COMPOSE_POSTGRES started without a provisioned data volume' >&2; exit 1
   fi
   if [[ "$bad" != *"external volume \"$volume\" not found"* ]]; then
@@ -189,33 +189,33 @@ verify_compose_postgres() (
   fi
   inventory="$(docker volume ls -q --filter "name=$volume")" || exit 1
   [[ -z "$inventory" ]]
-  inventory="$("${compose[@]}" ps -aq postgres)" || exit 1
+  inventory="$(compose_fixture ps -aq postgres)" || exit 1
   [[ -z "$inventory" ]]
   [[ "$(docker volume create --label "$label" "$volume")" == "$volume" ]]
-  "${compose[@]}" up -d --no-build --no-deps --pull never --wait --wait-timeout 180 postgres
-  first="$("${compose[@]}" ps -q postgres)"
+  compose_fixture up -d --no-build --no-deps --pull never --wait --wait-timeout 180 postgres
+  first="$(compose_fixture ps -q postgres)"
   [[ "$first" =~ ^[a-f0-9]{64}$ ]] || exit 1
   [[ "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$first")" == "$project" &&
      "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$first")" == 0 ]] || exit 1
   [[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}' "$first")" == "$volume" ]]
   docker inspect --format '{{json .Config.Env}}' "$first" |
     jq -e 'all(.[]; startswith("POSTGRES_PASSWORD=") | not)' >/dev/null
-  "${compose[@]}" exec -T postgres sh -ec 'test -s /run/secrets/postgres_admin'
-  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+  compose_fixture exec -T postgres sh -ec 'test -s /run/secrets/postgres_admin'
+  [[ "$(compose_fixture exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
      -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1')" == 1 ]]
-  if bad="$("${compose[@]}" exec -T -e PGPASSWORD=wrong-proof-credential postgres psql \
+  if bad="$(compose_fixture exec -T -e PGPASSWORD=wrong-proof-credential postgres psql \
     -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT 1' 2>&1)"; then
     echo 'COMPOSE_POSTGRES accepted invalid credential' >&2; exit 1
   fi
   [[ "$bad" == *"password authentication failed"* ]]
-  if bad="$("${compose[@]}" exec -T --user nobody postgres psql \
+  if bad="$(compose_fixture exec -T --user nobody postgres psql \
     -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SELECT 1' 2>&1)"; then
     echo 'COMPOSE_POSTGRES accepted a mismatched local operating-system user' >&2; exit 1
   fi
   [[ "$bad" == *"Peer authentication failed for user"* ]]
-  [[ "$("${compose[@]}" exec -T --user postgres postgres psql -X -qAt -v ON_ERROR_STOP=1 \
+  [[ "$(compose_fixture exec -T --user postgres postgres psql -X -qAt -v ON_ERROR_STOP=1 \
     -U postgres -d postgres -c "SELECT count(*) FILTER (WHERE type='local') > 0 AND count(*) FILTER (WHERE type LIKE 'host%') > 0 AND bool_and(error IS NULL AND auth_method = CASE WHEN type='local' THEN 'peer' ELSE 'scram-sha-256' END) FROM pg_hba_file_rules")" == t ]]
-  "${compose[@]}" exec -T --user postgres postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  compose_fixture exec -T --user postgres postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c 'CREATE TABLE public.compose_proof(id integer PRIMARY KEY); INSERT INTO public.compose_proof VALUES (1);'
   # Exercise Docker's native restart manager on the disposable database.
   # The restart policy becomes active after a successful ten-second run.
@@ -233,17 +233,17 @@ verify_compose_postgres() (
     fi
     sleep 2
   done
-  [[ "$("${compose[@]}" ps -q postgres)" == "$first" ]]
-  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+  [[ "$(compose_fixture ps -q postgres)" == "$first" ]]
+  [[ "$(compose_fixture exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
      -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT id FROM public.compose_proof')" == 1 ]]
   echo 'COMPOSE_POSTGRES_AUTOMATIC_RECOVERY_PASS same_container=1 retained_data=1'
-  "${compose[@]}" up -d --no-build --no-deps --pull never --force-recreate --wait --wait-timeout 180 postgres
-  second="$("${compose[@]}" ps -q postgres)"
+  compose_fixture up -d --no-build --no-deps --pull never --force-recreate --wait --wait-timeout 180 postgres
+  second="$(compose_fixture ps -q postgres)"
   [[ "$second" =~ ^[a-f0-9]{64}$ && "$second" != "$first" ]]
-  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+  [[ "$(compose_fixture exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
      -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT id FROM public.compose_proof')" == 1 ]]
   # Only the disposable project is selected. Compose must leave its external volume to its owner.
-  "${compose[@]}" down --volumes
+  compose_fixture down --volumes
   [[ "$(docker volume inspect --format '{{.Name}}' "$volume")" == "$volume" ]]
 )
 
@@ -255,11 +255,11 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
   fi
   # Exercise the native local Compose model and its security boundaries.
   model="$(resolve_compose_model)"
-  # Retired environment revision inputs cannot alter the serving model.
+  # Retired revision inputs cannot alter the live model.
   alternate="$(env BTHWANI_BUILD_SHA=invalid BTHWANI_IDENTITY_BUILD_SHA=invalid \
     BTHWANI_DSH_BUILD_SHA=invalid BTHWANI_WLT_BUILD_SHA=invalid \
     BTHWANI_PAYMENT_MOCK_BUILD_SHA=invalid bash -c \
-    'docker compose --project-name bthwani-dev-model --env-file infra/.env.example -f infra/compose.yaml --profile "*" config --no-path-resolution --format json')"
+    'docker compose --project-name bthwani-live --env-file infra/.env.example -f infra/compose.yaml --profile "*" config --no-path-resolution --format json')"
   printf '%s\n' "$model" "$alternate" | jq -es '.[0] == .[1]' >/dev/null
   echo 'COMPOSE_NO_REVISION_ENV_PASS'
   validate_compose_model <<< "$model" || {
@@ -313,6 +313,25 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.dsh.environment.REF_POSTGRES_USER = "postgres"'
     '.services.dsh.environment.DSH_IDENTITY_VERIFIER_URL = "http://identity:3302"'
     '.services.postgres.environment.POSTGRES_PASSWORD = "synthetic-fixture"'
+    '.name = "retained"'
+    '.volumes["postgres-data"].name = "retained_postgres-data"'
+    '.networks.database.name = "retained_database"'
+    '.services.identity.image = "bthwani/identity:dev"'
+    '.services.dsh.build.target = "committed"'
+    '.services.wlt.develop.watch[0].path = "../services/dsh"'
+    '.services.identity.ports[0].published = "3201"'
+    '.services.dsh.environment.DSH_DB_HOST = "retained"'
+    '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
+    'del(.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT)'
+    '.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT = "retained"'
+    'del(.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT)'
+    '.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "retained"'
+    '.services.wlt.environment.UNEXPECTED = "enabled"'
+    '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
+    '.services.wlt.develop.watch[0].ignore = ["backend/"]'
+    '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'
+    '.services.mailpit.ports[0].protocol = "udp"'
+    '.secrets.postgres_admin.name = "retained_postgres_admin"'
   )
   for mutation in "${mutations[@]}"; do
     modified="$(jq -c "$mutation" <<< "$model")"
@@ -321,41 +340,11 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
       exit 1
     fi
   done
-  echo "COMPOSE_POLICY_PASS positive=1 negative=${#mutations[@]}"
-  live="$(docker compose --project-name bthwani-live --env-file infra/.env.example -f infra/compose.yaml -f infra/compose.live.yaml --profile "*" config --no-path-resolution --format json)"
-  validate_live_model "$model" <<< "$live"
-  live_mutations=(
-    '.name = "bthwani-dev"'
-    '.volumes["postgres-data"].name = "bthwani-dev_postgres-data"'
-    '.networks.database.name = "bthwani-dev_database"'
-    '.services.identity.image = "bthwani/identity:dev"'
-    '.services.dsh.build.target = "committed"'
-    '.services.wlt.develop.watch[0].path = "../services/dsh"'
-    '.services.identity.ports[0].published = "3201"'
-    '.services.dsh.environment.DSH_DB_HOST = "retained"'
-    '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
-    'del(.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT)'
-    '.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT = "bthwani-dev"'
-    'del(.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT)'
-    '.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "bthwani-dev"'
-    '.services.wlt.environment.UNEXPECTED = "enabled"'
-    '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
-    '.services.wlt.develop.watch[0].ignore = ["backend/"]'
-    '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'
-    '.services.mailpit.ports[0].protocol = "udp"'
-    '.secrets.postgres_admin.name = "bthwani-dev_postgres_admin"'
-  )
-  for mutation in "${live_mutations[@]}"; do
-    modified="$(jq -c "$mutation" <<< "$live")"
-    if validate_live_model "$model" <<< "$modified"; then
-      echo "LIVE_MODEL admitted prohibited mutation: $mutation" >&2
-      exit 1
-    fi
-  done
-  echo "LIVE_MODEL_PASS positive=1 negative=${#live_mutations[@]}"
-  unset live live_mutations
+  alternate="$(docker compose --project-name bthwani-compose-proof-synthetic --env-file infra/.env.example -f infra/compose.yaml --profile '*' config --no-path-resolution --format json)"
+  if validate_compose_model <<< "$alternate"; then echo "COMPOSE_POLICY admitted alternate project" >&2; exit 1; fi
+  echo "COMPOSE_POLICY_PASS positive=1 negative=$((${#mutations[@]}+1))"
   if [[ "$1" == --development-model ]]; then exit 0; fi
-  unset model modified mutation mutations
+  unset modified mutation mutations
   local_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
   verify_compose_postgres "$local_password"
   exit

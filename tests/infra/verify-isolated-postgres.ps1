@@ -144,7 +144,7 @@ try {
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
     $image = $env:BTHWANI_CI_POSTGRES_IMAGE
     if ($DockerContext -ne 'default') {
-        $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
+        $model = (Invoke-Docker @('compose','--project-name','bthwani-live','--env-file','infra/.env.example',
             '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
         $image = $model.services.postgres.image
     }

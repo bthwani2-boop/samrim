@@ -37,7 +37,7 @@ Invalid peer origins are rejected before database access.
 
 The [environment owner](../../../infra/README.md) owns native Compose,
 image provenance and fresh provisioning. Compose publishes WLT only on
-Lenovo loopback port 3203. The current definitions do not establish an
+Lenovo loopback port 3213. The current definition does not establish an
 accepted retained environment or automatic reconciliation workflow.
 
 The serving startup gate in [main.go](cmd/wlt/main.go) checks the effective

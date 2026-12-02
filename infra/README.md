@@ -14,7 +14,7 @@ Actual acceptance and remaining work belong to [private issue #9](https://github
 | --- | --- |
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
-| Runtime composition | One base Compose model: committed-image `bthwani-dev` and isolated local-source `bthwani-live`; retained `bthwani` data stays separate |
+| Runtime composition | One Compose definition, one daily local-source project `bthwani-live`; disposable tests and retained data stay separate |
 | Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
@@ -23,13 +23,13 @@ Actual acceptance and remaining work belong to [private issue #9](https://github
 There are four default serving containers. The two optional services are
 not required for default startup. The database network is internal and has
 no published host port. PostgreSQL data and the three trust volumes use
-the current project name and have an explicit provisioning lifecycle.
+fixed live resource identities and have an explicit provisioning lifecycle.
 Compose refuses a missing required volume and leaves these volumes in place
 when removing containers. The retained `bthwani` volumes are
 `bthwani_postgres-data`, `bthwani_identity-trust`, `bthwani_dsh-trust`, and
-`bthwani_mailpit-trust`; preserve them. The fresh project uses separate
-`bthwani-dev_postgres-data`, `bthwani-dev_identity-trust`,
-`bthwani-dev_dsh-trust`, and `bthwani-dev_mailpit-trust` volumes.
+`bthwani_mailpit-trust`; preserve them. The live project uses separate
+`bthwani-live_postgres-data`, `bthwani-live_identity-trust`,
+`bthwani-live_dsh-trust`, and `bthwani-live_mailpit-trust` volumes.
 Owner containers run non-root, read-only, without Linux capabilities, with no-new-privileges.
 All six services use Docker's native `restart: unless-stopped` policy.
 On Lenovo, Docker Desktop starts at Windows sign-in. Existing containers
@@ -94,43 +94,64 @@ create a custom lifecycle coordinator to compensate for missing admission.
 
 ## Connection boundaries
 
-| Path | Current Compose model |
+| Path | Live development |
 | --- | --- |
-| Owner databases | Internal `postgres:5432`, distinct database and role per owner |
-| Identity public development HTTP | Lenovo loopback `3201` to container `3302` |
-| DSH public development HTTP | Lenovo loopback `3202` to container `8080` |
-| WLT development HTTP | Lenovo loopback `3203` to container `8080` |
-| DSH to Identity verifier | `https://identity:3343`, trusted certificate and hostname |
-| WLT to peers | Current isolated HTTP origin contract: `http://identity:3302` and `http://dsh:8080` |
+| Identity HTTP (container 3302) | Lenovo loopback 3211 |
+| DSH HTTP (container 8080) | Lenovo loopback 3212 |
+| WLT HTTP (container 8080) | Lenovo loopback 3213 |
+| Mailpit UI (optional) | Lenovo loopback 3236 |
 
-From Surface, use the existing `bthwani-docker` OpenSSH host to forward the
-three loopback API ports in one session. Docker administration continues
-through the `bthwani-lenovo` context.
+Each owner uses its distinct database and role on internal `postgres:5432`.
+DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT uses
+the existing isolated HTTP contracts `http://identity:3302` and
+`http://dsh:8080`. Do not publish the database or private verifier.
+
+From Surface, forward the three owner API ports in one native SSH session:
 
 ```powershell
 ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes `
     -o ServerAliveInterval=20 -o ServerAliveCountMax=3 `
-    -L 127.0.0.1:3201:127.0.0.1:3201 `
-    -L 127.0.0.1:3202:127.0.0.1:3202 `
-    -L 127.0.0.1:3203:127.0.0.1:3203 bthwani-docker
+    -L 127.0.0.1:3211:127.0.0.1:3211 `
+    -L 127.0.0.1:3212:127.0.0.1:3212 `
+    -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
 ```
 
-Keep the terminal session open while using the APIs. Check `/health` from
-Surface on each forwarded port and verify the affected browser origin and
-authenticated owner requests. A listening SSH socket only establishes the
-local binding. The owner service must also be running on Lenovo. Keep
-PostgreSQL and the private verifier on their existing networks. Test
-Android access and reconnection from the actual Android runtime.
+Reuse an existing verified SSH session; do not replace an unrelated
+listener. Docker administration uses `bthwani-lenovo`. Check each forwarded
+`/health`, actual browser origin and authenticated owner requests.
+
+### Connected Android development device
+
+For the installed Expo development clients using localhost, check the
+[ADB reverse mappings](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server)
+on the intended authorized device. Metro runs on Surface: Customer 8081,
+Merchant 8082 and Captain 8083. The owner API ports are 3211–3213. Inspect the mappings after device reconnect
+and restore only missing required mappings. For example, with one
+authorized connected device and verified Merchant Metro on Surface:
+
+```powershell
+adb devices
+adb reverse --list
+adb reverse --no-rebind tcp:8082 tcp:8082
+adb reverse --list
+```
+
+Select the intended device with ADB's `-s` option if more than one is
+connected. Verify the actual device can reach the selected Metro
+`/status` and owner `/health` endpoints; then test affected application
+routes, including reconnect and Fast Refresh. Do not replace unrelated reverse mappings, clear app data, or treat transport health as
+authenticated journey acceptance. No custom application launcher is needed.
 
 ## Configuration and image admission
 
 Use PowerShell 7 on Surface and the approved Docker context. Verify the
 actual checkout, owner source, local engine and existing consumers before
-changing anything. `infra/.env` is private local state: create a fresh
-`bthwani-dev` configuration from the blank `.env.example`, generate new
-credentials, and preserve its restricted ACL. Never copy credentials from a
-prior environment or commit the private file. The retained `bthwani` data
-volume stays separate. The example contains blank credentials on purpose.
+changing anything. `infra/.env.live` is the sole daily private runtime
+configuration. Preserve the existing restricted ACL and credentials.
+For explicitly authorized fresh provisioning only, use the blank
+`.env.example` shape and generate distinct synthetic credentials. Never
+copy credentials from retained environments or commit private files.
+Retained data stays separate. The example is deliberately blank.
 The administrator secret is sourced from
 `POSTGRES_ADMIN_PASSWORD` and mounted by native Compose, not passed as a
 container environment value. Go owners currently consume restricted database
@@ -191,9 +212,10 @@ database connection, schema usage and owner-specific object privileges,
 with separate non-serving ownership. Revoke inappropriate PUBLIC access;
 prove no cross-owner access, object ownership, DDL, elevated role membership
 or unauthorized writes by a serving role. Do not grant broad privileges
-to pass a startup check. WLT runtime remains restricted to owner-approved
-read-only grants; command and sandbox principals are separate and dormant
-in the default runtime.
+to pass a startup check. WLT runtime targets owner-approved read projections and only the two
+admitted transactional agreement functions. No direct ledger/table
+mutation or sandbox execution is admitted. Existing retained grants
+must not change without the separately authorized owner transition.
 
 Perform the lifecycle in the following order, with each prerequisite proven
 before its consumer starts:
@@ -215,7 +237,7 @@ before its consumer starts:
    explicitly installed by the owner after the baseline; its native fixture
    proves restore parity before applying those grants to the dedicated target.
    The role remains non-owning, with PostGIS schema USAGE but no CREATE.
-   WLT grants belong to its schema and exact reader admission. For the
+   WLT grants belong to its schema and exact scoped read/write admission. For the
    PostGIS cutover, prove the required DSH extension before applying spatial
    baseline objects; prove Identity and WLT have no spatial extension and
    all three serving principals lack extension-installation authority.
@@ -247,10 +269,11 @@ before its consumer starts:
    after Identity readiness and prove authorized and rejected calls through
    the actual verifier. `isolated-seed` is an explicit synthetic operation,
    not an implicit startup side effect. See the [DSH guide](../services/dsh/README.md).
-6. Admit WLT's image and exact reader role/projections. Start after the
-   required peers and verify allowed reads, rejection of unauthorized
-   commands and current session/Store authorization. Do not activate
-   financial writes or sandbox funding simply to make a journey appear green.
+6. Admit WLT's image and exact scoped runtime role. Start after the
+   required peers and verify allowed reads and admitted agreement commands,
+   rejection of unauthorized commands and current session/Store authority.
+   Retained permission handoff remains separate; do not activate sandbox
+   funding or other financial writes to make a journey appear green.
    See the [WLT guide](../services/wlt/backend/README.md).
 7. Prove actual client/API/database readback, authorization, durable state,
    applicable retry, interruption/recovery and Web/Android integration for
@@ -273,68 +296,41 @@ until the actual owner procedure and serving proof succeed.
 
 ## Daily operation
 
-Run from the Surface repository root with PowerShell 7. The private
-infra/.env contains runtime settings, not build revisions. Compose selects
-one local development image per owner through the native dev tag.
-The tag is a selection pointer, never evidence of image identity or admission.
-Only an explicitly admitted image ID may be selected. The immutable source
-SHA tag and both source labels remain available for verification and rollback.
-
-```powershell
-$compose = @('--context','bthwani-lenovo','compose','--project-name','bthwani-dev',
-    '--env-file','infra/.env','-f','infra/compose.yaml')
-docker @compose start --wait
-pwsh -NoProfile -File infra/source-image.ps1 Status
-docker @compose logs --tail 100 dsh
-```
-
-Start resumes existing containers only. Initial provisioning is separate.
-Optional profiles are opt-in (phone and payment-test). Start native apps
-independently with pnpm dev. No AI process, graph or watcher is needed for serving.
-Use the exact project name; never substitute the retained bthwani project.
-
-For a verified empty project only, after explicit storage provisioning and
-image admission, resolve all profiles in memory and verify the project and
-external volume names; do not print credentials. Then preview and start
-PostgreSQL alone:
-
-```powershell
-docker @compose --dry-run up -d --no-build --no-deps --pull never postgres
-docker @compose up -d --no-build --no-deps --pull never --wait postgres
-```
-
-These commands do not provision owner databases or TLS. Follow the fresh
-lifecycle above. Use native peer-authenticated administration as OS user
-postgres; SCRAM-SHA-256 protects TCP. Apply the same scoped start form to
-each ready owner after selecting its admitted image. Never change storage
-or replay a baseline to recover an existing service.
-
-## Live development from saved source
-
-Use the base Compose model with its small [live environment delta](compose.live.yaml).
-The project is bthwani-live, not bthwani-dev. Provision its own fresh synthetic
-databases, restricted roles, trust volumes and unique credentials using the
-same explicit owner lifecycle above. Never copy or mount retained data,
-trust material or the serving environment file. Use a private ACL-restricted
-infra/.env.live created from the non-secret .env.example shape. Keep it out of Git.
-Do not use production/provider credentials. The owner database names are the
-same inside a different PostgreSQL server; the native network and volume
-identities are distinct. Live API ports are 3211, 3212 and 3213 on Lenovo loopback
-(Mailpit 3236). Forward these with native SSH and configure only the intended
-local application session to use the forwarded live endpoints.
-
-After fresh provisioning, verify the live model, actual image identity,
-isolation and effective configuration. From Surface:
+From Surface, use PowerShell 7 and the one canonical Compose definition:
 
 ```powershell
 $live = @('--context','bthwani-lenovo','compose','--project-name','bthwani-live',
-    '--env-file','infra/.env.live','-f','infra/compose.yaml','-f','infra/compose.live.yaml')
+    '--env-file','infra/.env.live','-f','infra/compose.yaml')
 docker @live ps
+docker @live start --wait
+docker @live logs --tail 100 dsh
 ```
 
-When an owner is not running the intended local source, explicitly build it
-and reconcile only that owner after image admission, storage compatibility
-and restart authority. For example, DSH:
+Start resumes existing containers. Optional profiles (`phone`, `payment-test`)
+remain opt-in for initial creation. Start the apps independently with their
+native pnpm dev commands. No AI process, graph, Git delivery or CI is a
+daily runtime prerequisite.
+
+For verified empty, authorized initial provisioning only, resolve all
+profiles in memory without printing credentials, verify the live project
+and external volume identities, explicitly provision storage, and preview
+and start PostgreSQL alone:
+
+```powershell
+docker @live --dry-run up -d --no-build --no-deps --pull never postgres
+docker @live up -d --no-build --no-deps --pull never --wait postgres
+```
+
+These commands do not provision owner databases or TLS. Follow the fresh
+owner lifecycle above. Use peer-authenticated PostgreSQL administration as
+OS user postgres; SCRAM-SHA-256 protects TCP. Never change storage or replay
+a baseline to recover an existing service.
+
+### Native Watch
+
+If an owner is not aligned to the intended local source, build and reconcile
+only that owner after image admission, storage compatibility and restart
+authority. For example:
 
 ```powershell
 docker @live build dsh
@@ -342,94 +338,68 @@ docker @live build dsh
 docker @live up -d --no-build --no-deps --pull never --wait dsh
 ```
 
-Once all watched owners are admitted, running and aligned to the intended
-source, start one foreground native Watch session:
+Once all watched owners are admitted, running and aligned, start one native
+foreground Watch session:
 
 ```powershell
 docker @live watch --no-up --prune=false identity dsh wlt
 ```
 
-The [native Watch command](https://docs.docker.com/reference/cli/docker/compose/watch/)
-with --no-up skips initial build and startup. Reconcile affected owners
-explicitly if files changed while Watch was stopped. A running container
-or newly started watcher does not prove source alignment. Never pass the
-serving project or serving environment to Watch; do not start a second
-watcher for the same live project.
+[Compose Watch](https://docs.docker.com/compose/how-tos/file-watch/) watches
+native build contexts and honors their .dockerignore rules. The explicit
+live target labels local-worktree source, never a committed SHA.
+PostgreSQL and provider fixtures are not watched. `--no-up` skips startup
+and initial build; reconcile missed source changes before starting Watch.
+Do not start a second watcher. Stop Watch for incompatible schema or
+configuration changes and follow the owner procedure. A successful build
+followed by failed startup does not guarantee automatic rollback. Check
+actual owner logs, health and readback; explicitly restore a verified
+previous image when authorized. Stopping Watch does not stop containers.
 
-To initialize the synthetic Sanaa registration references once in an empty
-live DSH registry, use the existing owner command. It refuses existing
-registration records and advances the public read revision in the same
-transaction.
+To initialize synthetic Sanaa registration references once in a verified
+empty DSH registry, use the existing owner command, only when authorized:
 
 ```powershell
 docker @live exec -e DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION=true dsh /usr/local/bin/dsh -mode isolated-seed -seed-profile development-registration
 ```
 
-Compose watches each native build context, honoring its .dockerignore; no
-manual revision, Git delivery or application source mirror is needed. The
-explicit Dockerfile live target marks local-worktree source and cannot be
-admitted as a committed image. Default Dockerfile builds still require a
-verified commit. The PostgreSQL server and provider fixtures are not watched.
-The DSH image packages baseline SQL but serving never automatically installs
-or migrates it. Stop watch for incompatible schema/config changes and follow
-the owner procedure; a successful build followed by failed startup is not
-an automatic rollback guarantee. Check owner logs and health, correct the
-source or explicitly restore the verified previous image in the isolated
-project. Use native Compose ps and logs; stopping the foreground watch does
-not stop the serving containers. This path remains separate from committed
-source-image admission and from the production release process.
+It refuses existing registration records and advances the public read
+revision in the same transaction.
 
 ## Selective updates
 
 | Change | Native action |
 | --- | --- |
-| Effective service build inputs | Build and admit only that service |
+| Effective service build inputs | Native Watch or scoped build and reconciliation |
 | Container settings only | Reuse admitted image; reconcile affected service only |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
-| SQL or grants | Separate owner SQL-01 transition; build only if image inputs changed |
+| SQL or grants | Separate owner SQL-01 transition |
 | Base image or shared inputs | Rebuild only actual consumers |
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-For example, to build a DSH candidate from the current committed source:
+For independent exact-commit image evidence, use the original Dockerfile's
+committed target and native Git archive plus Docker BuildKit, not a second
+daily runtime. Verify the full commit, regular committed build inputs,
+target context and existing tag before building; never overwrite an
+existing immutable tag. Example for DSH, using PowerShell 7.4+ native
+byte-stream piping:
 
 ```powershell
-pwsh -NoProfile -File infra/source-image.ps1 Status dsh
-pwsh -NoProfile -File infra/source-image.ps1 Build dsh
+$sha = git rev-parse --verify HEAD
+git archive --format=tar "${sha}:services/dsh" |
+    docker --context bthwani-lenovo build --check -f backend/Dockerfile --build-arg "BTHWANI_BUILD_SHA=$sha" -
+git archive --format=tar "${sha}:services/dsh" |
+    docker --context bthwani-lenovo build -f backend/Dockerfile --build-arg "BTHWANI_BUILD_SHA=$sha" -t "bthwani/dsh:$sha" -
 ```
 
-The source-image command bridges Git and native Docker. It resolves HEAD
-itself, archives the exact committed owner context, runs the native build
-check, and builds the SHA-tagged image. It does not read runtime credentials,
-mirror source to Lenovo, change the dev tag, or restart containers. Existing
-exact candidates are returned without rebuilding; status compares the
-committed owner context conservatively and reports local edits separately.
-Inspect the changed paths and effective Dockerfile/ignore rules: not every
-context change affects an image. A source label alone is not admission.
-Go compilation uses native BuildKit cache mounts; a security refresh must
-explicitly refresh upstream packages and scan the resulting exact image.
-Do not overwrite an existing SHA-tagged candidate during routine builds.
-
-After applicable owner tests, exact-image security admission, storage/grant
-compatibility, dependency readiness, restart authority and rollback proof:
-
-```powershell
-pwsh -NoProfile -File infra/source-image.ps1 Update dsh -ImageId sha256:<admitted-image-id>
-```
-
-The command selects the admitted exact image using Docker's native tag and
-reconciles only that owner with Compose --no-build --no-deps --pull never.
-It refuses changed database inputs and ambiguous existing selection. It
-does not grant authorization or replace actual owner behavior/readback
-proof. Retain the prior image and rollback evidence; never blindly retry an
-unknown outcome. Check actual health, effective configuration and durable
-owner behavior; preserve unrelated container IDs/start times and all volumes.
-For settings-only changes, use the same scoped native Compose up after
-verifying the admitted selection and effective configuration. For existing
-containers migrating from revision-based Compose, initialize each dev tag
-from the independently verified current image ID without restarting;
-then remove obsolete revision variables from the private file while keeping
-its credentials and ACL unchanged. Missing or conflicting selections stop
-the transition.
+Check each native exit status, actual image ID, both source labels and
+immutable tag, applicable tests, and image security evidence. Use the
+respective owner context and Dockerfile for Identity/WLT; Payment Mock
+uses the committed `tests/infra/payment-mock` context and its Dockerfile.
+Only an admitted Payment Mock fixture image may be selected by its
+existing `:dev` tag. That fixture is not another development project.
+No committed-image selection procedure replaces a live service; committed
+image evidence and release admission remain independent of daily development.
 
 ## Retained data, interruption and recovery
 
@@ -488,7 +458,7 @@ the local Payment Mock image or admit it for development.
 ## Local Docker verification and CI
 
 Use the existing native checks, not duplicate validators. To verify just
-the resolved serving/live models and rejection cases without creating
+the resolved live model and rejection cases without creating
 runtime resources, use the existing `--development-model` mode on Surface
 in Git Bash with Windows OpenSSH:
 
@@ -505,7 +475,8 @@ PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
-This verifies the resolved model, automatic container recovery, refusal of missing storage, authentication,
+This verifies the resolved model and its isolated PostgreSQL-only projection,
+automatic container recovery, refusal of missing storage, authentication,
 no host DB port, data survival across recreation, volume retention after
 Compose teardown and cleanup by the disposable volume's owner.
 For isolated fresh baselines, DSH restore and restricted fixture roles:
@@ -514,7 +485,10 @@ For isolated fresh baselines, DSH restore and restricted fixture roles:
 pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bthwani-lenovo
 ```
 
-The local proofs establish only their own synthetic model, database,
+The disposable Compose proof derives only PostgreSQL from the canonical
+model, with unique test network and external volume names; project-name
+override alone is not safe. The local proofs establish only their own
+synthetic model, database,
 isolation and restore scope, not acceptance of the persistent serving
 project. They are separate from hosted CI evidence.
 
