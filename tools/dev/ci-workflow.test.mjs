@@ -279,6 +279,44 @@ test("disposable container cleanup is single-owner, explicit and verified", () =
   assert.doesNotMatch(invalid.error, /remove /);
 });
 
+test("deferred Go cases require actual same-candidate owner execution", t => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-deferred-tests-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const revision = "a".repeat(40);
+  const files = ["deferred.tsv", "fresh.tsv", "measured.tsv"].map(name => join(root, name));
+  const receipt = (file, names, sha = revision) => writeFileSync(file, ["revision\t" + sha, ...names, ""].join("\n"));
+  const history = "owner/store\tTestCityPolicyHistoryRealPostgres";
+  const publication = "owner/store\tTestOperatorPublicationReviewRealPostgres";
+  const fresh = "owner/wlt\tTestFreshWalletRuntimeAdmission";
+  const sub = "owner/identity\tTestIdentity/child";
+  const verify = () => run('source tests/infra/verify-owner-postgres-ci.sh',
+    'verify_deferred_owner_tests "$DEFERRED" "$FRESH" "$MEASURED" "$REVISION"', {
+      env: { ...process.env, DEFERRED: files[0].replaceAll("\\", "/"), FRESH: files[1].replaceAll("\\", "/"),
+        MEASURED: files[2].replaceAll("\\", "/"), REVISION: revision },
+    });
+  receipt(files[0], [history, publication, fresh, sub]);
+  receipt(files[1], [fresh]);
+  receipt(files[2], [history, publication, sub, "owner/store\tTestAlreadyPassed"]);
+  assert.equal(verify().status, 0);
+  for (const invalid of [
+    [history, sub], [history, publication, "owner/identity\tTestIdentity"],
+    [history, publication, "owner/other\tTestIdentity/child"],
+  ]) {
+    receipt(files[2], invalid);
+    assert.notEqual(verify().status, 0);
+  }
+  receipt(files[2], [history, publication, sub], "b".repeat(40));
+  assert.notEqual(verify().status, 0);
+  receipt(files[2], [history, publication, sub, "malformed"]);
+  assert.notEqual(verify().status, 0);
+  receipt(files[2], [history, publication, sub]);
+  receipt(files[0], [history, publication, fresh, sub, sub]);
+  assert.notEqual(verify().status, 0);
+  receipt(files[0], [history, publication, fresh, sub]);
+  rmSync(files[1]);
+  assert.notEqual(verify().status, 0);
+});
+
 test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

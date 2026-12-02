@@ -236,7 +236,7 @@ test("native Go evidence must reconcile the full discovered package inventory", 
   assert.throws(() => admitNativeGoTests(transcript("owner/one", "foreign"), expected), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
   assert.throws(() => admitNativeGoTests(transcript("owner/one"), new Set()), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
   assert.throws(() => admitNativeGoTests(transcript("owner/one")), /NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH/);
-  assert.deepEqual(admitNativeGoTests(transcript("owner/two", "owner/one"), expected), { passed: 2, skipped: 0 });
+  assert.deepEqual(admitNativeGoTests(transcript("owner/two", "owner/one"), expected), { passed: 2, skipped: 0, deferred: [] });
 });
 
 test("native Go evidence requires a complete, ordered package and test lifecycle", () => {
@@ -275,12 +275,27 @@ test("native Go evidence requires a complete, ordered package and test lifecycle
   ];
   for (const events of invalid) assert.throws(() => admit(encode(...events)), /NATIVE_GO_TEST_/);
   assert.deepEqual(admit(encode({ Action: "build-output", ImportPath: "dependency", Output: "compiler diagnostic" },
-    ...complete) + "\n\n"), { passed: 1, skipped: 0 });
+    ...complete) + "\n\n"), { passed: 1, skipped: 0, deferred: [] });
   assert.deepEqual(admit(encode(start, { Package: "empty", Action: "start" }, run,
     { Action: "pause", Test: "TestActual" }, { Package: "empty", Action: "skip" },
     { Action: "cont", Test: "TestActual" }, pass, { Action: "run", Test: "TestOptional" },
-    { Action: "skip", Test: "TestOptional" }, finish), ["owner", "empty"]), { passed: 1, skipped: 1 });
+    { Action: "skip", Test: "TestOptional" }, finish), ["owner", "empty"]), { passed: 1, skipped: 1, deferred: ["owner\tTestOptional"] });
 });
+test("deferred evidence retains exact package and subtest identities", () => {
+  const events = [];
+  for (const Package of ["owner/first", "owner/second"]) {
+    events.push({ Action: "start", Package });
+    for (const [Test, Action] of [["TestParent", "run"], ["TestParent/child", "run"], ["TestParent/child", "skip"], ["TestParent", "pass"]]) {
+      events.push({ Package, Test, Action });
+    }
+    events.push({ Action: "pass", Package });
+  }
+  assert.deepEqual(admitNativeGoTests(events.map(event => JSON.stringify(event)).join("\n"),
+    new Set(["owner/first", "owner/second"])), {
+    passed: 2, skipped: 2, deferred: ["owner/first\tTestParent/child", "owner/second\tTestParent/child"],
+  });
+});
+
 test("native Go metadata cannot manufacture or replace test execution", () => {
   const admit = output => admitNativeGoTests(output, new Set(["owner"]));
   const start = { Action: "start", Package: "owner" };
@@ -289,7 +304,7 @@ test("native Go metadata cannot manufacture or replace test execution", () => {
   const pass = { ...run, Action: "pass" };
   const finish = { ...start, Action: "pass" };
   const encode = (...events) => events.map(item => JSON.stringify(item)).join("\n");
-  assert.deepEqual(admit(encode(start, run, attr, { ...attr, Value: undefined }, { ...attr, Key: undefined, Value: undefined }, pass, finish)), { passed: 1, skipped: 0 });
+  assert.deepEqual(admit(encode(start, run, attr, { ...attr, Value: undefined }, { ...attr, Key: undefined, Value: undefined }, pass, finish)), { passed: 1, skipped: 0, deferred: [] });
   for (const events of [
     [start, attr, finish],
     [start, run, { ...attr, Key: "bad key" }, pass, finish],

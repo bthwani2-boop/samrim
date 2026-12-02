@@ -176,6 +176,9 @@ jobs:
             coverage/identity-go.out
             coverage/dsh-go.out
             coverage/wlt-go.out
+            coverage/go-deferred-tests.tsv
+            coverage/go-fresh-tests.tsv
+            coverage/go-measured-tests.tsv
             coverage/owner-postgres/*.out
             coverage/owner-postgres/reports.sha256
           if-no-files-found: error

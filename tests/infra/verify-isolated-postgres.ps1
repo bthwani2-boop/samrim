@@ -27,16 +27,34 @@ $cartBinary = "$binary-cart"
 $identityBinary = "$binary-identity"
 $dshServingBinary = "$binary-dsh-serving"
 $wltBinary = "$binary-wlt"
+$nativePassed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
 function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Native Docker failed: $($Arguments[0])" }
     return ($result -join [Environment]::NewLine).Trim()
 }
+function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) {
+    if (!$Package -or $Package -match '\s') { throw 'Missing native Go package identity' }
+    $lines = $Output -split '\r?\n'
+    if ($lines -cnotcontains 'PASS' -or ($lines -cmatch '^\s*--- (FAIL|SKIP):')) {
+        throw "Native owner test did not pass: $Test"
+    }
+    $rootPass = $false
+    foreach ($line in $lines) {
+        if ($line -cmatch '^\s*--- PASS: (\S+) \([0-9]+(?:\.[0-9]+)?s\)$') {
+            $name = $Matches[1]
+            if ($name -ceq $Test) { $rootPass = $true }
+            elseif (!$name.StartsWith($Test+'/',[StringComparison]::Ordinal)) { throw 'Unexpected owner test' }
+            $null = $nativePassed.Add("$Package"+[char]9+$name)
+        }
+    }
+    if (!$rootPass) { throw "Missing native owner test: $Test" }
+}
 function Assert-WltRuntimeAdmission([string]$Expected) {
     $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
         $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
-    if ($proof -cnotmatch '(?m)^--- PASS: TestFreshWalletRuntimeAdmission \(') { throw 'WLT runtime admission proof did not run' }
+    Add-NativePassEvidence $wltPackage 'TestFreshWalletRuntimeAdmission' $proof
 }
 function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     if ($Owner -eq 'wlt') {
@@ -210,6 +228,7 @@ try {
     }
     $revision = git rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
+    if ($DockerContext -eq 'default' -and $revision -cne $env:CI_SOURCE_SHA) { throw 'Fresh proof candidate mismatch' }
     $inputs = @('services/identity/database/schema','services/identity/database/access','services/identity/backend',
         'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
         'services/dsh/backend','services/wlt/backend','tests/infra/verify-owner-postgres-ci.sh','tests/infra/verify-isolated-postgres.ps1',
@@ -241,6 +260,8 @@ try {
         try {
             & $goExecutable build -mod=readonly -o $dshServingBinary ./cmd/dsh
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dshServingBinary -PathType Leaf)) { throw 'DSH serving proof compilation failed' }
+            $dshPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./internal/storeavailability
+            if ($LASTEXITCODE -ne 0 -or @($dshPackage).Count -ne 1 -or !$dshPackage -or $dshPackage -match '\s') { throw 'Missing DSH package identity' }
             & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
             # Hosted CI executes the same Cart test once in its measured owner
@@ -252,6 +273,8 @@ try {
         } finally { Pop-Location }
         Push-Location services/wlt/backend
         try {
+            $wltPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./cmd/wlt
+            if ($LASTEXITCODE -ne 0 -or @($wltPackage).Count -ne 1 -or !$wltPackage -or $wltPackage -match '\s') { throw 'Missing WLT package identity' }
             & $goExecutable test -mod=readonly -c -o $wltBinary ./cmd/wlt
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $wltBinary -PathType Leaf)) { throw 'WLT proof compilation failed' }
         } finally { Pop-Location }
@@ -384,10 +407,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     $result = Invoke-Docker @('exec','-e','BTHWANI_DSH_DEV_DB_PROOF=network-none-disposable',$container,
         '/tmp/dsh-db-proof','-test.v','-test.run',$rolePattern,'-test.count=1','-test.timeout=120s')
     $result | Write-Output
-    $testLines = $result -split '\r?\n'
-    if ($testLines -cnotcontains 'PASS' -or !($testLines -cmatch ('^--- PASS: '+$roleTest+' \('))) {
-        throw 'Native DSH development-role proof did not pass'
-    }
+    Add-NativePassEvidence $dshPackage $roleTest $result
     Assert-DshReadback $dshDb
     if ($withRuntimeAccess -cne (Read-DshSnapshot $dshDb) -or $original -cne (Read-DshSnapshot $sourceDb)) { throw 'Restore verification mutated source or target' }
     Write-Output 'PG_FRESH_DSH_BASELINE_RESTORE=PASS native_catalog_and_data_parity=yes data_preserved=yes acl_denials=yes canonical_runtime_acl=yes development_role_proof=complete'
@@ -506,5 +526,13 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }
+}
+if ($DockerContext -eq 'default') {
+    $receipt = Join-Path $root 'coverage/go-fresh-tests.tsv'
+    $writer = [IO.StreamWriter]::new([IO.FileStream]::new($receipt,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None),[Text.UTF8Encoding]::new($false))
+    try {
+        $writer.WriteLine("revision"+[char]9+$revision)
+        foreach ($entry in ($nativePassed | Sort-Object -CaseSensitive)) { $writer.WriteLine($entry) }
+    } finally { $writer.Dispose() }
 }
 Write-Output 'PG_FRESH_BASELINE_RESTORE_PASS all_three_fresh=yes dsh_restore=yes disposable_cleanup=verified retained_data=untouched'

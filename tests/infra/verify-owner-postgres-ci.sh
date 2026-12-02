@@ -315,8 +315,8 @@ finish_wlt_provider() {
 # Admit the complete native Go verbose test lifecycle, not isolated PASS lines.
 # Top-level selection is exact; each started subtest must also finish successfully.
 accept_owner_output() {
-  local expected="$1"
-  LC_ALL=C awk -v expected="$expected" '
+  local expected="$1" report="${2:-no}"
+  LC_ALL=C awk -v expected="$expected" -v report="$report" '
     function root_of(name) {
       sub(/\/.*/, "", name)
       return name
@@ -366,7 +366,10 @@ accept_owner_output() {
       if (terminal || !complete()) bad=1
       terminal=1
     }
-    END {exit !(terminal && !bad && complete())}'
+    END {
+      if (!(terminal && !bad && complete())) exit 1
+      if (report=="yes") for (name in state) print name
+    }'
 }
 # Native Go coverprofile grammar: source coordinates followed by statement
 # and hit counts. Require atomic mode and at least one measured statement.
@@ -435,8 +438,39 @@ verify_owner_profiles() (
   check_owner_profiles "$folder" "${#receipts[@]}" "${receipts[@]}"
 )
 
+# Reconcile native deferred cases with actual successful execution on this SHA.
+verify_deferred_owner_tests() (
+  local deferred="$1" fresh="$2" measured="$3" revision="$4" file
+  [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || exit 1
+  for file in "$deferred" "$fresh" "$measured"; do
+    [[ -f "$file" && ! -L "$file" && -s "$file" ]] || exit 1
+  done
+  LC_ALL=C awk -F '\t' -v revision="$revision" '
+    {sub(/\r$/, "")}
+    FNR==1 {if (NF!=2 || $1!="revision" || $2!=revision) bad=1; next}
+    NF!=2 || $1 !~ /^[^[:space:]]+$/ || $2 !~ /^Test[^[:space:]]*$/ {bad=1; next}
+    FILENAME==ARGV[1] {if ($0 in wanted) bad=1; wanted[$0]=1; count++; next}
+    {actual[$0]=1}
+    END {
+      for (key in wanted) if (!(key in actual)) {
+        print "Deferred Go case not executed: " key > "/dev/stderr"; bad=1
+      }
+      if (bad) exit 1
+      print "GO_DEFERRED_OWNER_INVENTORY_PASS deferred=" (count+0)
+    }' "$deferred" "$fresh" "$measured"
+)
+
+compile_owner_test() {
+  local owner="$1" package="$2" binary="$3" imported
+  shift 3
+  imported="$(cd "services/$owner/backend" && CGO_ENABLED=0 GOTOOLCHAIN=local go list -f '{{.ImportPath}}' "$package")" || return 1
+  [[ -n "$imported" && "$imported" != *[[:space:]]* ]] || return 1
+  (cd "services/$owner/backend" && CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "$@" "${cover_flags[@]}" -o "$scratch/$binary" "$package") || return 1
+  owner_test_packages["$binary"]="$imported"
+}
+
 run_test() {
-  local name="$1" dir="$2" binary="$3" pattern="$4" expected="$5" output
+  local name="$1" dir="$2" binary="$3" pattern="$4" expected="$5" output passed package test
   shift 5
   local profile=""
   local -a profile_flags=()
@@ -451,7 +485,7 @@ run_test() {
     echo "Owner-backed integration failed; do not claim PASS" >&2
     return 1
   fi
-  if ! accept_owner_output "$expected" <<< "$output"; then
+  if ! passed="$(accept_owner_output "$expected" yes <<< "$output")"; then
     printf '%s\n' "$output"
     echo "Selected owner-backed tests missing, skipped or unexpectedly changed" >&2
     return 1
@@ -475,6 +509,13 @@ run_test() {
     receipt="$(cd "$scratch/profiles" && sha256sum --binary -- "$profile")" || return 1
     coverage_receipts+=("$receipt")
     echo "OWNER_POSTGRES_COVERAGE_PROFILE=$profile"
+  fi
+  if [[ -n "${measured_receipt:-}" ]]; then
+    package="${owner_test_packages[${binary##*/}]:-}"
+    [[ -n "$package" && -n "$passed" ]] || return 1
+    while IFS= read -r test; do
+      printf '%s\t%s\n' "$package" "$test" >> "$measured_receipt" || return 1
+    done <<< "$passed"
   fi
   printf '%s\n' "$output" | grep -E '^--- (PASS|FAIL|SKIP):|^PASS$|^FAIL$' || true
 }
@@ -668,6 +709,13 @@ coverage_enabled=no
 cover_flags=()
 coverage_sequence=0
 coverage_receipts=()
+declare -A owner_test_packages=()
+revision="$(git rev-parse --verify HEAD)"
+[[ "$revision" =~ ^[a-f0-9]{40}$ && "$revision" == "${CI_SOURCE_SHA:-}" ]] || exit 1
+for receipt in coverage/go-deferred-tests.tsv coverage/go-fresh-tests.tsv; do
+  [[ -f "$receipt" && ! -L "$receipt" && -s "$receipt" ]] || { echo "Missing owner evidence: $receipt" >&2; exit 1; }
+done
+[[ ! -e coverage/go-measured-tests.tsv && ! -L coverage/go-measured-tests.tsv ]] || exit 1
 if [[ $# -eq 1 && "$1" == --coverage ]]; then
   coverage_enabled=yes
   cover_flags=(-covermode=atomic -coverpkg=./...)
@@ -706,6 +754,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+measured_receipt="$scratch/go-measured-tests.tsv"
+printf 'revision\t%s\n' "$revision" > "$measured_receipt"
 if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
 
 # The stage lifecycle creates and clears its own disposable credential.
@@ -713,19 +763,16 @@ ci_password=""
 
 # Static Go test executables run inside each isolated PostgreSQL container;
 # no host DB connection or external test-network grant is necessary.
-(cd services/identity/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/identity-session.test" ./internal/session && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
-(cd services/dsh/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-discovery.test" ./internal/discovery && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-storeavailability.test" ./internal/storeavailability && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-captainstanding.test" ./internal/captainstanding && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-customercart.test" ./internal/customercart && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/dsh-employees.test" ./internal/employees && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -cover "${cover_flags[@]}" -o "$scratch/dsh-employee-mount.test" ./cmd/dsh && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
-(cd services/wlt/backend && \
-  CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "${cover_flags[@]}" -o "$scratch/wlt-wallet.test" ./cmd/wlt)
+compile_owner_test identity ./internal/session identity-session.test
+compile_owner_test dsh ./internal/discovery dsh-discovery.test
+compile_owner_test dsh ./internal/storeavailability dsh-storeavailability.test
+compile_owner_test dsh ./internal/captainstanding dsh-captainstanding.test
+compile_owner_test dsh ./internal/customercart dsh-customercart.test
+compile_owner_test dsh ./internal/employees dsh-employees.test
+compile_owner_test dsh ./cmd/dsh dsh-employee-mount.test -cover
+compile_owner_test wlt ./cmd/wlt wlt-wallet.test
+(cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
+(cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
 [[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
 for executable in identity-session.test identity dsh-discovery.test dsh-storeavailability.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
@@ -798,7 +845,7 @@ start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwan
 provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability_owner
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
-  '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
+  '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestCityPolicyHistoryRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -843,7 +890,7 @@ finish_stage
 
 start_stage bthwani-ci-dsh-merchant-pg bthwani_dsh_merchant_owner bthwani_dsh_merchant_test merchant
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
-  /agent02/bin/dsh-storeavailability.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
+  /agent02/bin/dsh-storeavailability.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres|TestOperatorPublicationReviewRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres,TestOperatorPublicationReviewRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"
@@ -868,6 +915,10 @@ run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \
 finish_wlt_provider
 verify_wlt_restoration
 finish_stage
+
+[[ "$(git rev-parse --verify HEAD)" == "$revision" ]] || exit 1
+verify_deferred_owner_tests coverage/go-deferred-tests.tsv coverage/go-fresh-tests.tsv "$measured_receipt" "$revision" || exit 1
+mv -- "$measured_receipt" coverage/go-measured-tests.tsv
 
 if [[ "$coverage_enabled" == yes ]]; then
   seal_owner_profiles "$scratch/profiles" "$coverage_sequence" "${coverage_receipts[@]}" || {
