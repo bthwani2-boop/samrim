@@ -118,6 +118,8 @@ Nx and pnpm own the workspace graph. Use real comparison commits for affected ch
 
 The [CI workflow](.github/workflows/ci.yml) and [security workflow](.github/workflows/security.yml) check pushes to `codex/**` development branches and `main`, manual Actions runs on those branches (once dispatch is present on the default branch), and pull requests targeting `main`. CodeQL runs separately with the same admission routes and its scheduled scan. PRs are not required for development CI. SonarQube analyzes the tested commit and consumes its JavaScript and Go coverage from the same run. The GitHub ruleset requires `fast-guard` and `SonarQube Cloud Quality Gate`. See the [engineering law](governance/engineering.md#testability-observability-and-release-proof) for acceptance requirements.
 
+Go Race is remote-only under the engineering law. Use the existing CI workflow's `check` choice for `full`, `validation`, `quality`, `typescript-tests`, `backend`, `race-all`, `race-identity`, `race-dsh`, `race-wlt` or `security`; for example, `gh workflow run ci.yml --ref <development-branch> -f check=race-dsh` after manual dispatch is available. Scoped checks are diagnostic, not full CI acceptance; no local race instrumentation.
+
 For changes to Windows tooling or behavior, run the Windows suite in PowerShell 7 with the pinned toolchain and locked dependencies on Surface.
 
     node tools/dev/run-coverage.mjs --windows-platform

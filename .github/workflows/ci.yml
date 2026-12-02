@@ -4,6 +4,23 @@ on:
   push:
     branches: [main, 'codex/**']
   workflow_dispatch:
+    inputs:
+      check:
+        description: Full CI or a scoped development check (not merge acceptance)
+        required: true
+        type: choice
+        default: full
+        options:
+          - full
+          - validation
+          - quality
+          - typescript-tests
+          - backend
+          - race-all
+          - race-identity
+          - race-dsh
+          - race-wlt
+          - security
   pull_request:
     branches: [main]
 
@@ -14,16 +31,30 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.check || 'full' }}
   cancel-in-progress: true
 
 jobs:
   workspace:
     name: Validation
-    if: ${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
+      - name: Admit manual development scope
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/codex/*) ;;
+            *) echo 'Unsupported manual ref' >&2; exit 1 ;;
+          esac
+          case "$CHECK" in
+            full|validation|quality|typescript-tests|backend|race-all|race-identity|race-dsh|race-wlt|security) ;;
+            *) echo 'Unsupported manual check' >&2; exit 1 ;;
+          esac
       - &checkout
         name: Checkout candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -67,6 +98,7 @@ jobs:
   quality:
     name: TypeScript Quality & Contracts
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'quality' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -108,6 +140,7 @@ jobs:
   typescript_tests:
     name: TypeScript Tests
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'typescript-tests' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -147,6 +180,7 @@ jobs:
   backend:
     name: Go Quality & Tests
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'backend' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -186,16 +220,45 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  race_diagnostic:
+    name: Go Race (${{ inputs.check }})
+    needs: workspace
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+      CC: gcc
+    steps:
+      - *checkout
+      - *node
+      - *go
+      - *source
+      - name: Execute scoped hosted Go Race
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$CHECK" in
+            race-all) node tools/dev/check-go.mjs --ci ;;
+            race-identity|race-dsh|race-wlt) node tools/dev/check-go.mjs --ci "--module=${CHECK#race-}" ;;
+            *) echo 'Unsupported Race scope' >&2; exit 1 ;;
+          esac
+      - *source
+
   security:
     name: Security
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'security' }}
     uses: ./.github/workflows/security.yml
 
   sonar:
     # Retain the exact required GitHub Actions check name.
-    name: SonarQube Cloud Quality Gate
+    name: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'SonarQube Cloud Quality Gate' || 'Full Sonar gate (not applicable)' }}
     needs: [typescript_tests, backend]
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -238,9 +301,9 @@ jobs:
 
   required_ci:
     # Stable protected check context until a separately verified ruleset cutover.
-    name: fast-guard
+    name: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'fast-guard' || 'Full CI gate (not applicable)' }}
     needs: [workspace, quality, typescript_tests, backend, security, sonar]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

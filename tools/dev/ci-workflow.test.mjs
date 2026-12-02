@@ -50,9 +50,9 @@ test("package-store admission rejects command failure and empty output", () => {
 
 test("required CI guard covers every independent CI job and rejects all non-success results", () => {
   const guard = workflow.jobs.required_ci;
-  assert.equal(guard.name, "fast-guard");
-  assert.equal(guard.if, expression("always()"));
-  const expected = Object.keys(workflow.jobs).filter(name => name !== "required_ci").sort();
+  assert.equal(guard.name, expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'fast-guard' || 'Full CI gate (not applicable)'"));
+  assert.equal(guard.if, expression("always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')"));
+  const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic"].includes(name)).sort();
   assert.deepEqual([...guard.needs].sort(), expected);
   const [check] = guard.steps;
   assert.equal(check.env.RESULTS, expression("toJSON(needs)"));
@@ -72,7 +72,7 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.equal(workflow.env.CI_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
   const checkoutRef = expression("env.CI_SOURCE_SHA");
   const sonar = workflow.jobs.sonar;
-  assert.equal(sonar.name, "SonarQube Cloud Quality Gate");
+  assert.equal(sonar.name, expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'SonarQube Cloud Quality Gate' || 'Full Sonar gate (not applicable)'"));
   assert.equal(Object.hasOwn(workflow.jobs, "windows"), false);
   assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
   for (const job of [...sonar.needs, "sonar"]) {
@@ -374,15 +374,62 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
 test("CI admits development and main pushes, manual dispatch and integration PRs", () => {
   assert.deepEqual(workflow.on, {
     push: { branches: ["main", "codex/**"] },
-    workflow_dispatch: null,
+    workflow_dispatch: { inputs: { check: {
+      description: "Full CI or a scoped development check (not merge acceptance)", required: true,
+      type: "choice", default: "full", options: ["full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
+    } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("inputs.check || 'full'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
-  assert.equal(workflow.jobs.workspace.if, expression("(github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
+  assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
-    expression("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"));
+    expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"));
+});
+
+test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {
+  const check = step("workspace", "Admit manual development scope");
+  const admit = (ref, scope) => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope } });
+  const choices = workflow.on.workflow_dispatch.inputs.check.options;
+  for (const ref of ["refs/heads/main", "refs/heads/codex/development"]) {
+    for (const scope of choices) assert.equal(admit(ref, scope).status, 0);
+  }
+  for (const ref of ["refs/heads/archive/legacy", "refs/tags/v1", "refs/heads/unknown"]) {
+    assert.notEqual(admit(ref, "full").status, 0);
+  }
+  for (const scope of ["", "unknown", "race-arbitrary", "full; exit 0"]) {
+    assert.notEqual(admit("refs/heads/codex/development", scope).status, 0);
+  }
+  for (const [job, scope] of [["quality", "quality"], ["typescript_tests", "typescript-tests"], ["backend", "backend"], ["security", "security"]]) {
+    assert.equal(workflow.jobs[job].if, expression("github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == '" + scope + "'"));
+    assert.deepEqual(workflow.jobs[job].needs, "workspace");
+  }
+  const race = workflow.jobs.race_diagnostic;
+  assert.equal(race.if, expression("github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-')"));
+  assert.equal(race["runs-on"], "ubuntu-24.04");
+  assert.deepEqual(race.env, { GOTOOLCHAIN: "local", GOWORK: "off", CGO_ENABLED: "1", CC: "gcc" });
+  assert.equal(race.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
+  assert.equal(race.steps[0].with["persist-credentials"], false);
+  assert.ok(!workflow.jobs.required_ci.needs.includes("race_diagnostic"));
+  assert.ok(!workflow.jobs.sonar.needs.includes("race_diagnostic"));
+  assert.equal(race.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
+  assert.ok(race.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
+  const command = step("race_diagnostic", "Execute scoped hosted Go Race");
+  // Stub the native entrypoint to verify dispatch only; never execute Race locally.
+  const dispatch = scope => run('node() { printf "%s\\n" "$*"; return "$FIXTURE_EXIT"; }', command,
+    { env: { ...process.env, CHECK: scope, FIXTURE_EXIT: "0" } });
+  assert.equal(dispatch("race-all").output.trim(), "tools/dev/check-go.mjs --ci");
+  for (const owner of ["identity", "dsh", "wlt"]) {
+    const result = dispatch("race-" + owner);
+    assert.equal(result.status, 0);
+    assert.equal(result.output.trim(), "tools/dev/check-go.mjs --ci --module=" + owner);
+  }
+  for (const scope of ["race-unknown", "full", "race-dsh; echo bad"]) {
+    assert.notEqual(dispatch(scope).status, 0);
+    assert.equal(dispatch(scope).output, "");
+  }
+  assert.equal(run('node() { return 19; }', command, { env: { ...process.env, CHECK: "race-dsh" } }).status, 19);
 });
 
 test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
