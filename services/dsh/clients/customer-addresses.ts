@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isAdvisoryDistanceFee, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -184,8 +184,7 @@ export function parseDistanceFeeEstimate(raw: unknown, delivery?: DeliveryServic
   const { policyVersion, distanceMetres, feeYer } = value;
   if (policyVersion !== evidence.policyVersion || !integer(distanceMetres, 0, evidence.radiusMetres) ||
     distanceMetres !== Math.round(evidence.distanceMetres) ||
-    typeof feeYer !== "string" || !/^(0|[1-9][0-9]{0,14})$/.test(feeYer) ||
-    BigInt(feeYer) > 214748364700000n) invalidResponse();
+    !isAdvisoryDistanceFee(feeYer, distanceMetres)) invalidResponse();
   return { policyVersion, distanceMetres, feeYer };
 }
 

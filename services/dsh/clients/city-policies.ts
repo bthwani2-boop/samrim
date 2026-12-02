@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -259,8 +259,7 @@ export function isCityDeliveryPolicyPreview(value: unknown, cityId: string, inpu
   return isPublicId(cityId) && record(value) && fields(value, ["cityId", "version", "radiusMetres", "distanceMetres", "feeYer", "payable"]) &&
     value.cityId === cityId && value.version === input.expectedVersion && value.radiusMetres === input.radiusMetres &&
     value.distanceMetres === input.distanceMetres && value.payable === false &&
-    typeof value.feeYer === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value.feeYer) &&
-    BigInt(value.feeYer) <= BigInt(input.distanceMetres) * 100000n && (input.distanceMetres === 0 || value.feeYer !== "0");
+    isAdvisoryDistanceFee(value.feeYer, input.distanceMetres);
 }
 export function isCityDeliveryPolicy(value: unknown, cityId: string): value is CityDeliveryPolicy {
   return isPublicId(cityId) && record(value) && fields(value, Object.hasOwn(value, "distanceBands") ?

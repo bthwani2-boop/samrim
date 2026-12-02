@@ -124,6 +124,17 @@ test("serviceability and fee evidence remain version-bound and non-payable", () 
   const zero = {...candidate,delivery:{...candidate.delivery,status:"SERVICEABLE",evidence:{...evidence,addressCityId:"sanaa",distanceMetres:0}},
     blockers:result.blockers,distanceFeeEstimate:{policyVersion:7,distanceMetres:0,feeYer:"0"}};
   assert.deepEqual(parseCustomerCheckoutReview(zero,"store-a","customer-a",command),zero);
+  const parse = receipt => parseCustomerCheckoutReview(receipt, "store-a", "customer-a", command);
+  for (const [distanceMetres, feeYer, valid] of [
+    [0, "1", false], [1, "0", false], [1, "1", true], [1, "100000", true],
+    [1, "100001", false], [1001, "1", false], [1001, "2", true],
+    [1001, "100100001", false], [1001, "100100000", true],
+  ]) {
+    const receipt = { ...zero, delivery: { ...zero.delivery, evidence: { ...zero.delivery.evidence, distanceMetres } },
+      distanceFeeEstimate: { policyVersion: 7, distanceMetres, feeYer } };
+    if (valid) assert.deepEqual(parse(receipt), receipt);
+    else assert.throws(() => parse(receipt), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
   assert.throws(()=>parseCustomerCheckoutReview({...zero,distanceFeeEstimate:Object.assign(Object.create({feeYer:"0"}),{policyVersion:7,distanceMetres:0,extra:true})},"store-a","customer-a",command),{status:502,code:"OWNER_RESPONSE_INVALID"});
 });
 
