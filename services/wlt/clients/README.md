@@ -78,7 +78,11 @@ also bind the proposal operation. Receipts return `RECORDED` or `REPLAYED`.
 `WltProposalError` and `WltDecisionError` distinguish
 `NOT_SENT` (local admission), `REJECTED` (the current request's verified owner
 rejection) and `UNCONFIRMED` (including lost, malformed or mismatched replies).
-A subsequent rejection does not resolve a previous unknown effect. The SDK
+All five reads and three commands require the exact owner 401 challenge
+`WWW-Authenticate: Bearer realm="wlt"` in addition to private JSON and the
+matching error code. Missing, duplicated or foreign challenges are invalid
+owner evidence, not confirmed session rejection. A subsequent rejection
+does not resolve a previous unknown effect. The SDK
 never retries automatically, generates a replacement identity or implies
 activation. Reconcile uncertainty with the original owner using the same
 identity and payload. Actual authorization remains exclusively in WLT and

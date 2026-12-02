@@ -281,6 +281,25 @@ test("WLT normalizes synchronous native response accessor and reader acquisition
     await assert.rejects(() => readAgreement(signal), {status:502});
     t.mock.restoreAll();
   }
+  let cancelled = 0;
+  const body = new ReadableStream({ cancel() { cancelled++; } });
+  t.mock.method(globalThis, "fetch", async () => ({
+    get status() { throw new Error("bridge status"); },
+    headers: new Headers(opts.headers), body,
+  }));
+  await assert.rejects(() => readAgreement(signal), { status: 502 });
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+  t.mock.restoreAll();
+  let statusReads = 0;
+  t.mock.method(globalThis, "fetch", async () => ({
+    get status() { return ++statusReads === 1 ? 401 : 200; },
+    headers: new Headers({ ...opts.headers, "WWW-Authenticate": 'Bearer realm="wlt"' }),
+    body: new Response('{"error":"UNAUTHORIZED"}').body,
+  }));
+  await assert.rejects(() => readAgreement(signal), { status: 401 });
+  assert.equal(statusReads, 1);
+  t.mock.restoreAll();
   t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
   assert.deepEqual(await readAgreement(signal), agreement);
 });
@@ -478,6 +497,63 @@ test("all WLT reads require primitive connection fields without coercion or disp
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test("all eight WLT financial operations require the owner's authentication challenge", async () => {
+  const sdk = await import("./index.ts");
+  let challenge;
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    req.resume();
+    const headers = { ...opts.headers };
+    if (challenge !== undefined) headers["WWW-Authenticate"] = challenge;
+    res.writeHead(401, headers);
+    res.end('{"error":"UNAUTHORIZED"}');
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const url = "http://127.0.0.1:" + server.address().port;
+  const signal = () => AbortSignal.timeout(2000);
+  const decision = { version: 1, proposalOperationId: "proposal-0001", operationId: "decision-0001", decision: "ACCEPTED", reason: "consent" };
+  const proposal = { expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION",
+    collector: "STORE_MANAGED", commissionBasisPoints: 0, fulfillmentModes: ["CUSTOMER_PICKUP"],
+    proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
+  const operations = [
+    [() => sdk.readCurrentCustomerWallet(url, token, signal()), false],
+    [() => sdk.readCurrentCustomerWalletTransactions(url, token, signal()), false],
+    [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
+    [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
+    [() => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()), false],
+    [() => sdk.recordIsolatedMerchantAgreementDecision(url, token, "store-a", decision, signal()), true],
+    [() => sdk.recordIsolatedFinanceAgreementDecision(url, token, "store-a", { ...decision, decision: "FINANCE_APPROVED" }, signal()), true],
+    [() => sdk.recordIsolatedFinanceAgreementProposal(url, token, "store-a", proposal, signal()), true],
+  ];
+  const canonical = 'Bearer realm="wlt"';
+  const failures = [];
+  try {
+    for (const [index, [invoke, command]] of operations.entries()) {
+      for (const value of [canonical, undefined, 'Bearer realm="identity"', 'Basic realm="wlt"', [canonical, canonical]]) {
+        challenge = value;
+        const before = requests;
+        const valid = value === canonical;
+        const expected = command ? { status: valid ? 401 : 503, outcome: valid ? "REJECTED" : "UNCONFIRMED" } : { status: valid ? 401 : 502 };
+        try {
+          await assert.rejects(invoke, expected);
+          assert.equal(requests, before + 1);
+        } catch (error) {
+          failures.push({ operation: index, challenge: value, expected, actual: error.actual ?? error.message });
+        }
+      }
+    }
+    assert.deepEqual(failures, []);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test("all five WLT read operations require exact admitted rejection evidence", async () => {
   const sdk = await import("./index.ts");
   let current;
@@ -486,7 +562,10 @@ test("all five WLT read operations require exact admitted rejection evidence", a
     requests++;
     assert.equal(req.method, "GET");
     assert.equal(req.headers.authorization, "Bearer " + token);
-    res.writeHead(current.status, current.headers ?? opts.headers);
+    res.writeHead(current.status, current.headers ?? {
+      ...opts.headers,
+      ...(current.status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
+    });
     res.end(current.body);
   });
   await new Promise((resolve, reject) => {
@@ -597,7 +676,9 @@ test("WLT reader finalization cannot replace established success, denial or canc
     const body = new Response(item.text, opts).body;
     const reader = body.getReader();
     let cancels = 0, releases = 0;
-    t.mock.method(globalThis, "fetch", async () => ({status:item.status, headers:new Headers(opts.headers), body:{
+    t.mock.method(globalThis, "fetch", async () => ({status:item.status, headers:new Headers({
+      ...opts.headers, ...(item.status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
+    }), body:{
       getReader:()=>({read:()=>reader.read(),cancel(){cancels++;if(item.cancelThrows)throw new Error("synthetic synchronous cancellation failure");return reader.cancel();},
         releaseLock(){releases++;reader.releaseLock();throw new Error("synthetic adapter release failure");}}),
     }}));

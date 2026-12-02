@@ -15,6 +15,7 @@ A retained deployment requires the separately authorized runtime transition.
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me/transactions`: current Customer bounded funding history |
 | [payment-intents.yaml](paths/payment-intents.yaml) | `GET /v1/wallets/me/order-payment-allocations/{checkoutID}`: current Customer exact allocation/release or explicit absence |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | `GET /v1/merchants/stores/{storeID}/commercial-agreement`: current Merchant and DSH-owned Store relation |
+| [commercial-agreements.yaml](paths/commercial-agreements.yaml) | `GET /v1/operators/stores/{storeID}/commercial-agreement`: current Finance permission and DSH Store relation |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | Isolated `POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions`: exact Merchant consent/refusal |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | Isolated `POST /v1/operators/stores/{storeID}/commercial-agreement/decisions`: exact Finance approval/rejection |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | Isolated `POST /v1/operators/stores/{storeID}/commercial-agreement/proposals`: record proposed terms with current Finance grant and DSH Store standing |

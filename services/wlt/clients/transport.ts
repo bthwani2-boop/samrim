@@ -106,15 +106,30 @@ type ExchangeLifetime = {
   assertCurrent: () => void;
 };
 
+// Bind every financial reply to its admitted HTTP status and owner metadata.
+// A 401 is definitive only in WLT's contracted bearer protection space.
+function admitOwnerResponseHeaders(status: number, headers: Headers, statuses: readonly number[]): void {
+  if (!statuses.includes(status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") {
+    throw new WltReadError(503);
+  }
+  if (status === 401 && headers.get("WWW-Authenticate") !== 'Bearer realm="wlt"') {
+    throw new WltReadError(502);
+  }
+}
+
 async function consumeResponse(response: Response, limit: number, lifetime: ExchangeLifetime,
-  statuses: readonly number[]): Promise<unknown> {
+  statuses: readonly number[]): Promise<{ status: number; value: unknown }> {
+  let status = 0;
   try {
     return await readBoundedBody(response, {
       mode: "json", maxBytes: limit, timeoutMs: readBudgetMs, expiresAt: lifetime.expires, signal: lifetime.signal,
       admitHeaders(headers) {
-        if (!statuses.includes(response.status) || headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new WltReadError(503);
+        // Capture the status once inside bounded body admission so a failing
+        // native metadata accessor still releases the original body.
+        status = response.status;
+        admitOwnerResponseHeaders(status, headers, statuses);
       },
-    }, bytes => admitDocument(decodeHTTPText(bytes)));
+    }, bytes => ({ status, value: admitDocument(decodeHTTPText(bytes)) }));
   } catch (error) {
     lifetime.assertCurrent();
     if (error instanceof HttpBodyError) {
@@ -190,10 +205,9 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     } catch {
       throw new WltReadError(503);
     }
-    const value = await consumeResponse(response, maxBytes, lifetime, statuses);
-    const status = response.status;
+    const admitted = await consumeResponse(response, maxBytes, lifetime, statuses);
     assertCurrent();
-    return { status, value };
+    return admitted;
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);

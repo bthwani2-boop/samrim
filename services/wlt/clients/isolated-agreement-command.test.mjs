@@ -10,7 +10,10 @@ const origin = "http://127.0.0.1:3203";
 const store = "store-a";
 const receipt = { storeId: store, version: input.version, proposalOperationId: input.proposalOperationId,
   operationId: input.operationId, state: "RECORDED" };
-const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const reply = (value, status = 200) => Response.json(value, { status, headers: {
+  "Cache-Control": "no-store",
+  ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
+} });
 const proposal = Object.freeze({
   expectedVersion: 0, operationId: "proposal-0001", feeModel: "SUBSCRIPTION", collector: "STORE_MANAGED",
   subscriptionAmountYer: "9007199254740993", subscriptionPeriodDays: 30, fulfillmentModes: ["CUSTOMER_PICKUP"],
