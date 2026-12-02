@@ -18,7 +18,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | --- | --- |
 | Auth, sessions, privacy, native security | [Security](#p0-security-and-supply-chain) |
 | Optional model-assisted product features, tools, privacy, cost and failure | [Security](#p0-security-and-supply-chain), [Data and finance](#p0-data-and-financial-integrity) |
-| API design, compatibility, errors | [Contracts](#p0-service-contracts) |
+| API design, wire encoding, schema and exact value domains, compatibility, errors | [Contracts](#p0-service-contracts) |
 | Money, ledger, transactions, retry, concurrency | [Data and finance](#p0-data-and-financial-integrity) |
 | Code quality, CI, regression prevention | [Engineering](#p1-software-engineering-and-architecture), [Security](#p0-security-and-supply-chain) |
 | Architecture, coupling, migrations, scalability | [Engineering](#p1-software-engineering-and-architecture), [Data](#p0-data-and-financial-integrity) |
@@ -44,6 +44,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | Source / type | When and practical value | Boundary |
 | --- | --- | --- |
 | [OpenAPI Specification](https://spec.openapis.org/oas/) + [Redocly CLI spec ruleset](https://redocly.com/docs/cli/rules/spec) (native validation) + [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) + [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) — specifications (one group) | API schemas/security, HTTP methods/status/cache semantics, structured problem details; prove backend/client parity, rejection and compatibility. | Use actual contract version; no breaking migration or new error format solely because a reference mentions it. |
+| [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html) + [JSON Schema validation 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation) + [RFC 7493](https://www.rfc-editor.org/rfc/rfc7493.html) (I-JSON profile) | JSON encoding, duplicate decoded member names, Unicode validity, exact integers and schema constraints; compare native parsing and owner value domains. | Schema string lengths count characters, not UTF-8 bytes; validation after lossy decoding cannot recover discarded input. I-JSON is guidance unless explicitly adopted; no blanket character-domain change or custom parser mandate. |
 
 ## P0 Data and financial integrity
 
