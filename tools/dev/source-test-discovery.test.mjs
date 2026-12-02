@@ -67,16 +67,6 @@ test("a newly discovered failing Node test fails the underlying test process", (
   assert.match(result.stdout + result.stderr, /not ok|ERR_ASSERTION/);
 }));
 
-test("the real source test discovery check runs independently of full coverage", () => {
-  const script = fileURLToPath(new URL("./run-coverage.mjs", import.meta.url));
-  const repo = fileURLToPath(new URL("../..", import.meta.url));
-  const result = spawnSync(process.execPath, [script, "--check-discovery"], {
-    cwd: repo, encoding: "utf8", timeout: 20000,
-  });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /SOURCE_TEST_DISCOVERY_PASS/);
-});
-
 test("new untracked infrastructure, tooling and package tests enter the actual workspace input set", () => {
   const root = mkdtempSync(join(tmpdir(), "bthwani-workspace-inclusion-"));
   try {
@@ -298,10 +288,28 @@ test("incomplete coverage is not published even when the tests pass", () => cove
   assert.deepEqual(readdirSync(join(root, "coverage")), []);
 }));
 
-test("discovery-only leaves prior evidence untouched and real success publishes LCOV", () => coverageFixture(({ root, report, run }) => {
-  const discovery = run("--check-discovery");
+test("native discovery CLI admits isolated source, rejects invalid inputs and never publishes LCOV", () => coverageFixture(({ root, add, report, run }) => {
+  // Invoke the real CLI entrypoint against the disposable Git repository.
+  // The live checkout is admitted by the outer runner or check:test-inclusion,
+  // not a second full-workspace scan inside this test.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const discover = () => spawnSync(process.execPath, ["tools/dev/run-coverage.mjs", "--check-discovery"], {
+    cwd: root, env, encoding: "utf8", timeout: 20000,
+  });
+  const discovery = discover();
   assert.equal(discovery.status, 0, discovery.stdout + discovery.stderr);
+  assert.match(discovery.stdout, /^SOURCE_TEST_DISCOVERY_PASS count=1 source=1 operator_runtime=0 local_developer=0$/m);
   assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
+
+  const ignored = add("tools/dev/ignored.test.mjs", 'throw new Error("IGNORED_EXECUTED");');
+  const rejected = discover();
+  assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+  assert.match(rejected.stderr, /TEST_SOURCE_NOT_ADMITTED tools\/dev\/ignored\.test\.mjs/);
+  assert.doesNotMatch(rejected.stdout + rejected.stderr, /SOURCE_TEST_DISCOVERY_PASS|IGNORED_EXECUTED/);
+  assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
+  rmSync(ignored);
+
   const result = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^NATIVE_NODE_TEST_EXECUTION_PASS files=1$/m);
