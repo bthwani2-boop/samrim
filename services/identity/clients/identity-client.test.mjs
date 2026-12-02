@@ -1999,3 +1999,21 @@ test("persistent logout narrows the exact presented refresh family without suppl
   await withFetch(async()=>response({error:"SESSION_CONTEXT_CHANGED"},409),
     ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
 });
+
+test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+  const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
+  const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
+  for (const run of [issue, verify]) {
+    await withFetch(async () => response({error:"FORBIDDEN"},403),
+      () => rejectsAs(run,403,"FORBIDDEN"));
+    for (const [body,status] of [[{error:"FORBIDDEN",extra:true},403],[{error:"FORBIDDEN"},400],
+      [{error:"VERIFICATION_REQUIRED"},403],[{error:"FORBIDDEN"},503]]) {
+      await withFetch(async () => response(body,status),
+        () => rejectsAs(run,status>=500?status:502,"OPERATION_RESULT_UNKNOWN"));
+    }
+    await withFetch(async () => {throw new TypeError("Failed to fetch");},
+      () => rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN"));
+  }
+  await withFetch(async () => response({error:"FORBIDDEN"},403),
+    () => rejectsAs(() => readVerifiedIdentitySession(origin,bearer),502,"OWNER_RESPONSE_INVALID"));
+});

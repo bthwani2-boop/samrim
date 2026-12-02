@@ -35,38 +35,58 @@ export function isIdentityCredential(value: unknown): value is string {
 }
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-/** A definitive refusal must match the owner operation, status and exact Error envelope. */
+/** The complete operation-specific owner refusal boundary. A received status
+ * alone is not a receipt: the original method/path and exact JSON error must
+ * agree. A missing or contradictory response never confirms a mutation. */
 function confirmedOwnerError(path: string, method: Method, status: number, value: unknown): string | undefined {
   const failure = record(value);
   if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
   const code = failure.error;
-  const ops = identityOperations;
-  const phoneIssue = path === ops.issueCustomerPhoneChallenge.path;
-  const merchantAdmit = path === ops.admitVerifiedCurrentCustomerAsMerchant.path;
-  const merchantResume = path === ops.resumeVerifiedCurrentCustomerMerchantSession.path;
-  const captainAdmit = path === ops.admitVerifiedCustomerAsApprovedCaptain.path;
-  const captainResume = path === ops.resumeApprovedCaptainRoleSession.path;
-  const operatorAccess = /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions(?:\/[A-Za-z0-9_-]+)?$/.test(path);
+  const matches = (name: keyof typeof identityOperations) => {
+    const operation = identityOperations[name];
+    return operation.method === method && operation.path === path;
+  };
 
-  switch (status) {
-    case 400: return code === "INVALID_REQUEST" ? code : undefined;
-    case 401: return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
-    case 403:
-      if (operatorAccess && code === "FORBIDDEN") return code;
-      if ((merchantAdmit || merchantResume || captainAdmit || captainResume) && code === "VERIFICATION_REQUIRED") return code;
-      if (merchantResume && code === "MERCHANT_NOT_ACTIVE") return code;
-      if ((captainAdmit || captainResume) && code === "CAPTAIN_NOT_APPROVED") return code;
-      return captainResume && code === "CAPTAIN_NOT_ACTIVE" ? code : undefined;
-    case 404: return operatorAccess && code === "NOT_FOUND" ? code : undefined;
-    case 409:
-      if (method === "DELETE" && path === ops.revokePersistentIdentitySession.path && code === "SESSION_CONTEXT_CHANGED") return code;
-      if (merchantAdmit || captainAdmit) return code === "ALREADY_PROVISIONED" ? code : undefined;
-      return (method === "PATCH" && operatorAccess || method === "POST" &&
-        (path === ops.establishPersistentIdentitySession.path || path === ops.rotatePersistentIdentitySession.path)) &&
-        code === "CONFLICT" ? code : undefined;
-    case 429: return phoneIssue && code === "PHONE_CHALLENGE_LIMIT" ? code : undefined;
-    case 503: return code === "OWNER_UNAVAILABLE" ? code : undefined;
-    default: return undefined;
+  const phoneIssue = matches("issueCustomerPhoneChallenge");
+  const phoneVerify = matches("verifyCustomerPhoneChallenge");
+  const merchantAdmit = matches("admitVerifiedCurrentCustomerAsMerchant");
+  const merchantResume = matches("resumeVerifiedCurrentCustomerMerchantSession");
+  const captainAdmit = matches("admitVerifiedCustomerAsApprovedCaptain");
+  const captainResume = matches("resumeApprovedCaptainRoleSession");
+  const permissionRead = method === "GET" &&
+    /^\/v1\/operators\/(?:me\/permissions\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\/permissions)$/.test(path);
+  const permissionWrite = method === "PATCH" &&
+    /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions\/[A-Za-z0-9_-]+$/.test(path);
+
+  // Shared envelope/availability failures are still constrained by code.
+  if (status === 400) return code === "INVALID_REQUEST" ? code : undefined;
+  if (status === 401) return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
+  if (status === 503) return code === "OWNER_UNAVAILABLE" ? code : undefined;
+
+  switch (code) {
+    case "FORBIDDEN":
+      return status === 403 && (phoneIssue || phoneVerify || permissionRead || permissionWrite) ? code : undefined;
+    case "VERIFICATION_REQUIRED":
+      return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume) ? code : undefined;
+    case "MERCHANT_NOT_ACTIVE":
+      return status === 403 && merchantResume ? code : undefined;
+    case "CAPTAIN_NOT_APPROVED":
+      return status === 403 && (captainAdmit || captainResume) ? code : undefined;
+    case "CAPTAIN_NOT_ACTIVE":
+      return status === 403 && captainResume ? code : undefined;
+    case "NOT_FOUND":
+      return status === 404 && (permissionRead || permissionWrite) ? code : undefined;
+    case "SESSION_CONTEXT_CHANGED":
+      return status === 409 && matches("revokePersistentIdentitySession") ? code : undefined;
+    case "ALREADY_PROVISIONED":
+      return status === 409 && (merchantAdmit || captainAdmit) ? code : undefined;
+    case "CONFLICT":
+      return status === 409 && (permissionWrite || matches("establishPersistentIdentitySession") ||
+        matches("rotatePersistentIdentitySession")) ? code : undefined;
+    case "PHONE_CHALLENGE_LIMIT":
+      return status === 429 && phoneIssue ? code : undefined;
+    default:
+      return undefined;
   }
 }
 
