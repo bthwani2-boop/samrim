@@ -158,7 +158,12 @@ test("Web authenticates via original SDK, GET is observation, renewal and logout
   assert.equal(renewed.status, 200);
   assert.equal((await renewed.json()).session.actorId, actor);
   assert.ok(renewed.headers.getSetCookie()[0].includes(nextAccess));
-  const logout = await DELETE(request("DELETE", undefined, cookiePair(nextAccess, nextRefresh), { "X-Customer-Context": actor }));
+  const logoutRequest = request("DELETE", undefined, cookiePair(nextAccess, nextRefresh), { "X-Customer-Context": actor });
+  const logout = await DELETE(new Request(logoutRequest, {
+    // Expo's Node adapter exposes a stream even when DELETE has no body.
+    body: new ReadableStream({ start(controller) { controller.close(); } }),
+    duplex: "half",
+  }));
   assert.equal(logout.status, 204);
   assert.ok(logout.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
   assert.equal(owner.current(), null);

@@ -1,4 +1,4 @@
-import { readBoundedJSON } from "@bthwani/http-json";
+import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import {
   establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
@@ -130,8 +130,13 @@ export async function DELETE(request: Request): Promise<Response> {
   const target = config();
   if (!target) return error("OWNER_UNAVAILABLE", 503);
   if (!trustedCustomerRequest(request, target, "DELETE", "/api/customer-auth")) return error("FORBIDDEN", 403);
-  if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
-    request.headers.has("Transfer-Encoding")) return error("INVALID_REQUEST", 400);
+  try {
+    await readBoundedBody(request, {
+      mode: "empty", maxBytes: 0, timeoutMs: 2000, signal: request.signal, canonicalEmptyLength: true,
+    }, () => undefined);
+  } catch {
+    return error("INVALID_REQUEST", 400);
+  }
   const expected = readCustomerContext(request);
   const saved = readCustomerCookies(request, target.owner);
   if (!expected || !saved) return error("INVALID_REQUEST", 400);
