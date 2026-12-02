@@ -102,7 +102,7 @@ export function isPublicId(value: unknown): value is string {
 export function isAdvisoryDistanceFee(feeYer: unknown, distanceMetres: unknown): feeYer is string {
   if (typeof distanceMetres !== "number" || !Number.isInteger(distanceMetres) ||
     distanceMetres < 0 || distanceMetres > 2147483647 ||
-    typeof feeYer !== "string" || !/^(0|[1-9][0-9]{0,14})$/.test(feeYer)) return false;
+    typeof feeYer !== "string" || !/^(0|[1-9]\d{0,14})$/.test(feeYer)) return false;
   const distance = BigInt(distanceMetres);
   const fee = BigInt(feeYer);
   return fee >= (distance + 999n) / 1000n && fee <= distance * 100000n;

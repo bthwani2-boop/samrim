@@ -360,43 +360,12 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, http.StatusConflict
 	}
 	nextVersion := current + 1
-	// Only a new mutation checks eligibility. Existing draft quantities may
-	// be retained or reduced after stock or Offer availability changes.
-	// The locked actor/Store cart is the only source of previous quantities.
-	if len(change.Lines) > 0 {
-		offerIDs := make([]string, 0, len(change.Lines))
-		quantities := make([]int64, 0, len(change.Lines))
-		for _, line := range change.Lines {
-			offerIDs = append(offerIDs, line.OfferID)
-			quantities = append(quantities, line.Quantity)
-		}
-		var allowed bool
-		err = tx.QueryRowContext(ctx, `
-SELECT EXISTS (
-    SELECT 1 FROM `+schema+`.stores s
-    JOIN `+schema+`.service_cities c ON c.id=s.city_id
-    JOIN `+schema+`.verticals v ON v.id=s.vertical_id
-    WHERE s.id=$2 AND s.published AND c.active AND v.active
-) AND NOT EXISTS (
-    SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
-    LEFT JOIN `+schema+`.customer_cart_lines previous
-      ON previous.actor_id=$1 AND previous.store_id=$2 AND previous.offer_id=desired.offer_id
-    WHERE desired.quantity > COALESCE(previous.quantity, 0)
-      AND NOT EXISTS (
-        SELECT 1 FROM `+schema+`.offers o
-        JOIN `+schema+`.products p ON p.id=o.product_id
-        JOIN `+schema+`.variants v ON v.id=o.variant_id
-        WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.published AND o.available
-          AND o.price_yer>0 AND o.stock_units>=desired.quantity
-          AND p.active AND v.sellable AND v.required_attributes_valid
-      )
-)`, actor, store, pq.Array(offerIDs), pq.Array(quantities)).Scan(&allowed)
-		if err != nil {
-			return ChangeResult{}, 503
-		}
-		if !allowed {
-			return ChangeResult{}, 404
-		}
+	allowed, err := h.admitCartLines(ctx, tx, actor, store, change)
+	if err != nil {
+		return ChangeResult{}, http.StatusServiceUnavailable
+	}
+	if !allowed {
+		return ChangeResult{}, http.StatusNotFound
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
 		return ChangeResult{}, 503
@@ -420,6 +389,44 @@ SELECT EXISTS (
 		return ChangeResult{}, 503
 	}
 	return h.completeChange(ctx, actor, token, ChangeResult{Cart: value, Replay: false}, tx.Commit)
+}
+
+// admitCartLines checks only a new mutation under the locked actor/Store
+// cart. Retaining or reducing existing quantities does not reserve inventory.
+// Only the constructor-admitted schema is interpolated, using native quoting;
+// the actor, Store, IDs and quantities are all bound parameters.
+func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store string, change Change) (bool, error) {
+	if len(change.Lines) == 0 {
+		return true, nil
+	}
+	offerIDs := make([]string, 0, len(change.Lines))
+	quantities := make([]int64, 0, len(change.Lines))
+	for _, line := range change.Lines {
+		offerIDs = append(offerIDs, line.OfferID)
+		quantities = append(quantities, line.Quantity)
+	}
+	var allowed bool
+	err := tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+    SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.stores s
+    JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
+    JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+    WHERE s.id=$2 AND s.published AND c.active AND v.active
+) AND NOT EXISTS (
+    SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
+    LEFT JOIN `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines previous
+      ON previous.actor_id=$1 AND previous.store_id=$2 AND previous.offer_id=desired.offer_id
+    WHERE desired.quantity > COALESCE(previous.quantity, 0)
+      AND NOT EXISTS (
+        SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.offers o
+        JOIN `+pq.QuoteIdentifier(h.schema)+`.products p ON p.id=o.product_id
+        JOIN `+pq.QuoteIdentifier(h.schema)+`.variants v ON v.id=o.variant_id
+        WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.published AND o.available
+          AND o.price_yer>0 AND o.stock_units>=desired.quantity
+          AND p.active AND v.sellable AND v.required_attributes_valid
+      )
+)`, actor, store, pq.Array(offerIDs), pq.Array(quantities)).Scan(&allowed)
+	return allowed, err
 }
 
 // Both a new draft mutation and an exact replay publish a private receipt.

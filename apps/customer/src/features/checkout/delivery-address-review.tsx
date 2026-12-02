@@ -15,7 +15,6 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
   onSelectionChange?: (address: Pick<CustomerAddress, "id" | "version"> | null) => void;
   showFeePreview?: boolean;
 }>) {
-  const {theme}=useMobileAppearance();
   const [page,setPage]=useState<Page|null>(null);
   const [selection,setSelection]=useState<CustomerAddress|null>(null);
   const [result,setResult]=useState<DeliveryServiceability|null>(null);
@@ -100,10 +99,27 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
     }catch{if(!controller.signal.aborted){clear();setError(true);}}
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
   }
+  const current = result?.addressId === selection?.id && result?.actorId === actorId && result?.storeId === storeId ? result : null;
+  return <DeliveryAddressReviewView page={page} selection={selection} current={current}
+    error={error} busy={busy} showFeePreview={showFeePreview} select={select} more={more} reload={reload} />;
+}
+
+type ReviewViewProps = Readonly<{
+  page: Page | null;
+  selection: CustomerAddress | null;
+  current: DeliveryServiceability | null;
+  error: boolean;
+  busy: boolean;
+  showFeePreview: boolean;
+  select: (address: CustomerAddress) => Promise<void>;
+  more: () => Promise<void>;
+  reload: () => void;
+}>;
+
+// Presentation receives only the scope-confirmed current owner result.
+function DeliveryAddressReviewView({ page, selection, current, error, busy, showFeePreview, select, more, reload }: ReviewViewProps) {
+  const {theme}=useMobileAppearance();
   const action={minHeight:44,padding:10,borderWidth:1,borderColor:theme.borderColor,borderRadius:8,justifyContent:"center" as const};
-  const current=result?.addressId===selection?.id&&result?.actorId===actorId&&result?.storeId===storeId?result:null;
-  const evidence=current?.evidence;
-  const metres=new Intl.NumberFormat("ar-YE",{maximumFractionDigits:2});
   return <View testID="checkout-address-review" style={{gap:8}}>
     <Text style={{color:theme.color,fontWeight:"700"}}>عنوان التوصيل — التحقق الجغرافي</Text>
     <Link href="/addresses" style={{color:theme.interactiveText}}>إدارة عناويني</Link>
@@ -116,24 +132,43 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
     </Pressable>)}
     {page?.next?<Pressable accessibilityRole="button" disabled={busy} style={action} onPress={()=>void more()}><Text style={{color:theme.interactiveText}}>المزيد من العناوين</Text></Pressable>:null}
     {busy&&selection?<Text accessibilityLiveRegion="polite" style={{color:theme.colorSecondary}}>جارٍ التحقق الجغرافي لدى DSH.</Text>:null}
-    {current?<Text testID="checkout-address-serviceability" accessibilityLiveRegion="polite" style={{color:current.status==="SERVICEABLE"?theme.color:theme.warningText}}>
-      {current.status==="SERVICEABLE"?"العنوان ضمن النطاق الجغرافي وفق السياسة الحالية.":current.status==="UNSERVICEABLE"
-        ?evidence&&evidence.storeCityId!==evidence.addressCityId?"مدينة المتجر تختلف عن مدينة عنوان التوصيل.":"المسافة الجغرافية تتجاوز نطاق المدينة الحالي."
-        :"لا تتوفر أدلة كافية لاعتماد نطاق الخدمة."}
-    </Text>:null}
-    {showFeePreview && current?.status === "SERVICEABLE" && current.distanceFeeEstimate
-      ? <Text testID="checkout-address-distance-fee-estimate" accessibilityLiveRegion="polite" style={{ color: theme.color }}>
-        تقدير رسوم المسافة لهذا العنوان: {formatExactYer(current.distanceFeeEstimate.feeYer)} ريال يمني (غير قابل للدفع)
-      </Text> : null}
-    {current&&selection?<Link href={{pathname:"/addresses/[id]",params:{id:selection.id}}}
-      style={{color:theme.interactiveText}}>تعديل العنوان المحدد</Link>:null}
+    {current && selection ? <AddressServiceabilityEvidence current={current} selection={selection} showFeePreview={showFeePreview} /> : null}
+    <Pressable accessibilityRole="button" style={action} onPress={reload}><Text style={{color:theme.interactiveText}}>إعادة التحقق من العناوين</Text></Pressable>
+    <Text style={{color:theme.colorSecondary}}>تُراجع أهلية التوصيل والرسوم النهائية قبل تأكيد الطلب.</Text>
+  </View>;
+}
+
+function serviceabilityMessage(current: DeliveryServiceability): string {
+  if (current.status === "SERVICEABLE") return "العنوان ضمن النطاق الجغرافي وفق السياسة الحالية.";
+  if (current.status !== "UNSERVICEABLE") return "لا تتوفر أدلة كافية لاعتماد نطاق الخدمة.";
+  const evidence = current.evidence;
+  return evidence && evidence.storeCityId !== evidence.addressCityId
+    ? "مدينة المتجر تختلف عن مدينة عنوان التوصيل."
+    : "المسافة الجغرافية تتجاوز نطاق المدينة الحالي.";
+}
+
+function AddressServiceabilityEvidence({ current, selection, showFeePreview }: Readonly<{
+  current: DeliveryServiceability; selection: CustomerAddress; showFeePreview: boolean;
+}>) {
+  const {theme}=useMobileAppearance();
+  const evidence=current.evidence;
+  const metres=new Intl.NumberFormat("ar-YE",{maximumFractionDigits:2});
+  const fee = showFeePreview && current.status === "SERVICEABLE" ? current.distanceFeeEstimate : undefined;
+  return <>
+    <Text testID="checkout-address-serviceability" accessibilityLiveRegion="polite"
+      style={{color:current.status==="SERVICEABLE"?theme.color:theme.warningText}}>
+      {serviceabilityMessage(current)}
+    </Text>
+    {fee ? <Text testID="checkout-address-distance-fee-estimate" accessibilityLiveRegion="polite" style={{ color: theme.color }}>
+      تقدير رسوم المسافة لهذا العنوان: {formatExactYer(fee.feeYer)} ريال يمني (غير قابل للدفع)
+    </Text> : null}
+    <Link href={{pathname:"/addresses/[id]",params:{id:selection.id}}}
+      style={{color:theme.interactiveText}}>تعديل العنوان المحدد</Link>
     {evidence?<View testID="checkout-address-evidence" style={{gap:4}}>
       <Text style={{color:theme.colorSecondary}}>مدينة المتجر: {serviceCityLabel(evidence.storeCityId)} · مدينة العنوان: {serviceCityLabel(evidence.addressCityId)}</Text>
       <Text style={{color:theme.colorSecondary}}>المسافة الجغرافية التقريبية: {metres.format(evidence.distanceMetres)} متر</Text>
       <Text style={{color:theme.colorSecondary}}>نطاق المدينة: {metres.format(evidence.radiusMetres)} متر</Text>
       <Text style={{color:theme.colorSecondary}}>نسخة السياسة: {evidence.policyVersion}</Text>
     </View>:null}
-    <Pressable accessibilityRole="button" style={action} onPress={reload}><Text style={{color:theme.interactiveText}}>إعادة التحقق من العناوين</Text></Pressable>
-    <Text style={{color:theme.colorSecondary}}>تُراجع أهلية التوصيل والرسوم النهائية قبل تأكيد الطلب.</Text>
-  </View>;
+  </>;
 }
