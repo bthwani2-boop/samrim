@@ -93,43 +93,31 @@ validate_compose_model() {
 }
 
 
-# The live delta may change only native build/watch, local image selection,
-# loopback API ports and isolated project resource identities.
+# Derive the complete permitted live model from the validated serving model.
+# Normalize only the native Compose no-op watch exec default.
 validate_live_model() {
   jq -e --argjson base "$1" '
-    . as $live |
-    .name == "bthwani-live" and
-    (.services | keys) == ($base.services | keys) and
-    all(["identity","dsh","wlt"][];
-      . as $owner |
-      $live.services[$owner].image == ("bthwani/"+$owner+":live") and
-      $live.services[$owner].build.context == ("../services/"+$owner) and
-      $live.services[$owner].build.dockerfile == "backend/Dockerfile" and
-      $live.services[$owner].build.target == "live" and
-      ($live.services[$owner].develop.watch | length) == 1 and
-      $live.services[$owner].develop.watch[0].action == "rebuild" and
-      $live.services[$owner].develop.watch[0].path == ("../services/"+$owner) and
-      ($live.services[$owner] | del(.image,.build,.develop,.ports)) ==
-        ($base.services[$owner] | del(.image,.build,.develop,.ports))) and
-    all(["identity","dsh","wlt","mailpit"][];
-      . as $owner |
-      ($live.services[$owner].ports | length) == 1 and
-      $live.services[$owner].ports[0].host_ip == "127.0.0.1" and
-      $live.services[$owner].ports[0].target == $base.services[$owner].ports[0].target and
-      ($live.services[$owner].ports[0].published | tonumber) ==
-        (($base.services[$owner].ports[0].published | tonumber)+10)) and
-    (.services.mailpit | del(.ports)) == ($base.services.mailpit | del(.ports)) and
-    .services.postgres == $base.services.postgres and
-    .services["payment-mock"] == $base.services["payment-mock"] and
-    (.volumes | keys) == ($base.volumes | keys) and
-    all(.volumes | to_entries[]; .value.external == true and
-      .value.name == ("bthwani-live_"+.key)) and
-    (.networks | keys) == ($base.networks | keys) and
-    all(.networks | to_entries[]; .key as $key |
-      .value.name == ("bthwani-live_"+$key) and
-      (.value | del(.name)) == ($base.networks[$key] | del(.name))) and
-    (.secrets | keys) == ($base.secrets | keys) and
-    .secrets.postgres_admin.environment == $base.secrets.postgres_admin.environment
+    def live_model:
+      .name = "bthwani-live" |
+      reduce ["identity","dsh","wlt"][] as $owner (.;
+        .services[$owner].image = ("bthwani/"+$owner+":live") |
+        .services[$owner].build = {
+          "context":("../services/"+$owner),"dockerfile":"backend/Dockerfile","target":"live"
+        } |
+        .services[$owner].develop = {
+          "watch":[{"path":("../services/"+$owner),"action":"rebuild"}]
+        }) |
+      .services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT = "bthwani-live" |
+      .services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "bthwani-live" |
+      reduce ["identity","dsh","wlt","mailpit"][] as $owner (.;
+        .services[$owner].ports[0].published |= ((tonumber+10)|tostring)) |
+      .volumes |= with_entries(.value.name = ("bthwani-live_"+.key)) |
+      .networks |= with_entries(.value.name = ("bthwani-live_"+.key)) |
+      .secrets.postgres_admin.name = "bthwani-live_postgres_admin";
+    reduce ["identity","dsh","wlt"][] as $owner (.;
+      if .services[$owner].develop.watch[0].exec == {"command":null}
+      then del(.services[$owner].develop.watch[0].exec)
+      else . end) == ($base | live_model)
   ' >/dev/null
 }
 # Prove the actual canonical Compose database lifecycle on a disposable project.
@@ -335,6 +323,16 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.identity.ports[0].published = "3201"'
     '.services.dsh.environment.DSH_DB_HOST = "retained"'
     '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
+    'del(.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT)'
+    '.services.identity.environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT = "bthwani-dev"'
+    'del(.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT)'
+    '.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "bthwani-dev"'
+    '.services.wlt.environment.UNEXPECTED = "enabled"'
+    '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
+    '.services.wlt.develop.watch[0].ignore = ["backend/"]'
+    '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'
+    '.services.mailpit.ports[0].protocol = "udp"'
+    '.secrets.postgres_admin.name = "bthwani-dev_postgres_admin"'
   )
   for mutation in "${live_mutations[@]}"; do
     modified="$(jq -c "$mutation" <<< "$live")"
