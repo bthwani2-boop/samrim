@@ -131,17 +131,57 @@ WITH
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL)
   ),
-  required_owner_checks(relation, name) AS (
+  -- All durable table constraints are required, not just those with
+  -- explicitly authored names. Key admission also checks the actual columns,
+  -- referenced identity and supporting immediate, valid unique index.
+  required_checks(relation, names) AS (
     VALUES
-      ('customer_funding_journal','customer_funding_reversal_provider'),
-      ('customer_funding_journal','customer_funding_posted_at_domain'),
-      ('customer_funding_journal','customer_funding_actor_domain'),
-      ('store_commercial_agreement_proposals','commercial_proposal_actor_domain'),
-      ('store_commercial_agreement_proposals','commercial_proposal_effective_at_domain'),
-      ('store_commercial_agreement_proposals','commercial_proposal_reason_domain'),
-      ('store_commercial_agreement_decisions','commercial_decision_actor_domain'),
-      ('store_commercial_agreement_decisions','commercial_decision_reason_domain'),
-      ('order_payment_allocations','order_payment_actor_domain')
+      ('customer_funding_journal', ARRAY[
+        'customer_funding_actor_domain','customer_funding_journal_amount_yer_check',
+        'customer_funding_journal_currency_check','customer_funding_journal_funding_id_check',
+        'customer_funding_journal_provider_id_check','customer_funding_journal_provider_reference_check',
+        'customer_funding_posted_at_domain','customer_funding_reversal_provider']),
+      ('store_commercial_agreement_proposals', ARRAY[
+        'commercial_proposal_actor_domain','commercial_proposal_effective_at_domain','commercial_proposal_reason_domain',
+        'store_commercial_agreement_proposals_check','store_commercial_agreement_proposals_collector_check',
+        'store_commercial_agreement_proposals_currency_check','store_commercial_agreement_proposals_fee_model_check',
+        'store_commercial_agreement_proposals_fulfillment_modes_check','store_commercial_agreement_proposals_operation_id_check',
+        'store_commercial_agreement_proposals_store_id_check','store_commercial_agreement_proposals_store_relation_check',
+        'store_commercial_agreement_proposals_version_check']),
+      ('store_commercial_agreement_decisions', ARRAY[
+        'commercial_decision_actor_domain','commercial_decision_reason_domain',
+        'store_commercial_agreement_decisions_decision_check','store_commercial_agreement_decisions_operation_id_check']),
+      ('order_payment_allocations', ARRAY[
+        'order_payment_actor_domain','order_payment_allocations_check','order_payment_allocations_check1',
+        'order_payment_allocations_checkout_id_check','order_payment_allocations_currency_check',
+        'order_payment_allocations_method_check','order_payment_allocations_quote_digest_check',
+        'order_payment_allocations_store_id_check','order_payment_allocations_total_yer_check']),
+      ('order_payment_releases', ARRAY[
+        'order_payment_releases_operation_id_check','order_payment_releases_reason_check'])
+  ),
+  required_not_null(relation, column_names) AS (
+    VALUES
+      ('customer_funding_journal', ARRAY['funding_id','actor_id','provider_id','provider_reference','amount_yer','currency','posted_at']),
+      ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
+      ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
+      ('order_payment_allocations', ARRAY['checkout_id','actor_id','store_id','quote_digest','method','total_yer','wallet_yer','currency','recorded_at']),
+      ('order_payment_releases', ARRAY['checkout_id','operation_id','reason','recorded_at'])
+  ),
+  required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
+    VALUES
+      ('customer_funding_journal','customer_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
+      ('customer_funding_journal','customer_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
+      ('customer_funding_journal','customer_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
+      ('customer_funding_journal','customer_funding_journal_reverses_funding_id_fkey','f',ARRAY['reverses_funding_id'],'customer_funding_journal',ARRAY['funding_id']),
+      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_pkey','p',ARRAY['store_id','version'],NULL,NULL),
+      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
+      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_pkey','p',ARRAY['store_id','version','stage'],NULL,NULL),
+      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
+      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_store_id_version_fkey','f',ARRAY['store_id','version'],'store_commercial_agreement_proposals',ARRAY['store_id','version']),
+      ('order_payment_allocations','order_payment_allocations_pkey','p',ARRAY['checkout_id'],NULL,NULL),
+      ('order_payment_releases','order_payment_releases_pkey','p',ARRAY['checkout_id'],NULL,NULL),
+      ('order_payment_releases','order_payment_releases_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
+      ('order_payment_releases','order_payment_releases_checkout_id_fkey','f',ARRAY['checkout_id'],'order_payment_allocations',ARRAY['checkout_id'])
   )
 SELECT
   current_database() = 'bthwani_wlt_dev'
@@ -230,11 +270,56 @@ SELECT
     )
   )
   AND NOT EXISTS (
-    SELECT 1 FROM required_owner_checks r
+    SELECT 1 FROM required_checks r CROSS JOIN LATERAL unnest(r.names) required(name)
     WHERE NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
       WHERE o.relname=r.relation AND o.kind='r'
-        AND c.conname=r.name AND c.contype='c' AND c.conenforced AND c.convalidated
+        AND c.conname=required.name AND c.contype='c' AND c.conenforced AND c.convalidated
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM required_not_null r CROSS JOIN LATERAL unnest(r.column_names) required(name)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM owner_objects o
+      JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid
+      JOIN pg_catalog.pg_constraint c ON c.conrelid=o.oid AND c.conkey=ARRAY[a.attnum]
+      WHERE o.relname=r.relation AND o.kind='r' AND a.attname=required.name
+        AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
+        AND c.contype='n' AND c.conenforced AND c.convalidated
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM required_keys r
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_constraint c
+      JOIN owner_objects o ON o.oid=c.conrelid
+      JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
+      WHERE o.relname=r.relation AND o.kind='r' AND c.conname=r.name
+        AND c.contype::text=r.kind AND c.conenforced AND c.convalidated
+        AND NOT c.condeferrable AND NOT c.condeferred AND NOT c.conperiod
+        AND ARRAY(
+          SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,position)
+          JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid AND a.attnum=k.attnum
+          WHERE NOT a.attisdropped ORDER BY k.position
+        )=r.column_names
+        AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
+        AND NOT i.indnullsnotdistinct AND i.indpred IS NULL AND i.indexprs IS NULL
+        AND i.indrelid=CASE WHEN r.kind='f' THEN c.confrelid ELSE c.conrelid END
+        AND i.indnkeyatts=cardinality(CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END)
+        AND ARRAY(SELECT unnest(i.indkey::smallint[]))=CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END
+        AND (r.kind<>'p' OR i.indisprimary)
+        AND (r.kind<>'f' OR (
+          EXISTS (SELECT 1 FROM owner_objects target WHERE target.oid=c.confrelid
+            AND target.kind='r' AND target.relname=r.referenced_relation)
+          AND ARRAY(
+            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(attnum,position)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum
+            WHERE NOT a.attisdropped ORDER BY k.position
+          )=r.referenced_columns
+          AND c.confupdtype='a' AND c.confdeltype='a' AND c.confmatchtype='s'
+          AND (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=c.oid
+            AND t.tgisinternal AND t.tgenabled IN ('O','A'))=4
+        ))
     )
   )
   AND NOT EXISTS (

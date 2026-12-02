@@ -55,9 +55,13 @@ read-only READ COMMITTED transaction, verifying its actual runtime principal
 and catalog before and after the projection. The existing Identity/DSH
 authority checks still surround the read. Observed catalog drift discards the
 result; this is not a claim of atomic revocation across independent owners.
-The serving role does not require the optional sandbox functions. This is not a complete fresh-provisioning,
-schema-content or retained-data acceptance check. Existing isolated journal
-rows may be present.
+The serving role does not require the optional sandbox functions. Admission
+requires the baseline CHECK and NOT NULL inventory, primary and unique keys,
+and foreign-key identities, referenced columns, immediate valid supporting
+indexes and enabled referential triggers. It does not prove every CHECK
+expression or routine body matches source. This is not a complete fresh-
+provisioning, schema-content or retained-data acceptance check. Existing
+isolated journal rows may be present.
 
 Development health rechecks scoped read/write database admission and both
 Identity and DSH bounded uncached readiness responses in both modes. It is not session, grant,

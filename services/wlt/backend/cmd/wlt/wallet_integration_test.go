@@ -1137,25 +1137,50 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			t.Fatalf("actor fixture survived rollback: %d %v", retained, err)
 		}
 	})
-	for _, check := range []struct{ relation, name string }{
-		{"customer_funding_journal", "customer_funding_reversal_provider"},
-		{"customer_funding_journal", "customer_funding_posted_at_domain"},
-		{"customer_funding_journal", "customer_funding_actor_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_actor_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_effective_at_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_reason_domain"},
-		{"store_commercial_agreement_decisions", "commercial_decision_actor_domain"},
-		{"store_commercial_agreement_decisions", "commercial_decision_reason_domain"},
-		{"order_payment_allocations", "order_payment_actor_domain"},
-	} {
+	// Inventory the actual freshly installed owner constraints independently
+	// of the runtime allowlist. Every CHECK, primary, unique and foreign key
+	// identity must be recognized, not merely the constraints with hand-picked names.
+	type constraint struct{ relation, name, kind string }
+	var constraints []constraint
+	rows, err := owner.QueryContext(ctx, `SELECT t.relname,c.conname,c.contype::text
+		FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+		WHERE n.nspname='wlt' AND c.contype IN ('c','p','u','f')
+		ORDER BY t.relname,c.conname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var item constraint
+		if err := rows.Scan(&item.relation, &item.name, &item.kind); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		constraints = append(constraints, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(constraints) == 0 {
+		t.Fatal("empty owner constraint inventory")
+	}
+	for _, check := range constraints {
 		name := check.name
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
 			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
 			if err := checkDatabase(ctx, reader); err == nil {
-				t.Fatal("reader admitted without required journal check")
+				t.Fatal("reader admitted without required financial constraint identity")
 			}
 		})
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored financial constraint refused", err)
+		}
+		if check.kind != "c" {
+			continue
+		}
 		for _, mode := range []string{"NOT ENFORCED", "NOT VALID"} {
 			t.Run(name+" "+mode, func(t *testing.T) {
 				// Keep the actual enforced constraint intact while testing a
@@ -1168,6 +1193,36 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}
 			})
+		}
+	}
+	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
+		const table = "wlt.customer_funding_journal"
+		const key = "customer_funding_journal_provider_id_provider_reference_key"
+		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT "+key+" TO fixture_original_key")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT fixture_original_key TO "+key)
+		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ADD CONSTRAINT "+key+" UNIQUE (funding_id,provider_reference)")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DROP CONSTRAINT "+key)
+		if err := checkDatabase(ctx, reader); err == nil {
+			t.Fatal("reader admitted an unrelated unique key under the required name")
+		}
+	})
+	for _, column := range []struct{ relation, name string }{
+		{"customer_funding_journal", "amount_yer"},
+		{"store_commercial_agreement_proposals", "change_reason"},
+		{"store_commercial_agreement_decisions", "reason"},
+		{"order_payment_allocations", "total_yer"},
+		{"order_payment_releases", "reason"},
+	} {
+		t.Run(column.relation+"/"+column.name+" nullable", func(t *testing.T) {
+			statement := "ALTER TABLE wlt." + column.relation + " ALTER COLUMN " + column.name
+			executeFixture(t, ctx, owner, statement+" DROP NOT NULL")
+			defer executeFixture(t, ctx, owner, statement+" SET NOT NULL")
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted a nullable required financial column")
+			}
+		})
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored not-null constraint refused", err)
 		}
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
