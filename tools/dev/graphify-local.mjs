@@ -50,10 +50,12 @@ export function evaluateIndex(stored, current, graphHash) {
   if (stored.graphSha256 !== graphHash) return blocked("graph changed since last verified local stamp; revision is unverified");
   const gaps = [];
   if (stored.engineVersion !== current.engineVersion) gaps.push("indexed engine differs");
-  if (stored.branch !== current.branch) gaps.push("indexed branch differs");
   if (current.unsafeTracked || current.unsafeUntracked) gaps.push("source paths require safe admission");
-  if (stored.head !== current.head) gaps.push("indexed HEAD differs from current HEAD");
-  if (stored.worktree !== current.worktree) gaps.push("local tracked, staged or untracked changes are not proven indexed");
+  // Native Git ignore handling distinguishes tracked and untracked paths.
+  // The admitted content inventory retains that distinction but not HEAD,
+  // staged object IDs or dirty-state bookkeeping.
+  if (!/^[a-f0-9]{64}$/.test(stored.sourceContent ?? "") || stored.sourceContent !== current.sourceContent)
+    gaps.push("current source content is not proven indexed");
   return { status: gaps.length ? "INVALIDATED" : "PASS", queryable: true, reason: gaps.length ? gaps.join("; ") : null };
 }
 
@@ -267,7 +269,7 @@ function refresh(force = false) {
     const plan = planSync(stored, before, oldDigest);
     if (plan === "deferred") throw new Error("BLOCKED: source paths require safe admission");
     if (!force && plan === "current") {
-      process.stdout.write("PASS: local Graphify index already matches current checkout\n");
+      process.stdout.write("PASS: verified graph already matches current admitted source content\n");
       return;
     }
     const reuse = prepareCandidate(stored, before, oldDigest, force);
@@ -292,7 +294,7 @@ function refresh(force = false) {
     if (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0 || !Array.isArray(parsed.links))
       throw new Error("FAIL: local Graphify refresh produced an invalid graph");
     const next = { version: stampVersion, repository: after.repository, branch: after.branch,
-      head: after.head, worktree: after.worktree, engineVersion: after.engineVersion,
+      head: after.head, sourceContent: after.sourceContent, engineVersion: after.engineVersion,
       graphSha256: sha256(graphBytes), nativeStateSha256: inspectCandidate() };
     const tempGraph = graph + "." + process.pid + ".tmp";
     const tempStamp = stamp + "." + process.pid + ".tmp";
@@ -408,7 +410,8 @@ function coverage(paths) {
       ...result, coverageKind: "FILE_NODE_MEMBERSHIP_ONLY",
       branch: before.current.branch, head: before.current.head,
       indexedHead: before.indexed?.head ?? null, indexedBranch: before.indexed?.branch ?? null, graphSha256: before.graphDigest,
-      sourceFingerprint: before.current.worktree, engineVersion: before.current.engineVersion,
+      sourceFingerprint: before.current.sourceContent, indexedSourceFingerprint: before.indexed?.sourceContent ?? null,
+      engineVersion: before.current.engineVersion,
       indexedEngineVersion: before.indexed?.engineVersion ?? null,
     }, null, 2) + "\n");
     if (result.coverage !== "PASS") process.exitCode = 2;
@@ -447,7 +450,7 @@ function main() {
       reason: assessment.reason, branch: current.branch, head: current.head,
       indexedHead: indexed?.head ?? null, indexedBranch: indexed?.branch ?? null, dirty: current.dirty,
       engineVersion: current.engineVersion, indexedEngineVersion: indexed?.engineVersion ?? null,
-      graphSha256: graphDigest, sourceFingerprint: current.worktree,
+      graphSha256: graphDigest, sourceFingerprint: current.sourceContent, indexedSourceFingerprint: indexed?.sourceContent ?? null,
       refreshing: existsSync(lock), unsafeTracked: current.unsafeTracked, unsafeUntracked: current.unsafeUntracked,
       lockReview: existsSync(lock) ? (() => {
         try {

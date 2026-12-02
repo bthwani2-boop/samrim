@@ -144,7 +144,7 @@ export function captureSourceSnapshot(checkout, { requireBranch = false, require
   return {
     repository: git.checkout.replaceAll("\\", "/").toLowerCase(),
     ...before, ...(requireCommitted ? { tree: treeId } : {}),
-    worktree, dirty,
+    worktree, dirty, sourceContent: admission.digest,
     unsafeTracked: admission.unsafeTracked.length,
     unsafeUntracked: admission.unsafeUntracked.length, files: admission.files,
   };
