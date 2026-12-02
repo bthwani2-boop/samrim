@@ -26,6 +26,12 @@ const (
 	identityInitialRootFixture
 )
 
+const (
+	identityReadbackDatabase = "bthwani_identity_test"
+	identityRestoreDatabase  = "bthwani_identity_restore_test"
+	identityReadbackRole     = "bthwani_identity_test_owner"
+)
+
 type identityFixtureProfile struct {
 	database, role, urlEnv, schemaPrefix string
 	containerEnv, containerName          string
@@ -34,9 +40,9 @@ type identityFixtureProfile struct {
 func identityProfile(target identityFixtureTarget) (identityFixtureProfile, bool) {
 	switch target {
 	case identityReadbackFixture:
-		return identityFixtureProfile{"bthwani_refoundation", "bthwani_ci", "IDENTITY_TEST_DATABASE_URL", "identity_test_agent03_", "", ""}, true
+		return identityFixtureProfile{identityReadbackDatabase, identityReadbackRole, "IDENTITY_TEST_DATABASE_URL", "identity_test_agent03_", "", ""}, true
 	case identityRefreshFixture:
-		return identityFixtureProfile{"bthwani_refoundation", "bthwani_ci", "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
+		return identityFixtureProfile{identityReadbackDatabase, identityReadbackRole, "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
 	case identityCaptainFixture:
 		return identityFixtureProfile{"refoundation_captain_agent02", "bt_cap_s02", "BTHWANI_CAPTAIN_TEST_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
 	case identityOperatorAdminFixture:
@@ -65,6 +71,15 @@ func disposableIdentityURL(raw string, target identityFixtureTarget) bool {
 	return ok && len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
 		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
 	}) == -1
+}
+
+func TestDedicatedIdentityReadbackFixture(t *testing.T) {
+	for _, target := range []identityFixtureTarget{identityReadbackFixture, identityRefreshFixture} {
+		p, ok := identityProfile(target)
+		if !ok || p.database != "bthwani_identity_test" || p.role != "bthwani_identity_test_owner" {
+			t.Fatal("Identity readback must use its dedicated database and fixture owner")
+		}
+	}
 }
 
 func TestDisposableIdentityURLAdmission(t *testing.T) {
@@ -162,7 +177,7 @@ func freshIdentityFixture(t *testing.T, target identityFixtureTarget) (*sql.DB, 
 	}
 	defer tx.Rollback()
 	var admitted bool
-	err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3) FROM pg_catalog.pg_roles r WHERE r.rolname=current_user", p.database, p.role, schema).Scan(&admitted)
+	err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid) AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3) FROM pg_catalog.pg_roles r WHERE r.rolname=current_user", p.database, p.role, schema).Scan(&admitted)
 	if err != nil || !admitted {
 		t.Fatal("fixture requires exact unprivileged principal and new schema")
 	}

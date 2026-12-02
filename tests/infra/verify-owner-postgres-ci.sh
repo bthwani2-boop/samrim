@@ -591,6 +591,28 @@ for executable in identity-session.test identity dsh-discovery.test dsh-storeava
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
 done
 
+# Identity persistence and restore share only the Identity fixture owner.
+# No DSH or WLT database is provisioned in this disposable stage.
+start_stage bthwani-ci-identity-pg bthwani_identity_test_owner bthwani_identity_test
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c "CREATE DATABASE bthwani_identity_restore_test OWNER bthwani_identity_test_owner TEMPLATE template0;" \
+  -c "REVOKE ALL ON DATABASE bthwani_identity_test, bthwani_identity_restore_test FROM PUBLIC;"
+run_test "$current" /agent02/services/identity/backend/internal/session \
+  /agent02/bin/identity-session.test '^TestPostgresIdentitySessionReadback$' 'TestPostgresIdentitySessionReadback' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true -e IDENTITY_RESTORE_CI_TEST=true \
+  -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password" \
+  -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_identity_test_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_test?sslmode=disable"
+run_test "$current" /agent02/services/identity/backend/internal/session \
+  /agent02/bin/identity-session.test '^TestPersistentIdentityPostgres$' 'TestPersistentIdentityPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_identity_test_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_test?sslmode=disable"
+restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bthwani_identity_test_owner \
+  -d bthwani_identity_restore_test \
+  -c "SELECT count(*) FROM pg_namespace WHERE nspname ~ '^identity_test_agent03_[a-f0-9]{16}$';")"
+[[ "$restored_identity" == '1' ]] || { echo "Identity restore must produce one isolated schema" >&2; exit 1; }
+echo 'IDENTITY_DISPOSABLE_RESTORE_PASS real_postgresql=true active_and_revoked_authorizations=true'
+finish_stage
+
 start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation
 # The DSH cart and checkout proof uses the native spatial owner in this
 # disposable regression database, not an extension in an Identity/WLT owner DB.
@@ -601,7 +623,6 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_dsh_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_dsh_owner TEMPLATE template0;" \
-  -c "CREATE DATABASE bthwani_refoundation_identity_restore OWNER bthwani_ci TEMPLATE template0;" \
   -c "REVOKE ALL ON DATABASE bthwani_dsh_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime;"
 # The persistent-registration boundary fixture consumes the real serving ACL.
@@ -616,20 +637,6 @@ for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
   docker exec "$current" sh -c \
     "set -e; for f in /agent02/services/dsh/database/schema/*.sql; do sed 's/__SCHEMA__/dsh_test_seed_boundary/g' \"\$f\" | psql -X -q -v ON_ERROR_STOP=1 -U $boundary_owner -d $boundary_db; done"
 done
-run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestPostgresIdentitySessionReadback$' 'TestPostgresIdentitySessionReadback' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true -e IDENTITY_RESTORE_CI_TEST=true \
-  -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password" \
-  -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_ci:${ci_password}@127.0.0.1:5432/bthwani_refoundation?sslmode=disable"
-run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestPersistentIdentityPostgres$' 'TestPersistentIdentityPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_ci:${ci_password}@127.0.0.1:5432/bthwani_refoundation?sslmode=disable"
-restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bthwani_ci \
-  -d bthwani_refoundation_identity_restore \
-  -c "SELECT count(*) FROM pg_namespace WHERE nspname ~ '^identity_test_agent03_[a-f0-9]{16}$';")"
-[[ "$restored_identity" == '1' ]] || { echo "Identity restore must produce one isolated schema" >&2; exit 1; }
-echo 'IDENTITY_DISPOSABLE_RESTORE_PASS real_postgresql=true active_and_revoked_authorizations=true'
 run_test "$current" /agent02/services/dsh/backend/internal/discovery \
   /agent02/bin/dsh-discovery.test "$discovery_pattern" "$discovery_expected" \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
