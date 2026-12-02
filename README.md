@@ -76,7 +76,7 @@ Expo configuration obtains mobile keys from explicitly provided variables or the
 
 ## Native Spec Kit and applicable Graphify
 
-Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for the authoritative tool applicability and evidence contract. Native Spec Kit is required for every repository engineering task. Use the native CLI directly, including through authorized remote control; agent integration management and integrity checks are conditional as defined by AGENTS.md. Preserve managed assets and use the project constitution as a router, not another governance authority.
+Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for authoritative tool applicability, managed assets and evidence. For an applicable Spec Kit task, use the native CLI directly:
 
     specify version
     specify check
@@ -90,7 +90,7 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-Graphify is local-only; apply the human task scope under the [authoritative lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, one command creates, updates or repairs the index, including safe local changes:
+For applicable local relationship analysis, follow the [Graphify lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, create, update or repair the index using:
 
     node tools/dev/graphify-local.mjs
 
@@ -100,7 +100,7 @@ Explore the published graph without rebuilding it:
     node tools/dev/graphify-local.mjs affected "symbol"
     node tools/dev/graphify-local.mjs cycles
 
-The default command is `sync`: it reuses exact current output and verified native incremental state, rebuilding cleanly when necessary. Use `refresh` only for a deliberate full rebuild. Verified older graphs remain queryable with an INVALIDATED warning. No fixed extraction deadline, automatic scheduler, Git hook or CI gate is required. If relying on the graph as current evidence, verify the actual query, exact provenance and supported-path membership:
+The default command is `sync`; see AGENTS.md for incremental reuse, deliberate `refresh`, and stale or invalidated graph handling. For current graph evidence, use:
 
     node tools/dev/graphify-local.mjs status
     node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
