@@ -47,9 +47,8 @@ export function admitsFormMediaType(headers: Headers): boolean {
   return media !== null && /^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
 }
 function admitFrame(headers: Headers, options: BodyOptions): Frame {
-  const { maxBytes, timeoutMs, mode } = options;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0) ||
-      !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
+  const { maxBytes, mode } = options;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0)) {
     throw new HttpBodyError("bounds", "Invalid body bounds");
   }
   options.admitHeaders?.(headers);
@@ -165,19 +164,29 @@ export function decodeHTTPText(bytes: Uint8Array, maxTextLength?: number): strin
 /** The single framing, byte-stream ownership and deadline engine. Owner policy
  * is admitted before acquisition; projection is part of the same lifetime. */
 export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T): Promise<T> {
-  const expires = Math.min(performance.now() + options.timeoutMs, options.expiresAt ?? Infinity);
+  const startedAt = performance.now();
+  const { timeoutMs, expiresAt, signal } = options;
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let interrupt: (() => void) | undefined;
   let ended = false;
   let finished = false;
-  const assertCurrent = () => {
-    if (options.signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-    if (finished || performance.now() >= expires) throw new HttpBodyError("deadline", "Body read deadline exceeded");
-  };
   try {
+    // Retain the original body for cleanup, but admit its lifetime before
+    // reading metadata, acquiring a reader or projecting even an empty body.
     body = message.body;
+    if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 ||
+        !Number.isFinite(startedAt) || (expiresAt !== undefined && !Number.isFinite(expiresAt))) {
+      throw new HttpBodyError("bounds", "Invalid body deadline");
+    }
+    const expires = Math.min(startedAt + timeoutMs, expiresAt ?? Infinity);
+    const assertCurrent = () => {
+      if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
+      if (finished || !(performance.now() < expires)) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+    };
+
     assertCurrent();
     const frame = admitFrame(message.headers, options);
     assertCurrent();
@@ -193,9 +202,10 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     assertCurrent();
     const stopped = new Promise<never>((_, reject) => {
       interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
-      options.signal?.addEventListener("abort", interrupt, { once: true });
+      signal?.addEventListener("abort", interrupt, { once: true });
       timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.max(1, Math.ceil(expires - performance.now())));
     });
+
     const result = await Promise.race([stopped, (async () => {
       const buffer = new Uint8Array(frame.ceiling);
       let used = 0;
@@ -219,7 +229,7 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
   } finally {
     finished = true;
     if (timer !== undefined) clearTimeout(timer);
-    if (interrupt) options.signal?.removeEventListener("abort", interrupt);
+    if (interrupt) signal?.removeEventListener("abort", interrupt);
     if (reader) {
       const acquired = reader;
       if (!ended) void discard(() => acquired);

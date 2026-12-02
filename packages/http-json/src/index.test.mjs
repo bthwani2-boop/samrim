@@ -477,6 +477,39 @@ test("body reader cancels only the original unacquired stream, not a substituted
   assert.deepEqual({ original, substitute, reads }, { original: 1, substitute: 0, reads: 1 });
 });
 
+test("body admission requires a finite explicit monotonic expiry before acquiring or projecting data", async () => {
+  for (const expiresAt of [NaN, Infinity, -Infinity, null, "1000"]) {
+    let pulls = 0;
+    let cancels = 0;
+    const body = new ReadableStream({
+      pull() { pulls++; },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 });
+    await assert.rejects(readBoundedBody({ headers, body }, {
+      mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt,
+    }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
+    assert.deepEqual({ pulls, cancels, locked: body.locked }, { pulls: 0, cancels: 1, locked: false });
+    await assert.rejects(readBoundedBody(new Response(null), {
+      mode: "empty", maxBytes: 0, timeoutMs: 1000, expiresAt,
+    }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
+  }
+});
+
+test("an optional finite fractional expiry is admitted and an elapsed expiry is rejected", async t => {
+  let now = 10;
+  t.mock.method(performance, "now", () => now);
+  for (const mode of ["json", "empty"]) {
+    const make = () => mode === "json" ? new Response("{}", { headers }) : new Response(null);
+    const options = { mode, maxBytes: mode === "json" ? 32 : 0, timeoutMs: 1000 };
+    const expected = mode === "json" ? "{}" : "";
+    assert.equal(await readBoundedBody(make(), options, decodeHTTPText), expected);
+    assert.equal(await readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), expected);
+    now = 20.5;
+    await assert.rejects(readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), { kind: "deadline" });
+    now = 10;
+  }
+});
+
 test("body projection is within the original absolute lifetime, not a new deadline", async t => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
