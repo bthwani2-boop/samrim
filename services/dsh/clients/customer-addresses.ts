@@ -34,6 +34,9 @@ export type DeliveryServiceability = Readonly<{
 
 const idRule = /^addr-[a-f0-9]{32}$/;
 const pageLimit = 20;
+// Twenty records may each contain 380 supplementary scalars, escaped as
+// twelve JSON bytes per scalar, plus bounded IDs and the remaining fields.
+export const customerAddressPageMaxBytes = 128 * 1024;
 const changeKeys = ["cityId", "label", "details", "latitude", "longitude", "expectedVersion"] as const;
 const addressKeys = ["id", "cityId", "label", "details", "latitude", "longitude", "version"] as const;
 
@@ -150,7 +153,7 @@ export async function listCustomerAddresses(origin: string, bearer: string, acto
   requireRequest(after === undefined || isCustomerAddressId(after));
   const operation = dshOperations.listCurrentCustomerAddresses;
   const path = after === undefined ? operation.path : operation.path + "?after=" + after;
-  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal);
+  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerAddressPageMaxBytes);
   ensureCurrent(signal);
   return parseCustomerAddressPage(value, actor, after);
 }

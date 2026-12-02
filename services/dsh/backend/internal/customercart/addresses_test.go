@@ -147,9 +147,18 @@ func verifyAddressesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 		t.Fatalf("durable readback %d %d %v", count, version, err)
 	}
 	for n := 2; n <= 21; n++ {
-		run("PUT", fmt.Sprintf("/v1/addresses/addr-%032x", n), "customer-a", addressInput(), 200)
+		fullAddress := addressInput()
+		fullAddress["label"] = strings.Repeat("<", 80)
+		fullAddress["details"] = strings.Repeat("<", 300)
+		run("PUT", fmt.Sprintf("/v1/addresses/addr-%032x", n), "customer-a", fullAddress, 200)
 	}
-	if err := json.Unmarshal(run("GET", "/v1/addresses", "customer-a", nil, 200), &page); err != nil || len(page.Items) != 20 || page.NextCursor == "" {
+	firstPage := run("GET", "/v1/addresses", "customer-a", nil, 200)
+	// Native Go response encoding escapes HTML-sensitive text. The complete
+	// valid page exceeds the former SDK text ceiling but fits the contract.
+	if len(firstPage) <= 32*1024 || len(firstPage) > 128*1024 {
+		t.Fatalf("full address page outside expected response budget: %d", len(firstPage))
+	}
+	if err := json.Unmarshal(firstPage, &page); err != nil || len(page.Items) != 20 || page.NextCursor == "" {
 		t.Fatal("first page")
 	}
 	cursor := page.NextCursor

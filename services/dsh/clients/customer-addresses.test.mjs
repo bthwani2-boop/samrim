@@ -238,3 +238,24 @@ test("address commands and owner projections capture exact data without rereadin
   assert.deepEqual(parseDeliveryServiceability({...service,evidence:new Proxy(evidence,{get:fail})},actor,"store-a",id),service);
   assert.equal(calls,0);
 });
+
+test("full contracted address page admits escaped Unicode within the bounded owner response", async t => {
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    ...address, id: "addr-" + (i + 1).toString(16).padStart(32, "0"), cityId: "a".repeat(64),
+    label: "\u{1f600}".repeat(80), details: "\u{1f600}".repeat(300), version: Number.MAX_SAFE_INTEGER,
+  }));
+  const full = { actorId: actor, items, nextCursor: items.at(-1).id };
+  const raw = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00");
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  t.mock.method(globalThis, "fetch", async () => new Response(body, { headers: {
+    "Content-Type": "application/json", "Cache-Control": "no-store",
+  } }));
+  assert.deepEqual(await listCustomerAddresses(origin, bearer, actor), full);
+  body = raw.padEnd(128 * 1024, " ");
+  assert.deepEqual(await listCustomerAddresses(origin, bearer, actor), full);
+  body += " ";
+  await assert.rejects(listCustomerAddresses(origin, bearer, actor), invalid);
+  body = JSON.stringify({ ...full, items: [...items, { ...items.at(-1), id: "addr-" + "f".repeat(32) }] });
+  await assert.rejects(listCustomerAddresses(origin, bearer, actor), invalid);
+});

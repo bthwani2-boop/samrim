@@ -3,7 +3,10 @@ paths:
     get:
       operationId: listCurrentCustomerAddresses
       summary: List addresses belonging to the current verified Customer
-      description: Bounded live keyset read. No serviceability or delivery authorization is implied.
+      description: >-
+        Bounded live keyset read of up to 20 addresses. The UTF-8 JSON success
+        representation is bounded to 131072 bytes, including escaped Unicode.
+        No serviceability or delivery authorization is implied.
       security:
         - OpaqueSession: []
       parameters:

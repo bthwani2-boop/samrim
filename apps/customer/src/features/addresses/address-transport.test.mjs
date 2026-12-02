@@ -474,3 +474,33 @@ test("address Web boundary accepts full contracted escaped Unicode without owner
   }
   assert.equal(f.calls.length, 2);
 });
+
+test("Web address reads admit a full contracted page without relaxing smaller operations", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    ...address, id: "addr-" + (i + 1).toString(16).padStart(32, "0"), cityId: "a".repeat(64),
+    label: "\u{1f600}".repeat(80), details: "\u{1f600}".repeat(300), version: Number.MAX_SAFE_INTEGER,
+  }));
+  const full = { actorId: actor, items, nextCursor: items.at(-1).id };
+  const raw = JSON.stringify(full);
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async url => {
+    const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: session(), renewalRequired: false }, { headers });
+    return new Response(body, { headers, status });
+  });
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor)).page, full);
+  body = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00").padEnd(128 * 1024, " ");
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor)).page, full);
+  body += " ";
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  body = JSON.stringify({ actorId: actor, address }).padEnd(32769, " ");
+  await assert.rejects(readVerifiedAddress(signal(), actor, id), { code: "OWNER_UNAVAILABLE" });
+  status = 400;
+  body = JSON.stringify({ error: "INVALID_REQUEST" }).padEnd(32769, " ");
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+});

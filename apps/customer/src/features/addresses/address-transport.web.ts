@@ -1,4 +1,4 @@
-import { type CustomerAddressChange, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
+import { type CustomerAddressChange, customerAddressPageMaxBytes, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation, verifyAddressActor } from "./address-session.ts";
@@ -28,7 +28,8 @@ async function execute<T extends { actorId: string }>(
       try {
         lifetime.throwIfAborted();
         if (reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 32 * 1024, timeoutMs: 2000 });
+          const maxBytes = kind === "list" && reply.status === 200 ? customerAddressPageMaxBytes : 32 * 1024;
+          const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes, timeoutMs: 2000 });
           lifetime.throwIfAborted();
           if (reply.status === 200) {
             value = parse(body, before.actorId);
