@@ -1,4 +1,4 @@
-import { DshPublicError, isPublicId, parseRegistrationAttempt, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange } from "@bthwani/dsh";
+import { DshPublicError, isDateTime, isPublicId, parseRegistrationAttempt, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 
 export type RecoveryPort = {
@@ -19,13 +19,16 @@ function parse(raw: string | null): Attempt | null {
     const value = JSON.parse(raw);
     if (!value || typeof value !== "object" || Array.isArray(value) ||
       JSON.stringify(value) !== raw || Object.keys(value).length !== 3 ||
-      !Object.hasOwn(value, "expectedVersion") || !Object.hasOwn(value, "pausedUntil") || !Object.hasOwn(value, "attempt") ||
-      !Number.isSafeInteger(value.expectedVersion) || value.expectedVersion < 1 ||
-      value.expectedVersion >= Number.MAX_SAFE_INTEGER ||
-      (value.pausedUntil !== null && (typeof value.pausedUntil !== "string" || !Number.isFinite(Date.parse(value.pausedUntil))))) throw Error();
+      !Object.hasOwn(value, "expectedVersion") || !Object.hasOwn(value, "pausedUntil") || !Object.hasOwn(value, "attempt")) throw Error();
+    const { expectedVersion, pausedUntil } = value;
+    // Recover the original owner command, not a JavaScript-normalized instant.
+    // Use the same DSH admission as the first submission and retain its text.
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+      expectedVersion >= Number.MAX_SAFE_INTEGER ||
+      (pausedUntil !== null && !isDateTime(pausedUntil))) throw Error();
     const attempt = parseRegistrationAttempt(JSON.stringify(value.attempt));
     if (!attempt) throw Error();
-    return Object.freeze({ expectedVersion: value.expectedVersion, pausedUntil: value.pausedUntil, attempt: Object.freeze(attempt) });
+    return Object.freeze({ expectedVersion, pausedUntil, attempt: Object.freeze(attempt) });
   } catch { throw Error("AVAILABILITY_RECOVERY_INVALID"); }
 }
 async function digest(port: RecoveryPort, value: string) {
