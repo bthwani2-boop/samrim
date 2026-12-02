@@ -485,6 +485,35 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		"lines": []map[string]any{{"offerId": "offer-a", "quantity": 4}}}
 	status, body = runCart(t, handler, "PUT", "store-a", "customer-a", newOperation)
 	assertCartStatus(t, status, 404, body)
+	t.Run("UnpublishedStoreCleanup", func(t *testing.T) {
+		// A nonempty draft is rejected after unpublication, even if it
+		// only reduces an existing quantity. The owner still permits clearing.
+		reduction := map[string]any{"operationId": "cart-closed-reduce-01", "expectedVersion": 3,
+			"lines": []map[string]any{{"offerId": "offer-a", "quantity": 2}}}
+		status, body := runCart(t, handler, "PUT", "store-a", "customer-a", reduction)
+		assertCartStatus(t, status, 404, body)
+		status, body = runCart(t, handler, "GET", "store-a", "customer-a", nil)
+		assertCartStatus(t, status, 200, body)
+		var before Snapshot
+		if err := json.Unmarshal(body, &before); err != nil || before.Version != 3 ||
+			len(before.Lines) != 1 || before.Lines[0].Quantity != 3 || before.Lines[0].PreviewAvailable {
+			t.Fatalf("closed Store rejection changed draft: %s %v", body, err)
+		}
+		clear := map[string]any{"operationId": "cart-closed-clear-01", "expectedVersion": 3, "lines": []map[string]any{}}
+		for _, wantReplay := range []bool{false, true} {
+			status, body = runCart(t, handler, "PUT", "store-a", "customer-a", clear)
+			assertCartStatus(t, status, 200, body)
+			var result ChangeResult
+			if err := json.Unmarshal(body, &result); err != nil || result.Replay != wantReplay ||
+				result.Cart.Version != 4 || len(result.Cart.Lines) != 0 {
+				t.Fatalf("closed Store clear failed: %s %v", body, err)
+			}
+		}
+		var version, commands, lines int
+		if err := db.QueryRowContext(ctx, "SELECT version,(SELECT count(*) FROM "+schema+".customer_cart_commands WHERE actor_id='customer-a' AND store_id='store-a'),(SELECT count(*) FROM "+schema+".customer_cart_lines WHERE actor_id='customer-a' AND store_id='store-a') FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-a'").Scan(&version, &commands, &lines); err != nil || version != 4 || commands != 4 || lines != 0 {
+			t.Fatalf("closed Store cleanup durable state mismatch: %d/%d/%d %v", version, commands, lines, err)
+		}
+	})
 	t.Run("BulkUnavailableCleanup", func(t *testing.T) {
 		for _, q := range []string{
 			"INSERT INTO " + schema + ".products(id,store_id,name,active) VALUES ('cleanup-p1','store-b','Unavailable one',true),('cleanup-p2','store-b','Unavailable two',true)",

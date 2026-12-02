@@ -152,7 +152,7 @@ export default function CartScreen() {
         setError(code === "CART_VERSION_OR_OPERATION_CONFLICT"
           ? "تغيّرت السلة. حدّث البيانات قبل إعادة التعديل."
           : code === "STORE_OR_OFFER_NOT_AVAILABLE"
-            ? "المتجر أو المنتج لم يعد متاحًا بهذه الكمية. حدّث السلة."
+            ? "المتجر أو المنتج لم يعد متاحًا بهذه الكمية. حدّث السلة، وإذا لم يعد المتجر متاحًا ففرّغها بالكامل."
             : code === "UNAUTHORIZED" ? "انتهت جلسة العميل. أعد تسجيل الدخول."
               : "تعذّر تحديث السلة.");
       }
@@ -221,7 +221,7 @@ export default function CartScreen() {
                   مجموع الصنف التقديري: {formatExactYer(previewLineSubtotalYer(line))} ريال يمني
                 </Text>
                 {!line.previewAvailable ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>
-                  الكمية الحالية غير متاحة. يمكنك تقليلها أو إزالة المنتج.
+                  الكمية الحالية غير متاحة.
                 </Text> : null}
                 <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   <Pressable accessibilityRole="button" accessibilityLabel="تقليل الكمية"
@@ -281,6 +281,7 @@ export default function CartScreen() {
                 {preview.unavailableLines > 0 ? (
                   <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>
                     عروض غير متاحة: {preview.unavailableLines}. لم تدخل في الإجمالي التقديري.
+                    إذا كان المتجر متاحًا، يمكنك تقليل الكميات أو إزالة المنتجات غير المتاحة. إذا لم يعد المتجر متاحًا، يمكنك تفريغ السلة بالكامل.
                   </Text>
                 ) : null}
                 {ownerMerchandise && ownerMerchandise.cartVersion === view.cart.version &&
