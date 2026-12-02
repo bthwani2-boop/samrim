@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { listOperatorCaptainInterest } from "./captain-interest.ts";
 import { readApprovedCaptainStanding, requestCaptainApplication } from "./captain-standing.ts";
 import { DshPublicError, endpoint } from "./client-core.ts";
 import { readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
@@ -148,4 +151,59 @@ test("canonical origin policy preserves the narrower storefront and cart audienc
       { status: 400, code: "INVALID_REQUEST" });
   }
   assert.equal(calls, 0);
+});
+
+test("private transport refuses credentials on undeclared owner routes or methods before dispatch", async t => {
+  const calls = t.mock.method(globalThis, "fetch", async () => Response.json({ ok: true }, {
+    headers: { "Cache-Control": "no-store" },
+  }));
+  const bearer = "A".repeat(43);
+  for (const [route, method] of [
+    ["/v1/unknown", "GET"],
+    ["/v1/public/stores", "GET"],
+    ["/v1/stores/store-a/availability", "POST"],
+    ["/v1/operators/captain-interest/123/contact", "GET"],
+    ["/v1/operators/captain-interest//contact", "PATCH"],
+  ]) {
+    await assert.rejects(privateOwnerRequest("http://127.0.0.1:3202", route, bearer, method),
+      { status: 0, code: "DSH_ENDPOINT_UNSAFE" });
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});
+
+test("owner endpoint separates query data from its configured authority and path", () => {
+  const origin = "http://127.0.0.1:3202";
+  const params = new URLSearchParams({ city: "https://example.invalid/?x=1#fragment", before: "9007199254740991" });
+  const target = endpoint(origin, "/v1/operators/captain-interest?" + params.toString());
+  assert.equal(target.origin, origin);
+  assert.equal(target.pathname, "/v1/operators/captain-interest");
+  assert.equal(target.searchParams.get("city"), params.get("city"));
+  assert.equal(target.searchParams.get("before"), params.get("before"));
+});
+
+test("real loopback HTTP preserves the selected owner route and denies undeclared credential destinations", async t => {
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push({ method: req.method, target: req.url, bearer: req.headers.authorization });
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end('{"items":[]}');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const bearer = "A".repeat(43);
+  const city = "https://example.invalid/?x=1#fragment";
+  await assert.rejects(privateOwnerRequest(base, "/v1/unregistered", bearer, "GET"),
+    { code: "DSH_ENDPOINT_UNSAFE" });
+  await assert.rejects(privateOwnerRequest(base, "/v1/operators/captain-interest", bearer, "POST"),
+    { code: "DSH_ENDPOINT_UNSAFE" });
+  assert.deepEqual(await listOperatorCaptainInterest(base, bearer, { city, before: Number.MAX_SAFE_INTEGER }), { items: [] });
+  const expected = new URLSearchParams({ limit: "20", before: String(Number.MAX_SAFE_INTEGER), city });
+  assert.deepEqual(calls, [{
+    method: "GET", target: `/v1/operators/captain-interest?${expected}`, bearer: `Bearer ${bearer}`,
+  }]);
 });

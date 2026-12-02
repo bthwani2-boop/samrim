@@ -206,17 +206,17 @@ test("private rejection evidence is bound to the requested operation and owner f
   }
 });
 
-test("unrecognised route and unavailable error body cannot confer definitive rejection", async t => {
+test("unrecognised route is denied before dispatch and unavailable error cannot confer definitive rejection", async t => {
   let response = json({ code: "STORE_NOT_FOUND" }, 404);
   const mock = t.mock.method(globalThis, "fetch", async () => response);
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 404, "STORE_NOT_FOUND");
   response = json({ code: "STORE_NOT_FOUND" }, 404);
   await errorCode(() => privateOwnerRequest(origin, "/v1/operators/cities/sanaa/delivery-policy", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
   response = json({ code: "STORE_NOT_FOUND" }, 404);
-  await errorCode(() => privateOwnerRequest(origin, "/v1/unknown", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+  await errorCode(() => privateOwnerRequest(origin, "/v1/unknown", bearer, "GET"), 0, "DSH_ENDPOINT_UNSAFE");
   response = json({ code: "private server detail" }, 500);
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 503, "OWNER_UNAVAILABLE");
-  assert.equal(mock.mock.callCount(), 4);
+  assert.equal(mock.mock.callCount(), 3);
 });
 
 test("DSH rejects header delivery at or beyond the elapsed deadline before its timer", async t => {

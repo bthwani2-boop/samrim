@@ -36,18 +36,28 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   return root;
 }
 
+/** Compose an owner-relative path without ever resolving untrusted data as
+ * an authority. The caller's route-specific admission still owns selectors.
+ * Do not normalize dot segments or accept alternate URL forms.
+ */
 export function endpoint(baseUrl: string, path: string): URL {
   const root = configuredOrigin(baseUrl);
-  const pathname = path.split("?")[0] ?? "";
-  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") ||
+  if (typeof path !== "string") throw new DshPublicError(0, "DSH_ENDPOINT_INVALID");
+  const separator = path.indexOf("?");
+  const pathname = separator === -1 ? path : path.slice(0, separator);
+  const search = separator === -1 ? "" : path.slice(separator);
+  if (!pathname.startsWith("/") || pathname.startsWith("//") || path.includes("\\") ||
     path.includes("#") || Array.from(path).some(character =>
       character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
     /(^|\/)(?:\.|%2e){1,2}(\/|$)/i.test(pathname)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  const target = new URL(path, root);
-  if (target.origin !== root.origin) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
-  return target;
+  // The URL already has the admitted scheme, host and port. Only path and
+  // query slots can be populated by resource selectors; never reparse them
+  // as a relative/absolute URL that can affect the network destination.
+  root.pathname = pathname;
+  root.search = search;
+  return root;
 }
 
 /** Bound the UTF-8 representation without allocating an encoded copy or

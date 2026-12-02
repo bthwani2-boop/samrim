@@ -274,10 +274,10 @@ test("real loopback HTTP rejection closes the abandoned owner stream and permits
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    await assert.rejects(privateOwnerRequest(base, "/v1/test", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
+    await assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
     const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
     assert.notEqual(await Promise.race([disconnected, timeout]), false, "socket remained open after rejected body");
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/test", bearer, "GET"), { recovered: true });
+    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
     assert.equal(requests, 2);
   } finally {
     clearTimeout(watchdog);
@@ -422,7 +422,7 @@ test("DSH header deadline aborts the transport without caller cancellation or re
     calls++;
     return new Promise(resolve => { deliver = resolve; });
   });
-  const result = privateOwnerRequest(origin, "/v1/test", bearer, "PATCH", {}, caller.signal)
+  const result = privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "PATCH", {}, caller.signal)
     .then(() => "SUCCESS", error => error.code);
   t.mock.timers.tick(10_000);
   await new Promise(resolve => setImmediate(resolve));
@@ -444,7 +444,7 @@ test("native synchronous transport rejection during cancellation remains classif
     caller.abort();
     throw new Error("native synchronous cancellation");
   });
-  await assert.rejects(privateOwnerRequest(origin, "/v1/test", bearer, "GET", undefined, caller.signal),
+  await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "GET", undefined, caller.signal),
     { code: "OWNER_RESPONSE_STALE" });
 });
 
@@ -484,14 +484,14 @@ test("real loopback HTTP header cancellation closes the request and allows recov
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    const pending = assert.rejects(privateOwnerRequest(base, "/v1/test", bearer, "GET", undefined, caller.signal),
+    const pending = assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET", undefined, caller.signal),
       { code: "OWNER_RESPONSE_STALE" });
     await first.promise;
     caller.abort();
     await pending;
     const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
     assert.notEqual(await Promise.race([closed.promise, timeout]), false);
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/test", bearer, "GET"), { recovered: true });
+    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
     assert.equal(requests, 2);
   } finally {
     clearTimeout(watchdog);
@@ -931,10 +931,10 @@ test("DSH actual private HTTP wire admission preserves read rejection and unknow
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = "http://127.0.0.1:" + server.address().port;
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
   raw = '{"version":200e-2,"evidence":{"distanceMetres":125.625}}';
-  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
 });
 
 test("bounded owner decoder checks unencoded declared octets without confusing decoded content encoding", async () => {
@@ -1017,10 +1017,10 @@ test("DSH actual HTTP wire rejects malformed Unicode without misclassifying a co
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = "http://127.0.0.1:" + server.address().port;
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
   raw = '{"name":"\\ud83d\\ude00"}';
-  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { name: "\u{1f600}" });
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { name: "\u{1f600}" });
 });
 
 test("Captain standing admits only data snapshots without invoking accessors", () => {

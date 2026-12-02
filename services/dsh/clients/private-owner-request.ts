@@ -122,7 +122,10 @@ const failurePolicies = {
   markOperatorCaptainInterestContacted: captainDetail,
 } satisfies Partial<Record<Operation, FailurePolicy>>;
 
-function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined {
+// The same owner-authored operation registry admits the outbound request
+// and interprets its rejection. Unknown paths/methods must never carry a
+// bearer, even when an otherwise trusted origin is configured.
+function admitPrivateOperation(url: URL, method: OwnerMethod): FailurePolicy {
   const segments = url.pathname.split("/");
   for (const [name, policy] of Object.entries(failurePolicies) as [Operation, FailurePolicy][]) {
     const operation = dshOperations[name];
@@ -131,11 +134,10 @@ function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined
     if (template.length === segments.length && template.every((part, index) =>
       part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
   }
-  return undefined;
+  throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
 }
 
-async function readFailure(response: Response, policy: FailurePolicy | undefined, signal?: AbortSignal): Promise<string | undefined> {
-  if (!policy) return undefined;
+async function readFailure(response: Response, policy: FailurePolicy, signal?: AbortSignal): Promise<string | undefined> {
   try {
     const body = await readBoundedOwnerJSON(response, policy.failureByteLimit ?? defaultTextLimit, policy.failureByteLimit, signal, "private-json");
     if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -164,6 +166,7 @@ export async function privateOwnerRequest(
   };
   const invalid = () => new DshPublicError(502, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
   const url = endpoint(baseUrl, path);
+  const policy = admitPrivateOperation(url, method);
   stale();
 
   let response: Response;
@@ -184,7 +187,7 @@ export async function privateOwnerRequest(
   return consumeOwnerResponse(response, async () => {
     stale();
     if (!response.ok) {
-      const code = await readFailure(response, failurePolicy(url, method), signal);
+      const code = await readFailure(response, policy, signal);
       stale();
       if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
       if (code !== undefined) throw new DshPublicError(response.status, code);
