@@ -334,7 +334,17 @@ docker @live watch --no-up --prune=false identity dsh wlt
 ```
 
 Watch requires the already provisioned isolated live services to be running.
-Never pass the serving project or serving environment to this command.
+Never pass the serving project or serving environment to Watch.
+
+To initialize the synthetic Sanaa registration references once in an empty
+live DSH registry, use the existing owner command. It refuses existing
+registration records and advances the public read revision in the same
+transaction.
+
+```powershell
+docker @live exec -e DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION=true dsh /usr/local/bin/dsh -mode isolated-seed -seed-profile development-registration
+```
+
 Compose watches each native build context, honoring its .dockerignore; no
 manual revision, Git delivery or application source mirror is needed. The
 explicit Dockerfile live target marks local-worktree source and cannot be

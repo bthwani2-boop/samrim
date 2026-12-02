@@ -17,6 +17,8 @@ services:
           path: ../services/identity
   dsh:
     image: bthwani/dsh:live
+    environment:
+      DSH_LOCAL_DEVELOPMENT_PROJECT: bthwani-live
     build:
       context: ../services/dsh
       dockerfile: backend/Dockerfile
