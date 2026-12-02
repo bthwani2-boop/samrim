@@ -59,6 +59,9 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 		if v.Status != want {
 			t.Fatalf("got %s want %s", v.Status, want)
 		}
+		if want != "SERVICEABLE" && v.DistanceFee != nil {
+			t.Fatalf("fee returned without geographic eligibility: %+v", v)
+		}
 		return v
 	}
 	exec("UPDATE " + schema + ".stores SET latitude=15.3,longitude=44.2 WHERE id='store-a'")
@@ -67,6 +70,9 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 	v := status("customer-a", "SERVICEABLE")
 	if v.Evidence == nil || v.Evidence.PolicyVersion != 1 || v.Evidence.AddressVersion != 1 || v.Evidence.StoreCityID != "sanaa" {
 		t.Fatalf("missing version evidence: %+v", v)
+	}
+	if v.DistanceFee != nil {
+		t.Fatal("returned a fee without a configured tariff")
 	}
 
 	// All geographic cases exercise the owner HTTP query against actual PostGIS,
@@ -104,9 +110,20 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 			}
 		})
 	}
+	exec("UPDATE " + schema + ".stores SET latitude=0,longitude=0 WHERE id='store-a'")
+	exec("UPDATE "+schema+".customer_addresses SET latitude=0,longitude=$1 WHERE actor_id='customer-a' AND id=$2", 2500*metresToDegrees, serviceAddressID)
+	exec("UPDATE "+schema+".service_city_delivery_policies SET radius_metres=30000,distance_bands=$1::jsonb WHERE city_id='sanaa'",
+		`[{"upToMeters":1000,"ratePerKmMinor":100},{"upToMeters":null,"ratePerKmMinor":200}]`)
+	priced := status("customer-a", "SERVICEABLE")
+	if priced.DistanceFee == nil || *priced.DistanceFee != (DistanceFeeEstimate{PolicyVersion: 1, DistanceMetres: 2500, FeeYER: "400"}) {
+		t.Fatalf("incorrect owner fee: %+v", priced.DistanceFee)
+	}
+	status("customer-b", "UNAVAILABLE")
+	exec("UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=1000 WHERE city_id='sanaa'")
+	status("customer-a", "UNSERVICEABLE")
 	exec("UPDATE " + schema + ".stores SET latitude=15.3,longitude=44.2 WHERE id='store-a'")
 	exec("UPDATE "+schema+".customer_addresses SET latitude=15.3,longitude=44.2 WHERE actor_id='customer-a' AND id=$1", serviceAddressID)
-	exec("UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=30000 WHERE city_id='sanaa'")
+	exec("UPDATE " + schema + ".service_city_delivery_policies SET radius_metres=30000,distance_bands=NULL WHERE city_id='sanaa'")
 
 	// Invalid canonical coordinates and radii cannot enter the database. Require
 	// the actual owner CHECK violation, not a successful but normalized point.

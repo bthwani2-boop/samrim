@@ -4,11 +4,17 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
+import { formatExactYer } from "../../components/format-exact-yer";
 import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession } from "../addresses/address-transport";
 import { serviceCityLabel } from "../location/serviceability";
 
 type Page = {items:CustomerAddress[];next:string|undefined};
-export default function DeliveryAddressReview({actorId,storeId,onSelectionChange}:Readonly<{actorId:string;storeId:string;onSelectionChange?:(address:Pick<CustomerAddress,"id"|"version">|null)=>void}>) {
+export default function DeliveryAddressReview({ actorId, storeId, onSelectionChange, showFeePreview = true }: Readonly<{
+  actorId: string;
+  storeId: string;
+  onSelectionChange?: (address: Pick<CustomerAddress, "id" | "version"> | null) => void;
+  showFeePreview?: boolean;
+}>) {
   const {theme}=useMobileAppearance();
   const [page,setPage]=useState<Page|null>(null);
   const [selection,setSelection]=useState<CustomerAddress|null>(null);
@@ -115,6 +121,10 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
         ?evidence&&evidence.storeCityId!==evidence.addressCityId?"مدينة المتجر تختلف عن مدينة عنوان التوصيل.":"المسافة الجغرافية تتجاوز نطاق المدينة الحالي."
         :"لا تتوفر أدلة كافية لاعتماد نطاق الخدمة."}
     </Text>:null}
+    {showFeePreview && current?.status === "SERVICEABLE" && current.distanceFeeEstimate
+      ? <Text testID="checkout-address-distance-fee-estimate" accessibilityLiveRegion="polite" style={{ color: theme.color }}>
+        تقدير رسوم المسافة لهذا العنوان: {formatExactYer(current.distanceFeeEstimate.feeYer)} ريال يمني (غير قابل للدفع)
+      </Text> : null}
     {current&&selection?<Link href={{pathname:"/addresses/[id]",params:{id:selection.id}}}
       style={{color:theme.interactiveText}}>تعديل العنوان المحدد</Link>:null}
     {evidence?<View testID="checkout-address-evidence" style={{gap:4}}>
@@ -124,6 +134,6 @@ export default function DeliveryAddressReview({actorId,storeId,onSelectionChange
       <Text style={{color:theme.colorSecondary}}>نسخة السياسة: {evidence.policyVersion}</Text>
     </View>:null}
     <Pressable accessibilityRole="button" style={action} onPress={reload}><Text style={{color:theme.interactiveText}}>إعادة التحقق من العناوين</Text></Pressable>
-    <Text style={{color:theme.colorSecondary}}>هذا التقييم لا يعتمد طريقة التوصيل أو رسومها أو تأكيد الطلب، ويعاد التحقق عند التأكيد.</Text>
+    <Text style={{color:theme.colorSecondary}}>تُراجع أهلية التوصيل والرسوم النهائية قبل تأكيد الطلب.</Text>
   </View>;
 }

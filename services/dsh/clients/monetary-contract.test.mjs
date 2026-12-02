@@ -84,7 +84,9 @@ test("public price keeps canonical numeric versus string split and wider estimat
   assert.equal(subtotal.test(String(max * maxQuantity)), true);
   assert.equal(subtotal.test(String(max * maxQuantity + 1n)), false);
   assert.deepEqual(schemas.CityDeliveryPolicyPreview.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
-  assert.deepEqual(schemas.CustomerCheckoutReview.properties.distanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
+  assert.deepEqual(schemas.CustomerDistanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
+  assert.equal(schemas.CustomerCheckoutReview.properties.distanceFeeEstimate.$ref, reference("CustomerDistanceFeeEstimate").$ref);
+  assert.deepEqual(schemas.CustomerDeliveryServiceability.properties.distanceFeeEstimate, reference("CustomerDistanceFeeEstimate"));
   const fee = new RegExp(schemas.AdvisoryDistanceFeeYer.pattern, "u");
   assert.equal(fee.test("0"), true);
   assert.equal(fee.test(String(maxFee)), true);

@@ -419,6 +419,15 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/MerchantCatalogOffer' }
         nextCursor: { $ref: '#/components/schemas/PublicId' }
+    CustomerDistanceFeeEstimate:
+      description: Advisory distance-band estimate from the same DSH policy snapshot as geographic eligibility.
+      type: object
+      additionalProperties: false
+      required: [policyVersion, distanceMetres, feeYer]
+      properties:
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
+        feeYer: { $ref: '#/components/schemas/AdvisoryDistanceFeeYer' }
     CustomerDeliveryServiceability:
       type: object
       additionalProperties: false
@@ -428,6 +437,7 @@ components:
         storeId: { $ref: '#/components/schemas/PublicId' }
         addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
         status: { type: string, enum: [SERVICEABLE, UNSERVICEABLE, UNAVAILABLE] }
+        distanceFeeEstimate: { $ref: '#/components/schemas/CustomerDistanceFeeEstimate' }
         evidence:
           type: object
           additionalProperties: false
@@ -439,6 +449,11 @@ components:
             policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
             radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
             distanceMetres: { type: number, minimum: 0 }
+      dependentSchemas:
+        distanceFeeEstimate:
+          required: [evidence]
+          properties:
+            status: { const: SERVICEABLE }
     CustomerAddress:
       type: object
       additionalProperties: false
@@ -615,16 +630,12 @@ components:
         recipientPurpose: { type: string, enum: [SELF, OTHER] }
         fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
         merchandise: { $ref: '#/components/schemas/CustomerCartMerchandiseEstimate' }
-        delivery: { $ref: '#/components/schemas/CustomerDeliveryServiceability' }
+        delivery:
+          $ref: '#/components/schemas/CustomerDeliveryServiceability'
+          not: { required: [distanceFeeEstimate] }
         distanceFeeEstimate:
           description: Non-payable DSH cumulative distance-band estimate from the same serviceability policy version; absent for pickup, unavailable tariff or ineligible address. No WLT allocation or payable quote.
-          type: object
-          additionalProperties: false
-          required: [policyVersion, distanceMetres, feeYer]
-          properties:
-            policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-            distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
-            feeYer: { $ref: '#/components/schemas/AdvisoryDistanceFeeYer' }
+          $ref: '#/components/schemas/CustomerDistanceFeeEstimate'
         storeSchedule:
           type: object
           additionalProperties: false
