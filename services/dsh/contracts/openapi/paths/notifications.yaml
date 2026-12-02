@@ -55,11 +55,6 @@ components:
       type: string
       pattern: '^captain-standing-[1-9][0-9]{0,18}$'
       description: Captain standing version from 2 through signed int64 maximum; opaque to recipient.
-    ActorID:
-      type: string
-      minLength: 1
-      maxLength: 128
-      description: Canonical verified Identity actor ID, bounded to 128 UTF-8 bytes, without control characters or edge whitespace.
     Item:
       type: object
       additionalProperties: false
@@ -79,7 +74,7 @@ components:
       additionalProperties: false
       required: [actorId, items, unreadCount]
       properties:
-        actorId: { $ref: '#/components/schemas/ActorID' }
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         items:
           type: array
           maxItems: 20
@@ -91,7 +86,7 @@ components:
       additionalProperties: false
       required: [actorId, id, read]
       properties:
-        actorId: { $ref: '#/components/schemas/ActorID' }
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         id: { $ref: '#/components/schemas/EventID' }
         read: { const: true }
     Error:

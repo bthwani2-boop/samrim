@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: db90926ab906cf871ecd3e3711e275a6944001b11567b7c444072af8dc802998
+// Normalized OpenAPI SHA-256: 8a0306ab3214d0f30f41fc7439e0e8e30347cca497fcd5ad4fc6baa353db71f4
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCustomerOrderPaymentAllocation: { method: "GET", path: "/v1/wallets/me/order-payment-allocations/{checkoutID}" },

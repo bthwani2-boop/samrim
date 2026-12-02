@@ -9,23 +9,20 @@ const choices = [
   ["dark", "داكن"],
 ] as const;
 
-// Render the shared owner's lifecycle; navigation must not reset a pending save.
 export default function AppearancePreferences() {
   const { preference, setPreference, canSelectPreference, theme, ready, saveState } = useMobileAppearance();
-  const pending = saveState === "saving";
+  const pending = saveState === "saving" || saveState === "unconfirmed";
   const disabled = !ready || pending;
-
   const keyboardIntent = useRef<RadioKeyboardSelection | undefined>(undefined);
 
   async function change(next: typeof preference, keyboard?: RadioKeyboardSelection) {
     if (!canSelectPreference()) return;
     keyboardIntent.current = keyboard;
     try {
-      // Only the storage owner knows whether an equal-looking choice is durable.
       await setPreference(next);
       if (keyboardIntent.current === keyboard) keyboardIntent.current = undefined;
     } catch {
-      // The owner's failed snapshot drives the alert and committed focus recovery.
+      // The committed failure snapshot restores keyboard focus.
     }
   }
 
@@ -60,7 +57,9 @@ export default function AppearancePreferences() {
           );
         })}
       </View>
-      {pending ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ حفظ المظهر…</Text> : null}
+      {!ready ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ استعادة المظهر…</Text> : null}
+      {saveState === "saving" ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ حفظ المظهر…</Text> : null}
+      {saveState === "unconfirmed" ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر تأكيد حفظ المظهر. لم تُحسم العملية بعد.</Text> : null}
       {saveState === "failed" ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>تعذّر حفظ المظهر. حاول مجددًا.</Text> : null}
     </View>
   );

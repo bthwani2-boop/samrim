@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discardResponse, readBoundedJSON } from "./index.ts";
+import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody, readBoundedJSON } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -395,4 +395,149 @@ test("absolute JSON admission deadline rejects late complete and empty-chunk str
       });
     }
   }
+});
+
+test("the JSON deadline includes metadata admission and reader acquisition", async () => {
+  const delay = () => {
+    const start = performance.now();
+    while (performance.now() - start < 15) {
+      // Adapter overhead must not reset the monotonic request budget.
+    }
+  };
+  for (const phase of ["metadata", "reader"]) {
+    let reads = 0;
+    let acquires = 0;
+    let cancels = 0;
+    let releases = 0;
+    const body = {
+      locked: false,
+      async cancel() { cancels++; },
+      getReader() {
+        acquires++;
+        delay();
+        return {
+          async read() { reads++; return { done: true }; },
+          async cancel() { cancels++; },
+          releaseLock() { releases++; },
+        };
+      },
+    };
+    const message = { body, get headers() { if (phase === "metadata") delay(); return headers; } };
+    assert.equal(await readBoundedJSON(message, {
+      direction: "request", signal: new AbortController().signal, maxBytes: 32, timeoutMs: 5,
+    }), null);
+    assert.equal(reads, 0);
+    assert.equal(cancels, 1);
+    assert.equal(acquires, phase === "metadata" ? 0 : 1);
+    assert.equal(releases, acquires);
+  }
+});
+
+test("integer-only wire profile preserves exact integers and rejects all fractional tokens", () => {
+  assert.deepEqual(parseJSONDocument('{"values":[2.0,20e-1,0.02E+2,-2,0]}', "integer"), { values: [2,2,2,-2,0] });
+  for (const raw of ['1.25','{"nested":[0.5]}','2.00000000000000001','1e-400','9007199254740992']) {
+    assert.throws(() => parseJSONDocument(raw, "integer"), /Invalid JSON wire number/);
+  }
+  assert.deepEqual(parseJSONDocument('{"latitude":15.35}'), {latitude:15.35});
+});
+
+test("wire number policy distinguishes decoded member and enclosing object names", () => {
+  const policy = (member, parent) => member === "latitude" || member === "longitude" ||
+    (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer";
+  const raw = '{"latitude":15.3694,"evidence":{"distanceMetres":125.625},"distanceFeeEstimate":{"distanceMetres":126},"version":2}';
+  assert.deepEqual(parseJSONDocument(raw, policy), JSON.parse(raw));
+  assert.deepEqual(parseJSONDocument('{"\\u0065vidence":{"distanceMetres":1.00000000000000001}}', policy), {evidence:{distanceMetres:1}});
+  for (const raw of ['{"version":1.25}','{"distanceFeeEstimate":{"distanceMetres":126.00000000000000001}}','{"evidence":[{"distanceMetres":1.25}]}','{"latitude":[1.25]}','{"evidence":{"distanceMetres":1e9999}}']) {
+    assert.throws(() => parseJSONDocument(raw, policy), /Invalid JSON wire number/);
+  }
+});
+
+test("one body reader preserves independent representation and encoded-wire policies", async () => {
+  const json = { mode: "json", maxBytes: 32, timeoutMs: 1000 };
+  const compressed = () => new Response("{}", { headers: { ...Object.fromEntries(headers), "Content-Encoding": "gzip", "Content-Length": "64" } });
+  const parse = bytes => parseJSONDocument(decodeHTTPText(bytes));
+  assert.deepEqual(await readBoundedBody(compressed(), { ...json, allowEncoded: true }, parse), {});
+  await assert.rejects(readBoundedBody(compressed(), { ...json, allowEncoded: true, boundEncoded: true }, parse), { kind: "bounds" });
+  await assert.rejects(readBoundedBody(compressed(), json, parse), { kind: "framing" });
+  const form = new Request("http://127.0.0.1/", { method: "POST", body: "a=b", headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" } });
+  assert.equal(await readBoundedBody(form, { ...json, mode: "form" }, decodeHTTPText), "a=b");
+  assert.equal(await readBoundedBody(new Response(null), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), 0);
+  const emptyChunk = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(0)); c.close(); } }));
+  await assert.rejects(readBoundedBody(new Response(new ReadableStream({ start(c) { c.close(); } })), { ...json, mode: "empty", maxBytes: 0, requireNullBody: true }, bytes => bytes.length), { kind: "stream" });
+  await assert.rejects(readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), { kind: "stream" });
+  assert.equal(await readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0, allowEmptyChunks: true }, bytes => bytes.length), 0);
+});
+
+test("body reader cancels only the original unacquired stream, not a substituted accessor", async () => {
+  let original = 0, substitute = 0, reads = 0;
+  const first = { locked: false, async cancel() { original++; } };
+  const second = { locked: false, async cancel() { substitute++; } };
+  const message = { get body() { return reads++ === 0 ? first : second; }, headers: new Headers() };
+  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000 }, decodeHTTPText), { kind: "media" });
+  assert.deepEqual({ original, substitute, reads }, { original: 1, substitute: 0, reads: 1 });
+});
+
+test("body admission requires a finite explicit monotonic expiry before acquiring or projecting data", async () => {
+  for (const expiresAt of [NaN, Infinity, -Infinity, null, "1000"]) {
+    let pulls = 0;
+    let cancels = 0;
+    const body = new ReadableStream({
+      pull() { pulls++; },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 });
+    await assert.rejects(readBoundedBody({ headers, body }, {
+      mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt,
+    }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
+    assert.deepEqual({ pulls, cancels, locked: body.locked }, { pulls: 0, cancels: 1, locked: false });
+    await assert.rejects(readBoundedBody(new Response(null), {
+      mode: "empty", maxBytes: 0, timeoutMs: 1000, expiresAt,
+    }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
+  }
+});
+
+test("an optional finite fractional expiry is admitted and an elapsed expiry is rejected", async t => {
+  let now = 10;
+  t.mock.method(performance, "now", () => now);
+  for (const mode of ["json", "empty"]) {
+    const make = () => mode === "json" ? new Response("{}", { headers }) : new Response(null);
+    const options = { mode, maxBytes: mode === "json" ? 32 : 0, timeoutMs: 1000 };
+    const expected = mode === "json" ? "{}" : "";
+    assert.equal(await readBoundedBody(make(), options, decodeHTTPText), expected);
+    assert.equal(await readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), expected);
+    now = 20.5;
+    await assert.rejects(readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), { kind: "deadline" });
+    now = 10;
+  }
+});
+
+test("body projection is within the original absolute lifetime, not a new deadline", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const message = new Response("{}", { headers });
+  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt: 50 }, bytes => {
+    now = 50;
+    return decodeHTTPText(bytes);
+  }), { kind: "deadline" });
+  assert.equal(message.body.locked, false);
+});
+
+test("forward-only wire admission preserves escaped strings, nested names and exact number boundaries", () => {
+  const text = '\\"{}[]:,-0123eE+\t\n\r😀'.repeat(1024);
+  const document = { text, nested: [{ text, count: 42 }, [true, false, null, -2]], evidence: { distanceMetres: 1.25 }, version: 3 };
+  const raw = JSON.stringify(document);
+  const visited = [];
+  const policy = (member, parent) => {
+    visited.push([member, parent]);
+    return member === "distanceMetres" && parent === "evidence" ? "finite" : "integer";
+  };
+  assert.deepEqual(parseJSONDocument(raw, policy), document);
+  assert.deepEqual(visited, [["count", undefined], [undefined, undefined], ["distanceMetres", "evidence"], ["version", undefined]]);
+  for (const input of [JSON.stringify(text), "null", "true", "false", "  -2.0e+1  ", ' [ "1e9999" , 2, {} ] ']) {
+    assert.deepEqual(parseJSONDocument(input, "integer"), JSON.parse(input));
+  }
+  const key = JSON.stringify(text);
+  assert.throws(() => parseJSONDocument("{" + key + ":1," + key + ":2}"), /Ambiguous JSON member/);
+  assert.throws(() => parseJSONDocument('{"nested":{"a":1,"\\u0061":2}}'), /Ambiguous JSON member/);
+  assert.throws(() => parseJSONDocument('{"nested":[' + JSON.stringify(text) + ',"\\ud800"]}'), /Invalid JSON Unicode string/);
+  assert.throws(() => parseJSONDocument('{"text":' + JSON.stringify(text) + ',"version":1.00000000000000001}', "integer"), /Invalid JSON wire number/);
 });

@@ -205,3 +205,44 @@ test("public runtime modules remain within their scanned source roots", t => {
     "services/dsh/clients/index.ts: line 1: relative owner escape [../backend/bridge.ts]",
   ]);
 });
+
+test("recognizes native loader authority without treating local names as loaders", () => {
+  for (const source of [
+    "process.getBuiltinModule('module')",
+    "globalThis.process.getBuiltinModule('node:module')",
+    "const p = process; p.getBuiltinModule('module')",
+    "const p = import.meta; p.resolve(name)",
+    "import { getBuiltinModule as load } from 'node:process'; load(name)",
+    "import proc from 'node:process'; proc.getBuiltinModule(name)",
+    "const p = module; p.require(name)",
+    "process[name]('module')",
+  ]) assert.ok(moduleReferences(source, "x.mjs").issues.length, source);
+  for (const source of [
+    "const obj = { require() { return 1; } }; obj.require()",
+    "function f(require) { return require(name); }",
+    "const process = { getBuiltinModule() {} }; process.getBuiltinModule(name)",
+    "module.exports = {}; const env = process.env; const url = import.meta.url;",
+    "import proc from 'node:process'; const env = proc.env;",
+  ]) assert.deepEqual(moduleReferences(source, "x.mjs").issues, [], source);
+});
+
+test("contains native process authority across import, export and CommonJS reference forms", () => {
+  for (const source of [
+    "import {default as p} from 'node:process'; p.getBuiltinModule(name)",
+    "import * as p from 'node:process'; p.default.getBuiltinModule(name)",
+    "export * from 'node:process'",
+    "export * as p from 'node:process'",
+    "export {default as p} from 'node:process'",
+    "export {getBuiltinModule as load} from 'node:process'",
+    "const p = require('node:process')",
+    "const p = await import('node:process')",
+    "import p = require('node:process')",
+  ]) assert.ok(moduleReferences(source, "x.ts").issues.length, source);
+  for (const source of [
+    "import {default as p} from 'node:process'; const env = p.env;",
+    "import getBuiltinModule from 'node:process'; const env = getBuiltinModule.env;",
+    "import {env} from 'node:process'; export {env};",
+    "export {env} from 'node:process'",
+    "type P = import('node:process').Process;",
+  ]) assert.deepEqual(moduleReferences(source, "x.ts").issues, [], source);
+});

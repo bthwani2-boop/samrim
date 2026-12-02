@@ -31,6 +31,18 @@ test("production Operator UI rechecks isolated Identity grants on every document
   let verticalPageIncomplete = false;
   let verticalRevision = 3;
   const publicReads = [];
+  const categoryReads = [];
+  const verticalWrites = [];
+  let verticalReplyLost = false;
+  const verticalReceipts = new Map();
+  const verticalItems = [{id:"grocery",active:true,version:1},...Array.from({length:19},(_,i)=>({id:"unpublished-"+String(i).padStart(2,"0"),active:true,version:1})),{id:"z-inactive",active:false,version:1}];
+  const categoryWrites = [];
+  let categoryReplyLost = false;
+  const categoryItems = Array.from({ length: 21 }, (_, index) => ({
+    id: `category-${String(index + 1).padStart(2, "0")}`, verticalId: "grocery", parentId: index ? "category-01" : null,
+    name: `تصنيف الاختبار ${index + 1}`, active: index !== 20, version: 1,
+  }));
+  const categoryReceipts = new Map();
   let lastPublicStoreQuery = null;
   const calls = [];
 
@@ -70,6 +82,19 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
     if (requestUrl.searchParams.get("city_id") !== "sanaa") {
       return send(400, { error: "INVALID_CITY" });
+    }
+    if (route === "/v1/public/offers") {
+      const q = requestUrl.searchParams;
+      assert.equal(q.get("q"), "دقيق");
+      assert.equal(q.get("vertical_id"), "grocery");
+      assert.equal(q.get("limit"), "20");
+      const cursor = q.get("cursor");
+      if (cursor && cursor !== "market-offers-next") return send(409, { error: "STALE_CURSOR" });
+      const stores = cursor ? marketStores.slice(1, 2) : Array.from({ length: 20 }, (_, index) => ({ ...marketStores[0], offerIndex: index }));
+      return send(200, { revision: 3, items: stores.map(store => ({
+        storeName: store.name, cityId: store.cityId, verticalId: store.verticalId,
+        offer: { id: "offer-" + store.id + (store.offerIndex === undefined ? "" : "-" + store.offerIndex), storeId: store.id, variantId: "flour-sack", name: "دقيق السوق", priceYer: 1350, available: true },
+      })), ...(!cursor ? { nextCursor: "market-offers-next" } : {}) });
     }
     if (route === "/v1/public/stores") {
       const limit = Number(requestUrl.searchParams.get("limit") ?? "20");
@@ -161,6 +186,64 @@ test("production Operator UI rechecks isolated Identity grants on every document
     }
 
     if (request.headers.authorization !== `Bearer ${token}` || revoked) return unauthorized();
+    if (route === "/v1/operators/verticals" && request.method === "GET") {
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      if (!dshAvailable) return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
+      const remaining = verticalItems.filter(item=>item.id>(requestUrl.searchParams.get("after")??""));
+      const items=remaining.slice(0,20);
+      return send(200,{actorId:"operator-synthetic",items,...(remaining.length>20?{nextCursor:items.at(-1).id}:{})});
+    }
+    if (route === "/v1/operators/verticals/grocery" && request.method === "PUT") {
+      if (!allowed.has("catalog")) return send(403,{code:"STORE_OPERATION_FORBIDDEN"});
+      void (async () => {
+        let raw = "";
+        for await (const chunk of request) raw += chunk.toString();
+        const command = JSON.parse(raw);
+        verticalWrites.push(command);
+        const prior = verticalReceipts.get(command.operationId);
+        if (prior) {
+          if (JSON.stringify(prior.command) !== JSON.stringify(command)) return send(409,{code:"IDEMPOTENCY_KEY_REUSED"});
+          return send(200,{...prior.receipt,replay:true});
+        }
+        if (verticalItems[0].version !== command.expectedVersion) return send(409,{code:"CATALOG_VERTICAL_CONFLICT"});
+        verticalItems[0] = {...verticalItems[0],active:command.active,version:command.expectedVersion+1};
+        const receipt = {actorId:"operator-synthetic",operationId:command.operationId,vertical:verticalItems[0],replay:false};
+        verticalReceipts.set(command.operationId,{command,receipt});
+        if (verticalReplyLost) return response.destroy();
+        return send(200,receipt);
+      })().catch(()=>send(400,{code:"INVALID_OPERATIONAL_CHANGE"}));
+      return;
+    }
+    if (route === "/v1/operators/verticals/grocery/categories" && request.method === "GET") {
+      categoryReads.push(requestUrl.search);
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      if (!dshAvailable) return send(503, { code: "STORE_OWNER_UNAVAILABLE" });
+      const after = requestUrl.searchParams.get("after") ?? "";
+      const items = categoryItems.filter(item => item.id > after).slice(0, 20);
+      return send(200, { actorId: "operator-synthetic", verticalId: "grocery", items,
+        ...(categoryItems.some(item => item.id > (items.at(-1)?.id ?? after)) ? { nextCursor: items.at(-1).id } : {}) });
+    }
+    if (route === "/v1/operators/verticals/grocery/categories/category-01" && request.method === "PUT") {
+      if (!allowed.has("catalog")) return send(403, { code: "STORE_OPERATION_FORBIDDEN" });
+      void (async () => {
+        let raw = "";
+        for await (const chunk of request) raw += chunk.toString();
+        const command = JSON.parse(raw);
+        categoryWrites.push(command);
+        const prior = categoryReceipts.get(command.operationId);
+        if (prior) {
+          if (JSON.stringify(prior.command) !== JSON.stringify(command)) return send(409, { code: "IDEMPOTENCY_KEY_REUSED" });
+          return send(200, { ...prior.receipt, replay: true });
+        }
+        if (categoryItems[0].version !== command.expectedVersion) return send(409, { code: "CATALOG_CATEGORY_CONFLICT" });
+        categoryItems[0] = { ...categoryItems[0], name: command.name, active: command.active, version: command.expectedVersion + 1 };
+        const receipt = { actorId: "operator-synthetic", operationId: command.operationId, category: categoryItems[0], replay: false };
+        categoryReceipts.set(command.operationId, { command, receipt });
+        if (categoryReplyLost) return response.destroy();
+        return send(200, receipt);
+      })().catch(() => send(400, { code: "INVALID_OPERATIONAL_CHANGE" }));
+      return;
+    }
     if (route === "/v1/sessions/persistent" && request.method === "POST") {
       return send(201, { refreshToken, refreshExpiresAt: new Date(Date.now() + 3600000).toISOString() });
     }
@@ -209,6 +292,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   }));
   const port = await freePort();
   const base = `http://localhost:${port}`;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
 
   await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
     { cwd: panel, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true",
@@ -226,7 +310,15 @@ test("production Operator UI rechecks isolated Identity grants on every document
       "the standalone sign-in page must not expose workspace navigation");
     assert.doesNotMatch(guestHtml, /id="operator-bootstrap-proof"/,
       "a bootstrap opt-in cannot permit enrollment at an unapproved origin");
-    const retained = { cookie: `bthwani_operator_refresh=${refreshToken}` };
+    const foreignScope = "identity." + Buffer.from("http://127.0.0.1:3201").toString("hex") + ".";
+    const retired = { cookie: foreignScope + "bthwani_operator_refresh=" + refreshToken +
+      "; bthwani_operator_session=" + token };
+    const foreignEntry = await fetch(base + "/api/auth/session", { headers: retired });
+    assert.equal(foreignEntry.status, 401);
+    assert.equal(foreignEntry.headers.get("set-cookie"), null);
+    assert.equal(refreshCalls, 0, "another environment's refresh cannot dispatch to the selected owner");
+
+    const retained = { cookie: `${cookiePrefix}bthwani_operator_refresh=${refreshToken}` };
     const recoveryEntry = await fetch(`${base}/`, { headers: retained, signal: AbortSignal.timeout(7000) });
     assert.equal(recoveryEntry.status, 200);
     const recoveryHtml = await recoveryEntry.text();
@@ -247,9 +339,9 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.equal(recoveredBody.originalOperator, false);
     assert.doesNotMatch(JSON.stringify(recoveredBody), new RegExp(nextRefreshToken));
     const recoveredCookies = recoveredSession.headers.getSetCookie();
-    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
-    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_session=${token};`) && /httponly/i.test(value)));
-    const invalidRefresh = { cookie: `bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` };
+    assert.ok(recoveredCookies.some(value => value.startsWith(`${cookiePrefix}bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
+    assert.ok(recoveredCookies.some(value => value.startsWith(`${cookiePrefix}bthwani_operator_session=${token};`) && /httponly/i.test(value)));
+    const invalidRefresh = { cookie: `${cookiePrefix}bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` };
     malformedRefreshRejection = true;
     const uncertainRecovery = await fetch(`${base}/api/auth/session`, { headers: invalidRefresh });
     assert.equal(uncertainRecovery.status, 503, "malformed rejection cannot prove credential invalidity");
@@ -313,7 +405,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(cookie, /httponly/i, "Identity bearer must remain server-managed");
     assert.match(cookie, /samesite=strict/i);
     const sessionReadback = await fetch(`${base}/api/auth/session`, {
-      headers: { cookie: `bthwani_operator_session=${token}` }, signal: AbortSignal.timeout(7000),
+      headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}` }, signal: AbortSignal.timeout(7000),
     });
     assert.equal(sessionReadback.status, 200);
     const verifiedSession = await sessionReadback.json();
@@ -324,7 +416,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.doesNotMatch(JSON.stringify(verifiedSession), new RegExp(token));
 
     const signedInRoot = await fetch(`${base}/`, {
-      headers: { cookie: `bthwani_operator_session=${token}` },
+      headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       redirect: "manual", signal: AbortSignal.timeout(7000),
     });
     assert.equal(signedInRoot.status, 307);
@@ -332,7 +424,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     async function read(route, extra = {}) {
       const response = await fetch(base + route, {
-        headers: { cookie: `bthwani_operator_session=${token}`, ...extra },
+        headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}`, ...extra },
         cache: "no-store", signal: AbortSignal.timeout(7000),
       });
       const html = await response.text();
@@ -361,7 +453,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const permissionRoute = "/api/access/operators/synthetic-target/permissions/operations";
     const permissionAttempt = () => fetch(base + permissionRoute, {
       method: "PATCH",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}`,
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}`,
         "X-BThwani-Operator": "operator-synthetic" },
       body: new URLSearchParams({ state: "ACTIVE", expectedVersion: "0",
         operationId: "synthetic-op-001", reason: "isolated authority check only" }),
@@ -478,6 +570,71 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.doesNotMatch(nextCategories, /<strong>grocery<\/strong>/);
     verticalPageIncomplete = false;
 
+    const taxonomyRoute = "/catalog/categories?vertical=grocery";
+    const registry = await read("/catalog/categories");
+    assert.match(registry, /التصنيفات المركزية/);
+    assert.match(registry, /href="\/catalog\/categories\?vertical=grocery"/);
+    assert.match(registry, /unpublished-00/);
+    assert.match(registry, /verticalAfter=unpublished-18/);
+    const nextRegistry=await read("/catalog/categories?verticalAfter=unpublished-18");
+    assert.match(nextRegistry, /z-inactive/);
+    assert.match(nextRegistry, /غير مفعّل/);
+    assert.doesNotMatch(nextRegistry, /vertical=grocery/);
+    const beforeInvalidRegistry=calls.filter(route=>route==="/v1/operators/verticals").length;
+    assert.match(await read("/catalog/categories?vertical=grocery&verticalAfter=food"), /role="alert"/);
+    assert.equal(calls.filter(route=>route==="/v1/operators/verticals").length,beforeInvalidRegistry);
+    assert.match(registry, /حفظ المجال لدى DSH/);
+    const verticalEndpoint="/api/catalog/verticals/grocery";
+    const verticalCommand={operationId:"vertical-change-001",expectedVersion:1,active:false,reason:"Reviewed"};
+    const writeVertical=(body=JSON.stringify(verticalCommand),extra={})=>fetch(base+verticalEndpoint,{
+      method:"PUT",headers:{cookie:`${cookiePrefix}bthwani_operator_session=${token}`,origin:base,"content-type":"application/json","X-BThwani-Operator":"operator-synthetic",...extra},body,signal:AbortSignal.timeout(12000),
+    });
+    assert.equal((await writeVertical(undefined,{origin:"http://attacker.invalid"})).status,400);
+    assert.equal((await writeVertical(undefined,{"X-BThwani-Operator":"other"})).status,403);
+    assert.equal((await writeVertical(JSON.stringify(verticalCommand).replace('"active":false','"active":false,"active":true'))).status,400);
+    assert.equal(verticalWrites.length,0);
+    verticalReplyLost=true;
+    assert.equal((await writeVertical()).status,503);
+    verticalReplyLost=false;
+    const verticalReplay=await writeVertical();
+    assert.equal(verticalReplay.status,200);
+    assert.deepEqual(await verticalReplay.json(),{actorId:"operator-synthetic",operationId:verticalCommand.operationId,vertical:verticalItems[0],replay:true});
+    assert.equal(verticalItems[0].version,2);
+    assert.equal(verticalItems[0].active,false);
+    assert.equal(verticalWrites.length,2);
+    assert.equal((await writeVertical(JSON.stringify({...verticalCommand,active:true}))).status,409);
+    const taxonomy = await read(taxonomyRoute);
+    assert.match(taxonomy, /تصنيف الاختبار 1/);
+    assert.match(taxonomy, /after=category-20/);
+    assert.match(taxonomy, /حفظ التصنيف لدى DSH/);
+    const taxonomyNext = await read(taxonomyRoute + "&after=category-20");
+    assert.match(taxonomyNext, /تصنيف الاختبار 21/);
+    assert.match(taxonomyNext, /غير مفعّل/);
+    const categoryReadsBeforeInvalid = categoryReads.length;
+    assert.match(await read(taxonomyRoute + "&city=sanaa"), /role="alert"/);
+    assert.match(await read(taxonomyRoute + "&after=."), /role="alert"/);
+    assert.equal(categoryReads.length, categoryReadsBeforeInvalid);
+    const categoryEndpoint = "/api/catalog/verticals/grocery/categories/category-01";
+    const categoryCommand = { operationId: "category-change-001", expectedVersion: 1, parentId: null, name: "تصنيف معدّل", active: true, reason: "Reviewed" };
+    const writeCategory = (body = JSON.stringify(categoryCommand), extra = {}) => fetch(base + categoryEndpoint, {
+      method: "PUT", headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}`, origin: base, "content-type": "application/json",
+        "X-BThwani-Operator": "operator-synthetic", ...extra }, body, signal: AbortSignal.timeout(12000),
+    });
+    assert.equal((await writeCategory(undefined, { origin: "http://attacker.invalid" })).status, 400);
+    assert.equal((await writeCategory(undefined, { "X-BThwani-Operator": "other" })).status, 403);
+    assert.equal((await writeCategory(JSON.stringify(categoryCommand).replace('"expectedVersion":1', '"expectedVersion":1,"expectedVersion":2'))).status, 400);
+    assert.equal(categoryWrites.length, 0);
+    categoryReplyLost = true;
+    assert.equal((await writeCategory()).status, 503);
+    categoryReplyLost = false;
+    const categoryReplay = await writeCategory();
+    assert.equal(categoryReplay.status, 200);
+    assert.deepEqual(await categoryReplay.json(), { actorId: "operator-synthetic", operationId: categoryCommand.operationId, category: categoryItems[0], replay: true });
+    assert.equal(categoryItems[0].version, 2);
+    assert.equal(categoryWrites.length, 2);
+    assert.match(await read(taxonomyRoute), /تصنيف معدّل/);
+    assert.equal((await writeCategory(JSON.stringify({ ...categoryCommand, name: "different" }))).status, 409);
+
     const readsBeforeInvalidScope = publicReads.length;
     for (const route of [
       "/catalog/products?city=sanaa&store=market-sanaa",
@@ -500,7 +657,24 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(productOffers, /1350/);
     assert.ok(publicReads.includes("/v1/public/stores/market-sanaa/offers"));
 
+    const marketplaceQuery = "/catalog/products?mode=marketplace&city=sanaa&vertical=grocery&q=" + encodeURIComponent("دقيق");
+    const marketplacePage = await read(marketplaceQuery);
+    assert.match(marketplacePage, /دقيق السوق/);
+    assert.match(marketplacePage, /متجر الاختبار المنشور/);
+    assert.match(marketplacePage, /cursor=market-offers-next/);
+    assert.ok(publicReads.includes("/v1/public/offers"));
+    const nextMarketplace = await read(marketplaceQuery + "&cursor=market-offers-next");
+    assert.match(nextMarketplace, /offer-market-sanaa-2/);
+    assert.doesNotMatch(nextMarketplace, /offer-market-sanaa<\/code>/);
+    const beforeInvalidMarket = publicReads.length;
+    assert.match(await read(marketplaceQuery + "&store=market-sanaa"), /role="alert"/);
+    assert.equal(publicReads.length, beforeInvalidMarket);
+    assert.match(await read(marketplaceQuery + "&cursor=expired"), /العودة إلى أول صفحة/);
+
     dshAvailable = false;
+    const marketOffline = await read(marketplaceQuery);
+    assert.match(marketOffline, /تعذّر تأكيد عروض السوق/);
+    assert.doesNotMatch(marketOffline, /دقيق السوق/);
     const productsOffline = await read(productQuery);
     assert.match(productsOffline, /تعذّر تأكيد المتجر أو عروضه المنشورة/);
     assert.doesNotMatch(productsOffline, /دقيق الاختبار/);
@@ -511,7 +685,14 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const revokedProducts = await read(productQuery);
     assert.match(revokedProducts, /الوصول إلى هذه المساحة غير متاح/);
     assert.doesNotMatch(revokedProducts, /دقيق الاختبار/);
+    assert.match(await read(marketplaceQuery), /الوصول إلى هذه المساحة غير متاح/);
     assert.equal(publicReads.length, readsBeforeRevocation, "catalog revocation stops Product reads");
+    const deniedCategoryReads = categoryReads.length;
+    const deniedCategoryWrites = categoryWrites.length;
+    assert.match(await read(taxonomyRoute), /الوصول إلى هذه المساحة غير متاح/);
+    assert.equal((await writeCategory()).status, 403);
+    assert.equal(categoryReads.length, deniedCategoryReads);
+    assert.equal(categoryWrites.length, deniedCategoryWrites);
 
     html = await read("/finance", { "x-bthwani-route": "/operations" });
     assert.match(html, /الوصول إلى هذه المساحة غير متاح/);
@@ -548,14 +729,14 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     const rejected = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: "http://attacker.invalid", cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: "http://attacker.invalid", cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(rejected.status, 400, "cross-origin logout must not revoke a session");
     assert.equal(revokeCalls, 0);
 
     const withBody = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       body: "unexpected payload",
     });
     assert.equal(withBody.status, 400, "logout must reject a non-empty body");
@@ -564,7 +745,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     ownerAvailable = false;
     const unconfirmed = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(unconfirmed.status, 503, "Identity outage must not be reported as a successful logout");
     assert.equal(unconfirmed.headers.get("set-cookie"), null, "unknown revocation retains the retry credential");
@@ -575,7 +756,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
       revokeReply = mode;
       const unknown = await fetch(`${base}/api/auth/session`, {
         method: "POST",
-        headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+        headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       });
       assert.equal(unknown.status, 503, mode);
       assert.equal(unknown.headers.get("set-cookie"), null, mode);
@@ -585,7 +766,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     const logout = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(logout.status, 204, "browser logout must invoke Identity revocation");
     assert.match(logout.headers.get("set-cookie") ?? "", /bthwani_operator_session=;/);

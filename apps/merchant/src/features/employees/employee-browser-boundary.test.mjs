@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { GET, POST } from "../../../app/api/admission+api.ts";
+import { GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 
 const browser = "http://localhost:18102";
 const actor = "fixture-merchant-a";
@@ -10,13 +10,17 @@ const id = "00000000-0000-4000-8000-000000000001";
 const cursor = "00000000-0000-4000-8000-000000000000";
 const employee = {
   id, displayName: "Synthetic employee", department: "Operations",
-  jobTitle: "Coordinator", startDate: "2026-01-01", endDate: null,
+  jobTitle: "Coordinator", startDate: "2026-01-01", endDate: null, version: 1,
 };
 const ended = { ...employee, endDate: "2027-01-01" };
 const audit = { employeeId: id, registeredByActorId: actor, recordedAt: "2026-11-24T18:00:00Z" };
 const registration = { operationId: id, displayName: employee.displayName, department: employee.department,
   jobTitle: employee.jobTitle, startDate: employee.startDate };
 const path = "/v1/stores/store-a/employees";
+const before = { displayName: employee.displayName, department: employee.department, jobTitle: employee.jobTitle };
+const change = { expectedVersion: 1, profile: { ...before, jobTitle: "Supervisor" }, reason: "Correct title" };
+const event = { employeeId: id, version: 2, changedByActorId: actor, recordedAt: audit.recordedAt, reason: change.reason, before, after: change.profile };
+const history = { items: [event], nextBeforeVersion: null };
 const page = item => ({ items: [item], nextCursor: null });
 
 async function listen(t, handler) {
@@ -27,7 +31,7 @@ async function listen(t, handler) {
         let body = "";
         for await (const chunk of req) body += chunk;
         const reply = await handler(req, body);
-        res.writeHead(reply.status ?? 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.writeHead(reply.status ?? 200, { "Content-Type": "application/json", "Cache-Control": "no-store", ...reply.headers });
         res.end(JSON.stringify(reply.body));
       } catch (error) {
         errors.push(error);
@@ -62,7 +66,7 @@ async function fixture(t) {
     assert.equal(req.method, "GET");
     assert.equal(req.headers.authorization, "Bearer " + token);
     return active ? { body: { actorId: sessionActor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 600_000).toISOString() } }
-      : { status: 401, body: { error: "UNAUTHORIZED" } };
+      : { status: 401, body: { error: "UNAUTHORIZED" }, headers: {"WWW-Authenticate": 'Bearer realm="identity"'} };
   });
   const dsh = await listen(t, (req, body) => {
     const url = new URL(req.url, "http://localhost");
@@ -71,10 +75,21 @@ async function fixture(t) {
     ownerCalls.push({ path: url.pathname + url.search, method, input });
     assert.equal(req.headers.authorization, "Bearer " + token);
     if (revokeAfter) active = false;
-    if (url.pathname === "/v1/stores/store-b/employees" || outcome === "denied") {
+    if ((url.pathname === "/v1/stores/store-b/employees" || url.pathname.startsWith("/v1/stores/store-b/employees/")) || outcome === "denied") {
       return { status: 403, body: { code: "EMPLOYEE_SCOPE_FORBIDDEN" } };
     }
-    assert.ok([path, path + "/" + id, path + "/" + id + "/registration-audit"].includes(url.pathname));
+    assert.ok([path, path + "/" + id, path + "/" + id + "/registration-audit", path + "/" + id + "/profile-changes"].includes(url.pathname));
+    if (method === "PATCH") {
+      assert.equal(url.pathname, path + "/" + id);
+      assert.deepEqual(input, change);
+      if (outcome === "profile-conflict") return { status: 409, body: { code: "EMPLOYEE_PROFILE_CONFLICT" } };
+      if (outcome === "invalid-profile-receipt") return { body: { ...event, changedByActorId: "other" } };
+      return { body: event };
+    }
+    if (url.pathname.endsWith("/profile-changes")) {
+      assert.equal(method, "GET");
+      return { body: url.searchParams.has("beforeVersion") ? { items: [], nextBeforeVersion: null } : history };
+    }
     if (method === "POST") {
       assert.equal(url.pathname, path);
       if (outcome === "conflict") return { status: 409, body: { code: "EMPLOYEE_OPERATION_REUSED" } };
@@ -103,7 +118,7 @@ async function fixture(t) {
       else process.env[key] = value;
     }
   });
-  const saved = "bthwani_merchant_admission=" + token + "|" + encodeURIComponent(identity) + "|" + encodeURIComponent(actor);
+  const saved = "identity." + Buffer.from(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN).toString("hex") + ".bthwani_merchant_admission=" + token + "|" + encodeURIComponent(identity) + "|" + encodeURIComponent(actor);
   const request = (query, { method = "GET", context = actor, cookie = saved, body, headers = {} } = {}) =>
     new Request(browser + "/api/admission?" + query, {
       method,
@@ -152,7 +167,7 @@ test("employee browser rejects ambiguous selectors and unbound or foreign caller
   ]) await expectReply(await GET(f.request(query)), 400, { code: "INVALID_REQUEST" });
   await expectReply(await POST(f.request("employees=store-a&endState=NO_END_DATE", { method: "POST", body: registration })), 400, { code: "INVALID_REQUEST" });
   await expectReply(await GET(f.request("employees=store-a", { cookie: null })), 401, { code: "UNAUTHORIZED" });
-  await expectReply(await GET(f.request("employees=store-a", { cookie: "bthwani_merchant_admission=" + token })), 400, { code: "INVALID_REQUEST" });
+  await expectReply(await GET(f.request("employees=store-a", { cookie: "identity." + Buffer.from(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN).toString("hex") + ".bthwani_merchant_admission=" + token })), 400, { code: "INVALID_REQUEST" });
   await expectReply(await GET(f.request("employees=store-a", { context: null })), 403, { code: "MERCHANT_CONTEXT_CHANGED" });
   await expectReply(await GET(f.request("employees=store-a", { headers: { "Sec-Fetch-Site": "cross-site" } })), 403, { code: "FORBIDDEN" });
   assert.deepEqual(f.identityCalls, []);
@@ -210,4 +225,35 @@ test("employee browser registration preserves operation identity and distinguish
   await expectReply(await submit(registration), 503, { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(f.ownerCalls.length, before + 1);
   assert.deepEqual(f.ownerCalls.at(-1).input, registration);
+});
+
+
+test("employee browser profile correction and history preserve actor, store, version and exact command", async t => {
+  const f = await fixture(t);
+  const query = "employees=store-a&employeeId=" + id;
+  const submit = body => PATCH(f.request(query, { method: "PATCH", body }));
+  await expectReply(await PATCH(f.request(query + "&cursor=" + cursor, { method: "PATCH", body: change })), 400, { code: "INVALID_REQUEST" });
+  await expectReply(await submit({ ...change, employerId: "store-b" }), 400, { code: "EMPLOYEE_PROFILE_INVALID" });
+  await expectReply(await PATCH(f.request(query, { method: "PATCH", body: change, headers: { Origin: "https://foreign.test" } })), 403, { code: "FORBIDDEN" });
+  assert.deepEqual(f.ownerCalls, []);
+  for (let i = 0; i < 2; i++) await expectReply(await submit(change), 200, { employee: { actorId: actor, storeId: "store-a", event } });
+  assert.deepEqual(f.ownerCalls.slice(-2).map(call => call.input), [change, change]);
+  const historyQuery = "employeeHistory=store-a&employeeId=" + id;
+  await expectReply(await GET(f.request(historyQuery)), 200, { employees: { actorId: actor, storeId: "store-a", history } });
+  await expectReply(await GET(f.request(historyQuery + "&beforeVersion=2")), 200, { employees: { actorId: actor, storeId: "store-a", history: { items: [], nextBeforeVersion: null } } });
+  assert.equal(f.ownerCalls.at(-1).path, path + "/" + id + "/profile-changes?beforeVersion=2");
+  for (const suffix of ["&beforeVersion=01", "&beforeVersion=1", "&beforeVersion=9007199254740992", "&beforeVersion=2&beforeVersion=3", "&cursor=" + cursor]) {
+    const count = f.ownerCalls.length;
+    await expectReply(await GET(f.request(historyQuery + suffix)), 400, { code: "INVALID_REQUEST" });
+    assert.equal(f.ownerCalls.length, count);
+  }
+  await expectReply(await PATCH(f.request("employees=store-b&employeeId=" + id, { method: "PATCH", body: change })), 403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" });
+  await expectReply(await GET(f.request("employeeHistory=store-b&employeeId=" + id)), 403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" });
+  f.outcome("profile-conflict");
+  await expectReply(await submit(change), 409, { code: "EMPLOYEE_PROFILE_CONFLICT" });
+  f.outcome("invalid-profile-receipt");
+  await expectReply(await submit(change), 503, { code: "OPERATION_RESULT_UNKNOWN" });
+  f.outcome("normal");
+  f.revoke();
+  await expectReply(await submit(change), 503, { code: "OPERATION_RESULT_UNKNOWN" });
 });

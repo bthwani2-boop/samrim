@@ -1,6 +1,10 @@
+import { isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
+
 
 export type MerchantRegistrationChoice = {
   cityId: string;
@@ -23,13 +27,12 @@ export type MerchantStoreRegistration = {
   acceptedTerms: true;
 };
 export type MerchantRegistrationResult = {
-  store: { id: string; name: string; relation: MerchantRegistrationChoice["relation"]; published: boolean };
+  store: MerchantOwnedStore;
   replay: boolean;
 };
-
 export type MerchantRegistrationReceipt = {
   operationId: string;
-  store: MerchantRegistrationResult["store"];
+  store: MerchantOwnedStore;
 };
 
 // 100 choices * 4000 Unicode scalars * six JSON escape bytes, plus
@@ -38,76 +41,59 @@ export const merchantRegistrationOptionsByteLimit = 2_500_000;
 const receiptLimit = 65536;
 const requestKeys = ["operationId", "name", "cityId", "verticalId", "relation", "latitude",
   "longitude", "policyVersion", "termsVersion", "acceptedTerms"];
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-function exact(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-function publicId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
-}
 function termsVersion(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9._-]{3,80}$/u.test(value);
 }
-function relation(value: unknown): boolean {
+function relation(value: unknown): value is MerchantRegistrationChoice["relation"] {
   return value === "MARKETPLACE" || value === "DIRECT";
 }
-function positiveVersion(value: unknown): boolean {
+function positiveVersion(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value < Number.MAX_SAFE_INTEGER;
 }
-function validName(value: unknown): value is string {
-  return typeof value === "string" && !/[\p{Cc}\p{Cs}]/u.test(value)
-    && trimOwnerWhitespace(value).length > 0 && [...trimOwnerWhitespace(value)].length <= 120;
-}
-function validTerms(value: unknown): boolean {
+function validTerms(value: unknown): value is string {
   return typeof value === "string" && !/\p{Cs}/u.test(value) && !value.includes("\u0000")
     && trimOwnerWhitespace(value).length > 0 && [...value].length <= 4000;
 }
-function coordinate(value: unknown, maximum: number): boolean {
+function coordinate(value: unknown, maximum: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximum;
 }
 
 export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistrationOptions {
-  const value = record(body);
-  if (!value || !exact(value, ["choices", "verticals"]) ||
-    !Array.isArray(value.choices) || value.choices.length > 100 ||
-    !Array.isArray(value.verticals) || value.verticals.length > 100 ||
-    (value.choices.length > 0 && value.verticals.length === 0)) {
+  const value = ownerRecord(body);
+  if (!value || !exactOwnerKeys(value, ["choices", "verticals"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
+  const rows = ownerList(value.choices, 100);
+  const verticals = ownerList(value.verticals, 100);
+  if (!rows || !verticals || (rows.length > 0 && verticals.length === 0) ||
+      !verticals.every(isPublicId) || new Set(verticals).size !== verticals.length) {
+    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  }
+  const choices: MerchantRegistrationChoice[] = [];
   const used = new Set<string>();
-  for (const entry of value.choices) {
-    const c = record(entry);
-    if (!c || !exact(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
-      !publicId(c.cityId) || !relation(c.relation) || !positiveVersion(c.policyVersion) ||
-      !termsVersion(c.termsVersion) || !validTerms(c.termsText)) {
+  for (const entry of rows) {
+    const c = ownerRecord(entry);
+    if (!c || !exactOwnerKeys(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
+        !isPublicId(c.cityId) || !relation(c.relation) || !positiveVersion(c.policyVersion) ||
+        !termsVersion(c.termsVersion) || !validTerms(c.termsText)) {
       throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
     }
     const scope = c.cityId + ":" + c.relation;
     if (used.has(scope)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
     used.add(scope);
+    choices.push({ cityId: c.cityId, relation: c.relation, policyVersion: c.policyVersion,
+      termsVersion: c.termsVersion, termsText: c.termsText });
   }
-  if (!value.verticals.every(publicId) || new Set(value.verticals).size !== value.verticals.length) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return value as MerchantRegistrationOptions;
-}
-
-function validRegistrationStore(body: unknown): body is MerchantRegistrationResult["store"] {
-  const store = record(body);
-  return !!store && exact(store, ["id", "name", "relation", "published"]) &&
-    publicId(store.id) && validName(store.name) && [...store.name].length <= 120 &&
-    relation(store.relation) && typeof store.published === "boolean";
+  return { choices, verticals };
 }
 
 export function parseMerchantRegistrationResult(body: unknown): MerchantRegistrationResult {
-  const value = record(body);
-  if (!value || !exact(value, ["store", "replay"]) || typeof value.replay !== "boolean" ||
-    !validRegistrationStore(value.store)) {
+  const value = ownerRecord(body);
+  const store = value && merchantOwnedStoreFrom(value.store);
+  if (!value || !exactOwnerKeys(value, ["store", "replay"]) || typeof value.replay !== "boolean" || !store) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return value as MerchantRegistrationResult;
+  return { store, replay: value.replay };
 }
 
 export function validMerchantRegistrationOperationID(value: unknown): value is string {
@@ -115,39 +101,33 @@ export function validMerchantRegistrationOperationID(value: unknown): value is s
 }
 
 export function parseMerchantRegistrationReceipt(body: unknown, operationId: string): MerchantRegistrationReceipt {
-  const value = record(body);
+  const value = ownerRecord(body);
+  const store = value && merchantOwnedStoreFrom(value.store);
   if (!validMerchantRegistrationOperationID(operationId) || !value ||
-    !exact(value, ["operationId", "store"]) || value.operationId !== operationId ||
-    !validRegistrationStore(value.store)) {
+    !exactOwnerKeys(value, ["operationId", "store"]) || value.operationId !== operationId || !store) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  return value as MerchantRegistrationReceipt;
+  return { operationId, store };
 }
 
 /** Capture the exact wire command once. Never serialize or confirm against a
- * caller-owned object after an asynchronous boundary. Accessors and hidden
- * fields are not part of the JSON command contract. */
+ * caller-owned object after an asynchronous boundary.
+ */
 function registrationSnapshot(input: unknown): MerchantStoreRegistration | null {
-  try {
-    const value = record(input);
-    if (!value || Reflect.ownKeys(value).length !== requestKeys.length) return null;
-    const fields = Object.getOwnPropertyDescriptors(value);
-    const v: Record<string, unknown> = {};
-    for (const key of requestKeys) {
-      const field = fields[key];
-      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
-      v[key] = field.value;
-    }
-    if (!validMerchantRegistrationOperationID(v.operationId) ||
-      !validName(v.name) || !publicId(v.cityId) || !publicId(v.verticalId) ||
+  const v = ownerRecord(input);
+  const name = normalizeMerchantStoreName(v?.name);
+  if (!v || !exactOwnerKeys(v, requestKeys) || name === null ||
+      !validMerchantRegistrationOperationID(v.operationId) ||
+      !isPublicId(v.cityId) || !isPublicId(v.verticalId) ||
       !relation(v.relation) || !coordinate(v.latitude, 90) || !coordinate(v.longitude, 180) ||
       !positiveVersion(v.policyVersion) || !termsVersion(v.termsVersion) || v.acceptedTerms !== true) {
-      return null;
-    }
-    return Object.freeze({ ...v, name: trimOwnerWhitespace(v.name) }) as MerchantStoreRegistration;
-  } catch {
     return null;
   }
+  return Object.freeze({
+    operationId: v.operationId, name, cityId: v.cityId, verticalId: v.verticalId,
+    relation: v.relation, latitude: v.latitude, longitude: v.longitude,
+    policyVersion: v.policyVersion, termsVersion: v.termsVersion, acceptedTerms: true,
+  });
 }
 
 export function validMerchantStoreRegistration(input: unknown): input is MerchantStoreRegistration {
@@ -185,7 +165,7 @@ async function ownerCall(
   origin: string, bearer: string, method: "GET" | "POST", path: string,
   signal?: AbortSignal, input?: Readonly<MerchantStoreRegistration>, receipt = false,
 ): Promise<{ body: unknown; status: number }> {
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const writing = method === "POST";
@@ -212,8 +192,8 @@ async function ownerCall(
     if (!response.ok) {
       let code: string | undefined;
       try {
-        const error = record(await readBoundedOwnerJSON(response, 2048, 2048, signal, "private-json"));
-        if (error && exact(error, ["code"]) && typeof error.code === "string") code = error.code;
+        const error = ownerRecord(await readBoundedOwnerJSON(response, 2048, 2048, signal, "private-json"));
+        if (error && exactOwnerKeys(error, ["code"]) && typeof error.code === "string") code = error.code;
       } catch { /* A malformed failure is not a definitive owner rejection. */ }
       current();
       if (code && (isMerchantRegistrationRejection(response.status, code) || (receipt && response.status === 404 && code === "REGISTRATION_RECEIPT_NOT_FOUND"))) {

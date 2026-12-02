@@ -241,3 +241,37 @@ test("registration admits only own enumerable data fields, snapshots once, and c
   }
   assert.equal(calls.mock.callCount(), 1);
 });
+
+test("registration receipt and standing share the exact Go Store name domain", async () => {
+  const { standingFrom } = await import("./merchant-standing.ts");
+  for (const name of ["\uFEFF", "\uFEFFمتجر", "😀".repeat(120), "متجر"]) {
+    const row = {...store,name};
+    assert.deepEqual(parseMerchantRegistrationResult({store:row,replay:true}).store,row);
+    assert.deepEqual(standingFrom({actorId:"merchant-a",stores:[row]}).stores,[row]);
+  }
+  for (const name of [" ", "\u0085", "x\u0085y", "\ud800", "x".repeat(121)]) {
+    const row = {...store,name};
+    assert.throws(()=>parseMerchantRegistrationResult({store:row,replay:true}),{code:"OPERATION_RESULT_UNKNOWN"});
+    assert.throws(()=>standingFrom({actorId:"merchant-a",stores:[row]}),{code:"OWNER_RESPONSE_INVALID"});
+  }
+});
+
+test("registration snapshots reject accessor and inherited evidence without invoking it", async () => {
+  const {parseMerchantRegistrationReceipt}=await import("./merchant-registration.ts");
+  let reads=0;
+  const poisoned={...store,get name(){reads++;return store.name;}};
+  const cases=[
+    {store:poisoned,replay:true},
+    Object.assign(Object.create({hidden:true}),{store,replay:true}),
+    {...{store,replay:true},[Symbol("extra")]:true},
+  ];
+  for(const value of cases) assert.throws(()=>parseMerchantRegistrationResult(value),{code:"OPERATION_RESULT_UNKNOWN"});
+  assert.throws(()=>parseMerchantRegistrationReceipt({operationId:request.operationId,store:poisoned},request.operationId),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parseMerchantRegistrationOptions({...opts,choices:[{...opts.choices[0],get termsText(){reads++;return "terms";}}]}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parseMerchantRegistrationOptions({...opts,verticals:Array(1)}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.equal(reads,0);
+  const input={store:{...store},replay:false};
+  const result=parseMerchantRegistrationResult(input);
+  input.store.name="Changed";
+  assert.equal(result.store.name,store.name);
+});

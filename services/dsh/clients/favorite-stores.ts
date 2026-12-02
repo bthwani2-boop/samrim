@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -7,25 +8,21 @@ export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; fa
 export type FavoriteStorePage = Readonly<{ actorId: string; storeIds: string[]; nextCursor?: string }>;
 
 const pageLimit = 20;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 
-export function isFavoriteStoreId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
-}
 
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
 
 function requireContext(bearer: string, actor: string): void {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
 }
 
 export function parseFavoriteStoreState(raw: unknown, actor: string, id: string, expected?: boolean): FavoriteStoreState {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || !isFavoriteStoreId(id) || !value ||
+  if (!isIdentityActorId(actor) || !isPublicId(id) || !value ||
       !exactOwnerKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
       value.storeId !== id || typeof value.favorite !== "boolean" ||
       (expected !== undefined && value.favorite !== expected)) return invalid();
@@ -34,7 +31,7 @@ export function parseFavoriteStoreState(raw: unknown, actor: string, id: string,
 
 export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""): FavoriteStorePage {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== "" && !isFavoriteStoreId(after)) || !value) return invalid();
+  if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   const received = ownerList(value.storeIds, pageLimit);
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||
@@ -42,7 +39,7 @@ export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""):
   const storeIds: string[] = [];
   let previous = after;
   for (const id of received) {
-    if (!isFavoriteStoreId(id) || id <= previous) return invalid();
+    if (!isPublicId(id) || id <= previous) return invalid();
     storeIds.push(id);
     previous = id;
   }
@@ -55,7 +52,7 @@ export async function listCustomerFavoriteStores(
   origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal,
 ): Promise<FavoriteStorePage> {
   requireContext(bearer, actor);
-  if (after !== undefined && !isFavoriteStoreId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.listCurrentCustomerFavoriteStores;
   const path = after === undefined ? operation.path : operation.path + "?after=" + after;
   const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal);
@@ -66,7 +63,7 @@ export async function getCustomerFavoriteStore(
   origin: string, bearer: string, actor: string, id: string, signal?: AbortSignal,
 ): Promise<FavoriteStoreState> {
   requireContext(bearer, actor);
-  if (!isFavoriteStoreId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isPublicId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.getCurrentCustomerFavoriteStore;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", id), bearer, operation.method, undefined, signal);
   return parseFavoriteStoreState(value, actor, id);
@@ -76,7 +73,7 @@ export async function setCustomerFavoriteStore(
   origin: string, bearer: string, actor: string, id: string, favorite: boolean, signal?: AbortSignal,
 ): Promise<FavoriteStoreState> {
   requireContext(bearer, actor);
-  if (!isFavoriteStoreId(id) || typeof favorite !== "boolean") throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isPublicId(id) || typeof favorite !== "boolean") throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.setCurrentCustomerFavoriteStore;
   try {
     const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", id), bearer, operation.method, { favorite }, signal);

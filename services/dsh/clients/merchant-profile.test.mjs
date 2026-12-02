@@ -19,7 +19,7 @@ const command = Object.freeze({
 });
 const storeId = "store-a";
 const actorId = "merchant-a";
-const bearer = "synthetic-token";
+const bearer = Buffer.alloc(32, 7).toString("base64url");
 const profile = Object.freeze({
   storeId, actorId, name: command.name, description: command.description, published: false, version: 2,
 });

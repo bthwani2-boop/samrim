@@ -29,25 +29,28 @@ import (
 func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	identityBinary := os.Getenv("BTHWANI_IDENTITY_TEST_BINARY")
 	sqlDir := os.Getenv("BTHWANI_IDENTITY_TEST_SQL_DIR")
-	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" && identityBinary == "" && sqlDir == "" {
+	joinedIdentityURL := os.Getenv("BTHWANI_JOINED_IDENTITY_DATABASE_URL")
+	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" && identityBinary == "" && sqlDir == "" && joinedIdentityURL == "" {
 		t.Skip("NOT_RUN: dedicated orderability PostgreSQL and real Identity executable not configured")
 	}
-	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" || identityBinary != "/agent02/bin/identity" || sqlDir != "/agent02/services/identity/database/schema" {
+	if os.Getenv("BTHWANI_DSH_TEST_DATABASE_URL") == "" || identityBinary != "/agent02/bin/identity" || sqlDir != "/agent02/services/identity/database/schema" || joinedIdentityURL == "" {
 		t.Fatal("refusing incomplete or non-canonical joined fixture")
 	}
 	db, ctx, dshSchema, dsn := orderabilityFixture(t, "joined", 65*time.Second)
 	db.SetMaxOpenConns(8)
+	identityDB, identityDSN := testfixture.OpenJoinedIdentity(t)
+	identityDB.SetMaxOpenConns(8)
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		t.Fatal("fixture entropy unavailable")
 	}
 	suffix := hex.EncodeToString(random[:])
 	identitySchema := "identity_test_a02_" + suffix
-	testfixture.Fresh(t, ctx, db, "identity", identitySchema, sqlDir)
+	testfixture.Fresh(t, ctx, identityDB, "identity", identitySchema, sqlDir)
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := db.ExecContext(cleanup, "DROP SCHEMA "+identitySchema+" CASCADE"); err != nil {
+		if _, err := identityDB.ExecContext(cleanup, "DROP SCHEMA "+identitySchema+" CASCADE"); err != nil {
 			t.Error("Identity fixture cleanup failed")
 		}
 	})
@@ -56,16 +59,16 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	merchantA, merchantB := "merchant-a-"+suffix, "merchant-b-"+suffix
 	customer, operator := "customer-"+suffix, "operator-"+suffix
 	for _, actor := range []struct{ id, role string }{{merchantA, "merchant"}, {merchantB, "merchant"}, {customer, "customer"}, {operator, "operator"}} {
-		if _, err = db.ExecContext(ctx, "INSERT INTO "+identitySchema+".actors(id,status) VALUES($1,'ACTIVE')", actor.id); err != nil {
+		if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".actors(id,status) VALUES($1,'ACTIVE')", actor.id); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = db.ExecContext(ctx, "INSERT INTO "+identitySchema+".actor_roles(actor_id,role,status) VALUES($1,$2,'ACTIVE')", actor.id, actor.role); err != nil {
+		if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".actor_roles(actor_id,role,status) VALUES($1,$2,'ACTIVE')", actor.id, actor.role); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// Only the synthetic Identity verifier marks this test Customer verified.
 	// Merchant admission must still convey no DSH Store rights by itself.
-	if _, err = db.ExecContext(ctx, "UPDATE "+identitySchema+".actors SET verified_at=now() WHERE id=$1", customer); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".actors SET verified_at=now() WHERE id=$1", customer); err != nil {
 		t.Fatal(err)
 	}
 	issue := func(actor, role string) (string, []byte) {
@@ -75,7 +78,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 			t.Fatal(e)
 		}
 		digest := sha256.Sum256(secret)
-		if _, e := db.ExecContext(ctx, "INSERT INTO "+identitySchema+".auth_sessions(token_digest,actor_id,role,actor_version,role_version,expires_at) VALUES($1,$2,$3,1,1,$4)", digest[:], actor, role, time.Now().UTC().Add(time.Hour)); e != nil {
+		if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".auth_sessions(token_digest,actor_id,role,actor_version,role_version,expires_at) VALUES($1,$2,$3,1,1,$4)", digest[:], actor, role, time.Now().UTC().Add(time.Hour)); e != nil {
 			t.Fatal(e)
 		}
 		return base64.RawURLEncoding.EncodeToString(secret), digest[:]
@@ -105,7 +108,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 
 	proc := exec.CommandContext(ctx, identityBinary)
 	proc.Env = append(os.Environ(), "BTHWANI_ISOLATED_TEST_MODE=true", "BTHWANI_ISOLATED_CONTAINER_MODE=false", "IDENTITY_DB_SCHEMA="+identitySchema,
-		"IDENTITY_TEST_DATABASE_URL="+dsn, "IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:13302")
+		"IDENTITY_TEST_DATABASE_URL="+identityDSN, "IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:13302")
 	proc.Stdout, proc.Stderr = io.Discard, io.Discard
 	if err = proc.Start(); err != nil {
 		t.Fatal(err)
@@ -157,7 +160,10 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("Financial standing", func(t *testing.T) {
-		verifyFinancialStanding(t, ctx, db, identity, grants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenA, store)
+		verifyFinancialStanding(t, ctx, db, identityDB, identity, grants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenA, store)
+	})
+	t.Run("Commerce vertical lifecycle", func(t *testing.T) {
+		verifyVerticalLifecycle(t, ctx, db, identityDB, identity, grants, identitySchema, dshSchema, operator, tokenOperator, tokenA, tokenCustomer)
 	})
 	dshServer := httptest.NewServer(mux)
 	defer dshServer.Close()
@@ -280,14 +286,14 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if status != 403 {
 		t.Fatal("other Store owner bypass:", status)
 	}
-	if _, err = db.ExecContext(ctx, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'operations')", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'operations')", operator); err != nil {
 		t.Fatal(err)
 	}
 	status, _ = request(http.MethodGet, tokenOperator, nil)
 	if status != 200 {
 		t.Fatalf("current Operator grant denied: %d", status)
 	}
-	if _, err = db.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='operations'", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='operations'", operator); err != nil {
 		t.Fatal(err)
 	}
 	status, _ = request(http.MethodGet, tokenOperator, nil)
@@ -303,7 +309,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if code, _ := readCityPolicy(tokenOperator, city); code != http.StatusForbidden {
 		t.Fatalf("revoked operations role was substituted for Operator policy permission: %d", code)
 	}
-	if _, err = db.ExecContext(ctx, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'platform_policies')", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'platform_policies')", operator); err != nil {
 		t.Fatal(err)
 	}
 	if check := identity.RequireOperatorPermission(ctx, tokenOperator, operator, "platform_policies"); check != nil {
@@ -367,7 +373,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if status, _ := request(http.MethodGet, tokenOperator, nil); status != http.StatusForbidden {
 		t.Fatalf("platform_policies grant revived revoked operations scope: %d", status)
 	}
-	if _, err = db.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='platform_policies'", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='platform_policies'", operator); err != nil {
 		t.Fatal(err)
 	}
 	if check := identity.RequireOperatorPermission(ctx, tokenOperator, operator, "platform_policies"); !errors.Is(check, ErrForbidden) {
@@ -379,7 +385,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if code, _ := writeCityPolicy(tokenOperator, city, "a02-policy-denied-"+suffix, 2, 2700, 60); code != http.StatusForbidden {
 		t.Fatalf("revoked platform_policies grant still changed DSH city policy: %d", code)
 	}
-	if _, err = db.ExecContext(ctx, "UPDATE "+identitySchema+".auth_sessions SET revoked_at=now() WHERE token_digest=$1", digestA); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".auth_sessions SET revoked_at=now() WHERE token_digest=$1", digestA); err != nil {
 		t.Fatal(err)
 	}
 	status, _ = request(http.MethodGet, tokenA, nil)
@@ -404,6 +410,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer independent.Close()
+	independentIdentity, _ := testfixture.OpenJoinedIdentity(t)
 	var independentVersion, independentAudits, revokedPermissions, revokedPolicyPermissions, revokedSessions int
 	if err = independent.QueryRowContext(ctx, "SELECT version FROM "+dshSchema+".store_operational_availability WHERE store_id=$1", store).Scan(&independentVersion); err != nil {
 		t.Fatal(err)
@@ -411,13 +418,13 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".store_operational_audit WHERE store_id=$1", store).Scan(&independentAudits); err != nil {
 		t.Fatal(err)
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".operator_permissions WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".operator_permissions WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil {
 		t.Fatal(err)
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".operator_permissions WHERE actor_id=$1 AND permission='platform_policies' AND state='REVOKED'", operator).Scan(&revokedPolicyPermissions); err != nil {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".operator_permissions WHERE actor_id=$1 AND permission='platform_policies' AND state='REVOKED'", operator).Scan(&revokedPolicyPermissions); err != nil {
 		t.Fatal(err)
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".auth_sessions WHERE token_digest=$1 AND revoked_at IS NOT NULL", digestA).Scan(&revokedSessions); err != nil {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+identitySchema+".auth_sessions WHERE token_digest=$1 AND revoked_at IS NOT NULL", digestA).Scan(&revokedSessions); err != nil {
 		t.Fatal(err)
 	}
 	if independentVersion != 2 || independentAudits != 1 || revokedPermissions != 1 || revokedPolicyPermissions != 1 || revokedSessions != 1 {
@@ -500,10 +507,10 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		t.Fatalf("revoked newly-issued Merchant bearer retained DSH Store authority: %d", code)
 	}
 
-	// Re-enter using the same verified Customer identity. Identity must rotate
-	// Merchant credentials, not reuse a logged-out bearer or grant Store rights
-	// to the Customer session. DSH must re-check the current role and owner.
-	rotateMerchant := func() string {
+	// Re-entry creates independent Merchant sessions, not a role-wide rotation.
+	// Previously revoked credentials stay revoked; ordinary logout affects
+	// only the presented session. DSH still verifies role and Store ownership.
+	reenterMerchant := func() string {
 		t.Helper()
 		reentry, e := http.NewRequestWithContext(ctx, http.MethodPost, identityURL+"/v1/actors/me/merchant-session", nil)
 		if e != nil {
@@ -526,34 +533,63 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		}
 		return next.AccessToken
 	}
-	firstReentry := rotateMerchant()
-	if firstReentry == admission.AccessToken {
-		t.Fatal("Identity reused a revoked Merchant credential")
+	firstReentry, secondReentry := reenterMerchant(), reenterMerchant()
+	if firstReentry == admission.AccessToken || secondReentry == admission.AccessToken || firstReentry == secondReentry {
+		t.Fatal("Identity reused a Merchant credential")
 	}
-	if code, _ := request(http.MethodGet, firstReentry, nil); code != http.StatusOK {
-		t.Fatalf("rotated Merchant bearer did not regain independently owned Store: %d", code)
+	assertAccess := func(token string, want int) {
+		t.Helper()
+		if code, _ := request(http.MethodGet, token, nil); code != want {
+			t.Fatalf("independent session Store authorization: %d want %d", code, want)
+		}
 	}
-	secondReentry := rotateMerchant()
-	if secondReentry == firstReentry {
-		t.Fatal("Merchant session re-entry did not rotate credential")
+	assertAccess(admission.AccessToken, http.StatusUnauthorized)
+	assertAccess(firstReentry, http.StatusOK)
+	assertAccess(secondReentry, http.StatusOK)
+	assertAccess(tokenCustomer, http.StatusForbidden)
+	assertAccess(tokenB, http.StatusForbidden)
+	assertPersistedSession := func(token string, revoked bool) {
+		t.Helper()
+		secret, e := base64.RawURLEncoding.DecodeString(token)
+		if e != nil || len(secret) != 32 {
+			t.Fatal("invalid synthetic session credential")
+		}
+		digest := sha256.Sum256(secret)
+		var actor, role string
+		var isRevoked bool
+		if e = independentIdentity.QueryRowContext(ctx, "SELECT actor_id,role,revoked_at IS NOT NULL FROM "+identitySchema+".auth_sessions WHERE token_digest=$1", digest[:]).Scan(&actor, &role, &isRevoked); e != nil || actor != customer || role != "merchant" || isRevoked != revoked {
+			t.Fatalf("durable independent session mismatch: role=%q revoked=%t error=%v", role, isRevoked, e)
+		}
 	}
-	if code, _ := request(http.MethodGet, firstReentry, nil); code != http.StatusUnauthorized {
-		t.Fatalf("previous Merchant bearer remained valid after rotation: %d", code)
+	assertPersistedSession(admission.AccessToken, true)
+	assertPersistedSession(firstReentry, false)
+	assertPersistedSession(secondReentry, false)
+	scopedLogout, err := http.NewRequestWithContext(ctx, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := request(http.MethodGet, secondReentry, nil); code != http.StatusOK {
-		t.Fatalf("latest Merchant bearer lost current Store ownership: %d", code)
+	scopedLogout.Header.Set("Authorization", "Bearer "+firstReentry)
+	scopedResponse, err := (&http.Client{Timeout: time.Second}).Do(scopedLogout)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := request(http.MethodGet, tokenCustomer, nil); code != http.StatusForbidden {
-		t.Fatalf("Customer bearer gained Store authority after Merchant session rotation: %d", code)
+	_ = scopedResponse.Body.Close()
+	if scopedResponse.StatusCode != http.StatusNoContent {
+		t.Fatalf("scoped Merchant logout denied: %d", scopedResponse.StatusCode)
 	}
-	if code, _ := request(http.MethodGet, tokenB, nil); code != http.StatusForbidden {
-		t.Fatalf("unrelated Merchant gained Store authority during re-entry: %d", code)
-	}
+	assertAccess(firstReentry, http.StatusUnauthorized)
+	assertAccess(secondReentry, http.StatusOK)
+	assertAccess(admission.AccessToken, http.StatusUnauthorized)
+	assertAccess(tokenCustomer, http.StatusForbidden)
+	assertAccess(tokenB, http.StatusForbidden)
+	assertPersistedSession(firstReentry, true)
+	assertPersistedSession(secondReentry, false)
+
 	var currentOwner, issuedRole string
 	if err = independent.QueryRowContext(ctx, "SELECT owner_actor_id FROM "+dshSchema+".stores WHERE id=$1", store).Scan(&currentOwner); err != nil {
 		t.Fatal(err)
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT role FROM "+identitySchema+".actor_roles WHERE actor_id=$1 AND role='merchant'", customer).Scan(&issuedRole); err != nil {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT role FROM "+identitySchema+".actor_roles WHERE actor_id=$1 AND role='merchant'", customer).Scan(&issuedRole); err != nil {
 		t.Fatal(err)
 	}
 	if currentOwner != customer || issuedRole != "merchant" {
@@ -563,7 +599,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		independentVersion, independentAudits, commands, revokedPermissions, revokedSessions, identitySchema))
 }
 
-func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenMerchant, store string) {
+func verifyFinancialStanding(t *testing.T, ctx context.Context, db, identityDB *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, merchantA, merchantB, tokenOperator, tokenMerchant, store string) {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle("/v1/operators/stores/{storeID}/financial-standing", NewOperatorFinancialStandingHandler(identity, grants))
@@ -594,16 +630,16 @@ func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, iden
 		}
 		return result
 	}
-	exec := func(query string, args ...any) {
+	exec := func(target *sql.DB, query string, args ...any) {
 		t.Helper()
-		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+		if _, err := target.ExecContext(ctx, query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	read("", store, 401)
 	read(tokenMerchant, store, 403)
 	read(tokenOperator, store, 403)
-	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'finance')", operator)
+	exec(identityDB, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'finance')", operator)
 	assert := func(owner string) {
 		t.Helper()
 		got := read(tokenOperator, store, 200)
@@ -613,11 +649,104 @@ func verifyFinancialStanding(t *testing.T, ctx context.Context, db *sql.DB, iden
 	}
 	assert(merchantA)
 	read(tokenOperator, "absent-finance-store", 404)
-	exec("UPDATE "+dshSchema+".stores SET published=true,owner_actor_id=$1 WHERE id=$2", merchantB, store)
+	exec(db, "UPDATE "+dshSchema+".stores SET published=true,owner_actor_id=$1 WHERE id=$2", merchantB, store)
 	assert(merchantB)
-	exec("UPDATE "+dshSchema+".stores SET published=false,owner_actor_id=$1 WHERE id=$2", merchantA, store)
-	exec("UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", operator)
+	exec(db, "UPDATE "+dshSchema+".stores SET published=false,owner_actor_id=$1 WHERE id=$2", merchantA, store)
+	exec(identityDB, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", operator)
 	read(tokenOperator, store, 403)
 	read(tokenOperator, "absent-finance-store", 403)
 	t.Log("DSH_FINANCIAL_STANDING_PASS real_identity=true real_postgres=true unpublished=true published=true owner_transfer=true permission_revocation=true")
+}
+
+func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, tokenOperator, tokenMerchant, tokenCustomer string) {
+	t.Helper()
+	server := httptest.NewServer(verticalMux(identity, grants))
+	defer server.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := identityDB.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method, path, token, body string, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("vertical registry %s %s got %d want %d body=%s err=%v", method, path, resp.StatusCode, want, data, err)
+		}
+		return data
+	}
+	path := "/v1/operators/verticals"
+	id := "joined-catalog"
+	item := path + "/" + id
+	create := verticalCommand("joined-vertical-create", 0, true)
+	disable := verticalCommand("joined-vertical-disable", 1, false)
+	var before int64
+	if err := db.QueryRowContext(ctx, "SELECT revision FROM "+dshSchema+".public_revision WHERE singleton").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	request(http.MethodGet, path, "", "", 401)
+	for _, token := range []string{tokenMerchant, tokenCustomer, tokenOperator} {
+		request(http.MethodGet, path, token, "", 403)
+		request(http.MethodPut, item, token, create, 403)
+	}
+	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'catalog')", operator)
+	request(http.MethodGet, path, tokenOperator, "", 200)
+	receipt := func(command string, version int64, active, replay bool) {
+		t.Helper()
+		var got catalogVerticalReceipt
+		data := request(http.MethodPut, item, tokenOperator, command, 200)
+		if err := json.Unmarshal(data, &got); err != nil || got.ActorID != operator || got.Vertical != (catalogVertical{ID: id, Active: active, Version: version}) || got.Replay != replay {
+			t.Fatalf("vertical receipt mismatch: %s err=%v", data, err)
+		}
+	}
+	receipt(create, 1, true, false)
+	receipt(disable, 2, false, false)
+	receipt(create, 1, true, true)
+	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-stale", 1, true), 409)
+	var page catalogVerticalPage
+	if err := json.Unmarshal(request(http.MethodGet, path, tokenOperator, "", 200), &page); err != nil || page.ActorID != operator {
+		t.Fatalf("registry page actor mismatch: %+v err=%v", page, err)
+	}
+	found := false
+	for _, v := range page.Items {
+		found = found || v == (catalogVertical{ID: id, Active: false, Version: 2})
+	}
+	if !found {
+		t.Fatal("disabled vertical missing from private registry")
+	}
+	exec("UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='catalog'", operator)
+	request(http.MethodGet, path, tokenOperator, "", 403)
+	request(http.MethodPut, item, tokenOperator, create, 403)
+	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-denied", 2, true), 403)
+	var version, revision, receipts int64
+	var active bool
+	if err := db.QueryRowContext(ctx, "SELECT version,active FROM "+dshSchema+".verticals WHERE id=$1", id).Scan(&version, &active); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT revision FROM "+dshSchema+".public_revision WHERE singleton").Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".catalog_vertical_commands WHERE vertical_id=$1 AND actor_id=$2", id, operator).Scan(&receipts); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 || active || revision != before+2 || receipts != 2 {
+		t.Fatalf("vertical durable readback version=%d active=%t revision=%d receipts=%d", version, active, revision, receipts)
+	}
+	t.Log("DSH_VERTICAL_LIFECYCLE_PASS real_identity=true real_postgres=true exact_replay=true permission_revocation=true")
 }

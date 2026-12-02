@@ -2,7 +2,18 @@ openapi: 3.1.0
 info:
   title: BThwani Identity API
   version: 0.2.0
-  description: Isolated Identity phone verification, session verification and logout, Operator permission reads and direct Merchant admission.
+  description: >
+    Isolated Identity phone and passkey verification, session and role admission,
+    credential recovery and Operator permission administration. Identity session,
+    role and permission operations without a requestBody, and passkey authentication
+    options, admit only a complete empty request: no query component (including an
+    empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding
+    or trailers. Content-Length may be absent or zero. JSON commands admit
+    one complete bounded UTF-8 JSON document with exactly one application/json
+    Content-Type (an optional UTF-8 charset), no query component, fragment,
+    Content-Encoding or trailers, and exact declared length when present.
+    Native chunked or HTTP/2 streaming is allowed within the operation's
+    byte limit. Other representations are rejected before owner access.
 paths:
   /health:
     $ref: './paths/runtime.yaml#/paths/~1health'
@@ -49,12 +60,18 @@ components:
       scheme: bearer
       description: Identity-issued opaque high-entropy session secret, never a client-asserted actor or role header
   schemas:
+    IdentityActorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
+      description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
     Principal:
       type: object
       additionalProperties: false
       required: [actorId, role, sessionExpiresAt]
       properties:
-        actorId: {type: string, minLength: 1, maxLength: 128}
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
         sessionExpiresAt: {type: string, format: date-time}
     MerchantAdmission:
@@ -87,7 +104,7 @@ components:
       additionalProperties: false
       required: [error]
       properties:
-        error: {type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE]}
+        error: {type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE, SESSION_CONTEXT_CHANGED]}
     MethodNotAllowed: {type: object, additionalProperties: false, required: [error], properties: {error: {type: string, const: METHOD_NOT_ALLOWED}}}
   headers:
     NoStore:

@@ -9,7 +9,7 @@ export async function admitCurrentCustomerAsMerchant(
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.admitVerifiedCurrentCustomerAsMerchant.path,
     customerBearer, "POST", 201, signal));
 }
-/** Revokes previous Merchant sessions at Identity before issuing a new one. */
+/** Opens an independent session for the same active Merchant role. */
 export async function resumeCurrentCustomerMerchantSession(
   baseUrl: string, customerBearer: string, signal?: AbortSignal,
 ): Promise<MerchantAdmission> {

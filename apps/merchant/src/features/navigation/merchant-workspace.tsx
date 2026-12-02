@@ -6,6 +6,7 @@ import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification
 import { useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPrivateCatalog from "../catalog/merchant-private-catalog";
 import EmployeesScreen from "../employees/employees-screen";
 import WalletScreen from "../finance/wallet-screen";
@@ -13,6 +14,7 @@ import InsightsScreen from "../insights/insights-screen";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
+  defaultMerchantDirectoryFilters,
   type MerchantPublicationFilter,
   type MerchantSection,
   type MerchantWorkspaceLocation,
@@ -23,7 +25,8 @@ import {
   workspaceStoreId,
 } from "./merchant-workspace-model";
 
-export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOut }: Readonly<{
+export default function MerchantWorkspace({ access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
   onRefresh: () => void;
@@ -37,7 +40,6 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
   const { section } = location;
   const target = "target" in location ? location.target : undefined;
   const scopedStoreId = workspaceStoreId(target, actorId, stores);
-  const initialPublication = location.section === "stores" ? location.publication ?? "all" : "all";
   const returnTo = "returnTo" in location ? location.returnTo : undefined;
   const staffStore = section === "staff" ? stores.find(store => store.id === scopedStoreId) : undefined;
   const navigate = (action: Parameters<typeof navigateMerchantWorkspace>[3]) => {
@@ -272,9 +274,17 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
             </>
           ) : section === "stores" ? (
             <>
-              <MerchantStoreDirectory key={JSON.stringify([actorId, initialPublication, scopedStoreId])}
-                actorId={actorId} stores={stores} initialPublication={initialPublication}
-                initialStoreId={scopedStoreId} onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
+              <MerchantStoreDirectory key={JSON.stringify([actorId, scopedStoreId])}
+                access={access} actorId={actorId} stores={stores}
+                filters={{
+                  query: location.query ?? defaultMerchantDirectoryFilters.query,
+                  publication: location.publication ?? defaultMerchantDirectoryFilters.publication,
+                  relation: location.relation ?? defaultMerchantDirectoryFilters.relation,
+                }}
+                selectedStoreId={scopedStoreId}
+                onFilterChange={filters => navigate({ type: "directory-filter", filters })}
+                onOpenStore={openStore} onCloseStore={() => navigate({ type: "directory-list" })}
+                onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
               <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
             </>
           ) : section === "products" || section === "inventory" ? (
@@ -283,7 +293,7 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
                 المتجر المحدد لم يعد متاحًا لحسابك.
               </Text>
             ) : (
-              <MerchantPrivateCatalog
+              <MerchantPrivateCatalog access={access}
                 key={JSON.stringify([actorId, section, scopedStoreId, location.status])}
                 actorId={actorId} stores={stores} initialStoreId={scopedStoreId}
                 initialStatus={location.status} inventoryOnly={section === "inventory"} />
@@ -306,13 +316,13 @@ export default function MerchantWorkspace({ actorId, stores, onRefresh, onSignOu
                   ))}
                 </View>
               )}
-              {staffStore ? <EmployeesScreen key={JSON.stringify([actorId, staffStore.id])} actorId={actorId} storeId={staffStore.id} /> : null}
+              {staffStore ? <EmployeesScreen access={access} key={JSON.stringify([actorId, staffStore.id])} actorId={actorId} storeId={staffStore.id} /> : null}
             </View>
           ) : section === "insights" ? (
             <InsightsScreen key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
               initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
           ) : section === "wallet" ? (
-            <WalletScreen key={actorId} actorId={actorId} stores={stores} />
+            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />
           ) : section === "account" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />

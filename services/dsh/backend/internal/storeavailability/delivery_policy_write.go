@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -23,8 +24,8 @@ type CityDeliveryPolicyWriter interface {
 func validDeliveryPolicyChange(city, operation string, expected, radius int64, bands []DistanceBand, reason string) bool {
 	raw, err := json.Marshal(bands)
 	_, valid := DecodeDistanceBands(raw)
-	return err == nil && valid && cityPolicyIDRule.MatchString(city) && operationIDRule.MatchString(operation) &&
-		expected >= 0 && expected < maxCityPolicyVersion && radius >= 1 && radius <= 2147483647 &&
+	return err == nil && valid && publicid.Valid(city) && operationIDRule.MatchString(operation) &&
+		expected >= 0 && expected < maxOperationalVersion && radius >= 1 && radius <= 2147483647 &&
 		utf8.ValidString(reason) && utf8.RuneCountInString(reason) <= 300 && strings.TrimSpace(reason) != ""
 }
 
@@ -52,17 +53,15 @@ func cityDeliveryPolicyWriteHandler(identity IdentitySessions, writer CityDelive
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		current, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if current != actor {
-			writeFailure(w, ErrForbidden)
+		if !recheckCityPolicyOperator(w, r, identity, actor) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, replay, err := writer.ApplyCityDeliveryPolicy(ctx, actor, city, input.OperationID, *input.ExpectedVersion, *input.RadiusMetres, bands, strings.TrimSpace(input.Reason))
+		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return

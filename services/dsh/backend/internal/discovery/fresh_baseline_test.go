@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/lib/pq"
 )
 
 func TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory(t *testing.T) {
@@ -70,6 +73,24 @@ func TestFreshBaselineRejectsModifiedSourceBeforeDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := filepath.Join("..", "..", "..", "database", "schema")
+	t.Run("reviewed source inventory", func(t *testing.T) {
+		entries, err := os.ReadDir(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != len(reviewedFreshBaseline) {
+			t.Fatalf("baseline inventory: %d actual, %d reviewed", len(entries), len(reviewedFreshBaseline))
+		}
+		for _, entry := range entries {
+			data, err := os.ReadFile(filepath.Join(source, entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if digest := fmt.Sprintf("%x", sha256.Sum256(data)); reviewedFreshBaseline[entry.Name()] != digest {
+				t.Errorf("unreviewed source %s: actual %s reviewed %s", entry.Name(), digest, reviewedFreshBaseline[entry.Name()])
+			}
+		}
+	})
 	fixture := filepath.Join(t.TempDir(), "services", "dsh", "database", "schema")
 	if err := os.MkdirAll(fixture, 0o700); err != nil {
 		t.Fatal(err)
@@ -159,6 +180,112 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
+	t.Run("actor representation", func(t *testing.T) {
+		ctx := t.Context()
+		for _, value := range []string{
+			"", "actor-a", strings.Repeat("a", 127), strings.Repeat("a", 128), strings.Repeat("a", 129),
+			strings.Repeat("ع", 64), strings.Repeat("ع", 65), strings.Repeat("😀", 32), strings.Repeat("😀", 33),
+			" actor", "actor ", "\u00a0actor", "actor\u3000", "a\u0085b", "a\u001fb", "a\u007fb",
+			"\ufeffactor", "a b", "e\u0301", "\u00e9", "system:dev-registration-bootstrap",
+		} {
+			var got bool
+			if err := owner.DB.QueryRowContext(ctx, "SELECT "+owner.Schema+".valid_actor_id($1)", value).Scan(&got); err != nil || got != identityaccess.ValidActorID(value) {
+				t.Errorf("SQL/Go actor domain %q: got %t err=%v", value, got, err)
+			}
+		}
+		columns := map[string][]string{
+			"service_city_delivery_policy_commands": {"acting_actor_id"},
+			"stores":                                {"owner_actor_id"}, "customer_favorite_stores": {"actor_id"},
+			"store_profile_commands": {"actor_id"}, "catalog_draft_commands": {"actor_id"},
+			"catalog_draft_edit_commands": {"actor_id"}, "catalog_import_runs": {"actor_id"}, "catalog_category_commands": {"actor_id"}, "catalog_vertical_commands": {"actor_id"},
+			"store_operational_availability": {"changed_by_actor"}, "store_operational_audit": {"acting_actor_id"},
+			"store_operational_limits": {"changed_by_actor"}, "store_operational_limits_audit": {"acting_actor_id"},
+			"store_operational_policy_commands": {"acting_actor_id"}, "city_fulfillment_policy_versions": {"acting_actor_id"},
+			"store_registration_policies": {"changed_by_actor"}, "store_registration_commands": {"actor_id"},
+			"store_registration_policy_commands": {"actor_id"}, "customer_carts": {"actor_id"},
+			"customer_addresses": {"actor_id"}, "captain_standing": {"actor_id", "changed_by_actor"},
+			"captain_standing_audit": {"acting_actor_id"}, "captain_interest": {"contacted_by_actor"},
+			"employees": {"employer_id"}, "employee_registration_audit": {"acting_actor_id"},
+			"employee_profile_changes": {"acting_actor_id"}, "actor_notifications": {"recipient_actor_id"},
+		}
+		for table, fields := range columns {
+			for _, field := range fields {
+				var checked bool
+				err := owner.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=$3 WHERE n.nspname=$1 AND r.relname=$2 AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum] AND pg_catalog.pg_get_constraintdef(c.oid)=$4)", owner.Schema, table, field, "CHECK ("+owner.Schema+".valid_actor_id("+field+"))").Scan(&checked)
+				if err != nil || !checked {
+					t.Errorf("missing canonical actor domain %s.%s: %v", table, field, err)
+				}
+			}
+		}
+
+		// Compare the actual physical actor-bearing inventory, not just a
+		// subset of named CHECKs. Child keys inherit admission by exact FK.
+		inherited := map[string]string{
+			"catalog_import_outcomes.actor_id":        "catalog_import_runs.actor_id",
+			"customer_cart_lines.actor_id":            "customer_carts.actor_id",
+			"customer_cart_commands.actor_id":         "customer_carts.actor_id",
+			"captain_standing_commands.actor_id":      "captain_standing.actor_id",
+			"captain_standing_audit.actor_id":         "captain_standing.actor_id",
+			"employee_registration_audit.employer_id": "employees.employer_id",
+			"employee_profile_changes.employer_id":    "employees.employer_id",
+		}
+		expected := map[string]bool{}
+		for table, fields := range columns {
+			for _, field := range fields {
+				expected[table+"."+field] = true
+			}
+		}
+		for child, parent := range inherited {
+			expected[child] = true
+			a, b := strings.Split(child, "."), strings.Split(parent, ".")
+			var checked bool
+			err := owner.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_class p ON p.oid=c.confrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute ca ON ca.attrelid=r.oid AND ca.attname=$3 JOIN pg_catalog.pg_attribute pa ON pa.attrelid=p.oid AND pa.attname=$5 WHERE n.nspname=$1 AND p.relnamespace=n.oid AND r.relname=$2 AND p.relname=$4 AND c.contype='f' AND c.convalidated AND c.confkey[array_position(c.conkey,ca.attnum)]=pa.attnum)", owner.Schema, a[0], a[1], b[0], b[1]).Scan(&checked)
+			if err != nil || !checked {
+				t.Errorf("missing actor FK %s -> %s: %v", child, parent, err)
+			}
+		}
+		rows, err := owner.DB.QueryContext(ctx, "SELECT r.relname||'.'||a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped AND (a.attname LIKE '%actor%' OR a.attname='employer_id')", owner.Schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatal(err)
+			}
+			if !expected[key] {
+				t.Errorf("unaccounted actor column %s", key)
+			}
+			delete(expected, key)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(expected) != 0 {
+			t.Errorf("missing actor columns: %v", expected)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, value := range []string{strings.Repeat("\u0639", 65), "actor ", "a\u0085b"} {
+			_, err := owner.DB.ExecContext(ctx, "INSERT INTO "+owner.Schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value)
+			var rejected *pq.Error
+			if !errors.As(err, &rejected) || rejected.Code != "23514" {
+				t.Errorf("invalid actor %q was not rejected by CHECK: %v", value, err)
+			}
+		}
+		for _, value := range []string{strings.Repeat("\u0639", 64), "\ufeffactor", "e\u0301", "\u00e9"} {
+			if _, err := owner.DB.ExecContext(ctx, "INSERT INTO "+owner.Schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value); err != nil {
+				t.Fatalf("valid actor %q was rejected: %v", value, err)
+			}
+		}
+		var count int
+		if err := owner.DB.QueryRowContext(ctx, "SELECT count(*) FROM "+owner.Schema+".captain_standing").Scan(&count); err != nil || count != 4 {
+			t.Fatalf("actor durable readback count=%d err=%v", count, err)
+		}
+	})
 }
 
 func verifyFreshSyntheticRegistration(t *testing.T) {

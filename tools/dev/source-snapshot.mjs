@@ -124,7 +124,12 @@ export function captureSourceSnapshot(checkout, { requireBranch = false, require
     }
   }
   const admission = inspectSourceFiles(git.checkout, trackedNames, untrackedNames, objectFormat, requireCommitted ? null : git);
-  if (requireCommitted && (admission.unsafeTracked.length || admission.unsafeUntracked.length || admission.differentFromIndex.length)) {
+  // Git status is advisory for working bytes: assume-unchanged and
+  // skip-worktree can omit real edits or deletions. Use the same verified
+  // admission for both local classification and committed-source rejection.
+  const dirty = status.length !== 0 || admission.differentFromIndex.length !== 0;
+  const unsafe = admission.unsafeTracked.length !== 0 || admission.unsafeUntracked.length !== 0;
+  if (requireCommitted && (dirty || unsafe)) {
     throw new Error("CI_CANDIDATE_NOT_CLEAN_AND_ADMITTED: actual bytes differ from committed source or are unsafe");
   }
   const worktree = createHash("sha256").update("graph-source-v2\0").update(index)
@@ -139,7 +144,7 @@ export function captureSourceSnapshot(checkout, { requireBranch = false, require
   return {
     repository: git.checkout.replaceAll("\\", "/").toLowerCase(),
     ...before, ...(requireCommitted ? { tree: treeId } : {}),
-    worktree, dirty: status.length !== 0,
+    worktree, dirty, sourceContent: admission.digest,
     unsafeTracked: admission.unsafeTracked.length,
     unsafeUntracked: admission.unsafeUntracked.length, files: admission.files,
   };

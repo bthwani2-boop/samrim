@@ -1,4 +1,5 @@
-import { DshPublicError, isDateTime, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isDateTime, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -44,9 +45,6 @@ function captureArray(value: unknown, min: number, max: number): unknown[] | nul
 }
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-}
-function cityValid(city: unknown): city is string {
-  return typeof city === "string" && /^[a-z0-9-]{1,64}$/.test(city);
 }
 function operationValid(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
@@ -107,10 +105,10 @@ export interface CityStoreOperationalPolicyHistoryPage {
 }
 
 function isStorePolicy(value: unknown, city: string): value is CityStoreOperationalPolicy {
-  return cityValid(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
+  return isPublicId(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
+    isIdentityActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
 }
 function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyChange> | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]);
@@ -137,7 +135,7 @@ export function matchesCityStoreOperationalPolicyChange(
 export async function getCityStoreOperationalPolicy(
   baseUrl: string, cityID: string, bearer: string, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicy> {
-  if (!cityValid(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
+  if (!isPublicId(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
   const value = await privateOwnerRequest(baseUrl, cityPath("getCityStoreOperationalPolicy", cityID), bearer, "GET", undefined, signal);
   return admitRead(value, (body): body is CityStoreOperationalPolicy => isStorePolicy(body, cityID), signal);
 }
@@ -145,7 +143,7 @@ export async function getCityStoreOperationalPolicy(
 export async function replaceCityStoreOperationalPolicy(
   baseUrl: string, cityID: string, bearer: string, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicyResult> {
-  if (!cityValid(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
+  if (!isPublicId(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
   const submitted = prepareCityStoreOperationalPolicyChange(change);
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityStoreOperationalPolicy", cityID), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityStoreOperationalPolicyResult =>
@@ -158,7 +156,7 @@ function validHistoryVersion(value: unknown): value is string {
 export function isCityStoreOperationalPolicyHistoryPage(
   value: unknown, cityId: string, limit: number, beforeVersion?: string,
 ): value is CityStoreOperationalPolicyHistoryPage {
-  if (!cityValid(cityId) || !record(value) || !integer(limit, 1, 50) ||
+  if (!isPublicId(cityId) || !record(value) || !integer(limit, 1, 50) ||
     (beforeVersion !== undefined && !validHistoryVersion(beforeVersion)) ||
     !onlyKeys(value, ["cityId", "entries", "nextBeforeVersion"]) || value.cityId !== cityId ||
     !Array.isArray(value.entries) || value.entries.length > limit) return false;
@@ -174,7 +172,7 @@ export function isCityStoreOperationalPolicyHistoryPage(
 export async function listCityStoreOperationalPolicyHistory(
   baseUrl: string, cityId: string, bearer: string, limit = 20, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicyHistoryPage> {
-  if (!cityValid(cityId) || !integer(limit, 1, 50) || (beforeVersion !== undefined && !validHistoryVersion(beforeVersion))) invalid();
+  if (!isPublicId(cityId) || !integer(limit, 1, 50) || (beforeVersion !== undefined && !validHistoryVersion(beforeVersion))) invalid();
   const params = new URLSearchParams({ limit: String(limit) });
   if (beforeVersion) params.set("beforeVersion", beforeVersion);
   const value = await privateOwnerRequest(baseUrl, cityPath("listCityStoreOperationalPolicyHistory", cityId) + "?" + params.toString(), bearer, "GET", undefined, signal);
@@ -258,21 +256,21 @@ export function isCityDeliveryPolicyPreviewInput(value: unknown): value is CityD
   return previewSubmission(value) !== null;
 }
 export function isCityDeliveryPolicyPreview(value: unknown, cityId: string, input: CityDeliveryPolicyPreviewInput): value is CityDeliveryPolicyPreview {
-  return cityValid(cityId) && record(value) && fields(value, ["cityId", "version", "radiusMetres", "distanceMetres", "feeYer", "payable"]) &&
+  return isPublicId(cityId) && record(value) && fields(value, ["cityId", "version", "radiusMetres", "distanceMetres", "feeYer", "payable"]) &&
     value.cityId === cityId && value.version === input.expectedVersion && value.radiusMetres === input.radiusMetres &&
     value.distanceMetres === input.distanceMetres && value.payable === false &&
     typeof value.feeYer === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value.feeYer) &&
     BigInt(value.feeYer) <= BigInt(input.distanceMetres) * 100000n && (input.distanceMetres === 0 || value.feeYer !== "0");
 }
 export function isCityDeliveryPolicy(value: unknown, cityId: string): value is CityDeliveryPolicy {
-  return cityValid(cityId) && record(value) && fields(value, Object.hasOwn(value, "distanceBands") ?
+  return isPublicId(cityId) && record(value) && fields(value, Object.hasOwn(value, "distanceBands") ?
     ["cityId", "version", "radiusMetres", "updatedAt", "distanceBands"] : ["cityId", "version", "radiusMetres", "updatedAt"]) &&
     (!Object.hasOwn(value, "distanceBands") || isCityDeliveryDistanceBands(value.distanceBands)) &&
     value.cityId === cityId && integer(value.version, 1) && integer(value.radiusMetres, 1, 2147483647) && isDateTime(value.updatedAt);
 }
 export function isCityDeliveryPolicyState(value: unknown, cityId: string): value is CityDeliveryPolicyState {
   return isCityDeliveryPolicy(value, cityId) ||
-    (cityValid(cityId) && record(value) && fields(value, ["cityId", "version"]) && value.cityId === cityId && value.version === 0);
+    (isPublicId(cityId) && record(value) && fields(value, ["cityId", "version"]) && value.cityId === cityId && value.version === 0);
 }
 function deliverySubmission(value: unknown): CityDeliveryPolicyChange | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "radiusMetres", "distanceBands", "reason"]);
@@ -298,7 +296,7 @@ export function isCityDeliveryPolicyResult(value: unknown, cityId: string, chang
 export async function getCityDeliveryPolicy(
   baseUrl: string, cityId: string, bearer: string, signal?: AbortSignal,
 ): Promise<CityDeliveryPolicyState> {
-  if (!cityValid(cityId)) throw new DshPublicError(400, "CITY_ID_INVALID");
+  if (!isPublicId(cityId)) throw new DshPublicError(400, "CITY_ID_INVALID");
   const value = await privateOwnerRequest(baseUrl, cityPath("getCityDeliveryPolicy", cityId), bearer, "GET", undefined, signal);
   return admitRead(value, (body): body is CityDeliveryPolicyState => isCityDeliveryPolicyState(body, cityId), signal);
 }
@@ -306,7 +304,7 @@ export async function previewCityDeliveryPolicy(
   baseUrl: string, cityId: string, bearer: string, input: CityDeliveryPolicyPreviewInput, signal?: AbortSignal,
 ): Promise<CityDeliveryPolicyPreview> {
   const submitted = previewSubmission(input);
-  if (!cityValid(cityId) || !submitted) invalid();
+  if (!isPublicId(cityId) || !submitted) invalid();
   const value = await privateOwnerRequest(baseUrl, cityPath("previewCityDeliveryPolicy", cityId), bearer, "POST", submitted, signal);
   return admitRead(value, (body): body is CityDeliveryPolicyPreview => isCityDeliveryPolicyPreview(body, cityId, submitted), signal);
 }
@@ -314,7 +312,7 @@ export async function replaceCityDeliveryPolicy(
   baseUrl: string, cityId: string, bearer: string, change: CityDeliveryPolicyChange, signal?: AbortSignal,
 ): Promise<CityDeliveryPolicyResult> {
   const submitted = deliverySubmission(change);
-  if (!cityValid(cityId) || !submitted) invalid();
+  if (!isPublicId(cityId) || !submitted) invalid();
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityDeliveryPolicy", cityId), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityDeliveryPolicyResult => isCityDeliveryPolicyResult(body, cityId, submitted), signal);
 }
@@ -345,7 +343,7 @@ function canonicalModes(modes: readonly CityFulfillmentMode[]): CityFulfillmentM
   return fulfillmentModes.filter(mode => modes.includes(mode));
 }
 function validFulfillmentScope(city: unknown, relation: unknown): boolean {
-  return cityValid(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
+  return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
 }
 export function isCityFulfillmentPolicy(value: unknown, city: string, relation: CityFulfillmentRelation): value is CityFulfillmentPolicy {
   if (!validFulfillmentScope(city, relation) || !record(value) || value.cityId !== city ||
@@ -354,7 +352,7 @@ export function isCityFulfillmentPolicy(value: unknown, city: string, relation: 
   if (!modes || !canonicalModes(modes).every((mode, index) => mode === modes[index])) return false;
   if (value.version === 0) return fields(value, ["cityId", "relation", "version", "allowedModes"]) && modes.length === 0;
   return fields(value, ["cityId", "relation", "version", "allowedModes", "changedByActor", "reason", "updatedAt"]) &&
-    validOwnerActorId(value.changedByActor) && reasonValid(value.reason, true) && trimOwnerWhitespace(value.reason) === value.reason && isDateTime(value.updatedAt);
+    isIdentityActorId(value.changedByActor) && reasonValid(value.reason, true) && trimOwnerWhitespace(value.reason) === value.reason && isDateTime(value.updatedAt);
 }
 function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "allowedModes", "reason"]);

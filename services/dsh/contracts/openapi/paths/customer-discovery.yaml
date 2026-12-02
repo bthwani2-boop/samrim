@@ -23,7 +23,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, storeIds]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   storeIds:
                     type: array
                     maxItems: 20
@@ -90,6 +90,6 @@ components:
             additionalProperties: false
             required: [actorId, storeId, favorite]
             properties:
-              actorId: { type: string, minLength: 1, maxLength: 128 }
+              actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
               storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
               favorite: { type: boolean }

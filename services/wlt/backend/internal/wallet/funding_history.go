@@ -58,25 +58,50 @@ func (entry fundingTransaction) key() historyCursor {
 	return historyCursor{postedAt: entry.PostedAt, fundingID: entry.FundingID}
 }
 
+// Validate the ordered, actor-scoped journal projection, including a SQL
+// lookahead when present. A partial page may omit the referenced original,
+// but every visible relationship must agree with the immutable ledger.
+func validHistoryRows(items []fundingTransaction, boundary *historyCursor, complete bool) bool {
+	byID := make(map[string]fundingTransaction, len(items))
+	reversed := make(map[string]bool, len(items))
+	previous := boundary
+	for _, entry := range items {
+		_, duplicate := byID[entry.FundingID]
+		if !entry.valid() || duplicate || (boundary != nil && entry.FundingID == boundary.fundingID) ||
+			(previous != nil && !entry.olderThan(*previous)) {
+			return false
+		}
+		if entry.ReversesFundingID != nil {
+			target := *entry.ReversesFundingID
+			if reversed[target] {
+				return false
+			}
+			reversed[target] = true
+		}
+		byID[entry.FundingID] = entry
+		key := entry.key()
+		previous = &key
+	}
+	for _, entry := range items {
+		if entry.ReversesFundingID == nil {
+			continue
+		}
+		original, visible := byID[*entry.ReversesFundingID]
+		if (!visible && complete) || (visible &&
+			(original.ReversesFundingID != nil || original.AmountYER != entry.AmountYER ||
+				original.PostedAt.After(entry.PostedAt))) {
+			return false
+		}
+	}
+	return true
+}
+
 // The complete bounded page must agree with the verified scope, canonical
 // financial domain and requested keyset boundary before any evidence escapes.
 func (page fundingHistory) validFor(actor string, boundary *historyCursor) bool {
 	if !validActorID(actor) || page.ActorID != actor || page.Currency != "YER" ||
-		page.Items == nil || len(page.Items) > historyPageSize {
+		page.Items == nil || len(page.Items) > historyPageSize || !validHistoryRows(page.Items, boundary, boundary == nil && !page.HasMore) {
 		return false
-	}
-	seen := make(map[string]bool, len(page.Items)+1)
-	previous := boundary
-	if boundary != nil {
-		seen[boundary.fundingID] = true
-	}
-	for _, entry := range page.Items {
-		if !entry.valid() || seen[entry.FundingID] || (previous != nil && !entry.olderThan(*previous)) {
-			return false
-		}
-		seen[entry.FundingID] = true
-		key := entry.key()
-		previous = &key
 	}
 	if !page.HasMore {
 		return page.NextCursor == nil
@@ -116,7 +141,7 @@ func makeHistoryCursor(entry fundingTransaction) string {
 
 // SQL provides one actor-scoped snapshot with a single lookahead row.
 // Only the actual eleventh valid older row can establish continuation.
-func readFundingHistory(ctx context.Context, db *sql.DB, actor string, boundary *historyCursor) (fundingHistory, error) {
+func readFundingHistory(ctx context.Context, db *sql.Tx, actor string, boundary *historyCursor) (fundingHistory, error) {
 	page := fundingHistory{ActorID: actor, Currency: "YER", Items: make([]fundingTransaction, 0, historyPageSize)}
 	var dateArg any
 	var idArg string
@@ -134,23 +159,22 @@ func readFundingHistory(ctx context.Context, db *sql.DB, actor string, boundary 
 			return page, err
 		}
 		entry.PostedAt = entry.PostedAt.UTC()
-		if len(page.Items) == historyPageSize {
-			last := page.Items[historyPageSize-1]
-			if page.HasMore || !entry.valid() || !entry.olderThan(last.key()) ||
-				(boundary != nil && entry.FundingID == boundary.fundingID) {
-				return page, errors.New("invalid funding lookahead")
-			}
-			for _, item := range page.Items {
-				if item.FundingID == entry.FundingID {
-					return page, errors.New("duplicate funding lookahead")
-				}
-			}
-			page.HasMore = true
-			next := makeHistoryCursor(last)
-			page.NextCursor = &next
-			continue
-		}
 		page.Items = append(page.Items, entry)
+		if len(page.Items) > historyPageSize+1 {
+			return page, errors.New("oversize funding history")
+		}
 	}
-	return page, rows.Err()
+	if err := rows.Err(); err != nil {
+		return page, err
+	}
+	if !validHistoryRows(page.Items, boundary, boundary == nil && len(page.Items) <= historyPageSize) {
+		return page, errors.New("invalid funding history")
+	}
+	if len(page.Items) == historyPageSize+1 {
+		page.Items = page.Items[:historyPageSize]
+		page.HasMore = true
+		next := makeHistoryCursor(page.Items[historyPageSize-1])
+		page.NextCursor = &next
+	}
+	return page, nil
 }

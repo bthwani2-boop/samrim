@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type cityPolicyAuditIdentity struct {
@@ -42,7 +44,7 @@ func (f *cityPolicyAuditFixture) ReadCityPolicyHistory(ctx context.Context, city
 func cityAuditRequest(h http.Handler, method, path, bearer string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	if bearer != "" {
-		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer(bearer))
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -180,7 +182,7 @@ func TestCityPolicyHistoryRejectsReadContent(t *testing.T) {
 				req.TransferEncoding = []string{"chunked"}
 				req.ContentLength = -1
 			}
-			req.Header.Set("Authorization", "Bearer token")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("token"))
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusBadRequest || fixture.calls != 0 || rec.Header().Get("Cache-Control") != "no-store" {

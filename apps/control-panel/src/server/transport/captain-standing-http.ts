@@ -1,13 +1,15 @@
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { privateResponseHeaders as privateHeaders } from "../request-security";
 import "server-only";
 import {type CaptainStandingStatus,
   captainStandingStatuses, changeOperatorCaptainStanding, DshPublicError, getOperatorCaptainStanding, isCaptainStandingActorId, isOperatorCaptainCursor,
-  listOperatorCaptainStandings,
+  listOperatorCaptainStandings, operatorCaptainStandingChangeFrom,
 } from "@bthwani/dsh";
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { currentOperatorCredential } from "../current-operator-access";
 import { readOperatorAccessState } from "../operator-passkey-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../operator-passkey-config";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "../operator-passkey-config";
 import { boundedRequestBody } from "../operator-passkey-transport";
 
 const error = (code: string, status: number) => NextResponse.json({ code }, { status, headers: privateHeaders });
@@ -25,7 +27,7 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
   const changing = request.method === "PATCH" && actorId !== undefined;
   if (request.method !== "GET" && !changing) return error("METHOD_NOT_ALLOWED", 405);
   if (changing && (origin !== config.browserOrigin ||
-    request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")) {
+    !admitsJSONMediaType(request.headers))) {
     return error("FORBIDDEN", 403);
   }
   // Require the canonical browser origin before validating Captain query parameters.
@@ -44,8 +46,8 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
   if (!captainStandingStatuses.includes(status as CaptainStandingStatus) ||
     (limit !== null && !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) ||
     (cursor !== null && !isOperatorCaptainCursor(cursor, status as CaptainStandingStatus))) return error("INVALID_REQUEST", 400);
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
+  const bearer = await currentOperatorCredential();
+  if (!isIdentityCredential(bearer)) return error("UNAUTHORIZED", 401);
   const state = await readOperatorAccessState(config, bearer);
   if (state.status !== "verified") return state.status === "signed-out"
     ? error("UNAUTHORIZED", 401) : error("OWNER_UNAVAILABLE", 503);
@@ -63,20 +65,11 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
       const raw = await boundedRequestBody(request, 2048);
       if (raw === null || signal.aborted) return error("INVALID_REQUEST", 400);
       let change: unknown;
-      try { change = JSON.parse(raw) as unknown; }
+      try { change = parseJSONDocument(raw) as unknown; }
       catch { return error("INVALID_REQUEST", 400); }
-      if (!change || typeof change !== "object" || Array.isArray(change)) return error("INVALID_REQUEST", 400);
-      const item = change as Record<string, unknown>;
-      if (Object.keys(item).length !== 4 ||
-        !["status", "expectedVersion", "operationId", "reason"].every(key => Object.hasOwn(item, key))) {
-        return error("INVALID_REQUEST", 400);
-      }
-      result = await changeOperatorCaptainStanding(owner, actorId, bearer, {
-        status: item.status as "APPROVED" | "SUSPENDED" | "REVOKED",
-        expectedVersion: item.expectedVersion as number,
-        operationId: item.operationId as string,
-        reason: item.reason as string,
-      }, signal);
+      const command = operatorCaptainStandingChangeFrom(change);
+      if (!command) return error("INVALID_REQUEST", 400);
+      result = await changeOperatorCaptainStanding(owner, actorId, bearer, command, signal);
     } else {
       result = actorId === undefined
         ? await listOperatorCaptainStandings(owner, bearer, {

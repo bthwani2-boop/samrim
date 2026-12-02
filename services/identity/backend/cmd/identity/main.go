@@ -128,7 +128,8 @@ func runIdentity(verifyOnly bool) error {
 		}
 		phone, err := session.NewCustomerPhoneHandler(reader,
 			os.Getenv("IDENTITY_SYNTHETIC_PHONE_HMAC_KEY"), os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP"),
-			os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true", os.Getenv("IDENTITY_SYNTHETIC_YEMEN_PHONES"), ca)
+			os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true", os.Getenv("IDENTITY_SYNTHETIC_YEMEN_PHONES"), ca,
+			os.Getenv("IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS"))
 		if err != nil {
 			return errors.New("Identity synthetic phone verification misconfigured")
 		}
@@ -150,12 +151,12 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.CaptainAdmitPath, captain)
 		routes.Handle(session.CaptainReentryPath, captain)
 	}
-	// Operator administration is an opt-in synthetic Identity owner endpoint.
-	// A PATCH-specific mux pattern preserves the existing GET /operators/me permission read.
-	// No original Operator is created or reactivated by enabling this route.
-	if os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN") == "true" {
-		routes.Handle("GET /v1/operators/{actorId}/permissions",
-			session.NewOperatorPermissionReviewHandler(reader))
+	// Session verification needs the original Operator's own read even when
+	// cross-actor review and permission changes are disabled.
+	operatorPermissionAdmin := os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN") == "true"
+	routes.Handle("GET /v1/operators/{actorId}/permissions",
+		session.NewOperatorPermissionReviewHandler(reader, operatorPermissionAdmin))
+	if operatorPermissionAdmin {
 		routes.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}",
 			session.NewOperatorPermissionManagementHandler(reader))
 	}
@@ -174,14 +175,18 @@ func runIdentity(verifyOnly bool) error {
 		// Enrollment and recovery have separate opt-ins but one canonical
 		// verified development owner. Neither route issues a recovery proof.
 		if os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP") == "true" {
+			project := os.Getenv("IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT")
 			if !policy.AllowsInitialOperatorBootstrap() ||
 				os.Getenv("IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR") != "true" ||
 				os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") != "true" ||
-				!isLocalDevelopmentFirstOperatorDatabase(ctx, db, schema) {
+				!firstOperatorSchemaAdmitted(project, schema) ||
+				session.VerifyDevelopmentRuntime(ctx, db, schema) != nil {
 				return errors.New("initial Operator bootstrap requires exact authorized development Identity owner and origin")
 			}
-			if err := auth.AllowLocalDevelopmentFirstOwner(); err != nil {
-				return errors.New("local First Operator guard refused")
+			if project == "" {
+				if err := auth.AllowLocalDevelopmentFirstOwner(); err != nil {
+					return errors.New("local First Operator guard refused")
+				}
 			}
 			initial := session.NewOperatorInitialRegistrationHandler(auth)
 			routes.Handle(session.OperatorInitialRegistrationOptionsPath, initial)

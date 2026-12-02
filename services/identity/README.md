@@ -26,7 +26,7 @@ The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_te
 
 | Capability | Source gate |
 | --- | --- |
-| Synthetic phone | IDENTITY_SYNTHETIC_PHONE_AUTH; separate HMAC key, approved synthetic Yemen phone allowlist and isolated Mailpit SMTP |
+| Synthetic phone | IDENTITY_SYNTHETIC_PHONE_AUTH; separate HMAC key, approved synthetic Yemen phone allowlist and isolated Mailpit SMTP. IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS is an explicit, default-empty comma-separated list of exact isolated HTTP loopback origins for anonymous direct challenge requests only; no credentialed CORS, no browser verification or protected session operation is enabled by it. |
 | Captain | IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION; verified DSH standing endpoint and container TLS trust |
 | Operator permissions | IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN; current original-Operator authority |
 | Operator Passkey | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH; matching RP ID and permitted origins |
@@ -37,7 +37,7 @@ These are source gates, not instructions to enable them or proof of activation. 
 
 ### Original Operator and recovery
 
-The offline issue-local-dev-root-ticket command requires isolated container mode, IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR, the exact existing development database/schema with verified owner ACLs, approved localhost RP/origin, directly supervised human authorization and absence of an original Owner. It admits only its known synthetic fixture boundary. It never runs as part of startup, CI or ordinary app launch. Cryptographic and SQL tests use their own network-isolated disposable fixture; it is not an alternate serving environment.
+The offline `issue-local-dev-root-ticket` command requires isolated container mode, explicit bootstrap opt-in, verified owner database privileges, the approved localhost RP and origin, and direct human supervision. In `bthwani-live`, the live Compose model binds enrollment to its isolated `identity_test_dev` namespace and requires that no Operator exists. The existing development owner still admits only its known synthetic fixtures in the absence of an original Owner. Ticket issuance is separate from startup, CI and app launch. Cryptographic and SQL tests use their own network-isolated disposable fixture.
 
 Existing-actor recovery consumes independently authorized short-lived actor-bound proof. The HTTP API cannot issue it, select an arbitrary actor or create a second Owner. Recovery registers a replacement credential, revokes old credentials/sessions and preserves the actor, grants, original-Owner marker and audit. The source does not establish a production proof-issuance procedure. A human must complete genuine user-verified WebAuthn and authenticate separately.
 

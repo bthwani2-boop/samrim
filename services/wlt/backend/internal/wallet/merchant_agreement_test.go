@@ -105,6 +105,138 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 	}
 }
 
+// Nested authority observations must retain the earliest expiry, not extend
+// the request's authority when a later receipt reports a longer lifetime.
+func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
+	for _, mode := range []string{"finance-read", "merchant-read", "finance-command", "merchant-command"} {
+		t.Run(mode, func(t *testing.T) {
+			early := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
+			late := early.Add(time.Hour)
+			var calls atomic.Int32
+			role := "merchant"
+			if mode == "finance-read" || mode == "finance-command" {
+				role = "operator"
+			}
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				switch r.URL.Path {
+				case sessionPath:
+					expiry := late
+					if calls.Add(1) == 1 {
+						expiry = early
+					}
+					_ = json.NewEncoder(w).Encode(principal{ActorID: "actor-one", Role: role, Expires: expiry})
+				case financePermissionPath:
+					fmt.Fprint(w, `{"actorId":"actor-one","permission":"finance"}`)
+				case merchantStandingPath:
+					fmt.Fprint(w, `{"actorId":"actor-one","stores":[{"id":"store-a","name":"Shop","relation":"DIRECT","published":true}]}`)
+				case "/v1/operators/stores/store-a/financial-standing":
+					fmt.Fprint(w, `{"actorId":"actor-one","storeId":"store-a","relation":"DIRECT","ownerActorId":"merchant-one"}`)
+				default:
+					t.Errorf("unexpected owner path %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer owner.Close()
+			peers, err := newAgreementPeers(owner.URL, owner.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			auth := "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			var got principal
+			var status int
+			switch mode {
+			case "finance-read", "merchant-read":
+				stage := merchantStage
+				if role == "operator" {
+					stage = financeStage
+				}
+				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: "store-a"}}
+				got, status = a.verify(t.Context(), auth)
+			default:
+				stage := merchantStage
+				if role == "operator" {
+					stage = financeStage
+				}
+				a := agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: "store-a"}
+				got, _, err = a.current(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				status = 200
+			}
+			if status != 200 || !got.Expires.Equal(early) {
+				t.Fatalf("authority extended: status=%d expiry=%s want=%s", status, got.Expires, early)
+			}
+		})
+	}
+}
+
+func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                    string
+		before, after, outcome, commitErr                       error
+		changeStanding, switchActor, cancelAfter, shortenBefore bool
+		want                                                    error
+		commits, observations                                   int
+	}{
+		{name: "recorded or replayed", commits: 1, observations: 2},
+		{name: "precommit revoked", before: ErrAgreementUnauthorized, want: ErrAgreementUnauthorized, observations: 1},
+		{name: "precommit conflict", outcome: ErrAgreementConflict, want: ErrAgreementConflict, observations: 1},
+		{name: "private conflict denied", before: ErrAgreementForbidden, outcome: ErrAgreementConflict, want: ErrAgreementForbidden, observations: 1},
+		{name: "commit acknowledgement lost", commitErr: ErrAgreementUnconfirmed, want: ErrAgreementUnconfirmed, commits: 1, observations: 1},
+		{name: "postcommit revoked", after: ErrAgreementUnauthorized, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit forbidden", after: ErrAgreementForbidden, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit owner outage", after: ErrAgreementUnconfirmed, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit Store transfer", changeStanding: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit switched actor", switchActor: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit cancellation", cancelAfter: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "precommit expired proof", shortenBefore: true, want: ErrAgreementUnauthorized, observations: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, receipt := range []string{"RECORDED", "REPLAYED"} {
+				ctx, cancel := context.WithCancel(t.Context())
+				actor := principal{ActorID: "actor-one", Role: "operator", Expires: time.Now().Add(time.Hour)}
+				standing := financialStanding{ActorID: actor.ActorID, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"}
+				commits, observations := 0, 0
+				observe := func(context.Context) (principal, financialStanding, error) {
+					observations++
+					current, scope := actor, standing
+					if observations == 1 {
+						if tc.shortenBefore {
+							current.Expires = time.Now().Add(-time.Second)
+						}
+						return current, scope, tc.before
+					}
+					if tc.changeStanding {
+						scope.OwnerActorID = "merchant-two"
+					}
+					if tc.switchActor {
+						current.ActorID = "actor-two"
+					}
+					return current, scope, tc.after
+				}
+				got, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func() error {
+					commits++
+					if tc.cancelAfter {
+						cancel()
+					}
+					return tc.commitErr
+				})
+				cancel()
+				wantReceipt := receipt
+				if tc.want != nil {
+					wantReceipt = ""
+				}
+				if got != wantReceipt || err != tc.want || commits != tc.commits || observations != tc.observations {
+					t.Fatalf("receipt=%q err=%v commits=%d observations=%d", got, err, commits, observations)
+				}
+			}
+		})
+	}
+}
+
 func validAgreementReadFixture() *agreementProposal {
 	points := int32(100)
 	return &agreementProposal{
@@ -130,6 +262,8 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 					fmt.Fprintf(w, `{"actorId":%q,"permission":"finance"}`, actor)
 				case "/v1/stores/mine":
 					fmt.Fprintf(w, `{"actorId":%q,"stores":[{"id":"store-a","name":"Shop","relation":"DIRECT","published":true}]}`, actor)
+				case "/v1/operators/stores/store-a/financial-standing":
+					_ = json.NewEncoder(w).Encode(financialStanding{ActorID: actor, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"})
 				default:
 					t.Errorf("unexpected owner path %s", r.URL.Path)
 					w.WriteHeader(404)
@@ -232,6 +366,101 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+// The read-only Finance route must admit the same current Store facts as
+// the existing agreement command authority, including recheck at disclosure.
+func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, relation string
+		noOrigin                      bool
+		want, reads, standingCalls    int
+	}{
+		{name: "current standing", first: "current", second: "current", relation: "DIRECT", want: 200, reads: 1, standingCalls: 2},
+		{name: "missing DSH", noOrigin: true, relation: "DIRECT", want: 503},
+		{name: "unknown Store", first: "absent", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "denied Store", first: "forbidden", relation: "DIRECT", want: 403, standingCalls: 1},
+		{name: "wrong actor", first: "actor", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "wrong Store", first: "store", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "invalid owner", first: "owner", relation: "DIRECT", want: 503, standingCalls: 1},
+		{name: "owner transfer", first: "current", second: "transfer", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "relation change", first: "current", second: "relation", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "final standing unavailable", first: "current", second: "absent", relation: "DIRECT", want: 503, reads: 1, standingCalls: 2},
+		{name: "final standing denied", first: "current", second: "forbidden", relation: "DIRECT", want: 403, reads: 1, standingCalls: 2},
+		{name: "proposal relation mismatch", first: "current", second: "current", relation: "MARKETPLACE", want: 503, reads: 1, standingCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case sessionPath:
+					_ = json.NewEncoder(w).Encode(principal{ActorID: "operator-one", Role: "operator", Expires: time.Now().Add(time.Hour)})
+				case financePermissionPath:
+					fmt.Fprint(w, "{\"actorId\":\"operator-one\",\"permission\":\"finance\"}")
+				case "/v1/operators/stores/store-a/financial-standing":
+					state := tc.first
+					if calls.Add(1) > 1 {
+						state = tc.second
+					}
+					actor, store, relation, merchant := "operator-one", "store-a", "DIRECT", "merchant-one"
+					switch state {
+					case "absent":
+						w.WriteHeader(404)
+						fmt.Fprint(w, "{\"code\":\"STORE_NOT_FOUND\"}")
+						return
+					case "forbidden":
+						w.WriteHeader(403)
+						fmt.Fprint(w, "{\"code\":\"STORE_OPERATION_FORBIDDEN\"}")
+						return
+					case "actor":
+						actor = "operator-two"
+					case "store":
+						store = "store-b"
+					case "owner":
+						merchant = ""
+					case "transfer":
+						merchant = "merchant-two"
+					case "relation":
+						relation = "MARKETPLACE"
+					}
+					_ = json.NewEncoder(w).Encode(financialStanding{ActorID: actor, StoreID: store, Relation: relation, OwnerActorID: merchant})
+				default:
+					t.Errorf("unexpected owner path %s", r.URL.Path)
+					w.WriteHeader(404)
+				}
+			}))
+			defer owner.Close()
+			reads := 0
+			dsh := owner.URL
+			if tc.noOrigin {
+				dsh = ""
+			}
+			h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+				reads++
+				p := validAgreementReadFixture()
+				p.Relation = tc.relation
+				return agreementResult{StoreID: store, Proposal: p}, nil
+			}, nil, false, dsh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", nil)
+			req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want || reads != tc.reads || int(calls.Load()) != tc.standingCalls {
+				t.Fatalf("status=%d reads=%d standing=%d want=%d/%d/%d", rec.Code, reads, calls.Load(), tc.want, tc.reads, tc.standingCalls)
+			}
+			if tc.want != 200 {
+				var denial map[string]string
+				if json.Unmarshal(rec.Body.Bytes(), &denial) != nil || len(denial) != 1 || denial["error"] == "" {
+					t.Fatal("private proposal escaped denial")
+				}
 			}
 		})
 	}

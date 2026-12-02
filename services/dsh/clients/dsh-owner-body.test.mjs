@@ -274,10 +274,10 @@ test("real loopback HTTP rejection closes the abandoned owner stream and permits
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    await assert.rejects(privateOwnerRequest(base, "/v1/test", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
+    await assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
     const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
     assert.notEqual(await Promise.race([disconnected, timeout]), false, "socket remained open after rejected body");
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/test", bearer, "GET"), { recovered: true });
+    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
     assert.equal(requests, 2);
   } finally {
     clearTimeout(watchdog);
@@ -422,7 +422,7 @@ test("DSH header deadline aborts the transport without caller cancellation or re
     calls++;
     return new Promise(resolve => { deliver = resolve; });
   });
-  const result = privateOwnerRequest(origin, "/v1/test", bearer, "PATCH", {}, caller.signal)
+  const result = privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "PATCH", {}, caller.signal)
     .then(() => "SUCCESS", error => error.code);
   t.mock.timers.tick(10_000);
   await new Promise(resolve => setImmediate(resolve));
@@ -444,7 +444,7 @@ test("native synchronous transport rejection during cancellation remains classif
     caller.abort();
     throw new Error("native synchronous cancellation");
   });
-  await assert.rejects(privateOwnerRequest(origin, "/v1/test", bearer, "GET", undefined, caller.signal),
+  await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "GET", undefined, caller.signal),
     { code: "OWNER_RESPONSE_STALE" });
 });
 
@@ -484,14 +484,14 @@ test("real loopback HTTP header cancellation closes the request and allows recov
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    const pending = assert.rejects(privateOwnerRequest(base, "/v1/test", bearer, "GET", undefined, caller.signal),
+    const pending = assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET", undefined, caller.signal),
       { code: "OWNER_RESPONSE_STALE" });
     await first.promise;
     caller.abort();
     await pending;
     const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
     assert.notEqual(await Promise.race([closed.promise, timeout]), false);
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/test", bearer, "GET"), { recovered: true });
+    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
     assert.equal(requests, 2);
   } finally {
     clearTimeout(watchdog);
@@ -784,7 +784,7 @@ test("UTF-8 wire bounds equal native byte length across Unicode encoding boundar
 });
 
 test("Captain actor representations match the DSH owner without TextEncoder", async t => {
-  const { validOwnerActorId } = await import("./client-core.ts");
+  const { isIdentityActorId } = await import("@bthwani/identity");
   const { isCaptainStandingActorId } = await import("./operator-captains.ts");
   const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
   const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
@@ -794,7 +794,7 @@ test("Captain actor representations match the DSH owner without TextEncoder", as
   try {
     globalThis.TextEncoder = undefined;
     for (const id of rejected) {
-      assert.equal(validOwnerActorId(id), false, "shared actor");
+      assert.equal(isIdentityActorId(id), false, "shared actor");
       assert.equal(isCaptainStandingActorId(id), false, "operator actor");
       assert.throws(() => captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id), CaptainStandingError);
       for (const call of [
@@ -805,7 +805,7 @@ test("Captain actor representations match the DSH owner without TextEncoder", as
       ]) await expectCode(call,"INVALID_REQUEST",400);
     }
     for (const id of admitted) {
-      assert.equal(validOwnerActorId(id), true, "shared actor");
+      assert.equal(isIdentityActorId(id), true, "shared actor");
       assert.equal(isCaptainStandingActorId(id), true, "operator actor");
       assert.equal(captainStandingFrom({actorId:id,status:"APPROVED",version:1}, id).actorId,id);
     }
@@ -906,6 +906,8 @@ test("DSH bounded JSON preserves exact integer wire values and rejects duplicate
   for (const raw of [
     '{"version":2.00000000000000001}',
     '{"version":1e-999999}',
+    '{"evidence":[{"distanceMetres":1.25}]}',
+    '{"latitude":[1.25]}',
     '{"version":9007199254740992}',
     '{"version":1.5}',
     '{"version":1e999999}',
@@ -929,10 +931,10 @@ test("DSH actual private HTTP wire admission preserves read rejection and unknow
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = "http://127.0.0.1:" + server.address().port;
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
   raw = '{"version":200e-2,"evidence":{"distanceMetres":125.625}}';
-  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { version: 2, evidence: { distanceMetres: 125.625 } });
 });
 
 test("bounded owner decoder checks unencoded declared octets without confusing decoded content encoding", async () => {
@@ -1015,8 +1017,31 @@ test("DSH actual HTTP wire rejects malformed Unicode without misclassifying a co
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = "http://127.0.0.1:" + server.address().port;
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
-  await assert.rejects(privateOwnerRequest(url, "/v1/test", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  await assert.rejects(privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "PATCH", {}), { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
   raw = '{"name":"\\ud83d\\ude00"}';
-  assert.deepEqual(await privateOwnerRequest(url, "/v1/test", bearer, "GET"), { name: "\u{1f600}" });
+  assert.deepEqual(await privateOwnerRequest(url, "/v1/stores/store-a/availability", bearer, "GET"), { name: "\u{1f600}" });
+});
+
+test("Captain standing admits only data snapshots without invoking accessors", () => {
+  let calls = 0;
+  const valid = { actorId: actor, status: "APPROVED", version: 1 };
+  for (const value of [
+    { ...valid, get status() { calls++; return "APPROVED"; } },
+    Object.defineProperty({ ...valid }, "hidden", { value: true }),
+    { ...valid, [Symbol("hidden")]: true },
+    Object.assign(Object.create({ inherited: true }), valid),
+  ]) assert.throws(() => captainStandingFrom(value, actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(calls, 0);
+  assert.deepEqual(captainStandingFrom(valid, actor), valid);
+});
+
+test("Captain eligibility refuses revisions reserved for safety decisions", () => {
+  const actorId = "captain-exact-revision";
+  const max = Number.MAX_SAFE_INTEGER;
+  const last = { actorId, status: "APPROVED", version: max - 2 };
+  assert.deepEqual(captainStandingFrom(last, actorId), last);
+  for (const version of [max - 1, max, max + 1]) {
+    assert.throws(() => captainStandingFrom({ ...last, version }, actorId), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
 });

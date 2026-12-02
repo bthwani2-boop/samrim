@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +31,16 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body, "wrong"), page), /wrong document title/);
   assert.throws(() => assertHtmlDocument(document(page.body, page.title, 'lang="ar" dir="ltr"'), page), /RTL/);
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
+});
+
+test("SSR document direction and language belong to the Arabic root, not the body", () => {
+  for (const attributes of ['dir="ltr"', 'dir="auto"', 'dir="rtl"', 'lang="en"', 'lang=""', 'lang="ar"']) {
+    const html = document(page.body).replace("<body>", "<body " + attributes + ">");
+    assert.throws(() => assertHtmlDocument(html, page), /body.*direction or language/i, attributes);
+  }
+  const mixed = document('<main>' + page.body + '<span dir="ltr" lang="en">+967</span><bdi>ABC</bdi></main>')
+    .replace("<body>", '<body style="margin:0">');
+  assert.doesNotThrow(() => assertHtmlDocument(mixed, page));
 });
 
 test("SSR product text must belong to the active document rather than nonrendered markup", () => {
@@ -551,10 +561,15 @@ test("actual spawned SSR worker cannot inherit Windows account metadata or owner
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("owner-connected environment files cannot be admitted to an isolated smoke host", t => {
-  const app = mkdtempSync(join(tmpdir(), "bthwani-ssr-fixture-"));
-  t.after(() => rmSync(app, { recursive: true, force: true }));
+test("isolated SSR admits only an inspectable directory with no environment entries", t => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-ssr-fixture-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = join(root, "app");
+  assert.throws(() => assertNoSsrEnvironmentFiles(app));
+  mkdirSync(app);
+  writeFileSync(join(app, ".env.example"), "FIXTURE_ONLY=1");
   assert.doesNotThrow(() => assertNoSsrEnvironmentFiles(app));
+  assert.throws(() => assertNoSsrEnvironmentFiles(join(app, ".env.example")));
   for (const name of [".env", ".env.local", ".env.production", ".env.production.local",
     ".env.development", ".env.development.local", ".env.test", ".env.test.local"]) {
     const file = join(app, name);
@@ -562,6 +577,13 @@ test("owner-connected environment files cannot be admitted to an isolated smoke 
     assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
     rmSync(file);
   }
+  const directory = join(app, ".env.local");
+  mkdirSync(directory);
+  assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
+  rmSync(directory, { recursive: true });
+  // A dangling directory link is still a forbidden entry, not evidence of absence.
+  symlinkSync(join(root, "missing-target"), directory, "junction");
+  assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
 });
 
 test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {
@@ -572,5 +594,54 @@ test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before 
     assert.notEqual(result.status, 0, args.join(" "));
     assert.match(result.stderr, /Usage: verify-expo-web-http|Unknown isolated Expo host/);
     assert.doesNotMatch(result.stdout, /EXPO_WEB_SMOKE_PASS/);
+  }
+});
+
+
+test("shared SSR transport admits only consistent HTTP response framing", async t => {
+  const server = createServer((req, res) => {
+    switch (req.url) {
+      case "/no-content": res.writeHead(204); res.end(); break;
+      case "/no-content-length": res.writeHead(204, { "Content-Length": "0" }); res.end(); break;
+      case "/no-content-transfer": res.writeHead(204, { "Transfer-Encoding": "chunked" }); res.end(); break;
+      case "/reset": res.writeHead(205, { "Content-Length": "0" }); res.end(); break;
+      case "/reset-chunked": res.writeHead(205, { "Transfer-Encoding": "chunked" }); res.end(); break;
+      case "/reset-content": res.writeHead(205, { "Content-Length": "4" }); res.end("body"); break;
+      case "/reset-content-chunked": res.writeHead(205, { "Transfer-Encoding": "chunked" }); res.end("body"); break;
+      case "/not-modified": res.writeHead(304, { "Content-Length": "4" }); res.end(); break;
+      case "/unsupported-transfer": res.writeHead(200, { "Transfer-Encoding": "gzip, chunked" }); res.end("body"); break;
+      default: res.writeHead(200, { "Content-Length": "4" }); res.end("body");
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(async () => {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await closed;
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  for (const [route, status] of [["/no-content", 204], ["/reset", 205], ["/reset-chunked", 205], ["/not-modified", 304]]) {
+    const response = await requestSsr(base + route, { maxBytes: 0 });
+    assert.equal(response.status, status);
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
+  const head = await requestSsr(base + "/", { method: "HEAD", maxBytes: 0 });
+  assert.equal(head.headers.get("content-length"), "4");
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.equal(await (await requestSsr(base + "/")).text(), "body");
+  assert.equal(await (await requestSsr(base + "/", { method: "POST" })).text(), "body");
+  for (const [route, expected] of [
+    ["/no-content-length", /Invalid SSR 204 response framing/],
+    ["/no-content-transfer", /Invalid SSR 204 response framing/],
+    ["/reset-content", /Invalid SSR 205 content length/],
+    ["/reset-content-chunked", /Unexpected content in bodyless SSR response/],
+    ["/unsupported-transfer", /Unsupported SSR transfer coding/],
+  ]) {
+    await t.test(route, async () => {
+      await assert.rejects(() => requestSsr(base + route), expected);
+    });
   }
 });

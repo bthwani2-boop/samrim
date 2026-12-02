@@ -31,6 +31,29 @@ const (
 	Revoked   Status = "REVOKED"
 )
 
+// Reserve exact JSON revisions for withdrawal of eligibility and terminal
+// revocation. Never grant a standing that cannot be suspended and revoked.
+const maxStandingVersion int64 = 9007199254740991
+
+func validStandingVersion(status Status, version int64) bool {
+	if version < 1 {
+		return false
+	}
+	switch status {
+	case Pending, Approved:
+		return version <= maxStandingVersion-2
+	case Suspended:
+		return version <= maxStandingVersion-1
+	case Revoked:
+		return version <= maxStandingVersion
+	default:
+		return false
+	}
+}
+func validChangeVersion(status Status, expected int64) bool {
+	return expected >= 1 && expected < maxStandingVersion && validStandingVersion(status, expected+1)
+}
+
 type Actor struct {
 	ID   string
 	Role string
@@ -72,67 +95,87 @@ func NewService(identity Identity, repo Repository) *Service {
 	return &Service{identity: identity, repo: repo}
 }
 
-func (s *Service) resolve(ctx context.Context, bearer string) (Actor, error) {
-	if s == nil || s.identity == nil || s.repo == nil {
+// authorizeActor admits the exact Identity actor, role, and Operations grant.
+// The same authority is checked before owner access and before any private
+// projection leaves DSH. The empty expected ID is used only at initial admission.
+func authorizeActor(ctx context.Context, identity Identity, bearer, role, expectedID string) (Actor, error) {
+	if identity == nil || ctx.Err() != nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
 	if bearer == "" || strings.TrimSpace(bearer) != bearer || strings.ContainsAny(bearer, "\r\n\t") {
 		return Actor{}, ErrUnauthorized
 	}
-	actor, err := s.identity.Resolve(ctx, bearer)
+	actor, err := identity.Resolve(ctx, bearer)
 	if errors.Is(err, ErrUnauthorized) {
 		return Actor{}, ErrUnauthorized
 	}
-	if err != nil {
+	if err != nil || !identityaccess.ValidActorID(actor.ID) {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	if !identityaccess.ValidActorID(actor.ID) {
+	if actor.Role != role || (expectedID != "" && actor.ID != expectedID) {
+		return Actor{}, ErrForbidden
+	}
+	if role == "operator" {
+		if err = identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
+			if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+				return Actor{}, err
+			}
+			return Actor{}, ErrOwnerUnavailable
+		}
+	}
+	if ctx.Err() != nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
 	return actor, nil
 }
 
+func (s *Service) authorize(ctx context.Context, bearer, role string) (Actor, error) {
+	if s == nil || s.repo == nil {
+		return Actor{}, ErrOwnerUnavailable
+	}
+	return authorizeActor(ctx, s.identity, bearer, role, "")
+}
+
+// Once a command reaches its repository, a failed authority read cannot
+// establish that it had no effect. Hide its result and retain the existing
+// unknown-outcome recovery contract instead of returning a definitive rejection.
+func confirmAuthority(ctx context.Context, identity Identity, bearer string, actor Actor, mutation bool) error {
+	_, err := authorizeActor(ctx, identity, bearer, actor.Role, actor.ID)
+	if err != nil && mutation {
+		return ErrUnknownResult
+	}
+	return err
+}
+
 // Apply creates or recovers a DSH application for the current Customer actor.
 // The repository must never reactivate an existing suspended/revoked record.
 func (s *Service) Apply(ctx context.Context, bearer string) (Standing, error) {
-	actor, err := s.resolve(ctx, bearer)
+	actor, err := s.authorize(ctx, bearer, "customer")
 	if err != nil {
 		return Standing{}, err
-	}
-	if actor.Role != "customer" {
-		return Standing{}, ErrForbidden
 	}
 	standing, err := s.repo.Apply(ctx, actor.ID)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
+		return Standing{}, authorityErr
+	}
 	if err != nil {
 		return Standing{}, err
 	}
-	if standing.ActorID != actor.ID || standing.Version < 1 {
-		return Standing{}, ErrOwnerUnavailable
-	}
-	switch standing.Status {
-	case Pending, Approved:
-		return standing, nil
-	case Suspended, Revoked:
-		// A current Customer may recover a pending/approved application only.
-		// Never turn an inactive DSH standing into a successful admission result.
-		return Standing{}, ErrNotEligible
-	default:
-		return Standing{}, ErrOwnerUnavailable
-	}
+	return applicationStanding(standing, actor.ID)
 }
 
 // ReadSelfApplication reconciles a possibly committed Customer POST by reading
 // the current DSH record for the authenticated actor. A pending application
 // never grants Captain privileges. Suspended/revoked details stay private.
 func (s *Service) ReadSelfApplication(ctx context.Context, bearer string) (Standing, error) {
-	actor, err := s.resolve(ctx, bearer)
+	actor, err := s.authorize(ctx, bearer, "customer")
 	if err != nil {
 		return Standing{}, err
 	}
-	if actor.Role != "customer" {
-		return Standing{}, ErrForbidden
-	}
 	standing, err := s.repo.Read(ctx, actor.ID)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+		return Standing{}, authorityErr
+	}
 	if errors.Is(err, ErrNotEligible) || errors.Is(err, ErrNotFound) {
 		return Standing{}, ErrNotFound
 	}
@@ -142,7 +185,11 @@ func (s *Service) ReadSelfApplication(ctx context.Context, bearer string) (Stand
 	if standing.ActorID == "" {
 		return Standing{}, ErrNotFound
 	}
-	if standing.ActorID != actor.ID || standing.Version < 1 {
+	return applicationStanding(standing, actor.ID)
+}
+
+func applicationStanding(standing Standing, actorID string) (Standing, error) {
+	if standing.ActorID != actorID || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	switch standing.Status {
@@ -155,27 +202,24 @@ func (s *Service) ReadSelfApplication(ctx context.Context, bearer string) (Stand
 	}
 }
 
-// ReadSelf uses current Identity authentication, then current DSH standing.
-// Only APPROVED is suitable for a Captain role request or Captain app access.
+// ReadSelf uses current Identity authentication and current DSH standing,
+// followed by a fresh Identity check bound to the same actor and role.
 func (s *Service) ReadSelf(ctx context.Context, bearer, requiredRole string) (Standing, error) {
 	if requiredRole != "customer" && requiredRole != "captain" {
 		return Standing{}, ErrForbidden
 	}
-	actor, err := s.resolve(ctx, bearer)
+	actor, err := s.authorize(ctx, bearer, requiredRole)
 	if err != nil {
 		return Standing{}, err
 	}
-	if actor.Role != requiredRole {
-		return Standing{}, ErrForbidden
-	}
 	standing, err := s.repo.Read(ctx, actor.ID)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+		return Standing{}, authorityErr
+	}
 	if errors.Is(err, ErrNotEligible) {
 		return Standing{}, ErrNotEligible
 	}
-	if err != nil {
-		return Standing{}, ErrOwnerUnavailable
-	}
-	if standing.ActorID != actor.ID || standing.Version < 1 {
+	if err != nil || standing.ActorID != actor.ID || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	if standing.Status != Approved {
@@ -186,44 +230,33 @@ func (s *Service) ReadSelf(ctx context.Context, bearer, requiredRole string) (St
 
 var operationID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
-// Change may be performed only by a current Operator with effective operations
-// permission. The verified Identity actor is the audit writer, never the caller body.
+// Change requires current Operations authority and a distinct approving actor.
+// The repository owns the immutable decision, replay record and audit.
 func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
-	if !reviewActorID(cmd.ActorID) || cmd.ExpectedVersion < 1 ||
+	if !reviewActorID(cmd.ActorID) || !validChangeVersion(cmd.Status, cmd.ExpectedVersion) ||
 		(cmd.Status != Approved && cmd.Status != Suspended && cmd.Status != Revoked) ||
 		!operationID.MatchString(cmd.OperationID) ||
 		len(strings.TrimSpace(cmd.Reason)) < 1 || len([]rune(cmd.Reason)) > 300 ||
 		cmd.ActingActorID != "" {
 		return Standing{}, ErrInvalidChange
 	}
-	actor, err := s.resolve(ctx, bearer)
+	actor, err := s.authorize(ctx, bearer, "operator")
 	if err != nil {
 		return Standing{}, err
 	}
-	if actor.Role != "operator" {
-		return Standing{}, ErrForbidden
-	}
-	if err = s.identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
-		if errors.Is(err, ErrUnauthorized) {
-			return Standing{}, ErrUnauthorized
-		}
-		if errors.Is(err, ErrForbidden) {
-			return Standing{}, ErrForbidden
-		}
-		return Standing{}, ErrOwnerUnavailable
-	}
-	// The same canonical actor may hold both Operator and Customer roles.
-	// Operations permission never authorizes approval of one's own standing.
 	if cmd.Status == Approved && cmd.ActorID == actor.ID {
 		return Standing{}, ErrForbidden
 	}
 	cmd.ActingActorID = actor.ID
 	standing, err := s.repo.Change(ctx, cmd)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
+		return Standing{}, authorityErr
+	}
 	if err != nil {
 		return Standing{}, err
 	}
 	if standing.ActorID != cmd.ActorID || standing.Status != cmd.Status ||
-		standing.Version < 2 || standing.Version-1 != cmd.ExpectedVersion {
+		!validStandingVersion(standing.Status, standing.Version) || standing.Version != cmd.ExpectedVersion+1 {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	return standing, nil

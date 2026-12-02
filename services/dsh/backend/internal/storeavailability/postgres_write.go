@@ -32,6 +32,9 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 		(c.AuthoritySource != "MERCHANT_STORE_GRANT" && c.AuthoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, false, ErrForbidden
 	}
+	if !validAvailabilityExpectedVersion(c.ExpectedVersion) {
+		return Snapshot{}, false, ErrInvalidChange
+	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return Snapshot{}, false, err
@@ -64,13 +67,14 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 	var hash string
 	var encoded, audited []byte
 	var policyVersion sql.NullInt64
+	var resultingVersion int64
 	var auditActor, auditAuthority sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT c.request_hash,c.result_snapshot,a.after_snapshot,
+	err := tx.QueryRowContext(ctx, `SELECT c.request_hash,c.resulting_version,c.result_snapshot,a.after_snapshot,
 		a.policy_version,a.acting_actor_id,a.authority_source
 		FROM `+pq.QuoteIdentifier(r.schema)+`.store_operational_commands c LEFT JOIN `+pq.QuoteIdentifier(r.schema)+`.store_operational_audit a
 		ON a.store_id=c.store_id AND a.operation_id=c.operation_id
 		WHERE c.store_id=$1 AND c.operation_id=$2`, c.StoreID, c.OperationID).
-		Scan(&hash, &encoded, &audited, &policyVersion, &auditActor, &auditAuthority)
+		Scan(&hash, &resultingVersion, &encoded, &audited, &policyVersion, &auditActor, &auditAuthority)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Snapshot{}, false, nil
 	}
@@ -79,8 +83,10 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 	}
 	var historical Snapshot
 	if json.Unmarshal(encoded, &historical) != nil || !bytes.Equal(encoded, audited) ||
-		historical.StoreID != c.StoreID || historical.Version < 2 || historical.Timezone == "" ||
-		!policyVersion.Valid || policyVersion.Int64 < 1 || !auditActor.Valid || !auditAuthority.Valid ||
+		historical.StoreID != c.StoreID || historical.Version < 2 || !validOperationalVersion(historical.Version) ||
+		historical.Version != resultingVersion || historical.Timezone == "" ||
+		historical.PreparationMinutes < 0 || historical.PreparationMinutes > 1440 ||
+		!policyVersion.Valid || !validOperationalVersion(policyVersion.Int64) || !auditActor.Valid || !auditAuthority.Valid ||
 		!identityaccess.ValidActorID(auditActor.String) || historical.ActingActorID != auditActor.String {
 		return Snapshot{}, false, ErrUnknownResult
 	}
@@ -96,6 +102,9 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 	if wantHash != hash {
 		return Snapshot{}, false, ErrOperationConflict
 	}
+	if !validAvailabilityExpectedVersion(c.ExpectedVersion) || historical.Version != c.ExpectedVersion+1 {
+		return Snapshot{}, false, ErrUnknownResult
+	}
 	return historical, true, nil
 }
 
@@ -103,6 +112,9 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 // reapplying effects. Only an identically-bound durable operation is replayed;
 // a truly stale expected version remains a conflict.
 func (r *PostgresRepository) Apply(ctx context.Context, c AuthorizedChange) (Snapshot, bool, error) {
+	if !validAvailabilityExpectedVersion(c.ExpectedVersion) || c.PreparationMinutes < 0 || c.PreparationMinutes > 1440 {
+		return Snapshot{}, false, ErrInvalidChange
+	}
 	hash, err := commandHash(c)
 	if err != nil {
 		return Snapshot{}, false, err
@@ -177,7 +189,7 @@ func (r *PostgresRepository) requireCurrentStorePolicy(ctx context.Context, tx *
 	if err != nil {
 		return normalizePgError(err)
 	}
-	if c.PolicyVersion < 1 || livePolicyVersion < 1 || maxPauseSeconds < 0 ||
+	if !validOperationalVersion(c.PolicyVersion) || !validOperationalVersion(livePolicyVersion) || maxPauseSeconds < 0 ||
 		maxPauseSeconds > 31536000 || maxPreparationMinutes < 0 || maxPreparationMinutes > 1440 {
 		return ErrPolicyUnavailable
 	}

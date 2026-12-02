@@ -8,7 +8,7 @@ import {
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
 import { readOperatorAccessState, readOriginalOperatorPermissionState } from "../../../../src/server/operator-passkey-access";
-import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, type OperatorPasskeyConfig, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
+import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, type OperatorPasskeyConfig, operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 import { isEmptyRequestBody } from "../../../../src/server/operator-passkey-transport";
 import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
@@ -27,24 +27,24 @@ function credential(request: NextRequest, name: string): string | undefined {
   return isIdentityCredential(value) ? value : undefined;
 }
 
-function rejected(status: 400 | 401 | 503, clear = false): NextResponse {
+function rejected(status: 400 | 401 | 503, clear?: OperatorPasskeyConfig): NextResponse {
   const code = status === 400 ? "INVALID_REQUEST" : status === 401 ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE";
   const response = NextResponse.json({code}, {status, headers: privateHeaders});
-  if (clear) clearCookies(response);
+  if (clear) clearCookies(response, clear);
   return response;
 }
 
-function clearCookies(response: NextResponse): void {
-  for (const name of [OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE]) {
+function clearCookies(response: NextResponse, config: OperatorPasskeyConfig): void {
+  for (const name of Object.values(operatorCredentialNames(config))) {
     response.cookies.set(name, "", {...cookieOptions, maxAge: 0});
   }
 }
 
-function retainRotation(response: NextResponse, rotation: Rotation): NextResponse {
-  response.cookies.set(OPERATOR_COOKIE, rotation.accessToken, {
+function retainRotation(response: NextResponse, config: OperatorPasskeyConfig, rotation: Rotation): NextResponse {
+  response.cookies.set(operatorCredentialNames(config).access, rotation.accessToken, {
     ...cookieOptions, maxAge: cookieLifetimeSeconds(rotation.sessionExpiresAt),
   });
-  response.cookies.set(OPERATOR_REFRESH_COOKIE, rotation.refreshToken, {
+  response.cookies.set(operatorCredentialNames(config).refresh, rotation.refreshToken, {
     ...cookieOptions, maxAge: Math.max(0, Math.floor((Date.parse(rotation.refreshExpiresAt) - Date.now()) / 1000)),
   });
   return response;
@@ -77,7 +77,7 @@ async function revokeCredential(
 }
 
 async function restore(request: NextRequest, config: OperatorPasskeyConfig, expectedActorId?: string): Promise<NextResponse> {
-  const refresh = credential(request, OPERATOR_REFRESH_COOKIE);
+  const refresh = credential(request, operatorCredentialNames(config).refresh);
   if (!refresh) return rejected(401);
 
   let rotation: Rotation;
@@ -86,7 +86,7 @@ async function restore(request: NextRequest, config: OperatorPasskeyConfig, expe
   } catch (error) {
     // A pre-receipt owner outage may be recoverable; don't discard the only
     // retained credential merely because the owner cannot confirm rotation.
-    return denied(error) ? rejected(401, true) : rejected(503);
+    return denied(error) ? rejected(401, config) : rejected(503);
   }
 
   try {
@@ -102,13 +102,13 @@ async function restore(request: NextRequest, config: OperatorPasskeyConfig, expe
     // owner outage. No workspace state is admitted until all reads succeed.
     const response = state.status === "verified"
       ? await admitted(config, rotation.accessToken, state.access) : rejected(503);
-    return retainRotation(response, rotation);
+    return retainRotation(response, config, rotation);
   } catch (error) {
     // Rotation already consumed the previous refresh. Retire both browser
     // cookies and attempt cleanup of the actual received family, even when
     // verification or cleanup cannot be confirmed.
     await revokeCredential(config, rotation.refreshToken, revokePersistentIdentitySession);
-    return rejected(denied(error) ? 401 : 503, true);
+    return rejected(denied(error) ? 401 : 503, config);
   }
 }
 
@@ -117,13 +117,13 @@ export async function GET(request: NextRequest) {
   if (!config) return unavailableSessionResponse();
   if (!isTrustedOperatorLoopbackTarget(request, config.browserOrigin)) return rejected(400);
 
-  const bearer = credential(request, OPERATOR_COOKIE);
+  const bearer = credential(request, operatorCredentialNames(config).access);
   if (!bearer) return restore(request, config);
   try {
     const state = await readOperatorAccessState(config, bearer);
     if (state.status === "signed-out") return restore(request, config);
     if (state.status !== "verified") return rejected(503);
-    if (cookieLifetimeSeconds(state.access.sessionExpiresAt) <= 90 && credential(request, OPERATOR_REFRESH_COOKIE)) {
+    if (cookieLifetimeSeconds(state.access.sessionExpiresAt) <= 90 && credential(request, operatorCredentialNames(config).refresh)) {
       return restore(request, config, state.access.actorId);
     }
     return admitted(config, bearer, state.access);
@@ -140,12 +140,12 @@ export async function POST(request: NextRequest) {
   // Both credentials use Identity's canonical receipt validation. Preserve
   // retry credentials until every presented credential is confirmed revoked
   // or rejected by the owner; an unknown reply is not a logout.
-  const refresh = credential(request, OPERATOR_REFRESH_COOKIE);
+  const refresh = credential(request, operatorCredentialNames(config).refresh);
   if (refresh && !await revokeCredential(config, refresh, revokePersistentIdentitySession)) return rejected(503);
 
-  const bearer = credential(request, OPERATOR_COOKIE);
+  const bearer = credential(request, operatorCredentialNames(config).access);
   if (bearer && !await revokeCredential(config, bearer, revokeVerifiedIdentitySession)) return rejected(503);
   const response = new NextResponse(null, {status: 204, headers: privateHeaders});
-  clearCookies(response);
+  clearCookies(response, config);
   return response;
 }

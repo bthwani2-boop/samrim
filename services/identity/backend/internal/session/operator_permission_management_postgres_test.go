@@ -83,16 +83,16 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	otherBearer := makeBearer(independentTarget, 1)
 
 	routes := http.NewServeMux()
-	routes.Handle("GET /v1/operators/{actorId}/permissions", NewOperatorPermissionReviewHandler(reader))
+	routes.Handle("GET /v1/operators/{actorId}/permissions", NewOperatorPermissionReviewHandler(reader, true))
 	routes.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}", NewOperatorPermissionManagementHandler(reader))
 	srv := httptest.NewServer(routes)
 	defer srv.Close()
 	client := &http.Client{Timeout: 5 * time.Second}
 	path := "/v1/operators/" + target + "/permissions/operations"
-	review := func(bearer, actor string, want int) []OperatorPermissionRevision {
+	review := func(base, bearer, actor string, want int) []OperatorPermissionRevision {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			srv.URL+"/v1/operators/"+actor+"/permissions", nil)
+			base+"/v1/operators/"+actor+"/permissions", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,11 +117,21 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		}
 		return result.Permissions
 	}
-	review(outsideBearer, target, 403)
-	review(outsideBearer, "unknown-operator", 403)
-	review(rootBearer, "unknown-operator", 404)
-	review(rootBearer, original, 200)
-	if got := review(rootBearer, target, 200); len(got) != 0 {
+	selfOnlyRoutes := http.NewServeMux()
+	selfOnlyRoutes.Handle("GET /v1/operators/{actorId}/permissions", NewOperatorPermissionReviewHandler(reader, false))
+	selfOnly := httptest.NewServer(selfOnlyRoutes)
+	defer selfOnly.Close()
+	review(selfOnly.URL, rootBearer, original, 200)
+	review(selfOnly.URL, rootBearer, target, 403)
+	review(selfOnly.URL, rootBearer, "unknown-operator", 403)
+	review(selfOnly.URL, outsideBearer, outsider, 403)
+	review(selfOnly.URL, "invalid", original, 401)
+
+	review(srv.URL, outsideBearer, target, 403)
+	review(srv.URL, outsideBearer, "unknown-operator", 403)
+	review(srv.URL, rootBearer, "unknown-operator", 404)
+	review(srv.URL, rootBearer, original, 200)
+	if got := review(srv.URL, rootBearer, target, 200); len(got) != 0 {
 		t.Fatalf("unassigned scopes must have no revision: %+v", got)
 	}
 	call := func(bearer string, command OperatorPermissionCommand, want int) OperatorPermissionResult {
@@ -178,10 +188,10 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	if result.State != "ACTIVE" || result.Version != 1 || result.TargetActorID != target {
 		t.Fatalf("owner grant mismatch: %+v", result)
 	}
-	if got := review(rootBearer, target, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"operations", "ACTIVE", 1}) {
+	if got := review(srv.URL, rootBearer, target, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"operations", "ACTIVE", 1}) {
 		t.Fatalf("read after grant did not match the durable owner version: %+v", got)
 	}
-	review(targetBearer, original, 401)
+	review(srv.URL, targetBearer, original, 401)
 	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+targetBearer); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("target stale Operator bearer not revoked after grant: %v", err)
 	}
@@ -202,7 +212,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	if suspendedRepeat != result {
 		t.Fatal("suspended target changed a recorded operation's historical reply")
 	}
-	review(rootBearer, target, 404)
+	review(srv.URL, rootBearer, target, 404)
 	blocked := command
 	blocked.OperationID = "operator-s02-blocked-suspended"
 	blocked.State = "REVOKED"
@@ -272,7 +282,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	if successes != 1 || conflicts != contenders-1 {
 		t.Fatalf("concurrent permissions expected one writer: wins=%d conflicts=%d", successes, conflicts)
 	}
-	if got := review(rootBearer, target, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"operations", "REVOKED", 2}) {
+	if got := review(srv.URL, rootBearer, target, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"operations", "REVOKED", 2}) {
 		t.Fatalf("read after concurrent revoke did not match the durable owner version: %+v", got)
 	}
 	if _, err = NewVerifier(reader).Verify(ctx, "Bearer "+newTargetBearer); !errors.Is(err, ErrUnauthorized) {
@@ -294,7 +304,8 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	again.OperationID = "operator-s02-deny-suspended"
 	again.ExpectedVersion = 2
 	call(rootBearer, again, 403)
-	review(rootBearer, target, 401)
+	review(srv.URL, rootBearer, target, 401)
+	review(selfOnly.URL, rootBearer, original, 401)
 
 	verifyDB, err := sql.Open("postgres", dsn)
 	if err != nil {
@@ -335,7 +346,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	if final.Version != terminal || final.State != "REVOKED" || final.TargetActorID != independentTarget || call(rootBearer, last, 200) != final {
 		t.Fatalf("terminal receipt or replay differs: %+v", final)
 	}
-	if got := review(rootBearer, independentTarget, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"finance", "REVOKED", terminal}) {
+	if got := review(srv.URL, rootBearer, independentTarget, 200); len(got) != 1 || got[0] != (OperatorPermissionRevision{"finance", "REVOKED", terminal}) {
 		t.Fatalf("terminal owner readback differs: %+v", got)
 	}
 	for _, invalid := range []int64{terminal, terminal + 1, 9223372036854775807} {

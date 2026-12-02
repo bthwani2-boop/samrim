@@ -1,4 +1,5 @@
-import { consumeOwnerResponse, fetchOwnerHeaders, isStoreRegistrationPolicyActor, readBoundedOwnerJSON } from "@bthwani/dsh";
+import { consumeOwnerResponse, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 
 type PolicyMethod = "GET" | "PATCH" | "POST";
 type PolicyReply =
@@ -7,7 +8,7 @@ type PolicyReply =
 
 const maxReplyBytes = 65_536;
 const deadlineMs = 10_000;
-const route = /^\/api\/policies\/cities\/[a-z0-9-]{1,64}(?:(?:\/store-registration\/(?:DIRECT|MARKETPLACE))?(?:\?delivery=1|\?history=1&limit=10(?:&beforeVersion=[1-9][0-9]{0,18})?)?|\?fulfillment=(?:DIRECT|MARKETPLACE))$/u;
+const route = /^\/api\/policies\/cities\/([^/?]+)(?:(?:\/store-registration\/(?:DIRECT|MARKETPLACE))?(?:\?delivery=1|\?history=1&limit=10(?:&beforeVersion=[1-9][0-9]{0,18})?)?|\?fulfillment=(?:DIRECT|MARKETPLACE))$/u;
 
 function invalid(): Error { return new Error("DSH policy owner response invalid"); }
 
@@ -36,7 +37,7 @@ export async function requestPolicyOwner(
   endpoint: string, actorId: string, method: PolicyMethod = "GET",
   change?: unknown, signal?: AbortSignal,
 ): Promise<PolicyReply> {
-  if (typeof endpoint !== "string" || !route.test(endpoint) || /\s/u.test(endpoint) || !isStoreRegistrationPolicyActor(actorId)) {
+  if (typeof endpoint !== "string" || !isPublicId(route.exec(endpoint)?.[1]) || /\s/u.test(endpoint) || !isIdentityActorId(actorId)) {
     throw new Error("Invalid policy scope");
   }
   const deadline = new AbortController();

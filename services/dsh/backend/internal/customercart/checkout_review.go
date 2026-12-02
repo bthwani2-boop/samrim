@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -61,7 +63,9 @@ type checkoutReviewResult struct {
 	CityFulfillment  storeavailability.CityFulfillmentEvidence  `json:"cityFulfillmentPolicy"`
 }
 
-const checkoutReviewMaxBody = 4096
+// The contracted recipient name and instructions admit 400 Unicode
+// scalars in total, at up to twelve JSON bytes per escaped scalar.
+const checkoutReviewMaxBody = 8 * 1024
 
 var checkoutRecipientPhone = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 
@@ -120,7 +124,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 
 func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutReviewInput, bool) {
 	var wire checkoutReviewWire
-	if !resourceRule.MatchString(r.PathValue("storeID")) ||
+	if !publicid.Valid(r.PathValue("storeID")) ||
 		!decodeCustomerCommand(w, r, checkoutReviewMaxBody, &wire) {
 		return checkoutReviewInput{}, false
 	}
@@ -134,7 +138,7 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
@@ -153,12 +157,12 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cart.Version != input.ExpectedCartVersion {
-		fail(w, 409, "CART_VERSION_CONFLICT")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	amount, code := estimateFromSnapshot(cart)
 	if code != "" {
-		fail(w, 409, code)
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	// Read the current Store relation in the same repeatable-read transaction
@@ -171,7 +175,7 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
 	if errors.Is(err, sql.ErrNoRows) {
-		fail(w, 409, "SALES_CHANNEL_NOT_ELIGIBLE")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "SALES_CHANNEL_NOT_ELIGIBLE")
 		return
 	}
 	if err != nil {
@@ -198,11 +202,11 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if delivery.Evidence == nil {
-			fail(w, 409, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE")
+			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE")
 			return
 		}
 		if delivery.Evidence.AddressVersion != input.ExpectedAddressVersion {
-			fail(w, 409, "ADDRESS_VERSION_CONFLICT")
+			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_VERSION_CONFLICT")
 			return
 		}
 		result.Delivery = &delivery

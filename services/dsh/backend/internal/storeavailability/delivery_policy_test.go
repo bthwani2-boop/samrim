@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type deliveryPolicyTestReader struct {
@@ -47,7 +49,7 @@ func TestDeliveryPolicyExactProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
-		req.Header.Set("Authorization", "Bearer verified")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -114,7 +116,7 @@ func TestDeliveryPolicyReadBoundary(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, "/v1/operators/cities/sanaa/delivery-policy"+tc.suffix, nil)
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
@@ -164,7 +166,7 @@ func TestDeliveryPolicyPreviewBoundary(t *testing.T) {
 			req := httptest.NewRequest("POST", "/v1/operators/cities/sanaa/delivery-policy/preview", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
@@ -215,7 +217,7 @@ func TestDeliveryPolicyVersionedWriteBoundary(t *testing.T) {
 			req := httptest.NewRequest("PATCH", "/v1/operators/cities/sanaa/delivery-policy", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.token != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.token)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)

@@ -1,11 +1,11 @@
 import { getStoreOperationalAvailability, type StoreOperationalAvailability } from "@bthwani/dsh";
-import { cookies } from "next/headers";
+import { isIdentityCredential } from "@bthwani/identity";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../../../src/server/operator-passkey-config";
+import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 
@@ -28,8 +28,8 @@ export default async function StoreOperationalInspector({
   if (storeId === null) {
     message = "معرّف المتجر أو معاملات الرابط غير صالحة. أعد البحث.";
   } else if (storeId) {
-    const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-    if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) {
+    const bearer = await currentOperatorCredential();
+    if (!isIdentityCredential(bearer)) {
       message = "الجلسة غير مؤكدة لدى Identity. أعد تسجيل الدخول.";
     } else if (!owner) {
       message = "اتصال DSH المعزول غير مهيأ؛ لا يمكن عرض بيانات التشغيل.";

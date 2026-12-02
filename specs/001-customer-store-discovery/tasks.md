@@ -12,4 +12,6 @@ Use [spec.md](spec.md) and [plan.md](plan.md). Reuse verified evidence; actual s
 - [ ] T06 — AC-07: preserve independent checkout, money and orderability boundaries; applicable real PostgreSQL/HTTP, contracts, native tests, technical risk assessment and exact runtime evidence.
 - [ ] T07 — Verify source/consumer reconciliation, required regressions, owned delivery and exact CI; keep every unmet criterion at the actual owner.
 
+- [ ] T08 — AC-08 marketplace Offer search: shared owner read projection, contract and generated SDK, existing Customer directory search mode, real scoped PostgreSQL/HTTP and Web/Android evidence.
+
 Historical detailed tasks and original execution records are preserved in the [prior immutable feature tree](https://github.com/bthwani2-boop/samrim/tree/f0934d9c73acfbef042c818a600d4e4b32ccf0ac/specs/001-customer-store-discovery); they are not a parallel live tracker.

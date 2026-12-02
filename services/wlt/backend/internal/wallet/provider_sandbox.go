@@ -9,26 +9,10 @@ import (
 	"time"
 )
 
-// VerifySandboxProviderFunding confirms a synthetic provider record before
-// invoking WLT's immutable idempotent sandbox journal posting. It never
-// admits an external payment rail.
+// VerifySandboxProviderFunding admits only a synthetic provider record through
+// the same isolated posting and current-authority boundary as direct funding.
 func VerifySandboxProviderFunding(ctx context.Context, db *sql.DB, identityOrigin, providerOrigin, token, reference string, amount int64) (string, error) {
-	if amount < 1 || !sandboxReference.MatchString(reference) || !validBearer("Bearer "+token) {
-		return "", errors.New("invalid sandbox provider funding input")
-	}
-	reader, err := newIdentityReader(identityOrigin, false)
-	if err != nil {
-		return "", err
-	}
-	actor, status := reader.read(ctx, "Bearer "+token)
-	if status != http.StatusOK {
-		return "", errors.New("sandbox provider funding requires a current Customer session")
-	}
-	if err := verifySandboxProviderEvidence(ctx, providerOrigin, reference, actor.ActorID, amount); err != nil {
-		return "", err
-	}
-	// Identity is revalidated before the existing sandbox posting and commit.
-	return writeSandboxFunding(ctx, db, identityOrigin, token, reference, actor.ActorID, sandboxPosting, amount)
+	return executeSandboxFunding(ctx, db, identityOrigin, token, sandboxFundingCommand{kind: sandboxProviderPost, reference: reference, amount: amount, providerOrigin: providerOrigin})
 }
 
 type sandboxProviderEvidence struct {
@@ -42,7 +26,7 @@ type sandboxProviderEvidence struct {
 var sandboxProviderClient = ownerHTTPClient(500*time.Millisecond, 1500*time.Millisecond, false)
 
 func verifySandboxProviderEvidence(ctx context.Context, origin, reference, actor string, amount int64) error {
-	if !validLoopbackOwnerOrigin(origin) || !sandboxReference.MatchString(reference) {
+	if !validLoopbackOwnerOrigin(origin) || !sandboxReference.MatchString(reference) || !validActorID(actor) || amount < 1 {
 		return errors.New("sandbox provider requires explicit isolated loopback configuration")
 	}
 	var evidence sandboxProviderEvidence

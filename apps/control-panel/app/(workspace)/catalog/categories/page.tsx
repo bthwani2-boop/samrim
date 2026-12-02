@@ -1,13 +1,15 @@
-import { listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
+import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
+import CategoryEditor from "../../../../src/features/catalog/category-editor";
+import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicCategoryQuery } from "../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
+import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
+import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 
-function categoryPageHref(city: string, cursor?: string): string {
+function verticalPageHref(city: string, cursor?: string): string {
   const params = new URLSearchParams({ city });
   if (cursor) params.set("cursor", cursor);
   return `/catalog/categories?${params.toString()}`;
@@ -22,7 +24,47 @@ export default async function Page({ searchParams }: Readonly<{
     return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية من Identity." owner="Identity" />;
   }
 
-  const scope = parsePublicCategoryQuery(await searchParams);
+  const params = await searchParams;
+  const taxonomy = parseCatalogTaxonomyQuery(params);
+  if (taxonomy) {
+    const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+    const bearer = await currentOperatorCredential();
+    let page: CatalogCategoryPage | null = null;
+    let directory: CatalogVerticalPage | null = null;
+    let error = "";
+    if (!owner || !bearer) error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
+    else {
+      try {
+        if (taxonomy.vertical) {
+          page = await listOperatorCatalogCategories(owner, access.actorId, taxonomy.vertical, bearer, taxonomy.after, AbortSignal.timeout(5000));
+        } else {
+          directory = await listOperatorCatalogVerticals(owner, access.actorId, bearer, taxonomy.verticalAfter, AbortSignal.timeout(5000));
+        }
+      } catch { error = "تعذرت قراءة سجل الكتالوج من DSH. أعد المحاولة."; }
+    }
+    return <main className={styles.workspace} aria-labelledby="catalog-taxonomy-title">
+      <h1 id="catalog-taxonomy-title">التصنيفات المركزية</h1>
+      <p>تصنيفات المنتجات ضمن المجال التجاري، مستقلة عن المدينة ونوع المتجر. تظهر التصنيفات النشطة وغير النشطة من DSH.</p>
+      {taxonomy.vertical && <p>المجال التجاري: <bdi>{taxonomy.vertical}</bdi> — <a href="/catalog/categories">اختيار مجال آخر</a></p>}
+      {error && <p role="alert">{error}</p>}
+      {directory && <section aria-label="سجل المجالات التجارية">
+        <h2>اختر المجال التجاري</h2>
+        <p>سجل DSH الكامل، بما فيه المجالات غير المفعّلة والتي ليس لديها متاجر منشورة. لا تمنح إدارة التصنيفات أهلية للعرض أو البيع.</p>
+        <VerticalEditor key={JSON.stringify([access.actorId, taxonomy.verticalAfter])} page={directory} />
+        <nav aria-label="صفحات المجالات التجارية">
+          {taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
+          {directory.nextCursor && <a href={`/catalog/categories?verticalAfter=${directory.nextCursor}`}>الصفحة التالية</a>}
+        </nav>
+      </section>}
+      {!directory && taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
+      {taxonomy.after && <a href={`/catalog/categories?vertical=${taxonomy.vertical}`}>العودة إلى أول صفحة</a>}
+      {page && <section aria-label="تصنيفات المجال">
+        {page.nextCursor && <a href={`/catalog/categories?vertical=${taxonomy.vertical}&after=${page.nextCursor}`}>الصفحة التالية</a>}
+        <CategoryEditor key={JSON.stringify([access.actorId, taxonomy.vertical, taxonomy.after])} page={page} />
+      </section>}
+    </main>;
+  }
+  const scope = parsePublicVerticalQuery(params);
   const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let cities: PublicPage<string> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
@@ -30,9 +72,9 @@ export default async function Page({ searchParams }: Readonly<{
   let citiesWarning = "";
 
   if (!scope) {
-    error = "معرف المدينة أو الصفحة غير صالح. أعد اختيار المدينة.";
+    error = "معلمات المجال التجاري أو المدينة أو الصفحة غير صالحة. أعد الاختيار.";
   } else if (!owner) {
-    error = "اتصال DSH المعزول غير مهيأ. لا توجد فئات مؤكدة.";
+    error = "اتصال DSH المعزول غير مهيأ. لا توجد أنواع نشاط مؤكدة.";
   } else {
     const [citiesResult, verticalsResult] = await Promise.allSettled([
       listPublicCities(owner, { limit: 50, signal: AbortSignal.timeout(5000) }),
@@ -48,15 +90,16 @@ export default async function Page({ searchParams }: Readonly<{
 
     if (scope.city) {
       if (verticalsResult.status === "fulfilled") verticals = verticalsResult.value;
-      else error = "تعذّر تأكيد فئات المدينة من DSH أو انتهت صلاحية الصفحة. أعد القراءة من البداية.";
+      else error = "تعذّر تأكيد أنواع النشاط في المدينة من DSH أو انتهت صلاحية الصفحة. أعد القراءة من البداية.";
     }
   }
 
   return (
     <main className={styles.workspace} aria-labelledby="catalog-categories-title">
-      <h1 id="catalog-categories-title">فئات الكتالوج — أنواع النشاط المنشورة</h1>
+      <h1 id="catalog-categories-title">أنواع النشاط المنشورة</h1>
       <p>عرض للقراءة فقط من DSH لأنواع النشاط التي تضم متاجر عامة منشورة داخل المدينة.
-        لا يعرض الفئات الداخلية أو المسودات، ولا يتيح إنشاء فئة أو تغيير تصنيف أو صلاحيات متجر.</p>
+        هذه ليست تصنيفات المنتجات.</p>
+      <a href="/catalog/categories">إدارة التصنيفات المركزية</a>
       <form action="/catalog/categories" method="get" style={{
         display: "flex", alignItems: "end", flexWrap: "wrap", gap: "0.75rem", marginBlock: "1rem",
       }}>
@@ -76,7 +119,7 @@ export default async function Page({ searchParams }: Readonly<{
       </form>
       {citiesWarning ? <p role="status">{citiesWarning}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {error && scope?.city && scope.cursor ? <a href={categoryPageHref(scope.city)}>العودة إلى أول صفحة</a> : null}
+      {error && scope?.city && scope.cursor ? <a href={verticalPageHref(scope.city)}>العودة إلى أول صفحة</a> : null}
       {scope && !scope.city && !error ? <p role="status">اختر مدينة لقراءة أنواع النشاط من DSH.</p> : null}
       {verticals && scope?.city ? (
         <section aria-label="أنواع النشاط المنشورة">
@@ -94,8 +137,8 @@ export default async function Page({ searchParams }: Readonly<{
           <nav aria-label="صفحات أنواع النشاط" style={{
             display: "flex", gap: "1rem", flexWrap: "wrap", marginBlock: "1rem",
           }}>
-            {scope.cursor ? <a href={categoryPageHref(scope.city)}>العودة إلى أول صفحة</a> : null}
-            {verticals.nextCursor ? <a href={categoryPageHref(scope.city, verticals.nextCursor)}>
+            {scope.cursor ? <a href={verticalPageHref(scope.city)}>العودة إلى أول صفحة</a> : null}
+            {verticals.nextCursor ? <a href={verticalPageHref(scope.city, verticals.nextCursor)}>
               الصفحة التالية
             </a> : null}
           </nav>

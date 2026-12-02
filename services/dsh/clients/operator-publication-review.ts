@@ -1,4 +1,5 @@
-import { DshPublicError, onlyKeys } from "./client-core.ts";
+import { isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -32,9 +33,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
-}
 
 function isScope(city: unknown, relation: unknown): boolean {
   return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
@@ -82,7 +80,7 @@ export async function listOperatorStorePublicationReview(
   if (!isScope(city, relation) || (after !== undefined && !isPublicId(after))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const path = dshOperations.listOperatorStorePublicationReview.path

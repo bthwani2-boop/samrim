@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -20,37 +20,40 @@ type Owner struct {
 	Schema string
 }
 
-var identifier = regexp.MustCompile(`^(dsh|dsh_test_[a-z0-9_]{1,54})$`)
-
 // Fresh bootstrap and synthetic import are isolated developer-only operations. Do not accept a similarly
 // named production/donor database even when it contains a dsh_test_* schema.
-func isRefoundationDatabase(name string) bool {
-	return name == storeavailability.DevelopmentDatabase || isRegressionFixtureDatabase(name)
-}
-
-func isRegressionFixtureDatabase(name string) bool {
-	return name == "bthwani_refoundation"
+func regressionFixturePrincipal(database, role string) bool {
+	return database == storeavailability.RegressionDatabase && role == storeavailability.RegressionOwnerRole
 }
 
 func (o *Owner) isIsolatedTestOwner() bool {
-	return o != nil && o.DB != nil && identifier.MatchString(o.Schema) &&
-		strings.HasPrefix(o.Schema, "dsh_test_") && len(o.Schema) > len("dsh_test_") &&
+	return o != nil && o.DB != nil && ownerschema.Isolated(o.Schema) &&
 		os.Getenv("BTHWANI_ISOLATED_TEST_MODE") == "true"
 }
 
-func requireRefoundationDatabase(ctx context.Context, tx *sql.Tx) error {
-	var name string
-	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&name); err != nil {
+// Verify the actual non-elevated database owner before any bootstrap or
+// destructive regression import. A historical name or a foreign role is not authority.
+func requireFreshOwnerDatabase(ctx context.Context, tx *sql.Tx, regressionOnly bool) error {
+	var database, role string
+	var owned bool
+	err := tx.QueryRowContext(ctx, `SELECT current_database(), current_user,
+	  session_user=current_user AND d.datdba=r.oid AND r.rolcanlogin
+	  AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+	  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+	  FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+	  WHERE r.rolname=current_user`).Scan(&database, &role, &owned)
+	if err != nil {
 		return fmt.Errorf("DSH database identity unavailable: %w", err)
 	}
-	if !isRefoundationDatabase(name) {
-		return errors.New("outside the isolated refoundation database")
+	if !owned || !(regressionFixturePrincipal(database, role) ||
+		(!regressionOnly && database == storeavailability.DevelopmentDatabase && role == storeavailability.DevelopmentOwnerRole)) {
+		return errors.New("outside the isolated DSH owner database")
 	}
 	return nil
 }
 
 func New(db *sql.DB, schema string) (*Owner, error) {
-	if db == nil || !identifier.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, errors.New("invalid DSH schema identifier")
 	}
 	return &Owner{DB: db, Schema: schema}, nil
@@ -88,19 +91,10 @@ func (o *Owner) revision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	return revision, nil
 }
 
-// Both isolated seed operations advance the same singleton in their existing
-// transaction. A missing, invalid or exhausted revision denies the entire
-// write, including its accompanying catalog changes. The conditional UPDATE
-// is rechecked by PostgreSQL after competing writes acquire the row lock.
+// The SQL owner advances the single public revision atomically with changes.
 func (o *Owner) advancePublicRevision(ctx context.Context, tx *sql.Tx) error {
 	var revision int64
-	err := tx.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(o.Schema)+`.public_revision SET revision=revision+1
-		WHERE singleton AND revision >= 0 AND revision < $1
-		RETURNING revision`, maxPublicRevision).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("public revision missing, invalid or exhausted")
-	}
-	return err
+	return tx.QueryRowContext(ctx, "SELECT "+pq.QuoteIdentifier(o.Schema)+".advance_public_revision()").Scan(&revision)
 }
 
 // ImportSynthetic is an explicit DSH-owner-only isolated verification operation.
@@ -120,16 +114,12 @@ func (o *Owner) ImportSynthetic(ctx context.Context) error {
 	defer tx.Rollback()
 	// Regression fixtures overwrite their own facts; the dedicated serving
 	// database is persistent development data, not a regression fixture.
-	var database string
-	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
-		return fmt.Errorf("DSH synthetic import database identity unavailable: %w", err)
-	}
-	if !isRegressionFixtureDatabase(database) {
-		return errors.New("DSH synthetic import denied: outside the isolated refoundation database")
+	if err := requireFreshOwnerDatabase(ctx, tx, true); err != nil {
+		return fmt.Errorf("DSH synthetic import denied: %w", err)
 	}
 	queries := []string{
 		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".service_cities(id,active) VALUES ('sanaa',true),('aden',true) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
-		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".verticals VALUES ('grocery',true),('disabled-vertical',false) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
+		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".verticals(id,active) VALUES ('grocery',true),('disabled-vertical',false) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
 	}
 	for _, q := range queries {
 		if _, err = tx.ExecContext(ctx, q); err != nil {
@@ -164,7 +154,7 @@ func (o *Owner) ImportSynthetic(ctx context.Context) error {
 		{"disabled-vertical-store", "owner-a", "sanaa", "disabled-vertical", "MARKETPLACE", "غير مسموح", true},
 	}
 	for _, s := range stores {
-		_, err = tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(o.Schema)+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET owner_actor_id=excluded.owner_actor_id,city_id=excluded.city_id,vertical_id=excluded.vertical_id,relation=excluded.relation,name=excluded.name,published=excluded.published,updated_at=now()", s.id, s.owner, s.city, s.vertical, s.relation, s.name, s.published)
+		_, err = tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(o.Schema)+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET owner_actor_id=excluded.owner_actor_id,city_id=excluded.city_id,vertical_id=excluded.vertical_id,relation=excluded.relation,published=excluded.published,updated_at=now()", s.id, s.owner, s.city, s.vertical, s.relation, s.name, s.published)
 		if err != nil {
 			return err
 		}
@@ -211,7 +201,7 @@ func (o *Owner) ImportSyntheticDemo(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = requireRefoundationDatabase(ctx, tx); err != nil {
+	if err = requireFreshOwnerDatabase(ctx, tx, false); err != nil {
 		return err
 	}
 	// Serialize fixture creation and prevent concurrent writes to its source facts.

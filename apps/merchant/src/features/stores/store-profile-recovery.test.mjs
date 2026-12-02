@@ -84,3 +84,21 @@ test("abort before lock admission never persists; abort during persistence retai
   await assert.rejects(claimProfileChange(port, opened, draft, interrupted.signal));
   assert.ok((await openProfileRecovery(port, scope)).record);
 });
+
+test("profile recovery never coerces a non-string Store identifier into a recovery key", async () => {
+  const { port } = fixture();
+  let coercions = 0;
+  let digests = 0;
+  const digest = port.digest;
+  port.digest = async value => { digests++; return digest(value); };
+  const object = { toString() { coercions++; return scope.storeId; } };
+  for (const storeId of [object, [scope.storeId], 123, null, "store-a\n", "a".repeat(65)]) {
+    await assert.rejects(openProfileRecovery(port, { ...scope, storeId }), /PROFILE_RECOVERY_INVALID/);
+  }
+  for (const actorId of [object, [scope.actorId], 123, null, "actor\n"]) {
+    await assert.rejects(openProfileRecovery(port, { ...scope, actorId }), /PROFILE_RECOVERY_INVALID/);
+  }
+  assert.equal(coercions, 0);
+  assert.equal(digests, 0);
+  assert.equal((await openProfileRecovery(port, scope)).record, null);
+});

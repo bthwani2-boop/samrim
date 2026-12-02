@@ -97,6 +97,20 @@ func validBearer(token string) bool {
 		base64.RawURLEncoding.EncodeToString(decoded) == token
 }
 
+// Bearer admits exactly one canonical Identity session credential. It does not
+// authenticate an actor or grant any authority.
+func Bearer(headers http.Header) (string, bool) {
+	values := headers.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	token, ok := strings.CutPrefix(values[0], "Bearer ")
+	if !ok || !validBearer(token) {
+		return "", false
+	}
+	return token, true
+}
+
 // Zero values of every required member are invalid; no success result can
 // be produced from a missing or null member. JSON v2 rejects duplicate names,
 // malformed Unicode and unexpected fields.
@@ -223,7 +237,7 @@ func (identity *IdentitySessionHTTP) RequireOperatorPermission(ctx context.Conte
 		return ErrIdentityUnavailable
 	}
 	switch permission {
-	case "operations", "platform_policies", "hr", "merchant", "finance":
+	case "operations", "platform_policies", "hr", "merchant", "finance", "catalog":
 	default:
 		return ErrForbidden
 	}

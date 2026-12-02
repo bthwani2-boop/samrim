@@ -1,8 +1,5 @@
-import {
-  type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange,
-  type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage,
-  matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange, validOwnerActorId,
-} from "@bthwani/dsh";
+import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
@@ -15,11 +12,8 @@ type CommandResult =
   | { status: "confirmed"; current: CityPolicy; replay: boolean; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
-function validCity(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
-}
 function validScope(endpoint: string, city: string, actorId: string): boolean {
-  return validCity(city) && endpoint === "/api/policies/cities/" + city && validOwnerActorId(actorId);
+  return isPublicId(city) && endpoint === "/api/policies/cities/" + city && isIdentityActorId(actorId);
 }
 function validCursor(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
@@ -29,7 +23,7 @@ export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<City
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function recoveryKey(actorId: string): string {
-  if (!validOwnerActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
+  if (!isIdentityActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
   return "bthwani:city-operational-policy:pending:" + encodeURIComponent(actorId);
 }
 function pendingSnapshot(value: unknown): PendingCityPolicy {
@@ -39,7 +33,7 @@ function pendingSnapshot(value: unknown): PendingCityPolicy {
       !["cityId", "change"].every(key => Object.hasOwn(descriptors, key) && descriptors[key]?.enumerable &&
         Object.hasOwn(descriptors[key], "value"))) throw new Error("INVALID_PENDING_POLICY");
   const cityId: unknown = descriptors.cityId?.value;
-  if (!validCity(cityId)) throw new Error("INVALID_PENDING_POLICY");
+  if (!isPublicId(cityId)) throw new Error("INVALID_PENDING_POLICY");
   return Object.freeze({ cityId, change: prepareCityStoreOperationalPolicyChange(descriptors.change?.value) });
 }
 export function readPendingCityPolicy(storage: RecoveryStorage, actorId: string): PendingCityPolicy | null {

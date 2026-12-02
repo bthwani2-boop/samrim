@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
-import { identityOperations as ids, revokePersistentIdentitySession } from "@bthwani/identity";
+import { identityOperations as ids, isolatedIdentityCredentialKey, revokePersistentIdentitySession } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
@@ -18,8 +18,8 @@ const signal = () => new AbortController().signal;
 const expiry = n => new Date(Date.now() + n * 1000).toISOString();
 const session = (role = "merchant", actorId = actor, seconds = 600) => ({ role, actorId, sessionExpiresAt: expiry(seconds) });
 const cookie = (origin, key, actorId = actor) => key + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(actorId);
-const name = "bthwani_merchant_admission";
-const pair = (origin, a = access, r = refresh) => name + "=" + cookie(origin, a) + "; " + name + ".refresh=" + cookie(origin, r);
+const name = () => isolatedIdentityCredentialKey(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN, "bthwani_merchant_admission");
+const pair = (origin, a = access, r = refresh) => name() + "=" + cookie(origin, a) + "; " + name() + ".refresh=" + cookie(origin, r);
 const key = "bthwani.merchant.synthetic-admission.v1";
 const request = (method = "GET", query = "", data, saved, context, overrides = {}) => new Request(
   browser + "/api/admission" + (query ? "?" + query : ""), {
@@ -56,7 +56,7 @@ async function fixture(t, activeActor = actor) {
     for await (const _ of req) { /* drain the actual request */ }
     const bearer = req.headers.authorization?.slice(7);
     calls.push({ path: req.url, method: req.method, bearer });
-    const denied = () => json(res, 401, { error: "UNAUTHORIZED" });
+    const denied = () => { res.setHeader("WWW-Authenticate", 'Bearer realm="identity"'); return json(res, 401, { error: "UNAUTHORIZED" }); };
     switch (req.url) {
       case ids.issueCustomerPhoneChallenge.path: return json(res, 201, { ticket });
       case ids.verifyCustomerPhoneChallenge.path:
@@ -98,10 +98,16 @@ async function fixture(t, activeActor = actor) {
   const dsh = await listen(t, async (req, res) => {
     for await (const _ of req) { /* drain the actual request */ }
     commerce.push({ path: req.url, method: req.method, bearer: req.headers.authorization?.slice(7) });
-    if (denyCommerce) return json(res, 403, { code: "STORE_ACCESS_DENIED" });
     if (revokeAfter) live = null;
+    if (denyCommerce) return json(res, 403, { code: "STORE_OPERATION_FORBIDDEN" });
     if (req.url === ops.updateStoreOperationalAvailability.path.replace("{storeID}", "store-a") && req.method === "PATCH" && availabilityReceipt) return json(res, 200, availabilityReceipt);
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
+    if (req.url === "/v1/public/stores/store-a/offers/offer-a") {
+      return json(res, 200, { id: "offer-a", storeId: "store-a", variantId: "variant-a", name: "Product", priceYer: 100, available: true });
+    }
+    if (req.url === "/v1/stores/store-a/profile") {
+      return json(res, 200, { actorId: activeActor, storeId: "store-a", name: "Store", description: "", version: 1, published: true });
+    }
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
     }
@@ -131,6 +137,81 @@ test("role exchange never retries ambiguous first admission as reentry", async t
   assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 1);
 });
 
+test("agreement consent passes only the bound decision and preserves uncertainty after session loss", async t => {
+  const f = await fixture(t);
+  const decision = { version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", decision: "ACCEPTED", reason: "الشروط واضحة" };
+  const calls = [];
+  let outcome = "receipt";
+  process.env.BTHWANI_ISOLATED_WLT_ORIGIN = await listen(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    calls.push({ path: req.url, method: req.method, bearer: req.headers.authorization, body: JSON.parse(raw) });
+    if (outcome === "session-lost") {
+      await fetch(f.origin + ids.getVerifiedIdentitySession.path, { method: "DELETE", headers: { Authorization: `Bearer ${access}` } });
+    }
+    const receipt = { storeId: outcome === "foreign" ? "other-store" : "store-a", version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", state: "RECORDED" };
+    res.writeHead(outcome === "conflict" ? 409 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(outcome === "conflict" ? { error: "DECISION_CONFLICT" } : receipt));
+  });
+  const post = (body = decision, context = actor, selector = "agreement=store-a") =>
+    POST(request("POST", selector, body, pair(f.origin), context));
+  assert.equal((await post(decision, other)).status, 403);
+  assert.equal((await post({ ...decision, actorId: actor })).status, 400);
+  assert.equal((await post(decision, actor, "agreement=store-a&agreement=other-store")).status, 400);
+  assert.equal(calls.length, 0);
+  const accepted = await post();
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { actorId: actor, receipt: {
+    storeId: "store-a", version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", state: "RECORDED",
+  } });
+  assert.deepEqual(calls[0], { path: "/v1/merchants/stores/store-a/commercial-agreement/decisions", method: "POST", bearer: `Bearer ${access}`, body: decision });
+  for (const [mode, status, code] of [["conflict", 409, "AGREEMENT_DECISION_CONFLICT"], ["foreign", 503, "OPERATION_RESULT_UNKNOWN"], ["session-lost", 503, "OPERATION_RESULT_UNKNOWN"]]) {
+    outcome = mode;
+    const response = await post();
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code });
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(call => call.body.operationId === decision.operationId));
+});
+
+test("installed recovery accepts Expo's empty DELETE stream and rejects bytes", async t => {
+  const f = await fixture(t);
+  const recovery = request("DELETE", "recovery=installed");
+  const withStream = chunk => new Request(recovery, {
+    body: new ReadableStream({
+      start(controller) {
+        if (chunk) controller.enqueue(chunk);
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  });
+  assert.equal((await DELETE(withStream())).status, 204);
+  assert.equal((await DELETE(withStream(new Uint8Array([1])))).status, 400);
+  assert.deepEqual(f.calls, []);
+});
+
+test("browser offer links use the same-origin gateway and release proof only for the current actor", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const selector = "storefront=store-a&offer=offer-a&variant=variant-a";
+  const send = (query = selector, context = actor) => GET(request("GET", query, undefined, saved, context));
+
+  assert.equal((await send("storefront=store-a&offer=offer-a")).status, 400);
+  assert.equal((await send(selector, other)).status, 403);
+  assert.deepEqual(f.commerce, []);
+  const verified = await send();
+  assert.equal(verified.status, 200);
+  assert.deepEqual(await verified.json(), { actorId: actor, storeId: "store-a", offerId: "offer-a", variantId: "variant-a" });
+  assert.deepEqual(f.commerce, [
+    { path: "/v1/public/stores/store-a/offers/offer-a", method: "GET", bearer: undefined },
+    { path: "/v1/stores/store-a/profile", method: "GET", bearer: access },
+  ]);
+  f.revokeAfter();
+  assert.equal((await send()).status, 401);
+});
+
 test("browser boundary rejects foreign authority, unbound or ambiguous credentials without dispatch", async t => {
   const f = await fixture(t);
   const saved = pair(f.origin);
@@ -141,9 +222,16 @@ test("browser boundary rejects foreign authority, unbound or ambiguous credentia
     { Authorization: "Bearer caller" }, { "X-Actor-Id": other }, { Forwarded: "host=foreign.invalid" }]) {
     assert.equal((await GET(request("GET", "", undefined, saved, undefined, h))).status, 403);
   }
-  for (const c of [name + "=" + access, saved + "; " + name + "=" + cookie(f.origin, access),
-    pair("http://127.0.0.1:18103"), name + "=" + cookie(f.origin, access) + "; " + name + ".refresh=" + cookie(f.origin, refresh, other)]) {
-    assert.equal((await GET(request("GET", "", undefined, c))).status, 400);
+  for (const c of [name() + "=" + access, saved + "; " + name() + "=" + cookie(f.origin, access),
+    pair("http://127.0.0.1:18103"), name() + "=" + cookie(f.origin, access) + "; " + name() + ".refresh=" + cookie(f.origin, refresh, other)]) {
+    const rejected = await GET(request("GET", "", undefined, c));
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(await rejected.json(), { code: "SESSION_BINDING_UNVERIFIED" });
+    assert.equal(rejected.headers.getSetCookie().length, 0);
+    const recovery = await DELETE(request("DELETE", "recovery=installed", undefined, c));
+    assert.equal(recovery.status, 400);
+    assert.deepEqual(await recovery.json(), { code: "SESSION_BINDING_UNVERIFIED" });
+    assert.equal(recovery.headers.getSetCookie().length, 0);
   }
   for (const q of ["catalog=store-a&catalog=store-b", "catalog=store-a&limit=51", "url=https://foreign.invalid"]) {
     assert.equal((await GET(request("GET", q, undefined, saved, actor))).status, 400);
@@ -169,11 +257,11 @@ test("browser login issues bound HttpOnly credentials and GET never rotates; log
   const fresh = renewed.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
   assert.equal(f.live(), nextAccess);
   f.revokeFailure(true);
-  const failed = await DELETE(request("DELETE", "", undefined, fresh));
+  const failed = await DELETE(request("DELETE", "", undefined, fresh, actor));
   assert.equal(failed.status, 503);
   assert.equal(failed.headers.getSetCookie().length, 0);
   f.revokeFailure(false);
-  const result = await DELETE(request("DELETE", "", undefined, fresh));
+  const result = await DELETE(request("DELETE", "", undefined, fresh, actor));
   assert.equal(result.status, 204);
   assert.ok(result.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
   assert.equal(f.live(), null);
@@ -183,7 +271,7 @@ test("browser login issues bound HttpOnly credentials and GET never rotates; log
 test("browser renewal cannot replace the actor bound to a refresh-only cookie", async t => {
   const f = await fixture(t);
   f.rotateActor(other);
-  const response = await POST(request("POST", "", { refresh: true }, name + ".refresh=" + cookie(f.origin, refresh)));
+  const response = await POST(request("POST", "", { refresh: true }, name() + ".refresh=" + cookie(f.origin, refresh)));
   assert.equal(response.status, 403);
   assert.equal(f.family(), null);
   assert.ok(response.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
@@ -208,7 +296,8 @@ test("native device binding preserves legacy credentials without sending them", 
   const f = await fixture(t);
   const saved = storage([[key, access], [key + ".refresh.v1", refresh]]);
   const native = createMerchantNativeSession(saved, f.origin, f.dsh);
-  await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+  await assert.rejects(native.read(signal()), { code: "SESSION_BINDING_UNVERIFIED" });
+  await assert.rejects(native.signOut(signal(), null), { code: "SESSION_BINDING_UNVERIFIED" });
   assert.equal(saved.values.get(key), access);
   assert.equal(f.calls.length, 0);
   for (const origin of ["https://localhost:1234", "http://foreign.invalid:1234", "http://localhost", "http://localhost:1234/"]) {
@@ -229,7 +318,7 @@ test("native session rejects foreign actor and late private results after signou
   const held = new Promise(resolve => { resume = resolve; });
   const inFlight = native.withSession(signal(), async () => { entered(); await held; return "late"; }, actor);
   await started;
-  await native.signOut(signal());
+  await native.signOut(signal(), actor);
   resume();
   await assert.rejects(inFlight, { code: "OWNER_RESPONSE_STALE" });
   assert.equal(saved.values.size, 0);
@@ -329,7 +418,7 @@ test("native isolated boundary admits only configured origins and starts signed 
   await assert.rejects(shared.withSession(signal(), () => assert.fail("same owner dispatch"), actor), { code: "OWNER_UNAVAILABLE" });
   const native = createMerchantNativeSession(storage(), f.origin, f.dsh);
   assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
-  await native.signOut(signal());
+  await native.signOut(signal(), actor);
   await assert.rejects(native.withSession(signal(), () => assert.fail("signed-out dispatch"), actor), { code: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 0);
   assert.equal(await native.requestCode("+967770000001", signal()), ticket);
@@ -344,20 +433,21 @@ test("native isolated boundary admits only configured origins and starts signed 
 test("native storage rejects malformed, foreign and incomplete snapshots without modifying them", async t => {
   const f = await fixture(t);
   const binding = JSON.stringify({ origin: f.origin, actorId: actor });
-  for (const entries of [
-    [[key + ".binding.v1", "{"], [key, access]],
-    [[key + ".binding.v1", "null"]],
-    [[key + ".binding.v1", JSON.stringify({ origin: f.dsh, actorId: actor })], [key, access]],
-    [[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]],
-    [[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]],
-    [[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]],
-    [[key + ".binding.v1", binding], [key, access]],
-    [[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]],
-    [[key + ".pending.v1", "unrecognized"]],
+  for (const [entries, code] of [
+    [[[key + ".binding.v1", "{"], [key, access]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", "null"]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", JSON.stringify({ origin: f.dsh, actorId: actor })], [key, access]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, access]], "SIGN_OUT_REQUIRED"],
+    [[[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]], "SIGN_OUT_REQUIRED"],
+    [[[key + ".pending.v1", "unrecognized"]], "SESSION_BINDING_UNVERIFIED"],
   ]) {
     const saved = storage(entries);
     const native = createMerchantNativeSession(saved, f.origin, f.dsh);
-    await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+    await assert.rejects(native.read(signal()), { code });
+    if (code === "SESSION_BINDING_UNVERIFIED") await assert.rejects(native.signOut(signal(), null), { code });
     assert.deepEqual([...saved.values], entries);
   }
   assert.equal(f.calls.length, 0);
@@ -378,7 +468,7 @@ test("native refresh rotates a single bound family across a restarted client", a
   assert.equal(f.calls.filter(c => c.method === "POST" && c.path === ids.rotatePersistentIdentitySession.path).length, 1);
   await second.withSession(signal(), (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actor);
   assert.equal(f.commerce.at(-1).bearer, nextAccess);
-  await second.signOut(signal());
+  await second.signOut(signal(), actor);
   assert.equal(f.live(), null);
   assert.equal(f.family(), null);
   assert.equal(saved.values.size, 0);
@@ -390,7 +480,7 @@ test("native failed sign-out retains quarantine until the original owner confirm
   const native = createMerchantNativeSession(saved, f.origin, f.dsh);
   await native.verify(ticket, "123456", signal());
   f.revokeFailure(true);
-  await assert.rejects(native.signOut(signal()));
+  await assert.rejects(native.signOut(signal(), actor));
   assert.equal(saved.values.get(key + ".pending.v1"), "sign-out");
   await assert.rejects(native.withSession(signal(), () => assert.fail("quarantined dispatch"), actor));
   assert.equal(saved.values.get(key), access);
@@ -511,7 +601,7 @@ test("native owner verification rejects a stored binding for a different actor b
 test("Merchant Web context preserves the verified Unicode actor across cookies, native Headers and owner dispatch", async t => {
   const unicode = "تاجر😀%";
   const f = await fixture(t, unicode);
-  const saved = name + "=" + cookie(f.origin, access, unicode);
+  const saved = name() + "=" + cookie(f.origin, access, unicode);
   const encoded = encodeURIComponent(unicode);
   for (const invalid of ["%", "%FF", "%66ixture-merchant-a", encoded.toLowerCase(), encoded + ",foreign"]) {
     const reply = await GET(request("GET", "stores=mine", undefined, saved, invalid));
@@ -571,7 +661,7 @@ test("Merchant native binding rejects malformed actors without clearing or forwa
   for (const invalid of ["a".repeat(129), "\u0634".repeat(65), "\u{1f600}".repeat(33), "a\u0000b", "\u0085a", "a ", "\ud800"]) {
     const entries = [[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({origin:f.origin, actorId:invalid})]];
     const stored = storage(entries);
-    await assert.rejects(createMerchantNativeSession(stored, f.origin, f.dsh).withSession(signal(), () => assert.fail("unexpected dispatch"), actor), {code:"SIGN_OUT_REQUIRED"});
+    await assert.rejects(createMerchantNativeSession(stored, f.origin, f.dsh).withSession(signal(), () => assert.fail("unexpected dispatch"), actor), {code:"SESSION_BINDING_UNVERIFIED"});
     assert.deepEqual([...stored.values], entries);
   }
   assert.equal(f.calls.length, 0);
@@ -586,4 +676,289 @@ test("Merchant native preserves a valid 128-byte actor starting with BOM", async
   assert.deepEqual(await native.withSession(signal(), (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actorId), { actorId, stores: [] });
   assert.equal(f.commerce.length, 1);
   assert.equal(f.commerce[0].bearer, access);
+});
+
+test("Merchant browser denies oversized actor contexts before contacting either owner", async t => {
+  const f = await fixture(t);
+  const oversized = "ش".repeat(65);
+  for (const [saved, context] of [
+    [pair(f.origin), encodeURIComponent(oversized)],
+    [name() + "=" + cookie(f.origin, access, oversized), actor],
+  ]) {
+    assert.equal((await GET(request("GET", "stores=mine", undefined, saved, context))).status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.commerce.length, 0);
+});
+
+test("Merchant browser rechecks authority before disclosing a rejected private read", async t => {
+  const f = await fixture(t);
+  f.denyCommerce();
+  const read = () => GET(request("GET", "stores=mine", undefined, pair(f.origin), actor));
+  const refusal = await read();
+  assert.equal(refusal.status, 403);
+  assert.equal((await refusal.json()).code, "STORE_ACCESS_DENIED");
+  f.revokeAfter();
+  const denied = await read();
+  assert.equal(denied.status, 401);
+  assert.equal((await denied.json()).code, "UNAUTHORIZED");
+  assert.equal(f.commerce.length, 2);
+});
+
+test("Merchant native rechecks authority on rejected reads and writes", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  const refusal = new Error("owner rejection");
+  await assert.rejects(native.withSession(signal(), async () => { throw refusal; }, actor), e => e === refusal);
+  const abort = new AbortController();
+  await assert.rejects(native.withSession(abort.signal, async () => {
+    abort.abort();
+    throw refusal;
+  }, actor, true), { code: "OPERATION_RESULT_UNKNOWN" });
+  f.denyCommerce();
+  f.revokeAfter();
+  await assert.rejects(native.withSession(signal(), (bearer, origin) =>
+    readMerchantDSHStanding(origin, bearer, signal()), actor), { code: "OWNER_RESPONSE_STALE" });
+});
+
+test("Merchant native cannot begin credential issuance, rotation or logout without durable quarantine", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const put = saved.put;
+  saved.put = async (k, v) => { if (k !== key + ".pending.v1") await put(k, v); };
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.calls.length, 0);
+  await put(key, access);
+  await put(key + ".refresh.v1", refresh);
+  await put(key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor }));
+  f.short();
+  await assert.rejects(native.read(signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(native.signOut(signal(), actor), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+  assert.equal(saved.values.get(key), access);
+});
+
+test("Merchant native retains recovery marker and binding until credential deletion is acknowledged", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const remove = saved.remove;
+  saved.remove = async k => { if (k !== key + ".refresh.v1") await remove(k); };
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), actor), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.family(), null);
+  assert.equal(saved.values.get(key + ".pending.v1"), "sign-out");
+  assert.ok(saved.values.has(key + ".binding.v1"));
+  saved.remove = remove;
+  assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
+  assert.equal(saved.values.size, 0);
+});
+
+test("Merchant browser cannot confirm a private command rejection after losing authority", async t => {
+  const f = await fixture(t);
+  f.denyCommerce();
+  const change = { operationId: "fixture-rejected-command", expectedVersion: 1,
+    weekly: [{ weekday: 0, opens: 480, closes: 1020 }], pausedUntil: null, preparationMinutes: 10, reason: "schedule" };
+  const write = () => PATCH(request("PATCH", "availability=store-a", change, pair(f.origin), actor));
+  const refusal = await write();
+  assert.equal(refusal.status, 403);
+  assert.equal((await refusal.json()).code, "STORE_OPERATION_FORBIDDEN");
+  f.revokeAfter();
+  const lost = await write();
+  assert.equal(lost.status, 503);
+  assert.equal((await lost.json()).code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(f.commerce.length, 2);
+});
+
+test("Merchant native refuses a foreign live short-lived bearer before rotation", async t => {
+  const f = await fixture(t);
+  f.short();
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: other })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(f.live(), access);
+  assert.equal(f.family(), refresh);
+  assert.equal(saved.values.size, 3);
+});
+
+test("Merchant native recovery cannot revoke a live credential bound to another actor", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: other })],
+    [key + ".pending.v1", "sign-out"]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+  assert.equal(f.live(), access);
+  assert.equal(f.family(), refresh);
+  assert.equal(saved.values.size, 4);
+});
+
+test("merchant verified logout rejects missing or malformed browser context", async t => {
+  const f = await fixture(t);
+  for (const context of [undefined, "", "%61", "%FF"]) {
+    const result = await DELETE(request("DELETE", "", undefined, pair(f.origin), context));
+    assert.equal(result.status, 400);
+    assert.equal(result.headers.getSetCookie().length, 0);
+  }
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant verified logout rejects unrelated actor without revocation", async t => {
+  const f = await fixture(t);
+  const result = await DELETE(request("DELETE", "", undefined, pair(f.origin), other));
+  assert.equal(result.status, 409);
+  assert.equal((await result.json()).code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant verified logout rejects a stale native actor", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const before = [...saved.values];
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), other), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.deepEqual([...saved.values], before);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant installed recovery cannot revoke a live verified session", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, pair(f.origin)));
+  assert.equal(result.status, 409);
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant explicit installed recovery clears the same known incomplete native family", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(native.signOut(signal(), undefined), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(native.signOut(AbortSignal.abort(), null));
+  assert.equal(f.calls.length, 0);
+  await native.signOut(signal(), null);
+  assert.equal(saved.values.size, 0);
+  assert.equal(f.family(), null);
+});
+
+test("merchant recovery selector is explicit and exclusive of verified actor context", async t => {
+  const f = await fixture(t);
+  const saved = name() + ".refresh=" + cookie(f.origin, refresh);
+  for (const [query, context] of [["recovery=installed&recovery=installed", undefined],
+    ["recovery=installed&extra=1", undefined], ["recovery=installed", actor], ["recovery=unknown", undefined]]) {
+    const rejected = await DELETE(request("DELETE", query, undefined, saved, context));
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.headers.getSetCookie().length, 0);
+  }
+  assert.equal((await DELETE(request("DELETE", "", undefined, saved, actor))).status, 409);
+  assert.equal(f.calls.length, 0);
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, saved));
+  assert.equal(result.status, 204);
+  assert.equal(f.family(), null);
+  assert.ok(result.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
+});
+
+test("merchant verified logout rejects storage replacement before creating a marker", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const get = saved.get;
+  let reads = 0;
+  saved.get = async k => {
+    if (k === key && ++reads === 2) saved.values.set(key + ".binding.v1",
+      JSON.stringify({ origin: f.origin, actorId: other }));
+    return get(k);
+  };
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.calls.filter(call => call.method !== "GET").length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("merchant browser logout captures verified context or explicit recovery under the existing lock", async t => {
+  const { signOutBrowserAdmission } = await import("./merchant-owner-web.ts");
+  const f = await fixture(t);
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let locks = 0;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (name, options, run) => {
+      assert.equal(name, "bthwani.merchant.session");
+      assert.equal(options.mode, "exclusive");
+      locks++;
+      return run();
+    },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "locks", previous);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (!String(url).startsWith("/api/admission")) return originalFetch(url, init);
+    assert.equal(init.method, "DELETE");
+    const query = new URL(url, browser).search.slice(1);
+    const context = new Headers(init.headers).get("X-Merchant-Context");
+    return DELETE(request("DELETE", query, undefined, pair(f.origin), context ?? undefined));
+  });
+  await assert.rejects(signOutBrowserAdmission(signal(), undefined), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(locks, 0);
+  await assert.rejects(signOutBrowserAdmission(signal(), other), { code: "MERCHANT_CONTEXT_CHANGED" });
+  await assert.rejects(signOutBrowserAdmission(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(f.family(), refresh);
+  await signOutBrowserAdmission(signal(), actor);
+  assert.equal(locks, 3);
+  assert.equal(f.family(), null);
+});
+
+test("merchant revoked access requires explicit installed recovery of the original known family", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  f.revokeAfter();
+  await readMerchantDSHStanding(f.dsh, access, signal());
+  assert.equal(f.live(), null);
+  await assert.rejects(native.signOut(signal(), actor), { status: 401 });
+  assert.equal((await DELETE(request("DELETE", "", undefined, pair(f.origin), actor))).status, 401);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.equal(f.family(), refresh);
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, pair(f.origin)));
+  assert.equal(result.status, 204);
+  assert.equal(f.family(), null);
+  await native.signOut(signal(), null);
+  assert.equal(saved.values.size, 0);
+});
+
+test("legacy and foreign environment cookie names never reach the current merchant owner", async t => {
+  const f = await fixture(t);
+  const prior = "http://127.0.0.1:3201";
+  const old = isolatedIdentityCredentialKey(prior, "bthwani_merchant_admission") + "=" + cookie(prior, access) +
+    "; bthwani_merchant_admission=" + access;
+  const result = await GET(request("GET", "", undefined, old));
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { enabled: true, session: null, renewalRequired: false });
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.commerce, []);
 });

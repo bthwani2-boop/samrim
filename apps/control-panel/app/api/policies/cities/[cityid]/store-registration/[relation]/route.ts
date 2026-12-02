@@ -1,13 +1,9 @@
-import {
-  changeOperatorStoreRegistrationPolicy, DshPublicError,getOperatorStoreRegistrationPolicy,
-  listOperatorStoreRegistrationPolicyHistory,
-  type OperatorStoreRegistrationChange,
-  prepareOperatorStoreRegistrationChange,
-} from "@bthwani/dsh";
-import { cookies } from "next/headers";
+import { changeOperatorStoreRegistrationPolicy, DshPublicError, getOperatorStoreRegistrationPolicy, isPublicId, listOperatorStoreRegistrationPolicyHistory, type OperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
-import { currentOperatorAccessState } from "../../../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
+import { currentOperatorAccessState, currentOperatorCredential } from "../../../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../../../src/server/request-security";
 
@@ -15,7 +11,6 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Context = Readonly<{ params: Promise<{ cityid: string; relation: string }> }>;
-const cityRule = /^[a-z0-9-]{1,64}$/;
 const historyQuery = /^\?history=1(?:&limit=([1-9]|[1-4][0-9]|50))?(?:&beforeVersion=([1-9][0-9]{0,18}))?$/;
 
 const replyError = (code: string, status: number) =>
@@ -31,14 +26,14 @@ function trustedRequest(request: NextRequest, browserOrigin: string, mutation: b
     isTrustedOperatorLoopbackTarget(request, browserOrigin, !mutation);
 }
 async function boundedChange(request: NextRequest): Promise<OperatorStoreRegistrationChange | null> {
-  if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+  if (!admitsJSONMediaType(request.headers)) {
     return null;
   }
   // Up to 4,000 Unicode terms characters plus bounded command metadata.
   const raw = await boundedRequestBody(request, 24576);
   if (!raw || Buffer.byteLength(raw, "utf8") > 24576) return null;
   try {
-    const data: unknown = JSON.parse(raw);
+    const data: unknown = parseJSONDocument(raw);
     return prepareOperatorStoreRegistrationChange(data);
   } catch { return null; }
 }
@@ -49,7 +44,7 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
   const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   if (!dshOrigin) return replyError("DSH_OWNER_UNAVAILABLE", 503);
   const { cityid, relation } = await context.params;
-  if (!cityRule.test(cityid) || !["MARKETPLACE", "DIRECT"].includes(relation) ||
+  if (!isPublicId(cityid) || !["MARKETPLACE", "DIRECT"].includes(relation) ||
     !trustedRequest(request, config.browserOrigin, mutation)) {
     return replyError("INVALID_REQUEST", 400);
   }
@@ -62,8 +57,8 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
     request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) {
     return replyError("FORBIDDEN", 403);
   }
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return replyError("UNAUTHORIZED", 401);
+  const bearer = await currentOperatorCredential();
+  if (!isIdentityCredential(bearer)) return replyError("UNAUTHORIZED", 401);
   const historyMatch = !mutation && new URL(request.url).search ?
     historyQuery.exec(new URL(request.url).search) : null;
   const change = mutation ? await boundedChange(request) : null;

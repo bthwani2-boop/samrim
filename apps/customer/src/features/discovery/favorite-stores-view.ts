@@ -46,7 +46,7 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   function isCurrent(view: FavoriteStoreView | null): view is FavoriteStoreView {
     return scope !== undefined && current(scope) && view !== null && state.view === view && live(view.expiresAt);
   }
-  function hide(message = "") {
+  function retire() {
     const previous = scope;
     scope = undefined;
     if (previous) {
@@ -55,10 +55,18 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       previous.controller.abort();
       previous.action?.abort();
     }
+  }
+  function hide(message = "") {
+    retire();
     update(message ? { ...emptyFavoriteStoresView, message } : emptyFavoriteStoresView);
   }
   function fail(entry: Scope, message: string) {
     if (current(entry)) hide(message);
+  }
+  function admit(entry: Scope, signal: AbortSignal, expiresAt?: number) {
+    signal.throwIfAborted();
+    if (!current(entry) || (expiresAt !== undefined && !live(expiresAt)) ||
+      (state.view !== null && !live(state.view.expiresAt))) throw new Error("FAVORITE_SCOPE_INVALID");
   }
   function scheduleExpiry(entry: Scope) {
     clearTimeout(entry.expiry);
@@ -71,24 +79,22 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     }, Math.min(2147483647, Math.max(0, expiresAt - Date.now())));
   }
   function show(entry: Scope, view: FavoriteStoreView) {
-    if (!current(entry)) return;
-    if (!live(view.expiresAt)) throw new Error("FAVORITE_VIEW_EXPIRED");
+    admit(entry, entry.controller.signal, view.expiresAt);
     update({ ...state, view, message: "" });
     scheduleExpiry(entry);
   }
-  async function readList(signal: AbortSignal, actor?: string, after?: string): Promise<Page> {
+  async function readList(entry: Scope, signal: AbortSignal, actor?: string, after?: string): Promise<Page> {
+    admit(entry, signal);
     const receipt = await readers.readPage(signal, actor, after);
-    signal.throwIfAborted();
-    if ((actor !== undefined && receipt.value.actorId !== actor) || !live(receipt.expiresAt)) throw new Error("FAVORITE_SCOPE_INVALID");
+    admit(entry, signal, receipt.expiresAt);
+    if (actor !== undefined && receipt.value.actorId !== actor) throw new Error("FAVORITE_SCOPE_INVALID");
     const items = await readers.readPublic(receipt.value.storeIds, signal);
-    signal.throwIfAborted();
+    admit(entry, signal, receipt.expiresAt);
     const verified = await readers.verify(signal, receipt.value.actorId);
-    signal.throwIfAborted();
-    if (verified.actorId !== receipt.value.actorId) throw new Error("FAVORITE_SCOPE_INVALID");
-    return {
-      kind: "list", actor: receipt.value.actorId, items, next: receipt.value.nextCursor,
-      expiresAt: Math.min(receipt.expiresAt, Date.parse(verified.sessionExpiresAt)),
-    };
+    admit(entry, signal, receipt.expiresAt);
+    const expiresAt = Math.min(receipt.expiresAt, Date.parse(verified.sessionExpiresAt));
+    if (verified.actorId !== receipt.value.actorId || !live(expiresAt)) throw new Error("FAVORITE_SCOPE_INVALID");
+    return { kind: "list", actor: receipt.value.actorId, items, next: receipt.value.nextCursor, expiresAt };
   }
   async function revalidate(entry: Scope) {
     const view = state.view;
@@ -97,13 +103,13 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     if (entry.checking || entry.action) return;
     entry.checking = true;
     try {
+      admit(entry, entry.controller.signal, view.expiresAt);
       const verified = await readers.verify(entry.controller.signal, view.actor);
-      if (!current(entry)) return;
+      admit(entry, entry.controller.signal);
       const latest = state.view;
       const expiresAt = Date.parse(verified.sessionExpiresAt);
-      if (!latest || latest.actor !== verified.actorId || !live(expiresAt) || !live(latest.expiresAt)) {
-        hide("تغيّرت الجلسة؛ أعد التحقق من المفضلة.");
-        return;
+      if (!latest || latest.actor !== verified.actorId || !live(expiresAt)) {
+        throw new Error("FAVORITE_SCOPE_INVALID");
       }
       // A periodic read can shorten, never extend, already admitted proof.
       if (expiresAt < latest.expiresAt) show(entry, { ...latest, expiresAt });
@@ -123,9 +129,10 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     void (async () => {
       try {
         const signal = entry.controller.signal;
+        admit(entry, signal);
         const storeId = readers.storeId;
         if (storeId === undefined) {
-          show(entry, await readList(signal));
+          show(entry, await readList(entry, signal));
         } else {
           const result = await readers.readDetail(signal, storeId);
           if (result.value.storeId !== storeId) throw new Error("FAVORITE_SCOPE_INVALID");
@@ -139,12 +146,12 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   }
   function refresh() {
     if (stopped) return;
-    hide();
+    retire();
     sync();
   }
   async function action(
     original: FavoriteStoreView, message: string,
-    run: (signal: AbortSignal) => Promise<(currentView: FavoriteStoreView) => FavoriteStoreView>,
+    run: (entry: Scope, signal: AbortSignal) => Promise<(currentView: FavoriteStoreView) => FavoriteStoreView>,
   ) {
     const entry = scope;
     if (!entry || !isCurrent(original) || entry.action) return;
@@ -152,10 +159,16 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     entry.action = controller;
     update({ ...state, busy: true, message: "" });
     try {
-      const reconcile = await run(controller.signal);
+      if (!isCurrent(original)) {
+        fail(entry, "تغيّرت الجلسة؛ أعد التحقق من المفضلة.");
+        return;
+      }
+      admit(entry, controller.signal, original.expiresAt);
+      const reconcile = await run(entry, controller.signal);
       if (!current(entry) || entry.action !== controller || controller.signal.aborted) return;
+      admit(entry, controller.signal, original.expiresAt);
       const latest = state.view;
-      if (!latest || latest.actor !== original.actor || latest.kind !== original.kind || !live(latest.expiresAt)) {
+      if (!latest || latest.actor !== original.actor || latest.kind !== original.kind) {
         throw new Error("FAVORITE_VIEW_EXPIRED");
       }
       show(entry, reconcile(latest));
@@ -171,7 +184,7 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   async function change(view: FavoriteStoreView, id: string, favorite: boolean) {
     if (view.kind === "detail" ? view.storeId !== readers.storeId || id !== view.storeId || favorite === view.favorite :
       readers.storeId !== undefined || favorite || !view.items.some(item => item.id === id)) return;
-    await action(view, "لم تتأكد نتيجة التغيير. أعد قراءة المفضلة قبل تعديل جديد.", async signal => {
+    await action(view, "لم تتأكد نتيجة التغيير. أعد قراءة المفضلة قبل تعديل جديد.", async (_entry, signal) => {
       const result = await readers.write(signal, view.actor, id, favorite);
       if (result.value.actorId !== view.actor || result.value.storeId !== id || result.value.favorite !== favorite ||
         !live(result.expiresAt)) throw new Error("FAVORITE_RECEIPT_UNCONFIRMED");
@@ -184,8 +197,8 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   }
   async function more(view: FavoriteStoreView) {
     if (view.kind !== "list" || !view.next) return;
-    await action(view, "تعذّر قراءة المفضلة. أعد المحاولة.", async signal => {
-      const next = await readList(signal, view.actor, view.next);
+    await action(view, "تعذّر قراءة المفضلة. أعد المحاولة.", async (entry, signal) => {
+      const next = await readList(entry, signal, view.actor, view.next);
       return latest => {
         if (latest.kind !== "list" || latest.next !== view.next ||
           next.items.some(item => latest.items.some(previous => previous.id === item.id)) ||

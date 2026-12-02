@@ -1,6 +1,6 @@
 "use client";
 
-import { type CityDeliveryPolicyState, isCityDeliveryPolicyState } from "@bthwani/dsh";
+import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isPublicId } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space, Typography } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -14,7 +14,6 @@ import type { PolicyCityDirectory } from "./policy-city-directory";
 import { requestPolicyOwner } from "./policy-owner-web.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
-const validCity = /^[a-z0-9-]{1,64}$/;
 
 export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   actorId: string;
@@ -59,7 +58,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     return () => { active.current?.abort(); active.current = null; };
   }, [actorId]);
 
-  const endpoint = validCity.test(city) ? "/api/policies/cities/" + city : null;
+  const endpoint = isPublicId(city) ? "/api/policies/cities/" + city : null;
   const readyForChange = recoveryReady && !requiresRead && endpoint && (policy !== null || provision) &&
     maxPause !== null && Number.isSafeInteger(maxPause) && maxPause >= 0 && maxPause <= 31536000 &&
     maxPreparation !== null && Number.isSafeInteger(maxPreparation) &&

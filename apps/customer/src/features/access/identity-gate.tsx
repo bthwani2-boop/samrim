@@ -1,8 +1,9 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useLocalSearchParams } from "expo-router";
+import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
+import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
 import { customerAuthDestination } from "./auth-return-path";
 import {
   readCustomerAdmission,
@@ -13,9 +14,12 @@ import {
 
 function friendlyError(error: unknown): string {
   if (error instanceof IdentityClientError) {
-    if (error.code === "PHONE_CHALLENGE_LIMIT") return "انتظر قليلًا قبل طلب رمز آخر.";
+    if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
+      ? "انتظر قليلًا قبل طلب رمز آخر."
+      : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت صلاحية المحاولة.";
     if (error.code === "SIGN_OUT_REQUIRED") return "سجّل الخروج قبل تبديل الحساب.";
+    if (error.code === "CUSTOMER_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق قبل تسجيل الخروج.";
     if (error.code === "INVALID_REQUEST") return "تحقّق من صيغة الرقم أو الرمز.";
     if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة؛ أعد قراءة الجلسة قبل إعادة المحاولة.";
   }
@@ -36,27 +40,47 @@ export default function CustomerIdentityGate() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const active = useRef<AbortController | null>(null);
+  const foreground = useRef<() => boolean>(() => false);
 
-  const run = useCallback(async (operation: (signal: AbortSignal) => Promise<void>, onTimeout?: () => void) => {
-    if (active.current) return;
+  const conceal = useCallback(() => {
+    setSession(null);
+    // An unresolved owner decision is not evidence of a signed-out session.
+    setEnabled(null);
+  }, []);
+
+  const invalidate = useCallback(() => {
+    active.current?.abort();
+    active.current = null;
+    setBusy(false);
+    conceal();
+  }, [conceal]);
+
+  const run = useCallback(async (operation: (signal: AbortSignal) => Promise<void>, releaseReadOnTimeout = false) => {
+    if (!foreground.current() || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
     setMessage("");
     const timeout = setTimeout(() => {
       controller.abort();
-      if (active.current === controller && onTimeout) {
-        // Only owner revalidation may release its UI slot before settlement.
-        // Mutating admission operations retain their existing serialization.
-        onTimeout();
-        active.current = null;
-        setBusy(false);
+      if (active.current === controller) {
+        conceal();
+        // A read may release its UI slot; dispatched credential operations
+        // remain serialized by the native or browser session transport.
+        if (releaseReadOnTimeout) {
+          active.current = null;
+          setBusy(false);
+        }
       }
     }, 20000);
     try {
       await operation(controller.signal);
     } catch (error) {
-      if (active.current === controller) setMessage(friendlyError(error));
+      if (active.current === controller && foreground.current()) {
+        if (controller.signal.aborted ||
+          (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN")) conceal();
+        setMessage(friendlyError(error));
+      }
     } finally {
       clearTimeout(timeout);
       if (active.current === controller) {
@@ -64,90 +88,96 @@ export default function CustomerIdentityGate() {
         setBusy(false);
       }
     }
-  }, []);
+  }, [conceal]);
 
   const refresh = useCallback((silent = false) => {
-    const conceal = () => {
-      setSession(null);
-      // An unresolved owner read must not be mistaken for a signed-out session.
-      setEnabled(null);
-    };
     void run(async signal => {
-      if (silent !== true) conceal();
+      if (!silent) conceal();
       try {
         const state = await readCustomerAdmission(signal);
-        if (signal.aborted) return;
+        if (signal.aborted || !foreground.current()) return;
+        if (state.session && !(Date.parse(state.session.sessionExpiresAt) > Date.now())) {
+          conceal();
+          return;
+        }
         setEnabled(state.enabled);
         setSession(state.enabled ? state.session : null);
+        if (state.session) {
+          setTicket("");
+          setCode("");
+          setPhone("");
+        }
       } catch (error) {
         if (!signal.aborted) conceal();
         throw error;
       }
-    }, conceal);
-  }, [run]);
+    }, true);
+  }, [run, conceal]);
 
-  useEffect(() => {
-    refresh();
-    const listener = AppState.addEventListener("change", next => {
-      if (next !== "active") {
-        // Any owner read from before backgrounding is no longer authoritative.
-        active.current?.abort();
-        active.current = null;
-        setBusy(false);
-        setSession(null);
-        setEnabled(null);
-        return;
-      }
-      refresh();
-    });
-    return () => {
-      listener.remove();
-      active.current?.abort();
-      active.current = null;
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isActive => {
+    foreground.current = isActive;
+    return {
+      sync: () => refresh(),
+      hide: invalidate,
+      stop: () => {
+        invalidate();
+        setTicket("");
+        setCode("");
+        setPhone("");
+        setMessage("");
+      },
     };
-  }, [refresh]);
+  }), [refresh, invalidate]));
 
   useEffect(() => {
     if (!session && enabled !== null) return;
-    // Expiry and temporary outages require a fresh owner decision, not login.
     const expiry = session ? setTimeout(() => {
-      // An outstanding poll cannot extend the previous grant past its deadline.
-      setSession(null);
-      setEnabled(null);
+      // A pending owner response must not extend an expired grant.
+      invalidate();
       refresh();
     }, Math.max(0, Date.parse(session.sessionExpiresAt) - Date.now())) : undefined;
     const revalidate = setInterval(() => {
-      if (AppState.currentState === "active") refresh(true);
+      if (foreground.current()) refresh(true);
     }, 30_000);
     return () => {
       clearTimeout(expiry);
       clearInterval(revalidate);
     };
-  }, [refresh, session, enabled]);
+  }, [refresh, invalidate, session, enabled]);
 
   const requestCode = () => void run(async signal => {
     if (!phoneNumber) return;
     const next = await requestCustomerCode(phoneNumber, signal);
-    if (!signal.aborted) {
+    if (!signal.aborted && foreground.current()) {
       setTicket(next);
       setCode("");
     }
   });
   const verify = () => void run(async signal => {
     const next = await verifyCustomerCode(ticket, code.trim(), signal);
-    if (signal.aborted) return;
+    if (signal.aborted || !foreground.current()) return;
+    if (next.role !== "customer" || !(Date.parse(next.sessionExpiresAt) > Date.now())) {
+      throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+    }
     setSession(next);
     setTicket("");
     setCode("");
     setPhone("");
   });
-  const signOut = () => void run(async signal => {
-    await signOutCustomer(signal);
-    if (!signal.aborted) {
-      setSession(null);
-      setTicket("");
-    }
-  });
+  const signOut = () => {
+    if (!session) return;
+    const expectedActorId = session.actorId;
+    void run(async signal => {
+      conceal();
+      await signOutCustomer(signal, expectedActorId);
+      if (!signal.aborted && foreground.current()) {
+        setEnabled(true);
+        setTicket("");
+        setCode("");
+        setPhone("");
+      }
+    });
+  };
 
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;

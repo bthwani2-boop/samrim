@@ -1,4 +1,4 @@
-import { isCustomerCartStoreId, listCurrentCustomerCarts } from "@bthwani/dsh";
+import { isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
@@ -30,10 +30,10 @@ export async function GET(request: Request): Promise<Response> {
       request.headers.has("Transfer-Encoding")) return reject(400);
   const query = new URL(request.url).searchParams;
   const after = query.get("after");
-  if (query.size !== (after === null ? 0 : 1) || (after !== null && !isCustomerCartStoreId(after))) return reject(400);
+  if (query.size !== (after === null ? 0 : 1) || (after !== null && !isPublicId(after))) return reject(400);
   const expected = readCustomerContext(request);
   if (!expected) return reject(400);
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);

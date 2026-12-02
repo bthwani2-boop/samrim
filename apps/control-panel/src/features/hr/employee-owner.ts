@@ -1,12 +1,12 @@
+import { isIdentityCredential } from "@bthwani/identity";
 import "server-only";
-import { cookies } from "next/headers";
-import { currentOperatorAccess } from "../../server/current-operator-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../server/operator-passkey-config";
+import { currentOperatorAccess, currentOperatorCredential } from "../../server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 
 export async function employeeOwner() {
   const access = await currentOperatorAccess();
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!access?.grants.includes("hr") || !bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) {
+  const bearer = await currentOperatorCredential();
+  if (!access?.grants.includes("hr") || !isIdentityCredential(bearer)) {
     return { status: "denied" } as const;
   }
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);

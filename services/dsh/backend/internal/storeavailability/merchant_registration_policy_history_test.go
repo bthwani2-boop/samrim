@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestStoreRegistrationPolicyHistoryParamsRejectUnsafeSelectors(t *testing.T) {
@@ -75,7 +77,7 @@ func TestStoreRegistrationPolicyHistoryReadEnforcesOperatorScope(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			if tc.bearer {
-				req.Header.Set("Authorization", "Bearer synthetic")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -111,7 +113,7 @@ func TestStoreRegistrationPolicyHistoryRejectsReadContent(t *testing.T) {
 				req.TransferEncoding = []string{"chunked"}
 				req.ContentLength = -1
 			}
-			req.Header.Set("Authorization", "Bearer synthetic")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusBadRequest || rec.Header().Get("Cache-Control") != "no-store" {

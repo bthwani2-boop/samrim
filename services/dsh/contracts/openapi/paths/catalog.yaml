@@ -174,7 +174,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, storeId, offerId, entries]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
                   offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
                   nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,15}$' }
@@ -345,3 +345,108 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict'
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
+
+  /v1/operators/verticals:
+    get:
+      operationId: listOperatorCatalogVerticals
+      summary: Read canonical commerce verticals for catalog administration
+      description: Current catalog grant required. Bounded 20-row ID-ordered page including inactive verticals and verticals without published stores.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      responses:
+        '200':
+          description: Current actor-bound vertical registry page
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalPage' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/operators/verticals/{verticalID}:
+    put:
+      operationId: changeOperatorCatalogVertical
+      summary: Create a commerce vertical or change its active state
+      description: Current catalog grant required. Version zero creates a canonical ID; later commands match the exact current version. Deactivation withdraws prospective eligibility without deleting Stores or categories. Exact actor-scoped operation replay returns the original committed receipt.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalChange' }
+      responses:
+        '200':
+          description: Immutable committed or replayed vertical receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/operators/verticals/{verticalID}/categories:
+    get:
+      operationId: listOperatorCatalogCategories
+      summary: Read the canonical DSH category tree nodes for one vertical
+      description: Current catalog grant required. Bounded 20-row ID-ordered page, including inactive nodes. Not a Store or public marketplace projection.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+        - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      responses:
+        '200':
+          description: Current actor-bound category page
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryPage' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '404':
+          description: Vertical not found
+          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/StoreOperationalError' } } }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/operators/verticals/{verticalID}/categories/{categoryID}:
+    put:
+      operationId: changeOperatorCatalogCategory
+      summary: Create a category or change its name and active state
+      description: Current catalog grant required. Version zero creates a node with an existing same-vertical parent (or root). Later changes preserve identity and parent. Active children prevent parent deactivation. Exact actor-scoped operation replay returns the original committed result.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+        - { name: categoryID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryChange' }
+      responses:
+        '200':
+          description: Immutable committed or replayed category receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '404':
+          description: Vertical not found
+          content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/StoreOperationalError' } } }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }

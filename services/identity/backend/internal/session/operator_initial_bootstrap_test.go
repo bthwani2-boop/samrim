@@ -56,7 +56,7 @@ func TestInitialOperatorBootstrapStrictRequestAndNoOwnerFallback(t *testing.T) {
 		{`{"proof":"not-base64"}`, false, true},
 		{`[]`, false, true},
 	} {
-		_, _, _, err := parseInitialRegistrationBody(strings.NewReader(tt.raw), tt.finish)
+		_, _, _, err := parseInitialRegistrationBody([]byte(tt.raw), tt.finish)
 		if (err != nil) != tt.denied {
 			t.Errorf("finish=%v denied=%v: err=%v", tt.finish, tt.denied, err)
 		}
@@ -108,7 +108,7 @@ func TestOperatorRegistrationStrictNestedWire(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := fmt.Sprintf(`{"proof":"%s","ceremonyId":"%s","credential":%s}`, proof, ceremony, tc.credential)
-			gotProof, gotCeremony, raw, err := parseInitialRegistrationBody(strings.NewReader(body), true)
+			gotProof, gotCeremony, raw, err := parseInitialRegistrationBody([]byte(body), true)
 			if (err == nil) != tc.valid {
 				t.Fatalf("accepted=%v want=%v", err == nil, tc.valid)
 			}

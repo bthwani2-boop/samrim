@@ -7,7 +7,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./notification-focus": "./src/notification-focus.ts"
+    "./route-foreground": "./src/route-foreground.ts"
   },
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",

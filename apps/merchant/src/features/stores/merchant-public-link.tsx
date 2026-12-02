@@ -1,35 +1,21 @@
-import { publicStorefrontUrl } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Clipboard from "expo-clipboard";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Linking, Platform, Pressable, Share, Text, View } from "react-native";
-
-import { verifyMerchantPublicLink } from "./merchant-public-link-proof";
-import { readStoreProfile } from "./store-profile-transport";
-
-type SharingAction = "open" | "copy" | "share";
-type SharingContext = {
-  actorId: string;
-  storeId: string;
-  published: boolean;
-  link: string | null;
-  native: boolean;
-  active: boolean;
-  request: AbortController | null;
-};
-type SharingView = { context: SharingContext | null; busy: boolean; notice: string };
-const idle: SharingView = { context: null, busy: false, notice: "" };
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { createMerchantPublicLinkController, type SharingAction } from "./merchant-public-link-controller";
+import { readMerchantPublicLink } from "./store-profile-transport";
 
 // The OS owns its share sheet and clipboard. A handoff is not evidence that
 // a recipient received a message. Both actions require the same live proof.
-async function deliverPublicLink(action: SharingAction, link: string): Promise<string> {
+async function deliverPublicLink(action: SharingAction, link: string, target: string): Promise<string> {
   if (action === "open") {
     try {
       if (Platform.OS === "web") window.location.assign(link);
       else await Linking.openURL(link);
       return "";
     } catch {
-      return "تعذّر فتح صفحة المتجر. أعد المحاولة.";
+      return `تعذّر فتح صفحة ${target}. أعد المحاولة.`;
     }
   }
   if (action === "share") {
@@ -43,109 +29,75 @@ async function deliverPublicLink(action: SharingAction, link: string): Promise<s
     return "تعذّرت المشاركة. يمكنك نسخ الرابط.";
   }
   try {
-    if (await Clipboard.setStringAsync(link) === true) return "تم نسخ رابط المتجر المنشور.";
+    if (await Clipboard.setStringAsync(link) === true) return `تم نسخ رابط ${target}.`;
   } catch {
     // The native clipboard may be unavailable.
   }
   return "تعذّر نسخ الرابط إلى الحافظة. أعد المحاولة.";
 }
 
-export default function MerchantPublicLink({ actorId, storeId, published }: Readonly<{
+export default function MerchantPublicLink({ access, actorId, storeId, published, offer }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   storeId: string;
   published: boolean;
+  offer?: Readonly<{ id: string; variantId: string }>;
 }>) {
   const { theme } = useMobileAppearance();
-  const link = publicStorefrontUrl(storeId, process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN);
+  const origin = process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN;
+  const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
   const native = Platform.OS === "android" || Platform.OS === "ios";
-  const [view, setView] = useState<SharingView>(idle);
-  const latest = useRef<SharingContext | null>(null);
-  if (!latest.current || latest.current.actorId !== actorId ||
-      latest.current.storeId !== storeId || latest.current.published !== published ||
-      latest.current.link !== link || latest.current.native !== native) {
-    latest.current = { actorId, storeId, published, link, native, active: false, request: null };
-  }
-  const context = latest.current;
-  const visible = view.context === context ? view : idle;
-
-  useEffect(() => {
-    context.active = true;
-    return () => {
-      context.active = false;
-      context.request?.abort();
-      context.request = null;
-    };
-  }, [context]);
-
-  async function act(action: SharingAction) {
-    if (!context.active || latest.current !== context || context.request ||
-        !context.published || !context.actorId || !context.link ||
-        (action === "share" && !context.native)) return;
-    const request = new AbortController();
-    context.request = request;
-    const currentRequest = () => context.active && latest.current === context &&
-      context.request === request && !request.signal.aborted;
-    setView({ context, busy: true, notice: "" });
-    let notice = "";
-    try {
-      const verifiedLink = await verifyMerchantPublicLink({
-        actorId: context.actorId, storeId: context.storeId,
-        customerOrigin: process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN,
-        dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "",
-      }, readStoreProfile, request.signal);
-      if (!currentRequest()) return;
-      if (verifiedLink !== context.link) throw new Error("Unexpected public link");
-      notice = await deliverPublicLink(action, verifiedLink);
-    } catch {
-      notice = "تعذّر تأكيد نشر المتجر وصلاحية حسابك لدى DSH. لم يُفتح الرابط أو يُشارك.";
-    } finally {
-      if (currentRequest()) {
-        context.request = null;
-        setView({ context, busy: false, notice });
-      }
-    }
-  }
+  const offerPresent = Boolean(offer), offerId = offer?.id ?? "", variantId = offer?.variantId ?? "";
+  const target = offerPresent ? "العرض" : "المتجر";
+  const controller = useMemo(() => createMerchantPublicLinkController({
+    actorId, storeId, customerOrigin: origin, dshOrigin,
+    ...(offerPresent ? { offer: { id: offerId, variantId } } : {}),
+  }, published, native, readMerchantPublicLink, deliverPublicLink),
+  [actorId, storeId, origin, dshOrigin, offerPresent, offerId, variantId, published, native]);
+  const visible = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
+  if (!visible.foreground) return null;
 
   const button = {
     minHeight: 44, padding: 12, borderRadius: 10, borderWidth: 1,
     borderColor: theme.borderColor, opacity: visible.busy ? 0.5 : 1,
   };
   return (
-    <View testID="merchant-public-storefront-link" style={{
+    <View testID={offer ? "merchant-public-offer-link" : "merchant-public-storefront-link"} style={{
       gap: 10, padding: 14, backgroundColor: theme.surface,
       borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12,
     }}>
-      <Text style={{ color: theme.color, fontWeight: "700" }}>رابط المتجر للعميل</Text>
+      <Text style={{ color: theme.color, fontWeight: "700" }}>رابط {target} للعميل</Text>
       <Text style={{ color: theme.colorSecondary }}>
-        {published ? "يتحقق بثواني من نشر المتجر وصلاحية حسابك قبل فتح صفحة العميل أو نسخ رابطها أو مشاركتها." :
-          "هذا المتجر غير منشور؛ لا يمكن مشاركة رابط عام له."}
+        {visible.published ? `يتحقق بثواني من إتاحة ${target} للعامة وصلاحية حسابك قبل استخدام الرابط.` :
+          `رابط ${target} العام غير متاح حاليًا.`}
       </Text>
-      {published && actorId && link ? (
+      {visible.available ? (
         <>
-          <Pressable accessibilityRole="button" accessibilityLabel="فتح صفحة المتجر العامة"
+          <Pressable accessibilityRole="button" accessibilityLabel={`فتح صفحة ${target} العامة`}
             accessibilityState={{ disabled: visible.busy, busy: visible.busy }}
-            disabled={visible.busy} onPress={() => void act("open")} style={button}>
-            <Text style={{ color: theme.interactiveText }}>فتح صفحة المتجر للعميل</Text>
+            disabled={visible.busy} onPress={() => void controller.act(visible, "open")} style={button}>
+            <Text style={{ color: theme.interactiveText }}>فتح صفحة {target} للعميل</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="نسخ رابط المتجر العام"
+          <Pressable accessibilityRole="button" accessibilityLabel={`نسخ رابط ${target} العام`}
             accessibilityState={{ disabled: visible.busy, busy: visible.busy }}
-            disabled={visible.busy} onPress={() => void act("copy")} style={button}>
-            <Text style={{ color: theme.interactiveText }}>نسخ رابط المتجر</Text>
+            disabled={visible.busy} onPress={() => void controller.act(visible, "copy")} style={button}>
+            <Text style={{ color: theme.interactiveText }}>نسخ رابط {target}</Text>
           </Pressable>
           {native ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="مشاركة رابط المتجر العام"
+            <Pressable accessibilityRole="button" accessibilityLabel={`مشاركة رابط ${target} العام`}
               accessibilityState={{ disabled: visible.busy, busy: visible.busy }}
-              disabled={visible.busy} onPress={() => void act("share")} style={button}>
-              <Text style={{ color: theme.interactiveText }}>مشاركة رابط المتجر</Text>
+              disabled={visible.busy} onPress={() => void controller.act(visible, "share")} style={button}>
+              <Text style={{ color: theme.interactiveText }}>مشاركة رابط {target}</Text>
             </Pressable>
           ) : null}
           {visible.busy ? <Text accessibilityLiveRegion="polite"
             style={{ color: theme.colorSecondary }}>جارٍ تجهيز الرابط…</Text> : null}
         </>
       ) : null}
-      {published && !link ? (
+      {visible.published && !visible.available ? (
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
-          رابط واجهة العميل غير مضبوط أو غير موثوق. لا يمكن مشاركة المتجر قبل ضبطه.
+          رابط واجهة العميل غير مضبوط أو غير موثوق.
         </Text>
       ) : null}
       {visible.notice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>{visible.notice}</Text> : null}

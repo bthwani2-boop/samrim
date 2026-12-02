@@ -31,8 +31,8 @@ function unwrap(node) {
   return node;
 }
 
-// Analyze only authored string expressions. Opaque values remain unknown;
-// exhausting the finite-domain budget is a distinct, rejecting outcome.
+// Resolve the same bounded string domain for every authored key and argument.
+// Babel owns lexical binding resolution; opaque and cyclic expressions stay unknown.
 const domainLimit = 32;
 const exhausted = Symbol("exhausted string domain");
 
@@ -47,35 +47,46 @@ function concatenate(left, right) {
   return [...new Set(left.flatMap(a => right.map(b => a === null || b === null ? null : a + b)))];
 }
 
-function strings(value) {
-  const node = unwrap(value);
-  if (!node) return [null];
-  if (node.type === "StringLiteral") return [node.value];
-  if (node.type === "TemplateLiteral") {
-    let domain = [node.quasis[0].value.cooked];
-    for (let index = 0; index < node.expressions.length; index++) {
-      domain = concatenate(concatenate(domain, strings(node.expressions[index])),
-        [node.quasis[index + 1].value.cooked]);
+function unwrapPath(path) {
+  while (path?.node && unwrap(path.node) !== path.node) path = path.get("expression");
+  return path;
+}
+
+function strings(value, seen = new Set()) {
+  const path = unwrapPath(value);
+  if (!path?.node || seen.has(path.node)) return [null];
+  const active = new Set(seen).add(path.node);
+  if (path.isIdentifier()) {
+    const target = path.resolve();
+    return target.node === path.node ? [null] : strings(target, active);
+  }
+  if (path.isStringLiteral()) return [path.node.value];
+  if (path.isTemplateLiteral()) {
+    let domain = [path.node.quasis[0].value.cooked];
+    const expressions = path.get("expressions");
+    for (let index = 0; index < expressions.length; index++) {
+      domain = concatenate(concatenate(domain, strings(expressions[index], active)),
+        [path.node.quasis[index + 1].value.cooked]);
     }
     return domain;
   }
-  if (node.type === "ConditionalExpression") {
-    return union(strings(node.consequent), strings(node.alternate));
+  if (path.isConditionalExpression()) {
+    return union(strings(path.get("consequent"), active), strings(path.get("alternate"), active));
   }
-  if (node.type === "BinaryExpression" && node.operator === "+") {
-    return concatenate(strings(node.left), strings(node.right));
+  if (path.isBinaryExpression({ operator: "+" })) {
+    return concatenate(strings(path.get("left"), active), strings(path.get("right"), active));
   }
   return [null];
 }
 
-function propertyNames(node, computed = false) {
-  if (!computed && ["Identifier", "JSXIdentifier"].includes(node?.type)) return [node.name];
-  return strings(node);
+function propertyName(node) {
+  if (["Identifier", "JSXIdentifier"].includes(node?.type)) return node.name;
+  return node?.type === "StringLiteral" ? node.value : null;
 }
 
-function propertyName(node, computed = false) {
-  const names = propertyNames(node, computed);
-  return names.length === 1 && typeof names[0] === "string" ? names[0] : null;
+function resolvedNames(path) {
+  const key = path.get(memberTypes.has(path.node.type) ? "property" : "key");
+  return path.node.computed ? strings(key) : [propertyName(key.node)];
 }
 
 function documentRoot(program) {
@@ -117,19 +128,17 @@ function rootAttributesValid(opening) {
   return admitted.size === required.size;
 }
 
-function authorityNames(node, parent) {
-  if (memberTypes.has(node.type)) return propertyNames(node.property, node.computed);
-  if (node.type === "ObjectProperty" && parent?.type === "ObjectPattern") {
-    return propertyNames(node.key, node.computed);
-  }
-  if (node.type === "ImportSpecifier") return propertyNames(node.imported);
+function authorityNames(path) {
+  const { node, parent } = path;
+  if (memberTypes.has(node.type) ||
+      (node.type === "ObjectProperty" && parent?.type === "ObjectPattern")) return resolvedNames(path);
+  if (node.type === "ImportSpecifier") return [propertyName(node.imported)];
   if (node.type === "Identifier" || node.type === "JSXIdentifier") return [node.name];
   return [];
 }
 
-// Classify assignment targets using their grammar, never their immediate parent.
-// A known RHS belongs only to a simple "=" write; destructuring, iteration,
-// compound writes and removal cannot prove the resulting directional value.
+// Classify assignment targets by their grammar, including destructuring,
+// iteration, compound writes and removal.
 function writeTargets(tree) {
   const targets = new Set();
   function mark(value) {
@@ -190,67 +199,106 @@ function nativeAuthorityIssue(node, parent, managers, writes, names) {
   return !(memberTypes.has(parent?.type) && parent.object === node);
 }
 
-// Presentation styles and message payloads are not direction authorities.
-// Inspect only the document-wide DOM mutation surface; platform typing and
-// actual rendering own component-level text and layout semantics.
-function lexicalValue(path) {
-  const seen = new Set();
-  while (path.node && !seen.has(path.node)) {
-    seen.add(path.node);
-    const next = unwrap(path.node) !== path.node ? path.get("expression") : path.resolve();
-    if (next === path) break;
-    path = next;
-  }
-  return path;
-}
-
-// Classify only the finite DOM authority chain, using Babel's lexical bindings.
-// Arbitrary runtime data flow is not established by this source guard.
-function browserAuthority(path, depth = 0) {
-  if (depth > 3) return null;
-  const value = lexicalValue(path);
-  if (value.isIdentifier() && !value.scope.getBinding(value.node.name)) {
-    if (value.node.name === "document") return "document";
-    if (["window", "globalThis", "self"].includes(value.node.name)) return "global";
-  }
-  if (!memberTypes.has(value.node?.type)) return null;
-  const owner = browserAuthority(value.get("object"), depth + 1);
-  const names = propertyNames(value.node.property, value.node.computed);
-  if (owner === "global" && names.includes("document")) return "document";
-  if (owner === "document" && names.some(name => name === "documentElement" || name === "body")) return "root";
-  if (owner === "root" && names.includes("style")) return "style";
-  return null;
-}
-
-const rootAttributes = new Set(["dir", "lang", "style"]);
-const rootStyles = new Set(["direction", "writingDirection", "writing-direction", "cssText"]);
-const rootMethods = new Map([
-  ["setAttribute", 0], ["removeAttribute", 0], ["toggleAttribute", 0],
-  ["setAttributeNS", 1], ["removeAttributeNS", 1],
+// The finite DOM authority relation is independent of local presentation data.
+// Resolve authored lexical references, not arbitrary runtime JavaScript.
+const domMembers = new Map([
+  ["global", new Map([["document", "document"]])],
+  ["document", new Map([["documentElement", "root"], ["body", "root"]])],
+  ["root", new Map([["style", "style"]])],
 ]);
-const styleMethods = new Map([["setProperty", 0], ["removeProperty", 0]]);
+const rootStyles = new Set(["direction", "writingDirection", "writing-direction", "cssText"]);
+const domWrites = new Map([
+  ["document", new Set(["dir"])],
+  ["root", new Set(["dir", "lang", "style"])],
+  ["style", rootStyles],
+]);
+const domMethods = new Map([
+  ["root", new Map([
+    ["setAttribute", 0], ["removeAttribute", 0], ["toggleAttribute", 0],
+    ["setAttributeNS", 1], ["removeAttributeNS", 1],
+  ])],
+  ["style", new Map([["setProperty", 0], ["removeProperty", 0]])],
+]);
 
-function browserDirectionIssue(path, writes) {
+function memberAuthorities(owners, names) {
+  return owners.flatMap(owner => names.flatMap(name => {
+    const authority = domMembers.get(owner)?.get(name);
+    return authority ? [authority] : [];
+  }));
+}
+
+function patternAuthorities(pattern, identifier, owners, memo) {
+  if (pattern.node === identifier) return owners;
+  if (pattern.isObjectPattern()) {
+    return pattern.get("properties").flatMap(property => property.isObjectProperty()
+      ? patternAuthorities(property.get("value"), identifier, memberAuthorities(owners, resolvedNames(property)), memo)
+      : []);
+  }
+  if (pattern.isAssignmentPattern()) {
+    return patternAuthorities(pattern.get("left"), identifier, [...owners, ...browserAuthorities(pattern.get("right"), memo)], memo);
+  }
+  return [];
+}
+
+function browserAuthorities(path, memo) {
+  if (!path.node) return [];
+  if (memo.has(path.node)) return memo.get(path.node);
+  memo.set(path.node, []);
+  let owners = [];
+  if (unwrap(path.node) !== path.node) {
+    owners = browserAuthorities(path.get("expression"), memo);
+  } else if (path.isIdentifier()) {
+    const binding = path.scope.getBinding(path.node.name);
+    if (!binding) {
+      if (path.node.name === "document") owners = ["document"];
+      else if (["window", "globalThis", "self"].includes(path.node.name)) owners = ["global"];
+    } else if (binding.constant && binding.path.isVariableDeclarator()) {
+      owners = patternAuthorities(binding.path.get("id"), binding.identifier,
+        browserAuthorities(binding.path.get("init"), memo), memo);
+    }
+  } else if (memberTypes.has(path.node.type)) {
+    const receivers = browserAuthorities(path.get("object"), memo);
+    if (receivers.length) owners = memberAuthorities(receivers, resolvedNames(path));
+  } else if (path.isConditionalExpression()) {
+    owners = [...browserAuthorities(path.get("consequent"), memo), ...browserAuthorities(path.get("alternate"), memo)];
+  } else if (path.isLogicalExpression()) {
+    owners = browserAuthorities(path.get("right"), memo);
+    // A DOM authority is truthy: the left operand of && cannot yield it.
+    if (path.node.operator !== "&&") owners = [...owners, ...browserAuthorities(path.get("left"), memo)];
+  }
+  const result = [...new Set(owners)];
+  memo.set(path.node, result);
+  return result;
+}
+
+function browserDirectionIssue(path, writes, memo) {
   const { node, parent } = path;
   if (!memberTypes.has(node.type)) return false;
-  const authority = browserAuthority(path.get("object"));
-  if (authority !== "root" && authority !== "style") return false;
-  const forbidden = authority === "root" ? rootAttributes : rootStyles;
-  const names = propertyNames(node.property, node.computed);
-  if (writes.has(node)) return names.some(name => name === null || name === exhausted || forbidden.has(name));
-  if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
-  const methods = authority === "root" ? rootMethods : styleMethods;
-  return names.some(name => methods.has(name) && strings(parent.arguments[methods.get(name)]).some(key =>
-    key === null || key === exhausted || forbidden.has(key.toLowerCase()) || forbidden.has(key)));
+  return browserAuthorities(path.get("object"), memo).some(authority => {
+    const forbidden = domWrites.get(authority);
+    if (!forbidden) return false;
+    const names = resolvedNames(path);
+    const unknown = name => name === null || name === exhausted;
+    const rejects = name => unknown(name) || forbidden.has(name);
+    if (writes.has(node)) return names.some(rejects);
+    if (!["CallExpression", "OptionalCallExpression"].includes(parent?.type) || parent.callee !== node) return false;
+    const methods = domMethods.get(authority);
+    if (!methods) return false;
+    // On a known mutable DOM authority an opaque method may be a direction setter.
+    if (names.some(unknown)) return true;
+    const args = path.parentPath.get("arguments");
+    return names.some(name => methods.has(name) && strings(args[methods.get(name)]).some(key =>
+      rejects(key) || forbidden.has(key.toLowerCase())));
+  });
 }
 
 function documentStyleIssue(attribute) {
-  const name = propertyName(attribute.name);
+  const name = propertyName(attribute.node.name);
   if (name === "direction" || name === "writingDirection") return true;
   if (name !== "style") return false;
-  const value = unwrap(attribute.value);
-  return value?.type === "ObjectExpression" && value.properties.some(property =>
-    propertyNames(property.key, property.computed).some(key => rootStyles.has(key)));
+  const value = unwrapPath(unwrapPath(attribute.get("value"))?.resolve());
+  return value?.isObjectExpression() && value.get("properties").some(property =>
+    !property.isSpreadElement() && resolvedNames(property).some(key => rootStyles.has(key)));
 }
 
 export function sourceViolations(source, filename) {
@@ -273,24 +321,25 @@ export function sourceViolations(source, filename) {
     },
   });
   const writes = writeTargets(tree);
+  const browserMemo = new WeakMap();
   try {
     traverse(tree, {
       enter(path) {
         const { node, parent } = path;
-        const names = authorityNames(node, parent);
+        const names = authorityNames(path);
         if (names.includes(exhausted)) issue(node, "property name analysis exceeds admitted finite domain");
         if (nativeAuthorityIssue(node, parent, managers, writes, names)) issue(node, "runtime native RTL override or unverified native manager access");
         if (names.includes("LocaleProvider")) issue(node, "Expo Router manual LocaleProvider");
-        if (browserDirectionIssue(path, writes)) issue(node, "runtime Web document direction override");
+        if (browserDirectionIssue(path, writes, browserMemo)) issue(node, "runtime Web document direction override");
         if (!path.isJSXOpeningElement()) return;
         const tag = propertyName(node.name);
         if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
         if (tag !== "html" && tag !== "body") return;
-        for (const attribute of node.attributes) {
-          if (attribute.type !== "JSXAttribute") continue;
-          const name = propertyName(attribute.name);
+        for (const attribute of path.get("attributes")) {
+          if (!attribute.isJSXAttribute()) continue;
+          const name = propertyName(attribute.node.name);
           if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {
-            issue(attribute, "noncanonical document direction override");
+            issue(attribute.node, "noncanonical document direction override");
           }
         }
       },

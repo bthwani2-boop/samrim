@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func merchantRegisterFixture() MerchantRegistrationRequest {
@@ -87,7 +89,7 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 	if got := invoke("POST", "/v1/stores", "", nil); got != 401 {
 		t.Fatalf("anonymous POST = %d", got)
 	}
-	auth := map[string]string{"Authorization": "Bearer synthetic-merchant", "Content-Type": "application/json"}
+	auth := map[string]string{"Authorization": "Bearer " + testfixture.Bearer("synthetic-merchant"), "Content-Type": "application/json"}
 	if got := invoke("POST", "/v1/stores", `{"unknown":"field"}`, auth); got != 400 {
 		t.Fatalf("unknown body = %d", got)
 	}
@@ -97,12 +99,104 @@ func TestMerchantRegistrationHTTPRejectsMalformedAndForgedRequests(t *testing.T)
 	if got := invoke("POST", "/v1/stores?actorId=other", "{}", auth); got != 403 {
 		t.Fatalf("query injection = %d", got)
 	}
-	cross := map[string]string{"Authorization": "Bearer synthetic-merchant", "Content-Type": "application/json", "Origin": "https://evil.invalid"}
+	cross := map[string]string{"Authorization": "Bearer " + testfixture.Bearer("synthetic-merchant"), "Content-Type": "application/json", "Origin": "https://evil.invalid"}
 	if got := invoke("POST", "/v1/stores", "{}", cross); got != 403 {
 		t.Fatalf("cross-origin = %d", got)
 	}
 	if got := invoke("GET", "/v1/stores/registration-options?actorId=other", "", auth); got != 400 {
 		t.Fatalf("private query = %d", got)
+	}
+}
+
+type registrationAuthorityIdentity struct {
+	fakeIdentity
+	calls, failAt int
+	failure       error
+	replacement   bool
+}
+
+func (i *registrationAuthorityIdentity) ResolveCurrentSession(ctx context.Context, token string) (VerifiedActor, error) {
+	i.calls++
+	if i.calls >= i.failAt {
+		if i.replacement {
+			return VerifiedActor{Subject: "merchant-other", Role: MerchantRole}, nil
+		}
+		return VerifiedActor{}, i.failure
+	}
+	return i.fakeIdentity.ResolveCurrentSession(ctx, token)
+}
+
+func verifyRegistrationAuthority(t *testing.T, ctx context.Context, db, independent *sql.DB, schema string, grants *PostgresStoreGrants) {
+	t.Helper()
+	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".store_registration_policies SET enabled=true,version=3 WHERE city_id='sanaa' AND relation='MARKETPLACE'"); err != nil {
+		t.Fatal(err)
+	}
+	actor := VerifiedActor{Subject: "merchant-authority", Role: MerchantRole}
+	current := fakeIdentity{actor: actor}
+	makeRegistrar := func(identity IdentitySessions) *MerchantStoreRegistrar {
+		s, err := NewMerchantStoreRegistrar(identity, grants)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	checkCount := func(op string, want int) {
+		t.Helper()
+		var commands, stores int
+		err := independent.QueryRowContext(ctx, "SELECT count(c.store_id),count(s.id) FROM "+schema+".store_registration_commands c JOIN "+schema+".stores s ON s.id=c.store_id WHERE c.actor_id=$1 AND c.operation_id=$2 AND s.owner_actor_id=$1", actor.Subject, op).Scan(&commands, &stores)
+		if err != nil || commands != want || stores != want {
+			t.Errorf("operation %s durable commands=%d stores=%d want=%d err=%v", op, commands, stores, want, err)
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		failAt      int
+		failure     error
+		replacement bool
+		want        error
+		durable     int
+	}{
+		{"revoked-before-commit", 2, ErrUnauthorized, false, ErrUnauthorized, 0},
+		{"replaced-before-commit", 2, nil, true, ErrUnauthorized, 0},
+		{"identity-outage-before-commit", 2, ErrIdentityUnavailable, false, ErrIdentityUnavailable, 0},
+		{"revoked-after-commit", 3, ErrUnauthorized, false, ErrUnknownResult, 1},
+		{"replaced-after-commit", 3, nil, true, ErrUnknownResult, 1},
+		{"identity-outage-after-commit", 3, ErrIdentityUnavailable, false, ErrUnknownResult, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &registrationAuthorityIdentity{fakeIdentity: current, failAt: tc.failAt, failure: tc.failure, replacement: tc.replacement}
+			input := merchantRegisterFixture()
+			input.OperationID = "registration-" + tc.name
+			input.PolicyVersion = 3
+			got, err := makeRegistrar(identity).Register(ctx, "synthetic", input)
+			if !errors.Is(err, tc.want) || got != (MerchantRegistrationResult{}) {
+				t.Errorf("released invalid authority: calls=%d result=%+v err=%v want=%v", identity.calls, got, err, tc.want)
+			}
+			checkCount(input.OperationID, tc.durable)
+			if tc.durable == 1 {
+				stable := makeRegistrar(current)
+				replay, err := stable.Register(ctx, "synthetic", input)
+				if err != nil || !replay.Replay || replay.Store.ID == "" {
+					t.Errorf("same-operation recovery failed: %+v %v", replay, err)
+				}
+				checkCount(input.OperationID, 1)
+				revoked := &registrationAuthorityIdentity{fakeIdentity: current, failAt: 2, failure: ErrUnauthorized}
+				if result, err := makeRegistrar(revoked).Register(ctx, "synthetic", input); !errors.Is(err, ErrUnauthorized) || result != (MerchantRegistrationResult{}) {
+					t.Errorf("revoked replay leaked: %+v %v", result, err)
+				}
+				conflict := input
+				conflict.Name = "Different payload"
+				revoked = &registrationAuthorityIdentity{fakeIdentity: current, failAt: 2, failure: ErrUnauthorized}
+				if result, err := makeRegistrar(revoked).Register(ctx, "synthetic", conflict); !errors.Is(err, ErrUnauthorized) || result != (MerchantRegistrationResult{}) {
+					t.Errorf("revoked conflict leaked: %+v %v", result, err)
+				}
+				checkCount(input.OperationID, 1)
+			}
+		})
+	}
+	identity := &registrationAuthorityIdentity{fakeIdentity: current, failAt: 2, failure: ErrUnauthorized}
+	if options, err := makeRegistrar(identity).Options(ctx, "synthetic"); !errors.Is(err, ErrUnauthorized) || options.Choices != nil || options.Verticals != nil {
+		t.Errorf("revoked options leaked: %+v %v", options, err)
 	}
 }
 
@@ -239,7 +333,7 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	}
 	readReceipt := func(registrar *MerchantStoreRegistrar, operation string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "/v1/store-registration-receipts/"+operation, nil)
-		r.Header.Set("Authorization", "Bearer synthetic")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 		w := httptest.NewRecorder()
 		NewMerchantRegistrationHandler(registrar).ServeHTTP(w, r)
 		if w.Header().Get("Cache-Control") != "no-store" {
@@ -297,11 +391,12 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 	// Post-write HTTP response never substitutes for independent SQL readback.
 	postBody, _ := json.Marshal(input)
 	request := httptest.NewRequest(http.MethodPost, "/v1/stores", bytes.NewReader(postBody))
-	request.Header.Set("Authorization", "Bearer synthetic")
+	request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	NewMerchantRegistrationHandler(first).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("transferred Store replay expected forbidden, got %d", recorder.Code)
 	}
+	t.Run("registration authority", func(t *testing.T) { verifyRegistrationAuthority(t, ctx, db, independent, schema, grants) })
 }

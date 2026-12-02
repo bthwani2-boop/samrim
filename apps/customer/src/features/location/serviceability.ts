@@ -24,7 +24,7 @@ export function capturePublicSearchDraft(value: string): string {
   return value.slice(0, end);
 }
 
-type BrowseParams = { city?: string | string[]; q?: string | string[]; vertical?: string | string[] };
+type BrowseParams = { city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[] };
 
 export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) {
   const city = typeof params.city === "string" ? normalizeBrowseId(params.city) : "";
@@ -32,6 +32,7 @@ export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) 
   return {
     city: city || defaultCity,
     ...(vertical ? { vertical } : {}),
+    ...(params.mode === "offers" ? { mode: "offers" as const } : {}),
     q: normalizePublicSearch(params.q) ?? "",
   };
 }

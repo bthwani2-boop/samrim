@@ -11,24 +11,25 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type fulfillmentPolicySession struct{}
 
 func (fulfillmentPolicySession) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
 	switch token {
-	case "operator":
+	case testfixture.Bearer("operator"):
 		return identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, nil
-	case "denied":
+	case testfixture.Bearer("denied"):
 		return identityaccess.VerifiedActor{Subject: "operator-b", Role: identityaccess.OperatorRole}, nil
-	case "merchant":
+	case testfixture.Bearer("merchant"):
 		return identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, nil
 	default:
 		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
 }
 func (fulfillmentPolicySession) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
-	if token == "operator" && actor == "operator-a" && permission == "platform_policies" {
+	if token == testfixture.Bearer("operator") && actor == "operator-a" && permission == "platform_policies" {
 		return nil
 	}
 	return identityaccess.ErrForbidden
@@ -46,7 +47,7 @@ func verifyFulfillmentPolicyOnPostgres(t *testing.T, ctx context.Context, db *sq
 	request := func(method, relation, token, body string) (int, []byte) {
 		req := httptest.NewRequest(method, "/v1/operators/cities/sanaa/fulfillment-policy/"+relation, bytes.NewBufferString(body))
 		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
 		}
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()

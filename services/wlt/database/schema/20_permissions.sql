@@ -1,4 +1,4 @@
--- Minimum reader privileges, separate from owner and sandbox.
+-- Minimum read projections for the non-owning runtime.
 DO $isolation$
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN

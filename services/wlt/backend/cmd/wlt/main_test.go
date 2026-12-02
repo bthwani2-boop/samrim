@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
 )
 
 const localRuntimeDSN = "postgres://bthwani_wlt_runtime:synthetic-only@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
@@ -30,9 +32,9 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 	}{
 		{"local", local, nil, true},
 		{"explicit local", local, func(c *settings) { c.container = "false" }, true},
-		{"local without DSH", local, func(c *settings) { c.dsh = "" }, true},
+		{"local without DSH", local, func(c *settings) { c.dsh = "" }, false},
 		{"container", container, nil, true},
-		{"container without DSH", container, func(c *settings) { c.dsh = "" }, true},
+		{"container without DSH", container, func(c *settings) { c.dsh = "" }, false},
 		{"local not isolated", local, func(c *settings) { c.isolated = "" }, false},
 		{"container not isolated", container, func(c *settings) { c.isolated = "" }, false},
 		{"unknown mode", local, func(c *settings) { c.container = "unknown" }, false},
@@ -204,7 +206,7 @@ func (c healthConn) QueryContext(ctx context.Context, query string, args []drive
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if query != runtimeAdmissionSQL || len(args) != 0 {
+	if query != wallet.RuntimeAdmissionSQL || len(args) != 0 {
 		return nil, errors.New("unexpected admission query")
 	}
 	if c.failure != nil {
@@ -229,6 +231,21 @@ func (r *healthAdmissionRows) Next(dest []driver.Value) error {
 	return nil
 }
 
+func healthyDependency(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/health" || r.Header.Get("Authorization") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(peer.Close)
+	return peer
+}
+
 func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
 	admitted := true
 	db := sql.OpenDB(healthConnector{admitted: &admitted})
@@ -236,14 +253,14 @@ func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
 	if err := checkDatabase(t.Context(), db); err != nil {
 		t.Fatalf("initial database admission: %v", err)
 	}
-	handler := developmentHealth(db, "", false)
+	identity := healthyDependency(t, "{\"status\":\"ok\"}")
+	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
+	handler := developmentHealth(db, identity.URL, dsh.URL)
 	for _, step := range []struct {
 		admit bool
 		want  int
 	}{
-		{true, http.StatusOK},
-		{false, http.StatusServiceUnavailable},
-		{true, http.StatusOK},
+		{true, http.StatusOK}, {false, http.StatusServiceUnavailable}, {true, http.StatusOK},
 	} {
 		admitted = step.admit
 		if err := db.PingContext(t.Context()); err != nil {
@@ -258,64 +275,79 @@ func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
 }
 
 func TestHealthDependencyAdmission(t *testing.T) {
-	const valid = "{\"status\":\"ok\"}"
-	for _, tc := range []struct {
-		name, body, media, cache, encoding string
-		status, want                       int
-	}{
-		{"ready", valid, "application/json", "no-store", "", 200, 200},
-		{"wrong service", "<html>not Identity</html>", "text/html", "no-store", "", 200, 503},
-		{"empty", "", "application/json", "no-store", "", 200, 503},
-		{"unavailable", "{\"status\":\"unavailable\"}", "application/json", "no-store", "", 200, 503},
-		{"wrong case", "{\"Status\":\"ok\"}", "application/json", "no-store", "", 200, 503},
-		{"extra field", "{\"status\":\"ok\",\"other\":true}", "application/json", "no-store", "", 200, 503},
-		{"duplicate", "{\"status\":\"unavailable\",\"status\":\"ok\"}", "application/json", "no-store", "", 200, 503},
-		{"trailing", valid + "{}", "application/json", "no-store", "", 200, 503},
-		{"null", "null", "application/json", "no-store", "", 200, 503},
-		{"oversized", valid + strings.Repeat(" ", 5000), "application/json", "no-store", "", 200, 503},
-		{"cacheable", valid, "application/json", "max-age=3600", "", 200, 503},
-		{"missing cache", valid, "application/json", "", "", 200, 503},
-		{"unsupported encoding", valid, "application/json", "no-store", "gzip", 200, 503},
-		{"redirect", valid, "application/json", "no-store", "", 302, 503},
-		{"dependency error", valid, "application/json", "no-store", "", 503, 503},
+	for _, owner := range []struct{ name, valid, wrong, unavailable, duplicate, extra, wrongCase string }{
+		{"identity", "{\"status\":\"ok\"}", "{\"service\":\"dsh\",\"status\":\"ok\"}", "{\"status\":\"unavailable\"}", "{\"status\":\"unavailable\",\"status\":\"ok\"}", "{\"status\":\"ok\",\"other\":true}", "{\"Status\":\"ok\"}"},
+		{"dsh", "{\"service\":\"dsh\",\"status\":\"ok\"}", "{\"service\":\"identity\",\"status\":\"ok\"}", "{\"service\":\"dsh\",\"status\":\"unavailable\"}", "{\"service\":\"identity\",\"service\":\"dsh\",\"status\":\"ok\"}", "{\"service\":\"dsh\",\"status\":\"ok\",\"other\":true}", "{\"service\":\"dsh\",\"Status\":\"ok\"}"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			requests := make(chan string, 2)
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests <- r.Method + " " + r.URL.Path + " " + r.Header.Get("Authorization")
-				w.Header().Set("Content-Type", tc.media)
-				if tc.cache != "" {
-					w.Header().Set("Cache-Control", tc.cache)
-				}
-				if tc.encoding != "" {
-					w.Header().Set("Content-Encoding", tc.encoding)
-				}
-				if tc.status == 302 {
-					w.Header().Set("Location", "/redirected")
-				}
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer peer.Close()
-			db := sql.OpenDB(healthConnector{})
-			defer db.Close()
-			response := httptest.NewRecorder()
-			developmentHealth(db, peer.URL, true).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
-			if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("unexpected readiness response: %d", response.Code)
-			}
-			select {
-			case request := <-requests:
-				if request != "GET /health " {
-					t.Fatalf("unexpected dependency request: %q", request)
-				}
-			default:
-				t.Fatal("dependency not reached")
-			}
-			select {
-			case <-requests:
-				t.Fatal("unexpected repeat dependency request")
-			default:
+		t.Run(owner.name, func(t *testing.T) {
+			identity := healthyDependency(t, "{\"status\":\"ok\"}")
+			dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
+			for _, tc := range []struct {
+				name, body, media, cache, encoding string
+				status, want                       int
+			}{
+				{"ready", owner.valid, "application/json", "no-store", "", 200, 200},
+				{"wrong service", owner.wrong, "application/json", "no-store", "", 200, 503},
+				{"wrong media", "<html>not owner</html>", "text/html", "no-store", "", 200, 503},
+				{"empty", "", "application/json", "no-store", "", 200, 503},
+				{"unavailable", owner.unavailable, "application/json", "no-store", "", 200, 503},
+				{"wrong case", owner.wrongCase, "application/json", "no-store", "", 200, 503},
+				{"extra field", owner.extra, "application/json", "no-store", "", 200, 503},
+				{"duplicate", owner.duplicate, "application/json", "no-store", "", 200, 503},
+				{"trailing", owner.valid + "{}", "application/json", "no-store", "", 200, 503},
+				{"null", "null", "application/json", "no-store", "", 200, 503},
+				{"oversized", owner.valid + strings.Repeat(" ", 5000), "application/json", "no-store", "", 200, 503},
+				{"cacheable", owner.valid, "application/json", "max-age=3600", "", 200, 503},
+				{"missing cache", owner.valid, "application/json", "", "", 200, 503},
+				{"unsupported encoding", owner.valid, "application/json", "no-store", "gzip", 200, 503},
+				{"redirect", owner.valid, "application/json", "no-store", "", 302, 503},
+				{"dependency error", owner.valid, "application/json", "no-store", "", 503, 503},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					requests := make(chan string, 2)
+					peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						requests <- r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization")
+						w.Header().Set("Content-Type", tc.media)
+						if tc.cache != "" {
+							w.Header().Set("Cache-Control", tc.cache)
+						}
+						if tc.encoding != "" {
+							w.Header().Set("Content-Encoding", tc.encoding)
+						}
+						if tc.status == 302 {
+							w.Header().Set("Location", "/redirected")
+						}
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, tc.body)
+					}))
+					defer peer.Close()
+					db := sql.OpenDB(healthConnector{})
+					defer db.Close()
+					identityOrigin, dshOrigin := identity.URL, dsh.URL
+					if owner.name == "identity" {
+						identityOrigin = peer.URL
+					} else {
+						dshOrigin = peer.URL
+					}
+					response := httptest.NewRecorder()
+					developmentHealth(db, identityOrigin, dshOrigin).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+					if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("unexpected readiness response: %d", response.Code)
+					}
+					select {
+					case request := <-requests:
+						if request != "GET /health " {
+							t.Fatalf("unexpected dependency request: %q", request)
+						}
+					default:
+						t.Fatal("dependency not reached")
+					}
+					select {
+					case <-requests:
+						t.Fatal("unexpected repeat dependency request")
+					default:
+					}
+				})
 			}
 		})
 	}
@@ -330,57 +362,66 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
-	calls := make(chan struct{}, 1)
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls <- struct{}{}
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, "{\"status\":\"ok\"}")
-	}))
-	defer peer.Close()
+	identityCalls := make(chan struct{}, 2)
+	dshCalls := make(chan struct{}, 2)
+	peer := func(calls chan struct{}, body string) *httptest.Server {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls <- struct{}{}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	identity := peer(identityCalls, "{\"status\":\"ok\"}")
+	dsh := peer(dshCalls, "{\"service\":\"dsh\",\"status\":\"ok\"}")
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, tc := range []struct {
-		name           string
-		db             *sql.DB
-		ctx            context.Context
-		method, origin string
-		container      bool
-		want           int
+		name   string
+		db     *sql.DB
+		ctx    context.Context
+		origin string
 	}{
-		{"failed ping", failed, t.Context(), "GET", peer.URL, true, 503},
-		{"closed database", closed, t.Context(), "GET", peer.URL, true, 503},
-		{"nil database", nil, t.Context(), "GET", peer.URL, true, 503},
-		{"wrong method", healthy, t.Context(), "POST", peer.URL, true, 405},
-		{"local health", healthy, t.Context(), "GET", peer.URL, false, 200},
-		{"wrong origin", healthy, t.Context(), "GET", strings.Replace(peer.URL, "127.0.0.1", "localhost", 1), true, 503},
-		{"cancelled", healthy, cancelled, "GET", peer.URL, true, 503},
+		{"failed ping", failed, t.Context(), identity.URL},
+		{"closed database", closed, t.Context(), identity.URL},
+		{"nil database", nil, t.Context(), identity.URL},
+		{"wrong origin", healthy, t.Context(), strings.Replace(identity.URL, "127.0.0.1", "localhost", 1)},
+		{"cancelled", healthy, cancelled, identity.URL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			developmentHealth(tc.db, tc.origin, tc.container).ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, tc.method, "/health", nil))
-			if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("readiness=%d want=%d", response.Code, tc.want)
-			}
-			if tc.want == 405 && response.Header().Get("Allow") != "GET" {
-				t.Fatal("missing allowed method")
+			developmentHealth(tc.db, tc.origin, dsh.URL).ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil))
+			if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("readiness=%d want=503", response.Code)
 			}
 			select {
-			case <-calls:
-				t.Fatal("short circuit reached dependency")
+			case <-identityCalls:
+				t.Fatal("short circuit reached Identity")
+			default:
+			}
+			select {
+			case <-dshCalls:
+				t.Fatal("short circuit reached DSH")
 			default:
 			}
 		})
 	}
 	response := httptest.NewRecorder()
-	developmentHealth(healthy, peer.URL, true).ServeHTTP(response, httptest.NewRequest("GET", "/health", nil))
+	developmentHealth(healthy, identity.URL, dsh.URL).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if response.Code != 200 {
 		t.Fatalf("recovery status=%d", response.Code)
 	}
 	select {
-	case <-calls:
+	case <-identityCalls:
 	default:
-		t.Fatal("recovery did not reach dependency")
+		t.Fatal("recovery did not reach Identity")
+	}
+	select {
+	case <-dshCalls:
+	default:
+		t.Fatal("recovery did not reach DSH")
 	}
 }
 
@@ -522,4 +563,85 @@ func TestServingListenerFailureAndPrecancel(t *testing.T) {
 			t.Fatal("cancelled server left listener open")
 		}
 	})
+}
+
+// Exercise the actual serving constructor, including the outer path admission,
+// rather than only the wallet package's inner mux.
+func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
+	db := sql.OpenDB(healthConnector{})
+	defer db.Close()
+	identity := healthyDependency(t, "{\"status\":\"ok\"}")
+	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
+	config := servingConfiguration{identityOrigin: identity.URL, dshOrigin: dsh.URL}
+	handler, err := config.handler(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h2 := range []bool{false, true} {
+		t.Run(fmt.Sprintf("HTTP2=%t", h2), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(handler)
+			if h2 {
+				server.EnableHTTP2 = true
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			for _, tc := range []struct {
+				method, target, body, media string
+				code                        int
+			}{
+				{"GET", "/v1//wallets/me", "", "", 400},
+				{"GET", "/v1/wallets/../wallets/me", "", "", 400},
+				{"GET", "/v1/./wallets/me", "", "", 400},
+				{"GET", "/%76%31/wallets/me", "", "", 400},
+				{"GET", "/v1/wallets/%6de", "", "", 400},
+				{"GET", "/v1", "", "", 404},
+				{"GET", "//health", "", "", 400},
+				{"GET", "/./health", "", "", 400},
+				{"GET", "/%68ealth", "", "", 400},
+				{"GET", "/health?", "", "", 400},
+				{"GET", "/health?actorId=foreign", "", "", 400},
+				{"GET", "/health", "x", "", 400},
+				{"GET", "/health", "", "application/json", 400},
+				{"POST", "/health", "", "", 405},
+				{"GET", "/health", "", "", 200},
+				{"GET", "/v1/wallets/me", "", "", 401},
+				{"GET", "/unknown", "", "", 404},
+				{"POST", "/v1/merchants/stores/store-a/commercial-agreement/decisions", "", "", 401},
+				{"POST", "/v1/operators/stores/store-a/commercial-agreement/decisions", "", "", 401},
+				{"POST", "/v1/operators/stores/store-a/commercial-agreement/proposals", "", "", 401},
+			} {
+				t.Run(tc.method+tc.target+tc.body+tc.media, func(t *testing.T) {
+					req, err := http.NewRequest(tc.method, server.URL+tc.target, strings.NewReader(tc.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.media != "" {
+						req.Header.Set("Content-Type", tc.media)
+					}
+					response, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, err := io.ReadAll(response.Body)
+					_ = response.Body.Close()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.code == 405 && (response.Header.Get("Allow") != "GET" || strings.TrimSpace(string(raw)) != "{\"error\":\"METHOD_NOT_ALLOWED\"}") {
+						t.Errorf("wrong method response: %s %q", response.Header.Get("Allow"), raw)
+					}
+					if tc.code == 400 && (response.Header.Get("Cache-Control") != "no-store" || strings.TrimSpace(string(raw)) != "{\"error\":\"INVALID_REQUEST\"}") {
+						t.Errorf("invalid request response: %q", raw)
+					}
+					if (response.ProtoMajor == 2) != h2 || response.StatusCode != tc.code || response.Header.Get("Location") != "" {
+						t.Errorf("serving admission status=%d want=%d redirect=%q body=%q", response.StatusCode, tc.code, response.Header.Get("Location"), raw)
+					}
+				})
+			}
+		})
+	}
 }

@@ -1,14 +1,9 @@
-import {
-  type CityFulfillmentRelation,
-  DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy,
-  isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput, isCityFulfillmentPolicyChange,
-  listCityStoreOperationalPolicyHistory, prepareCityStoreOperationalPolicyChange,
-  previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy,
-} from "@bthwani/dsh";
-import { cookies } from "next/headers";
+import { type CityFulfillmentRelation, DshPublicError, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput, isCityFulfillmentPolicyChange, isPublicId, listCityStoreOperationalPolicyHistory, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "@bthwani/dsh";
+import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityCredential } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
-import { currentOperatorAccessState } from "../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
+import { currentOperatorAccessState, currentOperatorCredential } from "../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, isEmptyRequestBody } from "../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
 
@@ -21,7 +16,6 @@ type Selection =
   | { kind: "history"; before?: string }
   | { kind: "fulfillment"; relation: CityFulfillmentRelation };
 
-const cityIdRule = /^[a-z0-9-]{1,64}$/;
 
 function error(code: string, status: number) {
   return NextResponse.json({ code }, { status, headers: privateHeaders });
@@ -48,7 +42,7 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
   const { cityid: cityId } = await context.params;
   const selection = select(request);
   const mutation = request.method !== "GET";
-  if (!cityIdRule.test(cityId) || !selection ||
+  if (!isPublicId(cityId) || !selection ||
       (mutation && request.headers.get("origin") !== config.browserOrigin) ||
       request.headers.get("sec-fetch-site") === "cross-site" ||
       !isTrustedOperatorLoopbackTarget(request, config.browserOrigin, selection.kind !== "preview")) {
@@ -63,22 +57,18 @@ async function forward(request: NextRequest, context: Context): Promise<NextResp
       request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) {
     return error("FORBIDDEN", 403);
   }
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return error("UNAUTHORIZED", 401);
+  const bearer = await currentOperatorCredential();
+  if (!isIdentityCredential(bearer)) return error("UNAUTHORIZED", 401);
 
   let input: unknown;
   if (mutation) {
-    if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+    if (!admitsJSONMediaType(request.headers)) {
       return error("INVALID_REQUEST", 400);
     }
     const raw = await boundedRequestBody(request, selection.kind === "fulfillment" ? 4096 : 8192);
     if (!raw) return error("INVALID_REQUEST", 400);
     try {
-      input = JSON.parse(raw);
-      // The new same-origin fulfillment consumer emits a canonical JSON.stringify
-      // document. Refuse ambiguous/duplicate representations before reserialization.
-      if (selection.kind === "fulfillment" &&
-          (raw !== JSON.stringify(input) || !isCityFulfillmentPolicyChange(input))) return error("INVALID_REQUEST", 400);
+      input = parseJSONDocument(raw);
     } catch { return error("INVALID_REQUEST", 400); }
   } else if (!await isEmptyRequestBody(request)) {
     return error("INVALID_REQUEST", 400);

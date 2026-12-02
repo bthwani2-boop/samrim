@@ -7,6 +7,7 @@ import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "synthetic-customer";
 const token = Buffer.alloc(32, 14).toString("base64url");
 const browser = "http://localhost:18101";
@@ -21,7 +22,7 @@ function json(value, status = 200) {
 function request(query = "", extra = {}) {
   return new Request(browser + path + query, { headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId, ...extra,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId, ...extra,
   } });
 }
 async function listen(t, handler) {
@@ -48,6 +49,7 @@ async function owners(t, activeActor = actorId) {
     identityCalls.push(req.url);
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (revoked || identityStatus === 401) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, identityStatus, identityStatus === 200 ? current : { error: "OWNER_UNAVAILABLE" });
   });
   const owner = await listen(t, (req, res) => {
@@ -93,7 +95,7 @@ test("directory denies invalid selectors, destination, credentials and role befo
     assert.equal((await GET(request("", extra))).status, 403);
   }
   assert.equal((await GET(request("", { Cookie: "" }))).status, 401);
-  assert.equal((await GET(request("", { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request("", { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   assert.equal((await GET(request("", { "X-Customer-Context": "other" }))).status, 403);
   f.setRole("merchant");
   assert.equal((await GET(request())).status, 403);
@@ -174,7 +176,7 @@ test("browser denies invalid cursor, disabled or absent admission and malformed 
     new Response(null, { status: 401 }), new Response(null, { status: 503 }),
     Response.json(page), json({ ...page, actorId: "foreign" }),
     new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } }),
-    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "32769" } }),
+    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "65537" } }),
   ]) {
     reply = bad;
     await assert.rejects(readVerifiedCartDirectory(signal()));
@@ -474,4 +476,27 @@ test("directory rejects an Identity outage and a changed principal on owner read
   assert.equal(reply.status, 401);
   assert.deepEqual(await reply.json(), { error: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 1);
+});
+
+test("browser reads a full bounded directory without widening its row domain", async t => {
+  const state = browserSession(t);
+  const carts = Array.from({ length: 20 }, (_, i) => ({
+    ...cart, storeId: "a".repeat(62) + String(i).padStart(2, "0"),
+    storeName: "\u{1f600}".repeat(120), version: Number.MAX_SAFE_INTEGER, lineCount: 20,
+  }));
+  const full = { actorId, carts, nextCursor: carts.at(-1).storeId };
+  const raw = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00")
+    .replaceAll(/"a{62}\d{2}"/g, text => text.replaceAll("a", "\\u0061"));
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  t.mock.method(globalThis, "fetch", async url => url === "/api/customer-auth" ? state.state() : new Response(body, {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }));
+  assert.deepEqual((await readVerifiedCartDirectory(signal(), undefined, actorId)).value, full);
+  body = raw.padEnd(65536, " ");
+  assert.deepEqual((await readVerifiedCartDirectory(signal(), undefined, actorId)).value, full);
+  body += " ";
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
+  body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
 });

@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -53,7 +53,7 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 		}
 		req := httptest.NewRequest("PATCH", "/v1/stores/"+id+"/availability", strings.NewReader(string(encoded)))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer current-session")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("current-session"))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		var result struct {
@@ -165,7 +165,7 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 	}
 	encoded, _ := json.Marshal(orphan)
 	orphanReq := httptest.NewRequest("PATCH", "/v1/stores/"+id+"/availability", strings.NewReader(string(encoded)))
-	orphanReq.Header.Set("Authorization", "Bearer current-session")
+	orphanReq.Header.Set("Authorization", "Bearer "+testfixture.Bearer("current-session"))
 	orphanReq.Header.Set("Content-Type", "application/json")
 	orphanResponse := httptest.NewRecorder()
 	handler.ServeHTTP(orphanResponse, orphanReq)

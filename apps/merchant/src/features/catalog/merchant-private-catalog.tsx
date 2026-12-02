@@ -2,6 +2,8 @@ import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatal
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
@@ -33,7 +35,8 @@ function canEditDraft(offer: MerchantCatalogOffer) {
     /^of-[a-f0-9]{32}$/.test(offer.id);
 }
 
-export default function MerchantPrivateCatalog({ actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
+export default function MerchantPrivateCatalog({ access, actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
   initialStoreId?: string | undefined;
@@ -46,6 +49,7 @@ export default function MerchantPrivateCatalog({ actorId, stores, initialStoreId
   const [search, setSearch] = useState({ scope: "", draft: "", query: "" });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ scope: string; offerId: string } | null>(null);
+  const [publicLink, setPublicLink] = useState<{ scope: string; offerId: string } | null>(null);
   const [priceScope, setPriceScope] = useState<string | null>(
     initialPriceStockOnly && initialStoreId ? JSON.stringify([actorId, initialStoreId]) : null,
   );
@@ -237,6 +241,22 @@ export default function MerchantPrivateCatalog({ actorId, stores, initialStoreId
       <Text style={{ color: offer.published ? theme.successText : theme.warningText }}>
         {offer.published ? "عرض منشور" : "عرض غير منشور"} · {offer.available ? "التوافر مفعّل" : "التوافر موقوف"}
       </Text>
+      {catalogVerified && !visible.loading && !priceStockOnly && selected?.published &&
+        offer.published && offer.available ? <>
+          <Pressable accessibilityRole="button" accessibilityLabel={`رابط العرض ${offer.name}`}
+            accessibilityState={{ expanded: publicLink?.scope === historyScope && publicLink.offerId === offer.id }}
+            style={button} onPress={() => {
+              if (renderedGeneration !== generation.current) return;
+              setPublicLink(previous => previous?.scope === historyScope && previous.offerId === offer.id
+                ? null : { scope: historyScope, offerId: offer.id });
+            }}>
+            <Text style={{ color: theme.interactiveText }}>رابط العرض للعميل</Text>
+          </Pressable>
+          {publicLink?.scope === historyScope && publicLink.offerId === offer.id ? (
+            <MerchantPublicLink access={access} key={JSON.stringify([historyScope, offer.id, offer.variantId])}
+              actorId={actorId} storeId={storeId} published offer={offer} />
+          ) : null}
+        </> : null}
       {canEditDraft(offer) ?
         <Pressable accessibilityRole="button"
           accessibilityLabel={priceStockOnly ? `تعديل سعر ومخزون ${offer.name}` : `تعديل ${offer.name}`}

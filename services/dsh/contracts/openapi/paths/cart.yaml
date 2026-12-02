@@ -3,7 +3,12 @@ paths:
     get:
       operationId: listCurrentCustomerCarts
       summary: List the current Customer's nonempty single-Store cart drafts
-      description: Read-only bounded directory of existing DSH drafts. Actor comes only from verified Identity. Unpublished or inactive Store names are withheld. Neither combined checkout nor Order, stock or payment authorization.
+      description: >-
+        Read-only bounded directory of up to 20 existing DSH drafts. The UTF-8 JSON
+        success representation is limited to 65536 bytes, including escaped identifiers
+        and names. Actor comes only from verified Identity. Unpublished or inactive
+        Store names are withheld. Neither combined checkout nor Order, stock or payment
+        authorization.
       security:
         - OpaqueSession: []
       parameters:
@@ -53,7 +58,12 @@ paths:
     put:
       operationId: replaceCurrentCustomerCart
       summary: Replace a Customer single-Store cart draft with optimistic version and stable operation ID
-      description: DSH checks current Customer Identity, Store publication, Offer/Variant/stock and bound operation payload in one isolated owner transaction. An ambiguous connection or 503 after dispatch must be reconciled using the same operation identity; never assume a paid or confirmed Order.
+      description: >-
+        DSH checks current Customer Identity, Store publication, Offer/Variant/stock
+        and bound operation payload in one isolated owner transaction. The UTF-8 JSON
+        command representation is limited to 16384 bytes, including escaped identifiers.
+        An ambiguous connection or 503 after dispatch must be reconciled using the same
+        operation identity; never assume a paid or confirmed Order.
       security:
         - OpaqueSession: []
       parameters:
@@ -130,6 +140,8 @@ paths:
         non-payable distance fee estimate using the same geographic evidence. Missing or
         invalid tariffs and out-of-scope addresses produce no estimate.
         Recipient contact syntax is validated without storing or echoing PII.
+        The UTF-8 JSON request representation is limited to 8192 bytes,
+        independently of decoded recipient and instruction text limits.
         The selected mode is not admitted merely by this review. This is not a payable quote,
         reservation, WLT allocation, or Order confirmation.
       security:

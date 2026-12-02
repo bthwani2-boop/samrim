@@ -126,7 +126,7 @@ func TestUnadmittedDSHGrantNeverDispatched(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scope := range []string{"", "financial_execution", "partners", "catalog", "marketing", "PLATFORM_POLICIES", "platform_policies/operations", "platform_policies?admin=true", "operations/../platform_policies"} {
+	for _, scope := range []string{"", "financial_execution", "partners", "marketing", "PLATFORM_POLICIES", "platform_policies/operations", "platform_policies?admin=true", "operations/../platform_policies"} {
 		if got := client.RequireOperatorPermission(t.Context(), fixtureBearer(), "operator-a", scope); got != ErrForbidden {
 			t.Errorf("scope %q: got %v", scope, got)
 		}

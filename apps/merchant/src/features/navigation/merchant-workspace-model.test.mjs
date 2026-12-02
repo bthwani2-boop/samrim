@@ -86,7 +86,7 @@ test("generic report navigation, revoked parents and ordinary Store actions keep
     const location = nav(details, { type: "store", section, storeId: "market-aden" });
     assert.equal(location.section, section);
     assert.deepEqual(nav(location, { type: "back" }), details);
-    assert.deepEqual(nav(location, { type: "back" }, stores.slice(1)), { section: "stores" });
+    assert.deepEqual(nav(location, { type: "back" }, stores.slice(1)), directory);
   }
   const staff = nav(details, { type: "store", section: "staff", storeId: "market-aden" });
   assert.deepEqual(staff, { section: "staff", target: details.target });
@@ -101,4 +101,24 @@ test("generic report navigation, revoked parents and ordinary Store actions keep
   const scopedReport = nav(details, { type: "store", section: "insights", storeId: "market-aden" });
   const otherInventory = nav(scopedReport, { type: "report-catalog", storeId: "market-sanaa", status: "stockout" });
   assert.deepEqual(nav(otherInventory, { type: "back" }, stores.slice(1)), returned);
+});
+
+test("directory navigation retains every filter across details and report drill-through, and closes selection centrally", () => {
+  const nav = (location, action, actor = "merchant-a", available = stores) =>
+    navigateMerchantWorkspace(location, actor, available, action);
+  const filters = { query: "صنعاء", publication: "unpublished", relation: "DIRECT" };
+  const directory = nav({ section: "home" }, { type: "stores", publication: "all" });
+  const filtered = nav(directory, { type: "directory-filter", filters });
+  assert.deepEqual(filtered, { section: "stores", ...filters });
+  const details = nav(filtered, { type: "store", section: "stores", storeId: "direct-sanaa" });
+  assert.deepEqual(details, { ...filtered, target: { actorId: "merchant-a", storeId: "direct-sanaa" } });
+  const report = nav(details, { type: "store", section: "insights", storeId: "direct-sanaa" });
+  const inventory = nav(report, { type: "report-catalog", storeId: "direct-sanaa", status: "stockout" });
+  assert.deepEqual(nav(nav(inventory, { type: "back" }), { type: "back" }), details);
+  assert.deepEqual(nav(details, { type: "directory-list" }), filtered);
+  const products = nav(details, { type: "store", section: "products", storeId: "direct-sanaa" });
+  assert.deepEqual(nav(products, { type: "back" }, "merchant-a", stores.filter(s => s.id !== "direct-sanaa")), filtered);
+  assert.deepEqual(nav(products, { type: "back" }, "merchant-b"), { section: "stores" });
+  assert.equal(nav(report, { type: "directory-filter", filters }), report);
+  assert.equal(nav(report, { type: "directory-list" }), report);
 });

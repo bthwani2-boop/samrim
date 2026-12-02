@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"path"
 	"regexp"
 	"time"
 )
@@ -24,7 +26,7 @@ func newHandlerWithHistory(origin string, balance balanceReader, history history
 	if err != nil {
 		return nil, err
 	}
-	return mux, nil
+	return canonicalWalletPaths(mux), nil
 }
 
 func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
@@ -41,7 +43,9 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 		merchantEndpoint = dsh + merchantStandingPath
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", merchantAgreementHandler(identity, merchantEndpoint, agreement))
+	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
+	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
+	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
 	mux.HandleFunc("/v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
@@ -89,16 +93,6 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 		}
 		serveAuthorizedRead(w, r, identity.read, nil, false)
 	})
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", func(w http.ResponseWriter, r *http.Request) {
-		store := r.PathValue("storeID")
-		if !storeIDRule.MatchString(store) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		serveAuthorizedRead(w, r, identity.finance, func(ctx context.Context, _ string) (any, error) {
-			return readAdmittedAgreement(ctx, agreement, store)
-		}, false)
-	})
 	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")
 		if !fundingIDPattern.MatchString(checkout) {
@@ -122,6 +116,39 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	return mux, nil
 }
 
+// Native net/http owns transfer decoding. The WLT contract admits no
+// representation controls or authority-bearing facts in request trailers.
+func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func admitsWalletEnvelope(r *http.Request, allowCursor bool) bool {
+	return r.URL.RawPath == "" && path.Clean(r.URL.Path) == r.URL.Path &&
+		!r.URL.ForceQuery && (allowCursor || r.URL.RawQuery == "") && r.URL.Fragment == "" &&
+		len(r.Header.Values("Content-Encoding")) == 0 &&
+		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
+}
+
+func admitWalletRead(r *http.Request, allowCursor bool) bool {
+	if !admitsWalletEnvelope(r, allowCursor) || r.ContentLength != 0 ||
+		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+		return false
+	}
+	if r.Body != nil {
+		var probe [1]byte
+		if n, err := io.ReadFull(r.Body, probe[:]); n != 0 || err != io.EOF {
+			return false
+		}
+	}
+	return admitsWalletEnvelope(r, allowCursor)
+}
+
 // The same Identity bearer is verified before and after the PostgreSQL read.
 // No caller-supplied actor, role or other query input can choose the ledger scope.
 func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(context.Context, string) (principal, int),
@@ -132,20 +159,28 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	if r.URL.ForceQuery || (!allowCursor && r.URL.RawQuery != "") || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+	if !admitWalletRead(r, allowCursor) {
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 || !validBearer(auth[0]) {
+	auth, admitted := admitAuthorization(r.Header)
+	if !admitted {
 		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	actor, status := verify(ctx, auth[0])
+	if ctx.Err() != nil {
+		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		return
+	}
+	actor, status := verify(ctx, auth)
 	if status != http.StatusOK {
 		identityFailure(w, status)
+		return
+	}
+	if read == nil {
+		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
 	result, err := read(ctx, actor.ActorID)
@@ -153,18 +188,13 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	current, status := verify(ctx, auth[0])
+	current, status := verify(ctx, auth)
 	if status != http.StatusOK {
 		identityFailure(w, status)
 		return
 	}
-	now := time.Now()
-	if ctx.Err() != nil {
-		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-		return
-	}
-	if actor.ActorID != current.ActorID || !actor.Expires.After(now) || !current.Expires.After(now) {
-		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
+	if _, status = reconcilePrincipal(ctx, actor, current); status != http.StatusOK {
+		identityFailure(w, status)
 		return
 	}
 	reply(w, http.StatusOK, result)
@@ -185,10 +215,16 @@ func identityFailure(w http.ResponseWriter, status int) {
 	}
 }
 
+// One owner representation for both read and command outcomes. A 401
+// advertises WLT's own bearer protection space, never Identity's challenge.
 func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	headers := w.Header()
+	headers.Set("Cache-Control", "no-store")
+	headers.Set("Content-Type", "application/json")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	if status == http.StatusUnauthorized {
+		headers.Set("WWW-Authenticate", `Bearer realm="wlt"`)
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
 }

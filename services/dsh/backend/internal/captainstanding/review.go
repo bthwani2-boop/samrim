@@ -73,22 +73,6 @@ func parseReviewQuery(raw string) (Status, int, string, error) {
 	}
 	return status, limit, cursor, nil
 }
-func (s *Service) requireReviewOperator(ctx context.Context, bearer string) (Actor, error) {
-	actor, err := s.resolve(ctx, bearer)
-	if err != nil {
-		return Actor{}, err
-	}
-	if actor.Role != "operator" {
-		return Actor{}, ErrForbidden
-	}
-	if err = s.identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
-		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
-			return Actor{}, err
-		}
-		return Actor{}, ErrOwnerUnavailable
-	}
-	return actor, nil
-}
 func (s *Service) ListForOperator(ctx context.Context, bearer string, status Status, limit int, cursor string) (StandingPage, error) {
 	if !reviewStatus(status) || limit < 1 || limit > 50 {
 		return StandingPage{}, ErrInvalidChange
@@ -97,19 +81,20 @@ func (s *Service) ListForOperator(ctx context.Context, bearer string, status Sta
 	if err != nil {
 		return StandingPage{}, err
 	}
-	if _, err = s.requireReviewOperator(ctx, bearer); err != nil {
+	actor, err := s.authorize(ctx, bearer, "operator")
+	if err != nil {
 		return StandingPage{}, err
 	}
 	items, err := s.repo.List(ctx, status, after, limit+1)
-	if err != nil {
-		return StandingPage{}, ErrOwnerUnavailable
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+		return StandingPage{}, authorityErr
 	}
-	if len(items) > limit+1 {
+	if err != nil || len(items) > limit+1 {
 		return StandingPage{}, ErrOwnerUnavailable
 	}
 	previous := after
 	for _, item := range items {
-		if !reviewActorID(item.ActorID) || item.Status != status || item.Version < 1 || item.ActorID <= previous {
+		if !reviewActorID(item.ActorID) || item.Status != status || !validStandingVersion(item.Status, item.Version) || item.ActorID <= previous {
 			return StandingPage{}, ErrOwnerUnavailable
 		}
 		previous = item.ActorID
@@ -124,18 +109,23 @@ func (s *Service) ListForOperator(ctx context.Context, bearer string, status Sta
 	}
 	return page, nil
 }
+
 func (s *Service) ReadForOperator(ctx context.Context, bearer, actorID string) (Standing, error) {
 	if !reviewActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
-	if _, err := s.requireReviewOperator(ctx, bearer); err != nil {
+	actor, err := s.authorize(ctx, bearer, "operator")
+	if err != nil {
 		return Standing{}, err
 	}
 	standing, err := s.repo.Read(ctx, actorID)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+		return Standing{}, authorityErr
+	}
 	if errors.Is(err, ErrNotEligible) {
 		return Standing{}, ErrNotFound
 	}
-	if err != nil || standing.ActorID != actorID || !reviewStatus(standing.Status) || standing.Version < 1 {
+	if err != nil || standing.ActorID != actorID || !reviewStatus(standing.Status) || !validStandingVersion(standing.Status, standing.Version) {
 		return Standing{}, ErrOwnerUnavailable
 	}
 	return standing, nil

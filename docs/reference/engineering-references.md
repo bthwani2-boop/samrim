@@ -17,7 +17,8 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | Task | Consult first |
 | --- | --- |
 | Auth, sessions, privacy, native security | [Security](#p0-security-and-supply-chain) |
-| API design, compatibility, errors | [Contracts](#p0-service-contracts) |
+| Optional model-assisted product features, tools, privacy, cost and failure | [Security](#p0-security-and-supply-chain), [Data and finance](#p0-data-and-financial-integrity) |
+| API design, wire encoding, schema and exact value domains, compatibility, errors | [Contracts](#p0-service-contracts) |
 | Money, ledger, transactions, retry, concurrency | [Data and finance](#p0-data-and-financial-integrity) |
 | Code quality, CI, regression prevention | [Engineering](#p1-software-engineering-and-architecture), [Security](#p0-security-and-supply-chain) |
 | Architecture, coupling, migrations, scalability | [Engineering](#p1-software-engineering-and-architecture), [Data](#p0-data-and-financial-integrity) |
@@ -35,12 +36,15 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | [OWASP MASVS](https://masvs.owasp.org/) — mobile verification standard | Native storage, network, auth, privacy, platform interactions; test device behavior. | Does not replace backend authorization or native platform guidance. |
 | [NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final) — secure development framework | Threats, dependency and vulnerability handling, secure releases; integrate into existing lifecycle. | Risk-proportionate, not another administrative lifecycle. |
 | [SLSA](https://slsa.dev/spec/) — supply-chain specification | CI/build provenance, artifact integrity and trust; verify actual provenance. | Do not claim a level without evidence or add a build service without need. |
+| [NIST AI 600-1](https://doi.org/10.6028/NIST.AI.600-1) — AI RMF 1.0 generative AI profile (2024) | Risk identification, evaluation, monitoring and lifecycle controls for admitted model-assisted capabilities; compare with actual product outcomes. | Voluntary guidance, not a model mandate, certification, or new governance process. |
+| [OWASP Top 10 for LLM and Gen AI applications (2025)](https://genai.owasp.org/llm-top-10/) — risk and mitigation guide | Direct and indirect prompt injection, data disclosure, unsafe output, excessive agency and unbounded consumption; derive adversarial tests at actual trust and resource boundaries. | Model instructions alone cannot enforce authority; use existing owner controls and proof. No provider, budget, or activation admission. |
 
 ## P0 Service contracts
 
 | Source / type | When and practical value | Boundary |
 | --- | --- | --- |
 | [OpenAPI Specification](https://spec.openapis.org/oas/) + [Redocly CLI spec ruleset](https://redocly.com/docs/cli/rules/spec) (native validation) + [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) + [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) — specifications (one group) | API schemas/security, HTTP methods/status/cache semantics, structured problem details; prove backend/client parity, rejection and compatibility. | Use actual contract version; no breaking migration or new error format solely because a reference mentions it. |
+| [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html) + [JSON Schema validation 2020-12](https://json-schema.org/draft/2020-12/json-schema-validation) + [RFC 7493](https://www.rfc-editor.org/rfc/rfc7493.html) (I-JSON profile) | JSON encoding, duplicate decoded member names, Unicode validity, exact integers and schema constraints; compare native parsing and owner value domains. | Schema string lengths count characters, not UTF-8 bytes; validation after lossy decoding cannot recover discarded input. I-JSON is guidance unless explicitly adopted; no blanket character-domain change or custom parser mandate. |
 
 ## P0 Data and financial integrity
 
@@ -65,7 +69,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | --- | --- | --- |
 | [OpenAI — Harness Engineering](https://openai.com/index/harness-engineering/) — engineering case study | Agent context, navigable repo, tools, feedback, constraints and durable evidence. | Transfer principles, not stack or unattended privileges. |
 | [Martin Fowler — Harness Engineering](https://martinfowler.com/articles/harness-engineering.html) — engineering article | Harness design, feedback, constraints and agent reliability. | Complements OpenAI; no second harness. |
-| [GitHub — Spec Kit Agentic SDLC](https://github.github.com/spec-kit/guides/agentic-sdlc.html) — methodology/tool guide | Specifications, clarification, plans, tasks and verification linked to implementation. | Use existing proportionate artifacts; no parallel lifecycle or speculative files. |
+| [GitHub — Spec Kit Agentic SDLC](https://github.github.com/spec-kit/guides/agentic-sdlc.html) — methodology/tool guide | Requirements in issues for bounded changes; structured SDD for substantial changes; native testing and delivery remain independent. | The upstream project permits small fixes through its ordinary issue and PR process. This is a practice example, not a universal CLI mandate. Local tool applicability belongs to [AGENTS.md](../../AGENTS.md); no parallel lifecycle or speculative artifacts. |
 | [Anthropic — The AI-Native SDLC Playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook) — playbook | Plan, design, build, test, deploy, maintain; feedback, skills, parallel work and measurable controls. | Adapt vendor-specific examples; no Claude-specific tooling or duplicate approvals merely to reproduce the guide. |
 
 ## P2 Operations and delivery performance

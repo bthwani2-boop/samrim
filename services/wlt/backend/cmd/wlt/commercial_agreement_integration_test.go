@@ -239,8 +239,10 @@ func verifyCommercialAgreementProposals(t *testing.T, ctx context.Context, owner
 	}
 	_, err = reader.ExecContext(ctx, "SELECT * FROM wlt.store_commercial_agreement_proposals")
 	assertSQLState(t, err, "42501")
-	_, _, err = run(reader, args)
-	assertSQLState(t, err, "42501")
+	withoutRuntimeExecute(t, ctx, owner, "wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)", func() {
+		_, _, err := run(reader, args)
+		assertSQLState(t, err, "42501")
+	})
 	if err = owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("proposal changed money: %d %v", count, err)
 	}

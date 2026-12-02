@@ -72,8 +72,8 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_EMPLOYEES_TEST") != "true" {
 		t.Skip("requires explicitly isolated DSH PostgreSQL")
 	}
-	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
-		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
+	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_dsh_regression_test" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires isolated loopback DSH database")
 	}
 	db, err := discovery.OpenFromEnvironment()
@@ -82,12 +82,12 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	var admitted bool
-	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_refoundation'
-		AND current_user='bthwani_ci' AND session_user=current_user
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_dsh_regression_test'
+		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
 		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
 		AND d.datdba=r.oid AND r.rolcanlogin
 		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
 		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
 		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
 		t.Fatal("requires the disposable non-elevated CI database owner")

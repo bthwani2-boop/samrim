@@ -17,10 +17,10 @@ test("public link requires public visibility and owned publication", async t=>{
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
   const dshOrigin=`http://127.0.0.1:${server.address().port}`,input={storeId,actorId,customerOrigin,dshOrigin};
-  const read=(id,actor,s)=>getMerchantStoreProfile(dshOrigin,id,actor,"fixture-bearer",s);
+  const read=(id,actor,s)=>getMerchantStoreProfile(dshOrigin,id,actor,Buffer.alloc(32, 7).toString("base64url"),s);
   const verify=(over={})=>verifyMerchantPublicLink({...input,...over},read,new AbortController().signal);
   assert.equal(await verify(),`${customerOrigin}/storefront/store-a`);
-  assert.deepEqual(calls,[["/v1/public/stores/store-a",undefined],["/v1/stores/store-a/profile","Bearer fixture-bearer"]]);
+  assert.deepEqual(calls,[["/v1/public/stores/store-a",undefined],["/v1/stores/store-a/profile","Bearer " + Buffer.alloc(32, 7).toString("base64url")]]);
   for(const next of ["denied","foreign","unpublished","withdrawn"]){mode=next;await assert.rejects(verify());}
   const before=calls.length;
   await assert.rejects(verify({customerOrigin:"javascript:alert(1)"}));
@@ -32,4 +32,47 @@ test("public link requires public visibility and owned publication", async t=>{
   const after=calls.length;
   await assert.rejects(verifyMerchantPublicLink(input,read,c.signal),{name:"AbortError"});
   assert.equal(calls.length,after);
+});
+
+test("offer links require public visibility of the exact Store Offer and current Merchant scope", async t => {
+  const storeId = "store-a", actorId = "merchant-a";
+  const customerOrigin = "https://customer.example";
+  const offer = { id: "offer-a", variantId: "variant-a" };
+  const profile = { storeId, actorId, name: "Store", description: "", version: 1, published: true };
+  const calls = [];
+  let mode = "visible";
+  const server = createServer((req, res) => {
+    const publicRead = req.url.startsWith("/v1/public/");
+    calls.push([req.url, req.headers.authorization]);
+    const status = publicRead && mode === "withdrawn" ? 404 : !publicRead && mode === "revoked" ? 403 : 200;
+    const result = status === 404 ? { error: "NOT_FOUND" }
+      : status === 403 ? { code: "STORE_OPERATION_FORBIDDEN" }
+      : publicRead ? {
+        ...offer, name: "Product", available: true, priceYer: 100,
+        storeId: mode === "foreign" ? "store-b" : storeId,
+        variantId: mode === "changed-variant" ? "variant-b" : offer.variantId,
+      } : profile;
+    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(result));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const dshOrigin = `http://127.0.0.1:${server.address().port}`;
+  const input = { storeId, actorId, offer, customerOrigin, dshOrigin };
+  const read = (id, actor, signal) => getMerchantStoreProfile(dshOrigin, id, actor, Buffer.alloc(32, 7).toString("base64url"), signal);
+  const verify = () => verifyMerchantPublicLink(input, read, new AbortController().signal);
+  assert.equal(await verify(), `${customerOrigin}/storefront/store-a?offer=offer-a`);
+  assert.deepEqual(calls, [
+    ["/v1/public/stores/store-a/offers/offer-a", undefined],
+    ["/v1/stores/store-a/profile", "Bearer " + Buffer.alloc(32, 7).toString("base64url")],
+  ]);
+  for (const rejected of ["withdrawn", "foreign", "changed-variant"]) {
+    mode = rejected;
+    const before = calls.length;
+    await assert.rejects(verify());
+    assert.equal(calls.length, before + 1);
+  }
+  mode = "revoked";
+  await assert.rejects(verify());
+  assert.deepEqual(calls.at(-1), ["/v1/stores/store-a/profile", "Bearer " + Buffer.alloc(32, 7).toString("base64url")]);
 });

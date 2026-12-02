@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 // The private reverse owner read uses the same authenticated standing handler.
@@ -21,7 +22,7 @@ func isolatedCaptainTLS(schema string, getenv func(string) string, standing http
 		getenv("DSH_ENABLE_ISOLATED_CAPTAIN_STANDING") != "true" ||
 		getenv("DSH_LISTEN_ADDR") != "0.0.0.0:8080" ||
 		getenv("DSH_IDENTITY_VERIFIER_URL") != isolatedDSHVerifierURL ||
-		!isolatedDSHSchema.MatchString(schema) || certPath == "" || keyPath == "" || standing == nil {
+		!ownerschema.Isolated(schema) || certPath == "" || keyPath == "" || standing == nil {
 		return nil, errors.New("Captain TLS requires the admitted isolated DSH container and both certificate files")
 	}
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)

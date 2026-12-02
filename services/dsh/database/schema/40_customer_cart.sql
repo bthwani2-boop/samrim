@@ -1,7 +1,7 @@
 -- Fresh, disposable DSH schema. Owner: Customer Cart, ownership, replay records.
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
 CREATE TABLE __SCHEMA__.customer_carts (
-    actor_id text NOT NULL CHECK (char_length(actor_id) BETWEEN 1 AND 128 AND actor_id = trim(actor_id)),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id),
     version bigint NOT NULL DEFAULT 0 CHECK (version BETWEEN 0 AND 9007199254740991),
     updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(),

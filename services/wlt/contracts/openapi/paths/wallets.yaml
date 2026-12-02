@@ -20,11 +20,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401':
-          description: A current verified Identity session is required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: The session does not carry the Customer role
           content:
@@ -68,11 +64,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401':
-          description: A current verified Identity session is required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: The session does not carry the Customer role
           content:

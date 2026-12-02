@@ -128,8 +128,9 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
   }));
   const port = await freePort();
   const base = `http://localhost:${port}`;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + identityPort).toString("hex") + ".";
   const api = `${base}/api/captains/${captain}/standing`;
-  const cookie = `bthwani_operator_session=${token}`;
+  const cookie = `${cookiePrefix}bthwani_operator_session=${token}`;
   async function request(url, init = {}) {
     const headers = new Headers(init.headers);
     headers.set("connection", "close");
@@ -170,7 +171,7 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
       status: "APPROVED", expectedVersion: 1,
       operationId: "captain-review-001", reason: "Synthetic document review",
     };
-    const replacementCookie = `bthwani_operator_session=${replacementToken}`;
+    const replacementCookie = `${cookiePrefix}bthwani_operator_session=${replacementToken}`;
     response = await call(api, { headers: { cookie: replacementCookie } });
     assert.equal(response.status, 403, "a detail opened by the old operator must not read under another session");
     response = await patch(valid, { cookie: replacementCookie });
@@ -188,6 +189,14 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
     response = await patch(valid, { "x-actor-id": "operator-forged" });
     assert.equal(response.status, 403);
     assert.equal(dshCalls.length, 1, "rejected mutation never reaches DSH");
+
+    const beforeAmbiguous = dshCalls.length;
+    for (const payload of [
+      JSON.stringify(valid).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
+      JSON.stringify(valid).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+      JSON.stringify(valid).replace('"reason":', '"\\u0072eason":"other","reason":'),
+    ]) assert.equal((await patch(payload)).status, 400, payload);
+    assert.equal(dshCalls.length, beforeAmbiguous, "ambiguous JSON must never reach DSH");
 
     response = await patch(valid);
     assert.equal(response.status, 200, `owner approval must succeed`);

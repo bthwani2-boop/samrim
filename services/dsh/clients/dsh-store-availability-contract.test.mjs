@@ -8,7 +8,7 @@ import {
 
 const base = "http://127.0.0.1:3202";
 const storeId = "store-a";
-const bearer = "isolated-bearer";
+const bearer = Buffer.alloc(32, 7).toString("base64url");
 const availability = {
   storeId, timezone: "Asia/Aden",
   weekly: [{ weekday: 0, opens: 480, closes: 1020 }],
@@ -346,4 +346,70 @@ test("Store receipt confirms the exact schedule regardless of canonical storage 
   },async()=>assert.deepEqual(await updateStoreOperationalAvailability(base,storeId,bearer,command),{availability:actual,replay:false}));
   await withFetch(async()=>ownerJson({availability:{...actual,weekly:[weekly[0],weekly[0]]},replay:false}),()=>rejectsAs(
     ()=>updateStoreOperationalAvailability(base,storeId,bearer,command),"OPERATION_RESULT_UNKNOWN"));
+});
+
+test("weekly schedules reject ambiguous intervals at every SDK boundary", async () => {
+  const invalid = [
+    [{weekday:0,opens:480,closes:480}],
+    [{weekday:0,opens:480,closes:600},{weekday:0,opens:540,closes:660}],
+    [{weekday:0,opens:480,closes:600},{weekday:0,opens:480,closes:600}],
+    [{weekday:1,opens:1320,closes:120},{weekday:2,opens:60,closes:180}],
+    [{weekday:6,opens:1380,closes:60},{weekday:0,opens:30,closes:120}],
+  ];
+  let writes = 0;
+  for (const weekly of invalid) {
+    await withFetch(async () => { writes++; return ownerJson({availability:{...updatedAvailability,weekly},replay:false}); },
+      () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,{...change,weekly}),"INVALID_OPERATIONAL_CHANGE"));
+    await withFetch(async () => ownerJson({...availability,weekly}),
+      () => rejectsAs(() => getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+    await withFetch(async () => ownerJson({availability:{...updatedAvailability,weekly},replay:true}),
+      () => rejectsAs(() => updateStoreOperationalAvailability(base,storeId,bearer,change),"OPERATION_RESULT_UNKNOWN"));
+  }
+  assert.equal(writes,0);
+});
+
+test("weekly intervals preserve overnight and adjacent boundaries, including week wrap", async () => {
+  for (const weekly of [
+    [],
+    [{weekday:6,opens:1380,closes:60},{weekday:0,opens:60,closes:120}],
+    [{weekday:6,opens:1380,closes:1440},{weekday:0,opens:0,closes:60}],
+    [{weekday:1,opens:1320,closes:0},{weekday:2,opens:0,closes:60}],
+    Array.from({length:7},(_,weekday)=>({weekday,opens:0,closes:1440})),
+  ]) {
+    await withFetch(async () => ownerJson({...availability,weekly}),
+      async () => assert.deepEqual((await getStoreOperationalAvailability(base,storeId,bearer)).weekly,weekly));
+    await withFetch(async (_url,options) => {
+      assert.deepEqual(JSON.parse(options.body).weekly,weekly);
+      return ownerJson({availability:{...updatedAvailability,weekly:[...weekly].reverse()},replay:false});
+    }, async () => assert.deepEqual((await updateStoreOperationalAvailability(base,storeId,bearer,{...change,weekly})).availability.weekly,[...weekly].reverse()));
+  }
+});
+
+test("operational version and preparation domains agree with owner contracts", async () => {
+  const max=Number.MAX_SAFE_INTEGER;
+  const schemas=YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml",import.meta.url),"utf8")).components.schemas;
+  assert.equal(schemas.OperationalAvailability.properties.version.maximum,max);
+  assert.equal(schemas.OperationalAvailabilityChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(schemas.CityStoreOperationalPolicy.properties.version.maximum,max);
+  assert.equal(schemas.CityStoreOperationalPolicyChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(schemas.OperationalAvailability.properties.preparationMinutes.maximum,1440);
+  assert.equal(schemas.OperationalAvailabilityChange.properties.preparationMinutes.maximum,1440);
+  const last={...change,expectedVersion:max-1,preparationMinutes:1440};
+  const committed={...availability,version:max,preparationMinutes:1440};
+  await withFetch(async()=>ownerJson({availability:committed,replay:true}),async()=>{
+    assert.equal((await updateStoreOperationalAvailability(base,storeId,bearer,last)).availability.version,max);
+  });
+  await withFetch(async()=>ownerJson(committed),async()=>{
+    assert.equal((await getStoreOperationalAvailability(base,storeId,bearer)).version,max);
+  });
+  let writes=0;
+  await withFetch(async()=>{writes++;return ownerJson(committed);},async()=>{
+    for(const invalid of [{...change,expectedVersion:max},{...change,expectedVersion:max+1},{...change,preparationMinutes:1441}]){
+      await rejectsAs(()=>updateStoreOperationalAvailability(base,storeId,bearer,invalid),"INVALID_OPERATIONAL_CHANGE");
+    }
+  });
+  assert.equal(writes,0);
+  for(const invalid of [{...committed,version:max+1},{...committed,preparationMinutes:1441}]){
+    await withFetch(async()=>ownerJson(invalid),()=>rejectsAs(()=>getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+  }
 });

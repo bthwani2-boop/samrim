@@ -1,4 +1,5 @@
 import { createDeviceLocationController } from "@bthwani/device-readiness";
+import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
@@ -16,15 +17,8 @@ export default function CaptainDeviceLocationReadiness() {
   }));
   const reading = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
 
-  useFocusEffect(useCallback(() => {
-    if (Platform.OS === "web") return;
-    const focus = owner.focus(AppState.currentState === "active");
-    const subscription = AppState.addEventListener("change", state => focus.setActive(state === "active"));
-    return () => {
-      subscription.remove();
-      focus.dispose();
-    };
-  }, [owner]));
+  const supported = Platform.OS === "android" || Platform.OS === "ios";
+  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
 
   const actionStyle = { borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10,
     minHeight: 48, justifyContent: "center" as const, paddingHorizontal: 14, alignSelf: "flex-start" as const };
@@ -32,7 +26,7 @@ export default function CaptainDeviceLocationReadiness() {
     <View testID="captain-device-location" style={{ gap: 10, padding: 18, borderWidth: 1,
       borderColor: theme.borderColor, borderRadius: 14, backgroundColor: theme.surface }}>
       <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700", fontSize: 18 }}>الموقع على الجهاز</Text>
-      {Platform.OS === "web" ? (
+      {!supported ? (
         <Text style={{ color: theme.colorSecondary }}>تحقق من إعدادات الموقع في تطبيق الهاتف.</Text>
       ) : reading.kind === "checking" || reading.kind === "opening" ? (
         <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من إعدادات الموقع…</Text>
@@ -58,7 +52,7 @@ export default function CaptainDeviceLocationReadiness() {
           {!reading.servicesEnabled ? <Text style={{ color: theme.colorSecondary }}>فعّل خدمات الموقع من إعدادات الجهاز.</Text> : null}
         </>
       )}
-      {Platform.OS !== "web" && reading.kind !== "checking" && reading.kind !== "opening" ? (
+      {supported && reading.kind !== "checking" && reading.kind !== "opening" ? (
         <Pressable accessibilityRole="button" testID="captain-location-refresh" onPress={() => void owner.refresh(reading)} style={actionStyle}>
           <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
         </Pressable>

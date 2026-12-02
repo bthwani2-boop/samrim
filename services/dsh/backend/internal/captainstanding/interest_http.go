@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 type interestWindow struct {
@@ -95,7 +97,7 @@ func interestFilter(raw string) (InterestFilter, error) {
 			}
 		case "before":
 			filter.BeforeID, err = strconv.ParseInt(value, 10, 64)
-			if err != nil || filter.BeforeID < 1 || strconv.FormatInt(filter.BeforeID, 10) != value {
+			if err != nil || !validInterestID(filter.BeforeID) || strconv.FormatInt(filter.BeforeID, 10) != value {
 				return InterestFilter{}, ErrInvalidChange
 			}
 		case "city":
@@ -137,7 +139,7 @@ func resolveInterestRoute(path string) (interestRoute, bool) {
 		}
 		value := strings.TrimSuffix(strings.TrimPrefix(path, OperatorCaptainInterestPath+"/"), "/contact")
 		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || id < 1 || strconv.FormatInt(id, 10) != value {
+		if err != nil || !validInterestID(id) || strconv.FormatInt(id, 10) != value {
 			id = 0
 		}
 		return interestRoute{method: http.MethodPatch, contactID: id}, true
@@ -195,9 +197,9 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		reply(w, http.StatusAccepted, map[string]bool{"received": true})
 		return
 	}
-	bearer, err := captainBearer(r)
-	if err != nil {
-		errorReply(w, err)
+	bearer, ok := identityaccess.Bearer(r.Header)
+	if !ok {
+		errorReply(w, ErrUnauthorized)
 		return
 	}
 	if isList {

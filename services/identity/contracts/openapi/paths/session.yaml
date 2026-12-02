@@ -192,9 +192,15 @@ paths:
     delete:
       operationId: revokePersistentIdentitySession
       summary: End the presented current refresh session family
-      description: The refresh credential is accepted only as an Authorization bearer, and its family and active access session are atomically revoked.
+      description: The refresh credential is accepted only as an Authorization bearer, and its family and active access session are atomically revoked even if access has expired. An optional actor/role expectation narrows revocation; it never grants authority.
       security:
         - OpaqueSession: []
+      parameters:
+        - name: X-Session-Context
+          in: header
+          required: false
+          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
+          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
       responses:
         '204':
           description: Session family revoked
@@ -215,6 +221,13 @@ paths:
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
+        '409':
+          description: SESSION_CONTEXT_CHANGED; the presented family does not match the expected actor and role. No revocation.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '503':
           description: Identity owner unavailable
           content:

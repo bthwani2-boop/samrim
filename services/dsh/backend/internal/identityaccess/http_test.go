@@ -124,7 +124,7 @@ func TestOwnerWireAdmission(t *testing.T) {
 			cases = append(cases, reply{"wrong actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", "actor-2", 1), "", ErrForbidden}, reply{"wrong permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "finance", 1), "", ErrForbidden},
 				reply{"unknown permission", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "administrator", 1), "", ErrIdentityUnavailable},
 				reply{"invalid grant actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable},
-				reply{"known non-DSH scope", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "catalog", 1), "", ErrForbidden})
+				reply{"known non-DSH scope", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operations", "marketing", 1), "", ErrForbidden})
 		} else {
 			cases = append(cases, reply{"expired", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "2099", "2000", 1), "", ErrIdentityUnavailable}, reply{"unknown role", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "operator", "administrator", 1), "", ErrIdentityUnavailable}, reply{"bad actor", 200, []string{"no-store"}, []string{"application/json"}, "", strings.Replace(good, "actor-1", " actor-1", 1), "", ErrIdentityUnavailable})
 		}
@@ -324,7 +324,7 @@ func TestOwnerFramingAndTransport(t *testing.T) {
 }
 
 func TestAllDSHGrantScopes(t *testing.T) {
-	for _, scope := range []string{"operations", "platform_policies", "hr", "merchant", "finance"} {
+	for _, scope := range []string{"operations", "platform_policies", "hr", "merchant", "finance", "catalog"} {
 		t.Run(scope, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/v1/operators/me/permissions/"+scope {
@@ -341,6 +341,38 @@ func TestAllDSHGrantScopes(t *testing.T) {
 			}
 			if e = c.RequireOperatorPermission(context.Background(), fixtureBearer(), "actor-1", scope); e != nil {
 				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestAuthorizationHeaderAdmission(t *testing.T) {
+	canonical := strings.Repeat("A", 43)
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   bool
+	}{
+		{"canonical", []string{"Bearer " + canonical}, true},
+		{"absent", nil, false}, {"empty", []string{""}, false},
+		{"duplicate", []string{"Bearer " + canonical, "Bearer " + canonical}, false},
+		{"padding", []string{"Bearer " + canonical + "="}, false},
+		{"noncanonical final bits", []string{"Bearer " + strings.Repeat("A", 42) + "B"}, false},
+		{"short", []string{"Bearer valid"}, false},
+		{"scheme", []string{"bearer " + canonical}, false},
+		{"leading whitespace", []string{"Bearer  " + canonical}, false},
+		{"trailing whitespace", []string{"Bearer " + canonical + " "}, false},
+		{"newline", []string{"Bearer " + canonical[:21] + "\n" + canonical[21:]}, false},
+		{"comma", []string{"Bearer " + canonical + ",Bearer " + canonical}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			for _, v := range tc.values {
+				h.Add("Authorization", v)
+			}
+			got, ok := Bearer(h)
+			if ok != tc.want || (ok && got != canonical) || (!ok && got != "") {
+				t.Fatalf("admission=%t token returned=%t", ok, got != "")
 			}
 		})
 	}

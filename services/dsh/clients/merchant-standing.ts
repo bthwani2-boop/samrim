@@ -1,8 +1,10 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, onlyKeys, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./public-discovery.ts";
+
 
 export interface MerchantOwnedStore {
   id: string;
@@ -26,22 +28,27 @@ export class MerchantStandingError extends Error {
   }
 }
 
-const opaqueBearer = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const maxStores = 100;
 const maxResponseBytes = 262144;
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
+/** Registration normalizes with Go's Unicode White_Space, not JS trim.
+ * Reject control characters and non-scalars without altering stored names.
+ */
+export function normalizeMerchantStoreName(value: unknown): string | null {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cs}]/u.test(value)) return null;
+  const name = trimOwnerWhitespace(value);
+  return name.length > 0 && Array.from(name).length <= 120 ? name : null;
 }
 
-function isStore(value: unknown): value is MerchantOwnedStore {
-  const store = record(value);
-  return store !== null && Object.keys(store).length === 4 && onlyKeys(store, ["id", "name", "relation", "published"]) &&
-    isPublicId(store.id) && typeof store.name === "string" &&
-    store.name.trim().length > 0 && Array.from(store.name).length <= 120 &&
-    (store.relation === "MARKETPLACE" || store.relation === "DIRECT") &&
-    typeof store.published === "boolean";
+/** One exact Store row projection for standing, registration and recovery. */
+export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | null {
+  const store = ownerRecord(value);
+  if (!store || !exactOwnerKeys(store, ["id", "name", "relation", "published"]) ||
+      !isPublicId(store.id) || typeof store.name !== "string" ||
+      normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
+      (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
+      typeof store.published !== "boolean") return null;
+  return { id: store.id, name: store.name, relation: store.relation, published: store.published };
 }
 
 function invalidStanding(): MerchantStandingError {
@@ -49,24 +56,25 @@ function invalidStanding(): MerchantStandingError {
 }
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  const value = record(body);
-  if (!value || Object.keys(value).length !== 2 || !onlyKeys(value, ["actorId", "stores"]) ||
-      !validOwnerActorId(value.actorId) || !Array.isArray(value.stores) ||
-      value.stores.length > maxStores) {
+  const value = ownerRecord(body);
+  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
     throw invalidStanding();
   }
+  const rows = ownerList(value.stores, maxStores);
+  if (!rows) throw invalidStanding();
   const stores: MerchantOwnedStore[] = [];
   const ids = new Set<string>();
-  for (const store of value.stores) {
-    if (!isStore(store) || ids.has(store.id)) throw invalidStanding();
+  for (const row of rows) {
+    const store = merchantOwnedStoreFrom(row);
+    if (!store || ids.has(store.id)) throw invalidStanding();
     ids.add(store.id);
-    stores.push({ id: store.id, name: store.name, relation: store.relation, published: store.published });
+    stores.push(store);
   }
   return { actorId: value.actorId, stores };
 }
 
 export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal): Promise<MerchantDSHStanding> {
-  if (typeof bearer !== "string" || !opaqueBearer.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new MerchantStandingError(401, "UNAUTHENTICATED");
   }
   const operation = dshOperations.listCurrentMerchantStores;

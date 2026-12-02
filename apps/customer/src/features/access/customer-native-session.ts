@@ -90,13 +90,44 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         saved.binding?.actorId !== actor) throw unknown();
     await removeConfirmed(pendingKey);
   }
-  async function recover(signal: AbortSignal) {
+  function sameCredentials(before: Awaited<ReturnType<typeof snapshot>>, after: Awaited<ReturnType<typeof snapshot>>) {
+    return before.access === after.access && before.refresh === after.refresh &&
+      before.binding?.actorId === after.binding?.actorId && before.binding?.origin === after.binding?.origin;
+  }
+  async function recover(signal: AbortSignal, logout?: Awaited<ReturnType<typeof snapshot>>) {
     const saved = await snapshot();
+    if (logout && (saved.pending !== "sign-out" || !sameCredentials(logout, saved))) throw stale();
     if (!saved.pending) return;
     signal.throwIfAborted();
-    const { access, refresh } = saved;
-    if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
-    if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    const { access, refresh, binding } = saved;
+    let active = false;
+    if (access) {
+      try {
+        const verified = await readVerifiedIdentitySession(owner(), access, signal);
+        if (verified.role !== "customer" || verified.actorId !== binding?.actorId) throw stale();
+        active = true;
+      } catch (error) {
+        if (!denied(error)) throw error;
+      }
+    }
+    if (saved.pending === "sign-out") {
+      let ended = false;
+      if (refresh && binding) {
+        try {
+          await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
+          ended = true;
+        } catch (cause) {
+          if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+            throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+          }
+          if (!denied(cause)) throw cause;
+        }
+      }
+      if (!ended && active && access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    } else {
+      if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
+      if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    }
     signal.throwIfAborted();
     await clear();
   }
@@ -118,7 +149,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         },
         async (issued, previous, rotated) => {
           const now = await snapshot();
-          if (now.access !== previous || now.binding?.actorId !== actor ||
+          if (now.access !== previous || now.refresh !== saved.refresh || now.binding?.actorId !== actor ||
             (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
           // Rotation after access expiry must not change the device's bound actor.
           const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
@@ -129,7 +160,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
             await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
           return true;
-        });
+        }, actor);
       signal.throwIfAborted();
       const final = await snapshot();
       if (result.session.role !== "customer" || result.session.actorId !== actor ||
@@ -205,14 +236,29 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       }
     });
   }
-  async function signOut(signal: AbortSignal) {
+  async function signOut(signal: AbortSignal, expectedActorId: string) {
     return serial(async () => {
       owner();
+      const changed = () => new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+      if (!isIdentityActorId(expectedActorId)) throw changed();
+      signal.throwIfAborted();
       const saved = await snapshot();
-      if (saved.access || saved.refresh || saved.pending || saved.binding) {
-        await mark("sign-out");
-        await recover(signal);
+      if (!saved.access && !saved.refresh && !saved.pending && !saved.binding) return;
+      if (saved.binding?.actorId !== expectedActorId || (!saved.access && !saved.refresh)) throw changed();
+      // The binding is an expectation, not an authenticated principal.
+      // A live access must agree; otherwise the owner's scoped refresh
+      // revocation can safely end the installed family without rotation.
+      if (saved.access) {
+        try {
+          const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
+          if (verified.role !== "customer" || verified.actorId !== expectedActorId) throw changed();
+        } catch (cause) { if (!denied(cause) || !saved.refresh) throw cause; }
       }
+      const before = await snapshot();
+      if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
+      signal.throwIfAborted();
+      await mark("sign-out");
+      await recover(signal, before);
     });
   }
   async function withRead<T extends { actorId: string }>(

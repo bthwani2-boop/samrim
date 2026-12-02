@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview.ts";
+import { matchCartMerchandiseLines, previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview.ts";
 
 test("cart preview preserves exact YER integer multiplication and addition", () => {
   const first = { previewUnitYer: "9007199254740993", quantity: 2147483647, previewAvailable: true };
@@ -29,4 +29,33 @@ test("cart preview excludes unavailable offers and preserves their count", () =>
     availableSubtotalYer: 0n,
     unavailableLines: 0,
   });
+});
+
+test("checkout matches owner prices by offer regardless of order and preserves an exact changed price", () => {
+  const firstIdentity = { offerId: "a", variantId: "one", quantity: 1 };
+  const secondIdentity = { offerId: "b", variantId: "two", quantity: 2 };
+  const first = { ...firstIdentity, previewUnitYer: "100" };
+  const second = { ...secondIdentity, previewUnitYer: "150" };
+  const cart = { actorId: "customer", storeId: "shop", version: 3, lines: [first, second] };
+  const priced = { ...firstIdentity, unitYer: "9007199254740993", lineTotalYer: "9007199254740993" };
+  const other = { ...secondIdentity, unitYer: "150", lineTotalYer: "300" };
+  const estimate = { actorId: cart.actorId, storeId: cart.storeId, cartVersion: cart.version, checkoutReady: false, lines: [other, priced] };
+
+  const lines = matchCartMerchandiseLines(cart, estimate);
+  assert.equal(lines.get("a"), priced);
+  assert.equal(lines.get("b"), other);
+  for (const mismatch of [
+    { actorId: "another-customer" },
+    { storeId: "other-store" },
+    { cartVersion: 4 },
+    { checkoutReady: true },
+    { lines: [priced] },
+    { lines: [priced, priced] },
+    { lines: [other, { ...priced, offerId: "unrelated" }] },
+    { lines: [other, { ...priced, variantId: "replaced" }] },
+    { lines: [other, { ...priced, quantity: 2 }] },
+  ]) {
+    assert.equal(matchCartMerchandiseLines(cart, { ...estimate, ...mismatch }), null);
+  }
+  assert.equal(matchCartMerchandiseLines({ ...cart, lines: [first, first] }, estimate), null);
 });

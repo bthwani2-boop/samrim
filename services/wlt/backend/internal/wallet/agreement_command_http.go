@@ -2,12 +2,10 @@ package wallet
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
-	"path"
 	"strings"
 	"time"
 )
@@ -32,60 +30,23 @@ type agreementDecisionReceipt struct {
 
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
 
-// NewIsolatedServingHandler mounts the existing reader and command owner on
-// one native mux. Separate credentials remain subject to their own admission.
-func NewIsolatedServingHandler(reader, command *sql.DB, identityOrigin, dshOrigin string, containerMode bool) (http.Handler, error) {
-	if command == nil {
-		return nil, errors.New("isolated agreement command database unavailable")
-	}
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return nil, err
-	}
-	mux, err := newWalletHandler(reader, identityOrigin, containerMode, dshOrigin)
-	if err != nil {
-		return nil, err
-	}
-	mountAgreementCommandRoutes(mux,
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return recordAgreementDecision(ctx, command, peers, token, d, merchantStage)
-		},
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return recordAgreementDecision(ctx, command, peers, token, d, financeStage)
-		},
-		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
-			return recordAgreementProposal(ctx, command, peers, token, p)
-		},
-	)
-	return canonicalWalletPaths(mux), nil
-}
-
 func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
 	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(merchantStage, merchant))
 	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(financeStage, finance))
 	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/proposals", agreementProposalHandler(propose))
 }
 
-// Validate before ServeMux can normalize or redirect an alternate path.
-func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
-}
-
+// Admit one complete bounded JSON document before invoking either command
+// owner. Chunked/HTTP2 framing is supported, but not contradictory metadata
+// or an uncontracted trailer (including one discovered only at EOF).
 func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
-	types := r.Header.Values("Content-Type")
-	if !admitsJSONMedia(types) || len(r.Header.Values("Content-Encoding")) != 0 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.Body == nil ||
-		r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody {
+	if !admitsWalletEnvelope(r, false) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
+		r.Body == nil || r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody ||
+		(len(r.TransferEncoding) != 0 && (len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.ContentLength != -1)) {
 		return false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
-	if err != nil || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) {
+	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r, false) {
 		return false
 	}
 	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil
@@ -136,8 +97,8 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
-		auth := r.Header.Values("Authorization")
-		if len(auth) != 1 || !validBearer(auth[0]) {
+		auth, admitted := admitAuthorization(r.Header)
+		if !admitted {
 			failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
@@ -152,7 +113,7 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 			return
 		}
-		result, err := execute(ctx, strings.TrimPrefix(auth[0], "Bearer "), input)
+		result, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
 		switch {
 		case errors.Is(err, ErrAgreementInvalid):
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")

@@ -6,6 +6,7 @@ import { freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/
 const token = Buffer.alloc(32, 9).toString("base64url");
 const otherToken = Buffer.alloc(32, 10).toString("base64url");
 const city = "sanaa";
+const availabilityPath = "/v1/stores/store-a/availability";
 
 
 async function listen(server) {
@@ -41,6 +42,10 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   const fulfillment = new Map(["DIRECT", "MARKETPLACE"].map(relation =>
     [relation, { cityId: city, relation, version: 0, allowedModes: [] }]));
   const fulfillmentCommands = new Map();
+  const availabilityCommands = new Map();
+  let availabilityVersion = 1;
+  let loseNextAvailabilityReply = false;
+  let wrongAvailabilityActor = false;
   // These are synthetic HTTP owners, not replacements for the DSH database.
   // Identity and public discovery emit error; private policy endpoints emit code.
   // A malformed conflict must never be mistaken for an authoritative rejection.
@@ -92,7 +97,8 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     const conflict = code => malformedConflict ? send(409, { error: code }) : fail(409, code);
     if (!dshAvailable) return fail(503, "OPERATIONAL_POLICY_UNAVAILABLE");
     if (request.headers.authorization !== `Bearer ${token}`) return fail(401, "UNAUTHENTICATED");
-    if (!allowed.has("platform_policies")) return fail(403, "STORE_OPERATION_FORBIDDEN");
+    const permission = route === availabilityPath ? "operations" : "platform_policies";
+    if (!allowed.has(permission)) return fail(403, "STORE_OPERATION_FORBIDDEN");
 
     const deliveryPath = `/v1/operators/cities/${city}/delivery-policy`;
     const storePath = `/v1/operators/cities/${city}/store-availability-policy`;
@@ -110,6 +116,29 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
       let raw = "";
       for await (const chunk of request) raw += chunk.toString();
       const command = JSON.parse(raw);
+      if (route === availabilityPath && request.method === "PATCH") {
+        const previous = availabilityCommands.get(command.operationId);
+        if (previous) {
+          if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
+          return send(200, { availability: previous.availability, replay: true });
+        }
+        if (command.expectedVersion !== availabilityVersion) return conflict("STORE_AVAILABILITY_VERSION_CONFLICT");
+        const availability = {
+          storeId: "store-a", timezone: "Asia/Aden", weekly: command.weekly,
+          preparationMinutes: command.preparationMinutes, version: ++availabilityVersion,
+          actingActorId: "operator-original", reason: command.reason,
+          ...(command.pausedUntil == null ? {} : { pausedUntil: command.pausedUntil }),
+        };
+        availabilityCommands.set(command.operationId, { command, availability });
+        if (loseNextAvailabilityReply) {
+          loseNextAvailabilityReply = false;
+          return fail(503, "OPERATION_RESULT_UNKNOWN");
+        }
+        return send(200, {
+          availability: wrongAvailabilityActor ? { ...availability, actingActorId: "operator-other" } : availability,
+          replay: false,
+        });
+      }
       if (route === deliveryPath + "/preview" && request.method === "POST") {
         if (command.expectedVersion !== effectiveDelivery.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
         assert.deepEqual(command, {
@@ -182,8 +211,9 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   }));
   const port = await freePort();
   const base = `http://localhost:${port}`;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
   const api = `${base}/api/policies/cities/${city}`;
-  const cookie = `bthwani_operator_session=${token}`;
+  const cookie = `${cookiePrefix}bthwani_operator_session=${token}`;
 
   async function call(url, init = {}) {
     return fetch(url, {
@@ -259,7 +289,7 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
       reason: "Synthetic operational review of city limits",
     };
     const beforeSwitch = dshCalls.length;
-    const switchedCookie = `bthwani_operator_session=${otherToken}`;
+    const switchedCookie = `${cookiePrefix}bthwani_operator_session=${otherToken}`;
     res = await call(api, { headers: { cookie: switchedCookie } });
     assert.equal(res.status, 403, "account switch must fail closed for a pending read");
     res = await patch(change, {
@@ -268,6 +298,12 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(res.status, 403, "a valid grant in another account must not authorize an old tab");
     assert.equal(dshCalls.length, beforeSwitch, "stale tabs must never reach the DSH owner");
     assert.equal(audit.size, 0);
+
+    for (const payload of [
+      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
+    ]) assert.equal((await patch(payload)).status, 400, payload);
+    assert.equal(dshCalls.length, beforeSwitch, "ambiguous JSON must not reach DSH");
 
     res = await patch(change);
     assert.equal(res.status, 200, `expected owner mutation`);
@@ -350,10 +386,64 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     }
     identityAvailable = true;
     for (const [url, init] of protectedCalls) {
-      res = await call(url, { ...init, headers: { ...init.headers, cookie: `bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
+      res = await call(url, { ...init, headers: { ...init.headers, cookie: `${cookiePrefix}bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
       assert.equal(res.status, 401, "confirmed invalid session remains unauthorized");
     }
     assert.equal(dshCalls.length, dshBefore, "unavailable and denied sessions never reach DSH");
+
+    // The browser boundary must not invent a second DSH command schema.
+    const storeChange = {
+      operationId: "store-availability-001", expectedVersion: 1,
+      weekly: [{ weekday: 1, opens: 540, closes: 720 }],
+      preparationMinutes: 15, reason: "Reviewed synthetic availability",
+    };
+    const changeAvailability = (body, headers = {}) => call(availability, {
+      method: "PATCH", headers: { origin: base, "content-type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    const beforeAvailability = dshCalls.length;
+    assert.equal((await changeAvailability(storeChange)).status, 403, "policy grant is not operations grant");
+    allowed.delete("platform_policies");
+    allowed.add("operations");
+    assert.equal((await changeAvailability(storeChange, { cookie: switchedCookie })).status, 403);
+    assert.equal((await changeAvailability(storeChange, { origin: "http://attacker.invalid" })).status, 403);
+    assert.equal((await changeAvailability(storeChange, { authorization: "Bearer untrusted" })).status, 403);
+    const { weekly: _weekly, ...missingWeekly } = storeChange;
+    for (const invalid of [
+      missingWeekly, { ...storeChange, pausedUntil: "not-a-date" },
+      { ...storeChange, actorId: "operator-other" },
+      JSON.stringify(storeChange).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
+    ]) {
+      assert.equal((await changeAvailability(invalid)).status, 400);
+    }
+    assert.equal(dshCalls.length, beforeAvailability, "invalid or unauthorized requests never reach DSH");
+
+    res = await changeAvailability(storeChange);
+    assert.equal(res.status, 204, "DSH permits omission of pausedUntil");
+    assert.equal(await res.text(), "");
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    assert.equal(res.headers.get("set-cookie"), null);
+    assert.deepEqual(availabilityCommands.get(storeChange.operationId)?.command, storeChange);
+    assert.equal(availabilityVersion, 2);
+
+    const clearPause = { ...storeChange, operationId: "store-availability-002", expectedVersion: 2, pausedUntil: null };
+    loseNextAvailabilityReply = true;
+    assert.equal((await changeAvailability(clearPause)).status, 503);
+    assert.equal(availabilityVersion, 3, "synthetic owner committed despite unknown receipt");
+    assert.equal((await changeAvailability(clearPause)).status, 204, "reconcile the same operation");
+    assert.equal(availabilityVersion, 3);
+    assert.equal((await changeAvailability({ ...clearPause, reason: "Different command" })).status, 409);
+    assert.equal(availabilityCommands.size, 2);
+
+    const wrongReceipt = { ...storeChange, operationId: "store-availability-003", expectedVersion: 3 };
+    wrongAvailabilityActor = true;
+    assert.equal((await changeAvailability(wrongReceipt)).status, 503, "foreign actor receipt cannot confirm success");
+    wrongAvailabilityActor = false;
+    assert.equal((await changeAvailability(wrongReceipt)).status, 204);
+    assert.equal(availabilityVersion, 4);
+    assert.equal(availabilityCommands.size, 3);
+    allowed.delete("operations");
+    allowed.add("platform_policies");
 
     const proposal = {expectedVersion:4,radiusMetres:20000,distanceMetres:2001,
       distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
@@ -423,7 +513,7 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal((await saveFulfillment(fulfillmentChange)).status, 403);
     allowed.add("platform_policies");
     assert.equal(dshCalls.length, beforeFulfillment);
-    res = await saveFulfillment(fulfillmentChange);
+    res = await saveFulfillment(JSON.stringify(fulfillmentChange, null, 2));
     assert.equal(res.status, 200);
     const savedFulfillment = await res.json();
     assert.equal(savedFulfillment.policy.version, 1);

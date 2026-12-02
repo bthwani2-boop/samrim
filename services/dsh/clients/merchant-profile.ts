@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -59,9 +60,6 @@ function version(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
-function storeID(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/u.test(value);
-}
 
 function profileCommand(value: unknown): Readonly<MerchantStoreProfileChange> | null {
   const c = dataRecord(value, commandKeys);
@@ -90,8 +88,8 @@ export function prepareMerchantStoreProfileChange(value: unknown): Readonly<Merc
 
 export function parseMerchantStoreProfile(value: unknown, storeId: string, actorId: string): MerchantStoreProfile {
   const p = dataRecord(value, profileKeys);
-  if (!p || !storeID(p.storeId) || p.storeId !== storeId ||
-      !validOwnerActorId(p.actorId) || p.actorId !== actorId ||
+  if (!p || !isPublicId(p.storeId) || p.storeId !== storeId ||
+      !isIdentityActorId(p.actorId) || p.actorId !== actorId ||
       !validText(p.name, 1, 120) || !validText(p.description, 0, 1000) ||
       typeof p.published !== "boolean" || !version(p.version)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -121,8 +119,8 @@ export function confirmMerchantStoreProfileResult(
 }
 
 function pathFor(path: string, storeId: string, actorId: string): string {
-  if (!storeID(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
-  if (!validOwnerActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
+  if (!isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
   return path.replace("{storeID}", storeId);
 }
 

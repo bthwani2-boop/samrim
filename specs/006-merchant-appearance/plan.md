@@ -1,6 +1,6 @@
 # Implementation plan — Accessible mobile appearance selection
 
-Derived from [spec.md](spec.md) and [experience governance](../../governance/experience.md). Apply the current execution entry and original Spec Kit integration.
+Derived from [spec.md](spec.md) and [experience governance](../../governance/experience.md). Follow the [execution and evidence contract](../../AGENTS.md#6-mandatory-evidence-and-acceptance) for applicable native tools.
 
 ## Owner and consumers
 

@@ -10,6 +10,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 // This owner-backed API is unavailable unless a separately isolated local
@@ -27,7 +28,7 @@ func isolatedCaptainStandingHandler(db *sql.DB, schema string, next http.Handler
 		listen == "0.0.0.0:8080" &&
 		os.Getenv("DSH_IDENTITY_VERIFIER_URL") == isolatedDSHVerifierURL
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) || (!loopback && !container) {
+		!ownerschema.Isolated(schema) || (!loopback && !container) {
 		return nil, fmt.Errorf("Captain standing requires isolated DSH schema and verified transport")
 	}
 	repo, err := captainstanding.NewPostgresRepository(db, schema)

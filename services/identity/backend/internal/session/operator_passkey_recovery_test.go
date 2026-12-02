@@ -84,7 +84,7 @@ func TestOperatorRecoveryStrictRequestBody(t *testing.T) {
 		{`{"proof":"invalid"}`, false, true},
 		{`{"proof":null}`, false, true},
 	} {
-		_, _, _, err := parseInitialRegistrationBody(strings.NewReader(tt.body), tt.finish)
+		_, _, _, err := parseInitialRegistrationBody([]byte(tt.body), tt.finish)
 		if (err != nil) != tt.deny {
 			t.Errorf("finish=%v deny=%v err=%v", tt.finish, tt.deny, err)
 		}

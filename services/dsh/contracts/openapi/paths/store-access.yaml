@@ -46,10 +46,10 @@ paths:
                 additionalProperties: false
                 required: [actorId, storeId, relation, ownerActorId]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
                   relation: { type: string, enum: [DIRECT, MARKETPLACE] }
-                  ownerActorId: { type: string, minLength: 1, maxLength: 128 }
+                  ownerActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         '400':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
         '401':

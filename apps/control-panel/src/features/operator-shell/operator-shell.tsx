@@ -50,6 +50,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sessionVisible, setSessionVisible] = useState(true);
   const [sessionInvalidated, setSessionInvalidated] = useState(false);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
   const signingOut = useRef(false);
   useEffect(() => {
     if (!verifiedActorId || !verifiedExpiresAt || !verifiedGrants || signOutState !== "idle") return;
@@ -91,9 +92,17 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           window.location.replace("/");
           return;
         }
-        if (typeof decision.sessionExpiresAt !== "string" || !arm(decision.sessionExpiresAt)) return;
+        if (typeof decision.sessionExpiresAt !== "string" || !arm(decision.sessionExpiresAt)) {
+          throw new Error("Invalid session expiry");
+        }
+        setSessionUnavailable(false);
         if (!changedWhilePending && foreground()) setSessionVisible(true);
-      } catch { conceal(); }
+      } catch {
+        if (active && !signingOut.current) {
+          conceal();
+          setSessionUnavailable(true);
+        }
+      }
       finally {
         pending = false;
         if (changedWhilePending) {
@@ -199,8 +208,10 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           {signOutState === "unconfirmed" && <button type="button" onClick={() => void signOut()}>إعادة محاولة تسجيل الخروج</button>}
         </main>
       ) : <>
-        {!sessionVisible && verifiedActorId && <main role="status" className={styles.signOutStatus} style={{ gridColumn: "1 / -1" }}>
-          جارٍ التحقق من جلسة المشغّل لدى Identity. ستعود مساحة العمل بعد تأكيد الصلاحيات.
+        {!sessionVisible && verifiedActorId && <main role="status" id="operator-content" tabIndex={-1} className={styles.signOutStatus} style={{ gridColumn: "1 / -1" }}>
+          {sessionUnavailable
+            ? "تعذّر التحقق من جلسة المشغّل لدى Identity. ستُعاد المحاولة تلقائيًا."
+            : "جارٍ التحقق من جلسة المشغّل لدى Identity. ستعود مساحة العمل بعد تأكيد الصلاحيات."}
         </main>}
         {sessionVisible && hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
           className={styles.mobileScrim} onClick={() => setSidebarOpen(false)} />}
@@ -277,7 +288,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
               </div>
             </section>
           )}
-          <div className={styles.content} id="operator-content" tabIndex={-1}>
+          <div className={styles.content} id={sessionVisible ? "operator-content" : undefined} tabIndex={-1}>
             {subsectionLinks.length > 0 && activeEntry && (
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>

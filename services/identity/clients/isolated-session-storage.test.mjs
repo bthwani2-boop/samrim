@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { bindIsolatedIdentityStorage, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./index.ts";
+
+test("isolated session storage never reads, overwrites or removes foreign or legacy state", async () => {
+  const key = "bthwani.session.v1";
+  const values = new Map([[key, "legacy"]]);
+  const calls = [];
+  const raw = {
+    async get(k) { calls.push(k); return values.get(k) ?? null; },
+    async put(k, value) { calls.push(k); values.set(k, value); },
+    async remove(k) { calls.push(k); values.delete(k); },
+  };
+  const a = bindIsolatedIdentityStorage("http://127.0.0.1:3201", raw);
+  const b = bindIsolatedIdentityStorage("http://127.0.0.1:3211", raw);
+  for (const k of [key, key + ".refresh", key + ".pending", key + ".binding"]) {
+    await a.put(k, "dev");
+    assert.equal(await b.get(k), null);
+    await b.put(k, "live");
+    assert.equal(await a.get(k), "dev");
+    assert.equal(await b.get(k), "live");
+    await b.remove(k);
+    assert.equal(await b.get(k), null);
+    assert.equal(await a.get(k), "dev");
+  }
+  assert.equal(values.get(key), "legacy");
+  assert.ok(calls.every(k => k !== key && /^[A-Za-z0-9_.-]+$/.test(k)));
+});
+
+test("only exact loopback origins with explicit port admit isolated credential storage", async () => {
+  const accepted = ["http://127.0.0.1:3201", "http://127.0.0.1:3211", "http://localhost:3211",
+    "http://10.0.2.2:3211", "https://127.0.0.1:3211"];
+  const scopes = accepted.map(origin => {
+    assert.equal(isolatedIdentityStorageOrigin(origin), origin);
+    return isolatedIdentityCredentialKey(origin, "session");
+  });
+  assert.equal(new Set(scopes).size, accepted.length);
+  const forbidden = () => assert.fail("storage dispatch");
+  for (const origin of [undefined, null, "", "invalid", "http://localhost", "http://localhost:3211/",
+    "https://foreign.invalid:3211", "ftp://localhost:3211", "http://user@localhost:3211",
+    "http://localhost:03211", "http://localhost:3211?x=1"]) {
+    assert.equal(isolatedIdentityStorageOrigin(origin), null);
+    assert.throws(() => isolatedIdentityCredentialKey(origin, "session"), { code: "OWNER_UNAVAILABLE" });
+    const store = bindIsolatedIdentityStorage(origin, { get: forbidden, put: forbidden, remove: forbidden });
+    await assert.rejects(store.get("a"), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(store.put("a", "b"), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(store.remove("a"), { code: "OWNER_UNAVAILABLE" });
+  }
+});
+
+test("credential key is canonical across web and installed storage", () => {
+  const origin = "http://127.0.0.1:3211";
+  assert.equal(isolatedIdentityCredentialKey(origin, "session"), "identity." + Buffer.from(origin).toString("hex") + ".session");
+  for (const key of ["", "session/other", "a=b", "a; b"]) {
+    assert.throws(() => isolatedIdentityCredentialKey(origin, key), { code: "OWNER_UNAVAILABLE" });
+  }
+});

@@ -1,6 +1,6 @@
-# Isolated development environment. Provision fresh owner databases and
+# Live development environment. Provision fresh owner databases and
 # trust material explicitly before starting any business owner.
-name: bthwani-dev
+name: bthwani-live
 
 x-logging: &logging
   driver: local
@@ -9,7 +9,7 @@ x-logging: &logging
     max-file: "3"
 
 x-owner: &owner
-  restart: "no"
+  restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -18,13 +18,10 @@ x-owner: &owner
   networks: [database, api]
   pull_policy: never
 
-x-owner-build: &owner-build
-  dockerfile: backend/Dockerfile
-
 services:
   postgres:
     image: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
-    restart: "no"
+    restart: unless-stopped
     logging: *logging
     networks: [database]
     environment:
@@ -45,24 +42,29 @@ services:
 
   identity:
     <<: *owner
-    image: bthwani/identity:${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
+    image: bthwani/identity:live
     build:
-      <<: *owner-build
       context: ../services/identity
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
+      dockerfile: backend/Dockerfile
+      target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/identity
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       BTHWANI_ISOLATED_TEST_MODE: "true"
       BTHWANI_ISOLATED_CONTAINER_MODE: "true"
+      IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT: bthwani-live
       IDENTITY_DB_SCHEMA: ${IDENTITY_DB_SCHEMA:-identity_test_dev}
       IDENTITY_TEST_DATABASE_URL: ${IDENTITY_DATABASE_URL:-}
       IDENTITY_DEV_LISTEN_ADDR: 0.0.0.0:3302
       IDENTITY_ISOLATED_VERIFIER_TLS_CERT: /run/identity-trust/server.pem
       IDENTITY_ISOLATED_VERIFIER_TLS_KEY: /run/identity-trust/server-key.pem
       IDENTITY_SYNTHETIC_PHONE_AUTH: ${IDENTITY_SYNTHETIC_PHONE_AUTH:-false}
+      IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS: ${IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS:-}
       IDENTITY_SYNTHETIC_YEMEN_PHONES: ${IDENTITY_SYNTHETIC_YEMEN_PHONES:-}
       IDENTITY_SYNTHETIC_PHONE_HMAC_KEY: ${IDENTITY_SYNTHETIC_PHONE_HMAC_KEY:-}
       IDENTITY_SYNTHETIC_PHONE_SMTP: mailpit:1025
@@ -85,7 +87,7 @@ services:
         volume:
           nocopy: true
     ports:
-      - "127.0.0.1:3201:3302"
+      - "127.0.0.1:3211:3302"
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3302/health"]
       interval: 10s
@@ -94,12 +96,15 @@ services:
 
   dsh:
     <<: *owner
-    image: bthwani/dsh:${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
+    image: bthwani/dsh:live
     build:
-      <<: *owner-build
       context: ../services/dsh
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
+      dockerfile: backend/Dockerfile
+      target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/dsh
     depends_on:
       postgres:
         condition: service_healthy
@@ -108,6 +113,7 @@ services:
     environment:
       BTHWANI_ISOLATED_TEST_MODE: "true"
       BTHWANI_ISOLATED_CONTAINER_MODE: "true"
+      DSH_LOCAL_DEVELOPMENT_PROJECT: bthwani-live
       REF_POSTGRES_DB: bthwani_dsh_dev
       REF_POSTGRES_USER: bthwani_dsh_runtime
       REF_POSTGRES_PASSWORD: ${DSH_DATABASE_PASSWORD:-}
@@ -133,7 +139,7 @@ services:
         volume:
           nocopy: true
     ports:
-      - "127.0.0.1:3202:8080"
+      - "127.0.0.1:3212:8080"
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
       interval: 10s
@@ -142,12 +148,15 @@ services:
 
   wlt:
     <<: *owner
-    image: bthwani/wlt:${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
+    image: bthwani/wlt:live
     build:
-      <<: *owner-build
       context: ../services/wlt
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
+      dockerfile: backend/Dockerfile
+      target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/wlt
     depends_on:
       postgres:
         condition: service_healthy
@@ -163,7 +172,7 @@ services:
       WLT_IDENTITY_ORIGIN: http://identity:3302
       WLT_DSH_ORIGIN: http://dsh:8080
     ports:
-      - "127.0.0.1:3203:8080"
+      - "127.0.0.1:3213:8080"
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/health"]
       interval: 10s
@@ -173,7 +182,7 @@ services:
   mailpit:
     profiles: [phone]
     image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
-    restart: "no"
+    restart: unless-stopped
     logging: *logging
     networks: [api]
     command:
@@ -188,40 +197,42 @@ services:
         volume:
           nocopy: true
     ports:
-      - "127.0.0.1:3226:8025"
+      - "127.0.0.1:3236:8025"
 
   payment-mock:
     profiles: [payment-test]
-    image: bthwani/payment-mock:${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
-    build:
-      context: ../tests/infra/payment-mock
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
-    restart: "no"
+    image: bthwani/payment-mock:dev
+    restart: unless-stopped
     pull_policy: never
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     logging: *logging
     networks: [payment-test]
 
 networks:
   database:
+    name: bthwani-live_database
     internal: true
   api:
+    name: bthwani-live_api
     driver: bridge
   payment-test:
+    name: bthwani-live_payment-test
     internal: true
 
 volumes:
   postgres-data:
-    name: ${COMPOSE_PROJECT_NAME}_postgres-data
+    name: bthwani-live_postgres-data
     external: true
   identity-trust:
-    name: ${COMPOSE_PROJECT_NAME}_identity-trust
+    name: bthwani-live_identity-trust
     external: true
   dsh-trust:
-    name: ${COMPOSE_PROJECT_NAME}_dsh-trust
+    name: bthwani-live_dsh-trust
     external: true
   mailpit-trust:
-    name: ${COMPOSE_PROJECT_NAME}_mailpit-trust
+    name: bthwani-live_mailpit-trust
     external: true
 
 secrets:

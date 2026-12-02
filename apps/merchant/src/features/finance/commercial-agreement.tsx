@@ -1,17 +1,20 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
-import { useEffect, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
+import { createCommercialAgreementController } from "./commercial-agreement-controller";
+import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
 async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  if (!actorId || !/^[a-z0-9-]{1,64}$/u.test(storeId)) throw new WltReadError(400);
+  if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
     const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
@@ -48,29 +51,50 @@ const stateLabels = {
 } as const;
 const modes = { BTHWANI_CAPTAIN: "كابتن بثواني", PARTNER_CAPTAIN: "كابتن المتجر", CUSTOMER_PICKUP: "استلام العميل" } as const;
 
-function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: string }) {
+function DecisionForm({ submit, status }: Readonly<{
+  submit: (decision: "ACCEPTED" | "DECLINED", reason: string) => void;
+  status?: "sending" | "uncertain" | "rejected" | "invalid" | undefined;
+}>) {
   const { theme } = useMobileAppearance();
-  const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<CommercialAgreementReview | "error" | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit retry restarts the scoped owner read.
-  useEffect(() => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => { controller.abort(); setResult("error"); }, 8000);
-    setResult(null);
-    void readMerchantCommercialAgreement(actorId, storeId, controller.signal).then(review => {
-      if (!controller.signal.aborted) setResult(review);
-    }).catch(() => {
-      if (!controller.signal.aborted) setResult("error");
-    }).finally(() => clearTimeout(timeout));
-    return () => { clearTimeout(timeout); controller.abort(); };
-  }, [actorId, storeId, attempt]);
-  const proposal = result && result !== "error" ? result.proposal : null;
+  const [reason, setReason] = useState("");
+  const text = reason.trim();
+  const disabled = status === "sending" || !text || Array.from(text).length > 300;
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={{ color: theme.color }}>سبب القرار</Text>
+      <TextInput accessibilityLabel="سبب القرار" value={reason} onChangeText={setReason}
+        editable={status !== "sending"} maxLength={600}
+        style={{ color: theme.color, minHeight: 56, padding: 8, textAlign: "right" }} />
+      <View style={{ flexDirection: "row-reverse", flexWrap: "wrap", gap: 16 }}>
+        {([ ["ACCEPTED", "الموافقة على هذا الإصدار"], ["DECLINED", "رفض هذا الإصدار"] ] as const).map(([decision, label]) => (
+          <Pressable key={decision} accessibilityRole="button" disabled={disabled} accessibilityState={{ disabled }}
+            onPress={() => submit(decision, text)} style={{ minHeight: 44, justifyContent: "center", opacity: disabled ? 0.55 : 1 }}>
+            <Text style={{ color: theme.interactiveText }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {status === "sending" && <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>جارٍ إرسال القرار إلى WLT…</Text>}
+      {status === "uncertain" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تأكيد النتيجة. تحقّق من أحدث حالة، أو أعد إرسال القرار نفسه بالسبب نفسه.</Text>}
+      {status === "rejected" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>رفض WLT القرار. تحقّق من حالة المقترح وصلاحية المتجر.</Text>}
+      {status === "invalid" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>أدخل سببًا صالحًا في 300 حرف أو أقل.</Text>}
+    </View>
+  );
+}
+
+function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorkspaceAccess; actorId: string; storeId: string }) {
+  const { theme } = useMobileAppearance();
+  const controller = useMemo(() => createCommercialAgreementController(actorId, storeId, readMerchantCommercialAgreement,
+    submitMerchantAgreementDecision), [actorId, storeId]);
+  const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
+  const proposal = view.state === "ready" ? view.review.proposal : null;
+  if (view.state === "hidden") return <Text style={{ color: theme.colorSecondary }}>تُحجب بيانات الاتفاقية حتى التحقق من صلاحية الحساب والمتجر.</Text>;
   const line = (value: string) => <Text style={{ color: theme.color }}>{value}</Text>;
   return (
     <View style={{ gap: 10 }} testID="merchant-commercial-agreement">
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 19, fontWeight: "700" }}>آخر مقترح للاتفاقية المالية</Text>
       {line("المقترح لا يعني اتفاقية نافذة أو رصيدًا مستحقًا.")}
-      {result === null ? line("جارٍ التحقق من WLT…") : result === "error" ?
+      {view.state === "loading" ? line("جارٍ التحقق من WLT…") : view.state === "error" ?
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذر التحقق من الاتفاقية أو صلاحية المتجر.</Text> :
         !proposal ? line("لا يوجد مقترح مسجل لهذا المتجر.") : (
           <View style={{ gap: 8 }}>
@@ -82,9 +106,12 @@ function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: stri
             {line("التحصيل: " + (proposal.collector === "PLATFORM_MANAGED" ? "بثواني" : "المتجر"))}
             {line("التنفيذ: " + proposal.fulfillmentModes.map(mode => modes[mode]).join("، "))}
             {line("موعد النفاذ المقترح (UTC): " + proposal.proposedEffectiveAt)}
+            {view.state === "ready" && proposal.reviewState === "AWAITING_MERCHANT_CONSENT" &&
+              <DecisionForm key={proposal.operationId} status={view.decision}
+                submit={(decision, reason) => { void controller.decide(view, decision, reason); }} />}
           </View>
         )}
-      <Pressable accessibilityRole="button" disabled={result === null} onPress={() => { setResult(null); setAttempt(value => value + 1); }}
+      <Pressable accessibilityRole="button" disabled={view.state === "loading" || (view.state === "ready" && view.decision === "sending")} onPress={() => controller.refresh(view)}
         style={{ minHeight: 44, justifyContent: "center" }}>
         <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
       </Pressable>
@@ -92,7 +119,7 @@ function AgreementDetails({ actorId, storeId }: { actorId: string; storeId: stri
   );
 }
 
-export default function CommercialAgreement({ actorId = "", storeId = "" }: { actorId?: string; storeId?: string } = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
-  return <AgreementDetails key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
+export default function CommercialAgreement({ access, actorId = "", storeId = "" }: { access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string } = {}) {
+  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
+  return <AgreementDetails key={JSON.stringify([actorId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
 }

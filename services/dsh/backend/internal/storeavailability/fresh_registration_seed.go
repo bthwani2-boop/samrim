@@ -5,22 +5,24 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"regexp"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
-// SeedFreshSyntheticRegistration is called only inside the explicit fresh DSH
-// bootstrap transaction. This is system provenance, not an Identity operator
-// session or a grant of privileges. No serving route invokes this function.
+// SeedFreshSyntheticRegistration initializes empty synthetic registration
+// registries inside an explicit owner transaction. No serving route invokes it.
 func SeedFreshSyntheticRegistration(ctx context.Context, tx *sql.Tx, schema string) error {
 	if tx == nil || os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
 		os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") != "true" ||
-		!regexp.MustCompile("^dsh_test_[a-z0-9_]{1,54}$").MatchString(schema) {
+		!ownerschema.Isolated(schema) {
 		return errors.New("synthetic registration bootstrap scope denied")
 	}
-	var database string
-	if err := tx.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || (database != DevelopmentDatabase && database != "bthwani_refoundation") {
+	var database, role string
+	var sameSession bool
+	if err := tx.QueryRowContext(ctx, "SELECT current_database(),current_user,session_user=current_user").Scan(&database, &role, &sameSession); err != nil || !sameSession ||
+		!((database == DevelopmentDatabase && (role == DevelopmentOwnerRole || role == DevelopmentRuntimeRole)) ||
+			(database == RegressionDatabase && role == RegressionOwnerRole)) {
 		return errors.New("synthetic registration bootstrap database denied")
 	}
 	var empty bool
@@ -57,10 +59,9 @@ func syntheticRegistrationChange(relation string) StoreRegistrationPolicyChange 
 	}
 }
 
-// SeedDevelopmentRegistration fills absent synthetic registration policies only
-// on an explicitly admitted persistent development database. The existing
-// owner command primitive retains immutable terms and policy history. It does
-// not enroll merchants, publish Stores, or override operator decisions.
+// SeedDevelopmentRegistration fills absent synthetic registration policies
+// on an admitted development database. The live project can also explicitly
+// initialize empty reference registries.
 func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string) error {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 		return errors.New("development registration seed requires isolated mode")
@@ -85,6 +86,26 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 		if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84926,hashtext($1))", "sanaa:"+relation); err != nil {
 			return err
 		}
+	}
+	if os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
+		if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") != "true" ||
+			os.Getenv("DSH_LOCAL_DEVELOPMENT_PROJECT") != "bthwani-live" || schema != "dsh_test_dev" {
+			return errors.New("synthetic reference initialization requires the isolated live owner")
+		}
+		var revision int64
+		if err = tx.QueryRowContext(ctx, "SELECT revision FROM "+pq.QuoteIdentifier(schema)+".public_revision WHERE singleton FOR UPDATE").Scan(&revision); err != nil {
+			return err
+		}
+		if revision != 0 {
+			return errors.New("synthetic reference initialization requires an unused public registry")
+		}
+		if err = SeedFreshSyntheticRegistration(ctx, tx, schema); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "SELECT "+pq.QuoteIdentifier(schema)+".advance_public_revision()"); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	var activeCity, activeVertical bool
 	if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".service_cities WHERE id='sanaa' FOR SHARE").Scan(&activeCity); err != nil || !activeCity {
@@ -116,35 +137,51 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 
 const (
 	DevelopmentDatabase    = "bthwani_dsh_dev"
+	DevelopmentOwnerRole   = "bthwani_dsh_owner"
 	DevelopmentRuntimeRole = "bthwani_dsh_runtime"
+	RegressionDatabase     = "bthwani_dsh_regression_test"
+	RegressionOwnerRole    = "bthwani_dsh_regression_owner"
 )
 
-// VerifyDevelopmentRuntime admits only the dedicated, non-owning serving
-// principal. Object ownership confers DDL authority even without CREATE or
-// ordinary ACL grants. PostgreSQL records ownership cluster-wide in pg_shdepend;
-// namespace CREATE must also be absent across the connected database.
+// VerifyDevelopmentRuntime admits only the dedicated non-owning principal.
+// Effective database ACLs must isolate both directions between business owners.
 func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) error {
-	if db == nil || schema == "dsh" || !postgresSchemaRule.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return errors.New("DSH development database scope invalid")
 	}
 	var admitted bool
 	err := db.QueryRowContext(ctx, `SELECT current_database()=$1
 		AND session_user=current_user AND current_user=$2 AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_auth_members m
+			WHERE m.member=r.oid OR m.roleid=r.oid
+		)
 		AND NOT EXISTS (
 			SELECT 1 FROM pg_catalog.pg_shdepend d
 			WHERE d.refclassid=pg_catalog.to_regclass('pg_catalog.pg_authid')
 				AND d.refobjid=r.oid AND d.deptype='o'
 		)
-		AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP')
+		AND pg_catalog.has_database_privilege(current_database(),'CONNECT')
+		AND NOT pg_catalog.has_database_privilege(current_database(),'CREATE,TEMP,CONNECT WITH GRANT OPTION')
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_database d
+			WHERE d.datname IN ('bthwani_identity_dev','bthwani_wlt_dev')
+				AND pg_catalog.has_database_privilege(d.oid,'CONNECT')
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_roles peer
+			WHERE peer.rolname IN ('bthwani_identity_runtime','bthwani_wlt_runtime')
+				AND pg_catalog.has_database_privilege(peer.oid,current_database(),'CONNECT')
+		)
 		AND NOT EXISTS (
 			SELECT 1 FROM pg_catalog.pg_namespace n
 			WHERE pg_catalog.has_schema_privilege(n.oid,'CREATE')
 		)
 		AND EXISTS (
 			SELECT 1 FROM pg_catalog.pg_namespace n
-			WHERE n.nspname=$3 AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+			WHERE n.nspname=$3 AND n.nspowner<>r.oid
+				AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
 		)
 		FROM pg_catalog.pg_roles r WHERE r.rolname=current_user`, DevelopmentDatabase, DevelopmentRuntimeRole, schema).Scan(&admitted)
 	if err != nil || !admitted {

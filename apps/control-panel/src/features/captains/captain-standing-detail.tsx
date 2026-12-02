@@ -1,12 +1,19 @@
 "use client";
 
-import type { OperatorCaptainStanding as CaptainStanding } from "@bthwani/dsh";
+import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid } from "@bthwani/dsh";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { captainStatusLabels, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
 type ReviewDraft = { target: ReviewTarget; reason: string };
+
+function reviewTargets(standing: CaptainStanding): ReviewTarget[] {
+  if (standing.status === "REVOKED") return [];
+  const targets: ReviewTarget[] = standing.status === "APPROVED"
+    ? ["SUSPENDED", "REVOKED"] : ["APPROVED", "REVOKED"];
+  return targets.filter(target => captainStandingChangeVersionValid(target, standing.version));
+}
 
 export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<{ actorId: string; operatorId: string }>) {
   const [standing, setStanding] = useState<CaptainStanding | null>(null);
@@ -50,7 +57,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
         setStanding(value);
         replaceDraft(previous?.actorId === value.actorId && previous.version === value.version && previous.status === value.status
           ? { ...activeDraft.current }
-          : { target: value.status === "APPROVED" ? "SUSPENDED" : "APPROVED", reason: "" });
+          : { target: reviewTargets(value)[0] ?? "REVOKED", reason: "" });
       }
     } catch (reason) {
       if (!controller.signal.aborted) {
@@ -81,7 +88,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
 
   const updateStanding = useCallback(async () => {
     if (!mounted.current || !standing || activeStanding.current !== standing || activeDraft.current !== draft ||
-      submittingRef.current || submitting || writeBlocked || standing.status === "REVOKED" || target === standing.status ||
+      submittingRef.current || submitting || writeBlocked || !reviewTargets(standing).includes(target) ||
       !reason.trim() || reason.trim().length > 300) return;
     submittingRef.current = true;
     // A consumed confirmation cannot send a new operation, even after a definite rejection.
@@ -107,7 +114,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
         setWriteError("تغيرت الحالة أثناء المراجعة؛ حدّث الملف قبل أي قرار آخر.");
       } else if (result.status === "confirmed") {
         activeStanding.current = null;
-        replaceDraft({ target: result.standing.status === "APPROVED" ? "SUSPENDED" : "APPROVED", reason: "" });
+        replaceDraft({ target: reviewTargets(result.standing)[0] ?? "REVOKED", reason: "" });
         void load();
       } else {
         blockWrite();
@@ -158,7 +165,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
                   }] : []),
                   ...(standing.status === "APPROVED" ? [{ value: "SUSPENDED", label: "إيقاف" }] : []),
                   { value: "REVOKED", label: "إلغاء نهائي" },
-                ]} />
+                ].filter(option => reviewTargets(standing).includes(option.value as ReviewTarget))} />
               <Input.TextArea aria-label="سبب القرار" placeholder="سبب القرار (إلزامي للتدقيق)"
                 maxLength={300} showCount rows={3} value={reason} disabled={loading || submitting || writeBlocked}
                 onChange={event => {
@@ -170,7 +177,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
                 okText="تأكيد" cancelText="تراجع" disabled={loading || submitting || writeBlocked}
                 onConfirm={() => { void updateStanding(); }}>
                 <Button type="primary" loading={submitting} disabled={loading || submitting || writeBlocked ||
-                  reason.trim().length === 0 || reason.trim().length > 300 || target === standing.status}>
+                  reason.trim().length === 0 || reason.trim().length > 300 || !reviewTargets(standing).includes(target)}>
                   تطبيق القرار
                 </Button>
               </Popconfirm>

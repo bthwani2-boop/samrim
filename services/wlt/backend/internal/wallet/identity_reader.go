@@ -45,6 +45,7 @@ const (
 	identityFinanceDocument
 	dshStandingDocument
 	identityHealthDocument
+	dshHealthDocument
 	sandboxProviderDocument
 )
 
@@ -98,6 +99,16 @@ func validBearer(header string) bool {
 	}
 	digest, err := base64.RawURLEncoding.Strict().DecodeString(token)
 	return err == nil && len(digest) == 32
+}
+
+// admitAuthorization applies the same unambiguous credential boundary to all
+// HTTP reads and commands. The actual session and authority remain with Identity.
+func admitAuthorization(headers http.Header) (string, bool) {
+	values := headers.Values("Authorization")
+	if len(values) != 1 || !validBearer(values[0]) {
+		return "", false
+	}
+	return values[0], true
 }
 
 // Identity owns the opaque actor identifier; never normalize it in WLT.
@@ -162,12 +173,22 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	if status != http.StatusOK {
 		return principal{}, status
 	}
+	return reconcilePrincipal(ctx, before, after)
+}
+
+// Repeated observations narrow the same verified session's lifetime. A
+// later receipt cannot extend authority already admitted for this request.
+func reconcilePrincipal(ctx context.Context, before, after principal) (principal, int) {
 	if ctx.Err() != nil {
 		return principal{}, http.StatusServiceUnavailable
 	}
 	now := time.Now()
-	if before.ActorID != after.ActorID || !before.Expires.After(now) || !after.Expires.After(now) {
+	if before.ActorID != after.ActorID || before.Role != after.Role ||
+		!before.Expires.After(now) || !after.Expires.After(now) {
 		return principal{}, http.StatusUnauthorized
+	}
+	if before.Expires.Before(after.Expires) {
+		after.Expires = before.Expires
 	}
 	return after, http.StatusOK
 }
@@ -194,6 +215,23 @@ func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
 	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, identityHealthDocument)
 	if err != nil || status != http.StatusOK || health.Status != "ok" {
 		return errors.New("Identity development dependency unavailable")
+	}
+	return nil
+}
+
+// CheckDevelopmentDSHHealth verifies only DSH's public readiness document.
+// It cannot attest Store standing or grant financial authority.
+func CheckDevelopmentDSHHealth(ctx context.Context, origin string) error {
+	if origin != "http://dsh:8080" && !validLoopbackOwnerOrigin(origin) {
+		return errors.New("invalid isolated DSH health origin")
+	}
+	var health struct {
+		Service string `json:"service"`
+		Status  string `json:"status"`
+	}
+	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, dshHealthDocument)
+	if err != nil || status != http.StatusOK || health.Service != "dsh" || health.Status != "ok" {
+		return errors.New("DSH development dependency unavailable")
 	}
 	return nil
 }

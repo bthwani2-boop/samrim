@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/lib/pq"
 	"io"
 	"net"
 	"net/http"
@@ -20,35 +21,51 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
-	"github.com/lib/pq"
 )
+
+func TestFreshWalletRuntimeAdmission(t *testing.T) {
+	want := os.Getenv("WLT_FRESH_RUNTIME_PROOF")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || want == "" {
+		t.Skip("NOT_RUN: requires the disposable fresh PostgreSQL owner stage")
+	}
+	if want != "admit" && want != "deny" {
+		t.Fatal("invalid fresh runtime proof expectation")
+	}
+	password := requireWalletFixture(t)
+	db := openTestDB(t, walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("runtime connection unavailable: %v", err)
+	}
+	if err := checkDatabase(ctx, db); (err == nil) != (want == "admit") {
+		t.Fatalf("runtime admission: want %s, got %v", want, err)
+	}
+	if want == "admit" {
+		t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
+			verifyRuntimeOwnershipDrift(t, ctx, db)
+		})
+	}
+}
 
 func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("WLT_OWNER_CI_TEST") != "true" {
 		t.Skip("NOT_RUN: requires the disposable WLT PostgreSQL owner stage")
 	}
-	port := os.Getenv("WLT_OWNER_TEST_POSTGRES_PORT")
-	if port == "" {
-		port = "5432"
-	}
-	if !validPort(port) {
-		t.Fatal("invalid disposable PostgreSQL port")
-	}
-	fixtureRoot := os.Getenv("WLT_OWNER_TEST_FIXTURE_DIR")
-	if fixtureRoot == "" {
-		fixtureRoot = "/agent02"
-	}
-	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
-	runtimeDSN := "postgres://bthwani_wlt_runtime:synthetic-only" + network
-	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only" + network
-	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
+	password := requireWalletFixture(t)
+	const fixtureRoot = "/agent02"
+	runtimeDSN := walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password)
+	identityDSN := walletFixtureDSN("bthwani_identity_fixture", "bthwani_identity_dev", password)
+	sandboxDSN := walletFixtureDSN("bthwani_wlt_sandbox", "bthwani_wlt_dev", password)
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
-	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
+	owner := openTestDB(t, walletFixtureDSN("bthwani_wlt_owner", "bthwani_wlt_dev", password))
 	reader := openTestDB(t, runtimeDSN)
-	executor := openTestDB(t, "postgres://bthwani_wlt_command:synthetic-only"+network)
+	executor := openTestDB(t, runtimeDSN)
 	identity := openTestDB(t, identityDSN)
+	// Prove the actual non-elevated owner and role before baseline SQL.
+	assertWalletFixturePrincipal(t, owner, "bthwani_wlt_dev", "bthwani_wlt_owner", "bthwani_wlt_owner")
+	assertWalletFixturePrincipal(t, reader, "bthwani_wlt_dev", "bthwani_wlt_runtime", "bthwani_wlt_owner")
+	assertWalletFixturePrincipal(t, identity, "bthwani_identity_dev", "bthwani_identity_fixture", "bthwani_identity_fixture")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	apply := func(dir, name string) {
@@ -61,7 +78,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	apply("schema", "00_ledger.sql")
 	if err := checkDatabase(ctx, reader); err == nil {
-		t.Fatal("current runtime accepted a ledger without reader projections")
+		t.Fatal("current runtime accepted a ledger without runtime projections and commands")
 	}
 	apply("schema", "10_projections.sql")
 	apply("schema", "20_permissions.sql")
@@ -71,7 +88,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
 	})
-	// Post only from the isolated fixture owner; the HTTP runtime stays read-only.
+	// Post only from the isolated fixture owner; the HTTP runtime cannot post synthetic funding.
 	// Preserve this exact posting while installing the separate sandbox.
 	const post = `INSERT INTO wlt.customer_funding_journal
 		(funding_id,actor_id,provider_id,provider_reference,amount_yer,currency)
@@ -89,7 +106,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	})
 	apply("sandbox", "10_test_funding.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
-		t.Fatal("optional reversal command must not prevent core reader admission", err)
+		t.Fatal("optional reversal command must not prevent core runtime admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
@@ -98,6 +115,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if err := checkDatabase(ctx, owner); err == nil {
 		t.Fatal("runtime accepted the migration identity")
 	}
+	t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
+		verifyRuntimeOwnershipDrift(t, ctx, reader)
+	})
 	for _, privilege := range []struct {
 		name, grant, revoke string
 	}{
@@ -111,8 +131,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_runtime",
 			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_runtime"},
 		{"agreement decision execution",
-			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime",
-			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
+			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime WITH GRANT OPTION",
+			"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"wallet availability write",
 			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_runtime",
 			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_runtime"},
@@ -132,8 +152,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_runtime",
 			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_runtime"},
 		{"commercial proposal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime",
-			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
+			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime WITH GRANT OPTION",
+			"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
 		{"private journal column read",
 			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_runtime",
 			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_runtime"},
@@ -146,14 +166,67 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		{"sandbox reversal execution",
 			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_runtime",
 			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_runtime"},
+		{"public projection grant",
+			"GRANT SELECT ON wlt.customer_wallet_balances TO PUBLIC",
+			"REVOKE SELECT ON wlt.customer_wallet_balances FROM PUBLIC"},
+		{"redundant projection column grant",
+			"GRANT SELECT (actor_id) ON wlt.customer_wallet_balances TO bthwani_wlt_runtime",
+			"REVOKE SELECT (actor_id) ON wlt.customer_wallet_balances FROM bthwani_wlt_runtime"},
+		{"public schema grant",
+			"GRANT USAGE ON SCHEMA wlt TO PUBLIC",
+			"REVOKE USAGE ON SCHEMA wlt FROM PUBLIC"},
+		{"public database grant",
+			"GRANT CONNECT ON DATABASE bthwani_wlt_dev TO PUBLIC",
+			"REVOKE CONNECT ON DATABASE bthwani_wlt_dev FROM PUBLIC"},
+		{"extra database grant",
+			"GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture",
+			"REVOKE CONNECT ON DATABASE bthwani_wlt_dev FROM bthwani_identity_fixture"},
+		{"public default routine grant",
+			"ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC",
+			"ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"},
+		{"extra schema default grant",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA wlt GRANT SELECT ON TABLES TO bthwani_identity_fixture",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA wlt REVOKE SELECT ON TABLES FROM bthwani_identity_fixture"},
 	} {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
 			defer executeFixture(t, ctx, owner, privilege.revoke)
 			if err := checkDatabase(ctx, reader); err == nil {
-				t.Fatal("runtime accepted a reader with excess privileges")
+				t.Fatal("runtime accepted excess privileges")
 			}
 		})
+	}
+	for _, signature := range []string{
+		"wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)",
+		"wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)",
+	} {
+		t.Run("required execute "+signature, func(t *testing.T) {
+			withoutRuntimeExecute(t, ctx, owner, signature, func() {
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Fatal("runtime admitted without required command execution")
+				}
+
+			})
+			if err := checkDatabase(ctx, reader); err != nil {
+				t.Fatal("restored command grant rejected", err)
+			}
+		})
+		for _, recipient := range []string{"PUBLIC", "bthwani_identity_fixture"} {
+			t.Run("unexpected execute recipient "+recipient+" "+signature, func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO "+recipient)
+				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM "+recipient)
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Error("runtime admitted a routine grant to an unauthorized recipient")
+				}
+				if recipient == "PUBLIC" {
+					withoutRuntimeExecute(t, ctx, owner, signature, func() {
+						if err := checkDatabase(ctx, reader); err == nil {
+							t.Error("runtime admitted a routine without its direct grant")
+						}
+					})
+				}
+			})
+		}
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal(err)
@@ -161,7 +234,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 
 	// A named-object allowlist must not silently admit a new view, command or
 	// sequence. Use real PostgreSQL grants in this disposable test only.
-	t.Run("complete reader catalog admission", func(t *testing.T) {
+	t.Run("complete runtime catalog admission", func(t *testing.T) {
 		for _, object := range []struct {
 			name, create, grant, revoke, drop string
 		}{
@@ -211,7 +284,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if err := checkDatabase(ctx, reader); err != nil {
 			t.Fatal("restored owner baseline refused", err)
 		}
-		t.Log("WLT_READER_CATALOG_ADMISSION_PASS")
+		t.Log("WLT_RUNTIME_CATALOG_ADMISSION_PASS")
 	})
 
 	const identitySchema = "identity_test_wlt"
@@ -293,7 +366,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		t.Fatalf("journal count=%d unbalanced=%d err=%v", journalCount, unbalanced, err)
 	}
 	origin := startIdentity(t, ctx, filepath.Join(fixtureRoot, "bin", "identity"), identityDSN, identitySchema)
-	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant)
+	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant, password)
 	t.Run("Merchant agreement command authority", func(t *testing.T) {
 		verifyMerchantCommandAuthority(t, ctx, owner, reader, executor, dshDB, dshOrigin, origin, merchant, one)
 	})
@@ -310,12 +383,59 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
 		})
 	})
-	handler, err := wallet.NewHandler(reader, origin)
+	handler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(handler)
 	defer server.Close()
+	t.Run("canonical serving readiness and financial target", func(t *testing.T) {
+		client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		defer client.CloseIdleConnections()
+		assertHealth := func(want int) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/health", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Fatalf("canonical health status=%d want=%d", resp.StatusCode, want)
+			}
+		}
+		assertHealth(http.StatusOK)
+		for _, signature := range []string{
+			"wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)",
+			"wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)",
+		} {
+			withoutRuntimeExecute(t, ctx, owner, signature, func() {
+				assertHealth(http.StatusServiceUnavailable)
+			})
+			assertHealth(http.StatusOK)
+		}
+		for _, tc := range []struct {
+			target string
+			want   int
+		}{{"/health", 200}, {"/health?actorId=wallet-two", 400}, {"/%68ealth", 400}, {"/v1//wallets/me", 400}, {"/v1/wallets/../wallets/me", 400}} {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+tc.target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			if err != nil || response.StatusCode != tc.want || response.Header.Get("Location") != "" || response.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("canonical readiness/financial target status=%d want=%d body=%q err=%v", response.StatusCode, tc.want, body, err)
+			}
+		}
+	})
 	t.Run("allocation readback is actor scoped", func(t *testing.T) {
 		const base = "/v1/wallets/me/order-payment-allocations/"
 		body := readWallet(t, ctx, server.URL, one, base+"checkout-exact-big", 200)
@@ -366,11 +486,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, base+"checkout-exact-big", nil)
-		request.Header.Set("Authorization", "Bearer "+pendingToken)
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		go func() { rec := httptest.NewRecorder(); handler.ServeHTTP(rec, request); pending <- rec }()
-		waitForWalletQuery(t, ctx, reader, "wlt.customer_order_payment_readback")
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_order_payment_readback", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, base+"checkout-exact-big", nil)
+			request.Header.Set("Authorization", "Bearer "+pendingToken)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, request)
+			return rec
+		})
 		digest := sha256.Sum256(bytes.Repeat([]byte{13}, 32))
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.auth_sessions SET revoked_at=now() WHERE token_digest=$1", digest[:])
 		if err = lock.Rollback(); err != nil {
@@ -418,6 +540,64 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, merchant, path, 403)
 		readWallet(t, ctx, server.URL, one, path, 403)
 		readWallet(t, ctx, server.URL, finance, path+"?actorId=other-operator", 400)
+		readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-unregistered/commercial-agreement", http.StatusServiceUnavailable)
+		t.Run("all financial reads require current database admission", func(t *testing.T) {
+			routes := []struct{ bearer, target string }{
+				{one, "/v1/wallets/me"},
+				{one, "/v1/wallets/me/transactions"},
+				{one, "/v1/wallets/me/order-payment-allocations/checkout-exact-big"},
+				{finance, path},
+			}
+			for _, route := range routes {
+				readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusOK)
+			}
+			remove := createFixtureOwnedObject(t, ctx, reader)
+			for _, route := range routes {
+				body := readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusServiceUnavailable)
+				var failure map[string]string
+				if json.Unmarshal(body, &failure) != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+					t.Fatalf("unsafe catalog disclosed financial read: %s", body)
+				}
+			}
+			remove()
+			for _, route := range routes {
+				readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusOK)
+			}
+		})
+		// A valid WLT proposal cannot override DSH's current relation.
+		executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET relation='DIRECT' WHERE id='store-a'")
+		readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
+		executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='store-a'")
+		t.Run("Store transfer during Finance read", func(t *testing.T) {
+			lock, err := owner.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Rollback()
+			if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
+				t.Fatal(err)
+			}
+			pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+				req.Header.Set("Authorization", "Bearer "+finance)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				return rec
+			})
+			executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='store-a'")
+			defer executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-one' WHERE id='store-a'")
+			if err = lock.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case rec := <-pending:
+				if rec.Code != 403 || strings.Contains(rec.Body.String(), "\"proposal\"") {
+					t.Fatalf("changed Store authority leaked Finance review: %d %s", rec.Code, rec.Body.String())
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		})
 		// A corrupt owner projection must fail closed, not return a zero or
 		// unencodable timestamp as a successful review. Only this disposable
 		// owner fixture is changed; the original view is restored and checked.
@@ -459,15 +639,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-		request.Header.Set("Authorization", "Bearer "+finance)
-		go func() {
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+			request.Header.Set("Authorization", "Bearer "+finance)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, request)
-			pending <- rec
-		}()
-		waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+			return rec
+		})
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-reader' AND permission='finance'")
 		if err = lock.Rollback(); err != nil {
 			t.Fatal(err)
@@ -600,6 +778,41 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	readWallet(t, ctx, server.URL, one, "/v1/wallets/me/transactions?actorId=wallet-two", 400)
 	readWallet(t, ctx, server.URL, merchant, "/v1/wallets/me", 403)
 	readWallet(t, ctx, server.URL, one, "/v1/wallets/me?actorId=wallet-two", 400)
+	t.Run("catalog drift during blocked financial read discards result", func(t *testing.T) {
+		lock, err := owner.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		// Lock the balance projection's reservation input, not the journal
+		// whose trigger definition is inspected during catalog admission.
+		if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
+			req.Header.Set("Authorization", "Bearer "+one)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+			return recorder
+		})
+		remove := createFixtureOwnedObject(t, ctx, reader)
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case response := <-pending:
+			var failure map[string]string
+			if response.Code != http.StatusServiceUnavailable || json.Unmarshal(response.Body.Bytes(), &failure) != nil ||
+				len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+				t.Fatalf("unsafe in-flight read disclosed financial data: %d %s", response.Code, response.Body.String())
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		remove()
+		readWallet(t, ctx, server.URL, one, "/v1/wallets/me", http.StatusOK)
+	})
 	digest := sha256.Sum256(bytes.Repeat([]byte{1}, 32))
 	t.Run("revoked while PostgreSQL read is blocked", func(t *testing.T) {
 		lock, err := owner.BeginTx(ctx, nil)
@@ -607,20 +820,16 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Rollback()
-		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN ACCESS EXCLUSIVE MODE"); err != nil {
+		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/wallets/me", nil)
-		req.Header.Set("Authorization", "Bearer "+one)
-		pending := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
+		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
+			req.Header.Set("Authorization", "Bearer "+one)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
-			pending <- recorder
-		}()
-
-		waitForWalletQuery(t, ctx, reader, "wlt.customer_wallet_availability")
+			return recorder
+		})
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.auth_sessions SET revoked_at=now() WHERE token_digest=$1", digest[:])
 		if err = lock.Rollback(); err != nil {
 			t.Fatal(err)
@@ -642,28 +851,144 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 }
 
-func waitForWalletQuery(t *testing.T, ctx context.Context, reader *sql.DB, statement string) {
+// Observe the actual operation waiting on the exact fixture transaction.
+// Catalog admission queries and unrelated or stale sessions are not evidence.
+// Every started operation is cancelled and joined on fixture failure.
+func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, statement string, run func(context.Context) T) <-chan T {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
+	var blocker int
+	if err := lock.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	observer, err := reader.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	operationCtx, cancelOperation := context.WithCancel(ctx)
+	result := make(chan T, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancelOperation()
+		if err := lock.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+			t.Error("fixture lock cleanup failed", err)
+		}
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Error("blocked wallet operation did not settle after cancellation")
+		}
+	})
+	go func() {
+		defer close(finished)
+		result <- run(operationCtx)
+	}()
+	wait, cancelWait := context.WithTimeout(ctx, 2*time.Second)
+	defer cancelWait()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		var blocked bool
-		err := reader.QueryRowContext(wait, `SELECT EXISTS (
-			SELECT 1 FROM pg_stat_activity WHERE usename = current_user AND wait_event_type = 'Lock'
-			AND strpos(query, $1) > 0)`, statement).Scan(&blocked)
+		err := observer.QueryRowContext(wait, `SELECT EXISTS (
+			SELECT 1 FROM pg_catalog.pg_stat_activity
+			WHERE usename=current_user AND datname=current_database()
+			AND pid<>pg_backend_pid() AND state='active' AND wait_event_type='Lock'
+			AND query LIKE 'SELECT %' AND strpos(query,$1)>0
+			AND $2::integer=ANY(pg_catalog.pg_blocking_pids(pid)))`, statement, blocker).Scan(&blocked)
 		if err != nil {
-			t.Fatal(err)
+			cancelOperation()
+			t.Fatalf("cannot observe actual wallet lock: %v", err)
 		}
 		if blocked {
-			return
+			return result
 		}
 		select {
+		case <-finished:
+			cancelOperation()
+			t.Fatal("wallet operation settled before reaching its actual fixture lock")
 		case <-wait.Done():
-			t.Fatal("wallet query did not reach the PostgreSQL lock after initial Identity verification")
+			cancelOperation()
+			t.Fatal("wallet operation did not reach its actual fixture lock")
 		case <-tick.C:
 		}
+	}
+}
+
+func validWalletFixturePassword(password string) bool {
+	return len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+func TestWalletFixtureCredentialAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		password string
+		want     bool
+	}{
+		{strings.Repeat("a", 64), true},
+		{strings.Repeat("0", 64), true},
+		{"", false}, {"synthetic-only", false},
+		{strings.Repeat("a", 63), false},
+		{strings.Repeat("A", 64), false},
+		{strings.Repeat("a", 63) + "@", false},
+	} {
+		if validWalletFixturePassword(tc.password) != tc.want {
+			t.Fatal("incorrect disposable credential admission")
+		}
+	}
+}
+
+// Full owner tests and fresh admission probes share the native runner's
+// ephemeral secret and cannot run against an externally connected database.
+func requireWalletFixture(t *testing.T) string {
+	t.Helper()
+	password := os.Getenv("BTHWANI_CI_DISPOSABLE_PASSWORD")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" ||
+		!validWalletFixturePassword(password) {
+		t.Fatal("wallet fixture requires the isolated ephemeral credential")
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatal("wallet fixture requires disposable Docker")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal("wallet fixture network unavailable")
+	}
+	loopback := false
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		if iface.Flags&net.FlagLoopback == 0 {
+			t.Fatal("wallet fixture has an active external network")
+		}
+		loopback = true
+	}
+	if !loopback {
+		t.Fatal("wallet fixture requires loopback")
+	}
+	return password
+}
+
+func walletFixtureDSN(role, database, password string) string {
+	return "postgres://" + role + ":" + password + "@127.0.0.1:5432/" + database + "?sslmode=disable"
+}
+
+func assertWalletFixturePrincipal(t *testing.T, db *sql.DB, database, role, owner string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var admitted bool
+	err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user
+	  AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND r.rolcanlogin
+	  AND d.datdba=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$3)
+	  AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+	  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+	  FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+	  WHERE r.rolname=current_user`, database, role, owner).Scan(&admitted)
+	if err != nil || !admitted {
+		t.Fatal("wallet fixture owner identity not established")
 	}
 }
 
@@ -681,6 +1006,47 @@ func executeFixture(t *testing.T, ctx context.Context, db *sql.DB, statement str
 	t.Helper()
 	if _, err := db.ExecContext(ctx, statement, args...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A PostgreSQL large object has an owner but no schema. It is a native
+// disposable proof that revoking schema CREATE alone cannot exclude ownership.
+// The exact object created by the test is removed by its actual owner.
+func createFixtureOwnedObject(t *testing.T, ctx context.Context, db *sql.DB) func() {
+	t.Helper()
+	var oid int64
+	if err := db.QueryRowContext(ctx, "SELECT pg_catalog.lo_create(0)::bigint").Scan(&oid); err != nil || oid <= 0 {
+		t.Fatalf("disposable object creation failed: %v", err)
+	}
+	remove := func() {
+		t.Helper()
+		if oid == 0 {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var removed int
+		if err := db.QueryRowContext(cleanup, "SELECT pg_catalog.lo_unlink($1::oid)", oid).Scan(&removed); err != nil || removed != 1 {
+			t.Fatalf("disposable object cleanup failed: %v", err)
+		}
+		oid = 0
+	}
+	t.Cleanup(remove)
+	return remove
+}
+
+func verifyRuntimeOwnershipDrift(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	if err := checkDatabase(ctx, db); err != nil {
+		t.Fatal("valid initial runtime rejected", err)
+	}
+	remove := createFixtureOwnedObject(t, ctx, db)
+	if err := checkDatabase(ctx, db); err == nil {
+		t.Error("runtime admitted while owning an object outside its schema")
+	}
+	remove()
+	if err := checkDatabase(ctx, db); err != nil {
+		t.Fatal("runtime did not recover after removing its disposable object", err)
 	}
 }
 
@@ -879,25 +1245,50 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			t.Fatalf("actor fixture survived rollback: %d %v", retained, err)
 		}
 	})
-	for _, check := range []struct{ relation, name string }{
-		{"customer_funding_journal", "customer_funding_reversal_provider"},
-		{"customer_funding_journal", "customer_funding_posted_at_domain"},
-		{"customer_funding_journal", "customer_funding_actor_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_actor_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_effective_at_domain"},
-		{"store_commercial_agreement_proposals", "commercial_proposal_reason_domain"},
-		{"store_commercial_agreement_decisions", "commercial_decision_actor_domain"},
-		{"store_commercial_agreement_decisions", "commercial_decision_reason_domain"},
-		{"order_payment_allocations", "order_payment_actor_domain"},
-	} {
+	// Inventory the actual freshly installed owner constraints independently
+	// of the runtime allowlist. Every CHECK, primary, unique and foreign key
+	// identity must be recognized, not merely the constraints with hand-picked names.
+	type constraint struct{ relation, name, kind string }
+	var constraints []constraint
+	rows, err := owner.QueryContext(ctx, `SELECT t.relname,c.conname,c.contype::text
+		FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+		WHERE n.nspname='wlt' AND c.contype IN ('c','p','u','f')
+		ORDER BY t.relname,c.conname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var item constraint
+		if err := rows.Scan(&item.relation, &item.name, &item.kind); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		constraints = append(constraints, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(constraints) == 0 {
+		t.Fatal("empty owner constraint inventory")
+	}
+	for _, check := range constraints {
 		name := check.name
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
 			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
 			if err := checkDatabase(ctx, reader); err == nil {
-				t.Fatal("reader admitted without required journal check")
+				t.Fatal("reader admitted without required financial constraint identity")
 			}
 		})
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored financial constraint refused", err)
+		}
+		if check.kind != "c" {
+			continue
+		}
 		for _, mode := range []string{"NOT ENFORCED", "NOT VALID"} {
 			t.Run(name+" "+mode, func(t *testing.T) {
 				// Keep the actual enforced constraint intact while testing a
@@ -910,6 +1301,36 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}
 			})
+		}
+	}
+	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
+		const table = "wlt.customer_funding_journal"
+		const key = "customer_funding_journal_provider_id_provider_reference_key"
+		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT "+key+" TO fixture_original_key")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT fixture_original_key TO "+key)
+		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ADD CONSTRAINT "+key+" UNIQUE (funding_id,provider_reference)")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DROP CONSTRAINT "+key)
+		if err := checkDatabase(ctx, reader); err == nil {
+			t.Fatal("reader admitted an unrelated unique key under the required name")
+		}
+	})
+	for _, column := range []struct{ relation, name string }{
+		{"customer_funding_journal", "amount_yer"},
+		{"store_commercial_agreement_proposals", "change_reason"},
+		{"store_commercial_agreement_decisions", "reason"},
+		{"order_payment_allocations", "total_yer"},
+		{"order_payment_releases", "reason"},
+	} {
+		t.Run(column.relation+"/"+column.name+" nullable", func(t *testing.T) {
+			statement := "ALTER TABLE wlt." + column.relation + " ALTER COLUMN " + column.name
+			executeFixture(t, ctx, owner, statement+" DROP NOT NULL")
+			defer executeFixture(t, ctx, owner, statement+" SET NOT NULL")
+			if err := checkDatabase(ctx, reader); err == nil {
+				t.Fatal("reader admitted a nullable required financial column")
+			}
+		})
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored not-null constraint refused", err)
 		}
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
@@ -969,4 +1390,11 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if !t.Failed() {
 		t.Log("WLT_CORE_JOURNAL_ADMISSION_PASS no_sandbox_required=true trigger_denial=true required_checks_enforced=true funding_timestamp_domain=true reversal_identity_amount_reference_time=true rollback=true")
 	}
+}
+
+func withoutRuntimeExecute(t *testing.T, ctx context.Context, owner *sql.DB, signature string, verify func()) {
+	t.Helper()
+	executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM bthwani_wlt_runtime")
+	defer executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO bthwani_wlt_runtime")
+	verify()
 }

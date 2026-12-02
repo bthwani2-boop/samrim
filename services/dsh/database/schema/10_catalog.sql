@@ -34,7 +34,7 @@ CREATE UNIQUE INDEX customer_cart_offer_store_reference
 
 
 CREATE TABLE __SCHEMA__.catalog_draft_commands (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -53,7 +53,7 @@ BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_draft_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
 
 CREATE TABLE __SCHEMA__.catalog_draft_edit_commands (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
@@ -85,7 +85,7 @@ FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
 -- Confirmed, immutable CSV manifest and per-row receipts. A run can be
 -- resumed in bounded transactions; edits are recorded by the existing writer.
 CREATE TABLE __SCHEMA__.catalog_import_runs (
-    actor_id text NOT NULL CHECK (char_length(trim(actor_id)) BETWEEN 1 AND 128),
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     run_id text NOT NULL CHECK (run_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
@@ -119,4 +119,85 @@ BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_import_runs
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
 CREATE TRIGGER trg_catalog_import_outcomes_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_import_outcomes
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
+
+-- Catalog categories are independent of commerce verticals, Store types and offers.
+CREATE TABLE __SCHEMA__.catalog_categories (
+    id text PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,64}$'),
+    vertical_id text NOT NULL REFERENCES __SCHEMA__.verticals(id) ON DELETE RESTRICT,
+    parent_id text,
+    name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 160 AND name=trim(name) AND name !~ '[[:cntrl:]]'),
+    active boolean NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    UNIQUE (vertical_id,id),
+    FOREIGN KEY (vertical_id,parent_id) REFERENCES __SCHEMA__.catalog_categories(vertical_id,id) ON DELETE RESTRICT,
+    CHECK (parent_id IS DISTINCT FROM id)
+);
+CREATE INDEX catalog_categories_parent ON __SCHEMA__.catalog_categories(vertical_id,parent_id);
+CREATE FUNCTION __SCHEMA__.guard_catalog_category()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='UPDATE' THEN
+        IF (NEW.id,NEW.vertical_id,NEW.parent_id) IS DISTINCT FROM (OLD.id,OLD.vertical_id,OLD.parent_id)
+            OR NEW.version <> OLD.version+1 THEN
+            RAISE EXCEPTION 'immutable category identity or invalid revision' USING ERRCODE='23514';
+        END IF;
+    ELSIF NEW.version <> 1 THEN
+        RAISE EXCEPTION 'invalid initial category revision' USING ERRCODE='23514';
+    END IF;
+    PERFORM id FROM __SCHEMA__.verticals WHERE id=NEW.vertical_id FOR UPDATE;
+    -- The parent must already exist; immutable edges therefore cannot form a cycle.
+    IF NEW.parent_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM __SCHEMA__.catalog_categories
+        WHERE vertical_id=NEW.vertical_id AND id=NEW.parent_id AND (NOT NEW.active OR active)
+    ) THEN
+        RAISE EXCEPTION 'invalid category parent' USING ERRCODE='23514';
+    END IF;
+    IF NOT NEW.active AND EXISTS (
+        SELECT 1 FROM __SCHEMA__.catalog_categories WHERE vertical_id=NEW.vertical_id AND parent_id=NEW.id AND active
+    ) THEN
+        RAISE EXCEPTION 'active category children' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER trg_catalog_category_guard
+BEFORE INSERT OR UPDATE ON __SCHEMA__.catalog_categories
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_catalog_category();
+CREATE TABLE __SCHEMA__.catalog_category_commands (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    request_hash text NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+    vertical_id text NOT NULL,
+    category_id text NOT NULL,
+    parent_id text,
+    name text NOT NULL,
+    active boolean NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 500),
+    committed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(actor_id,operation_id),
+    UNIQUE(category_id,version),
+    FOREIGN KEY(vertical_id,category_id) REFERENCES __SCHEMA__.catalog_categories(vertical_id,id) ON DELETE RESTRICT
+);
+CREATE TRIGGER trg_catalog_category_commands_immutable
+BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_category_commands
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();
+
+
+-- Immutable, actor-scoped receipts for changes to the existing commerce registry.
+CREATE TABLE __SCHEMA__.catalog_vertical_commands (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    request_hash text NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+    vertical_id text NOT NULL REFERENCES __SCHEMA__.verticals(id) ON DELETE RESTRICT,
+    active boolean NOT NULL,
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
+    reason text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(reason,1,500)),
+    committed_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY(actor_id,operation_id),
+    UNIQUE(vertical_id,version)
+);
+CREATE TRIGGER trg_catalog_vertical_commands_immutable
+BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_vertical_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_edit_rewrite();

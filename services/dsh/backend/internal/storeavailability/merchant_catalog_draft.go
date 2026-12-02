@@ -15,6 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -114,7 +116,7 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) {
+	if !publicid.Valid(storeID) {
 		return MerchantCatalogDraftResult{}, ErrRegistrationInvalid
 	}
 	input, price, err := validateMerchantCatalogDraft(input)
@@ -215,13 +217,13 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !registrationPublicID.MatchString(r.PathValue("storeID")) ||
+		if !publicid.Valid(r.PathValue("storeID")) ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery ||
 			r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return

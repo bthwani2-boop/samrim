@@ -15,7 +15,7 @@ agreements or settle payments.
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
-| `isolated-agreement-command.ts` | Disposable local Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
+| `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
 | `transport.ts` | Contract-bound reads and isolated agreement command exchange with verified response framing, one 12-second budget and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
@@ -39,14 +39,15 @@ decoded text cannot establish the original bytes or a bounded read. A
 fatal UTF-8 decoder and raw BOM rejection preserve the original wire
 evidence. Native runtime compatibility and authenticated Android behavior
 require actual device proof, not a simulated bridge.
-The shared document admission rejects duplicate object names and numeric wire
-values that are not exact safe integers, before a rounded value can become
-financial evidence. Equivalent integral decimal and exponent representations
-remain admissible; field-specific bounds and schema validation still apply.
+The existing shared HTTP JSON parser rejects duplicate object names, unpaired
+Unicode surrogates and wire numbers that would round to unsafe or different
+integers. WLT separately rejects every nonintegral JSON number. Equivalent
+integral decimal and exponent representations remain admissible; field-specific
+bounds and schema validation still apply.
 Parsers validate scope, response shape and exact whole-YER decimal amounts. Funding history uses exact UTC PostgreSQL microsecond instants (years 0001–9999, excluding the zero instant) for timestamps and cursors; no rounding or change to valid owner-issued cursors.
 An absent allocation is not permission to replay an uncertain write.
 
-Native financial reads require an explicitly configured Android emulator
+Native financial reads and Merchant agreement consent require an explicitly configured Android emulator
 (`isDevice === false`) with distinct Identity and WLT origins on
 `10.0.2.2` before session access. Physical Android, iOS and invalid or
 absent configuration are not admitted. Web and admitted native consumers
@@ -63,13 +64,13 @@ Verify generated metadata without changing files using
 `node tools/dev/generate-openapi-operations.mjs --check wlt` and
 `pnpm check:contracts`.
 
-The isolated SDK entrypoints accept a configured HTTP `127.0.0.1` origin.
+The isolated Finance SDK entrypoints accept only a configured HTTP `127.0.0.1` origin. Merchant consent also accepts the configured Android emulator host-loopback origin `10.0.2.2`, subject to the native consumer admission above.
 `recordIsolatedFinanceAgreementProposal` sends the expected current version,
 operation ID and fee terms. Subscription amounts use whole-YER decimal text.
 `recordIsolatedMerchantAgreementDecision` and
 `recordIsolatedFinanceAgreementDecision` send the Store, exact proposal version
 and operation ID, decision operation ID and role-specific decision. These
-routes are mounted in the disposable integration runtime.
+routes are mounted by the canonical isolated read/write runtime.
 
 The caller supplies and retains one operation ID and immutable payload.
 A verified receipt binds the Store, version and operation. Decision receipts
@@ -77,7 +78,11 @@ also bind the proposal operation. Receipts return `RECORDED` or `REPLAYED`.
 `WltProposalError` and `WltDecisionError` distinguish
 `NOT_SENT` (local admission), `REJECTED` (the current request's verified owner
 rejection) and `UNCONFIRMED` (including lost, malformed or mismatched replies).
-A subsequent rejection does not resolve a previous unknown effect. The SDK
+All five reads and three commands require the exact owner 401 challenge
+`WWW-Authenticate: Bearer realm="wlt"` in addition to private JSON and the
+matching error code. Missing, duplicated or foreign challenges are invalid
+owner evidence, not confirmed session rejection. A subsequent rejection
+does not resolve a previous unknown effect. The SDK
 never retries automatically, generates a replacement identity or implies
 activation. Reconcile uncertainty with the original owner using the same
 identity and payload. Actual authorization remains exclusively in WLT and

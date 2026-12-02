@@ -19,15 +19,15 @@ import (
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
-	"00_marketplace.sql":        "abcf5c8ce416150840630dff291e8751e44803a12f0a1fa5649c1c1ff5fb53af",
-	"10_catalog.sql":            "abaef1fa9aa2cc8a2be8e84843b0780721f05f2cc3c66e22bf71f58a2793459f",
-	"20_store_operations.sql":   "99b3d910f6fc7490af2458d82aefc08010a02c160f3d9cae05f2cb27c54b4095",
-	"30_store_registration.sql": "bc08cf2f7c045386d5efc2fda0f73652bb3e6d1c135ae4035f3bf2b34cc8615f",
-	"40_customer_cart.sql":      "9ec9cba20fdd5b78a0c53eb3f1f7180e2b4ce2dceda635ffc72ab2473e7ea32c",
-	"45_customer_addresses.sql": "0fb677ac66f107915c756ab64ce0b8e6b8c4e43cbaa9cc6821a87e8018949803",
-	"50_captains.sql":           "d0ac2ed5b35c4fb1cd1013429b46e6e37b6b3050cfc38454f51288af276bb169",
-	"60_employees.sql":          "99a6c71c41edd1fc7cd8135f940fabe5ad1ad10c6b8cb6c84d0bd29617de6a0f",
-	"70_notifications.sql":      "89aaee0c5ebe98153c8e966fd1a0dafb059758bd8156749d60b621072a30be40",
+	"00_marketplace.sql":        "eaa5d8b55516dc02a21867c1e3bcc5dd8e2ee8040f3eaf10717277d2175dbc47",
+	"10_catalog.sql":            "fab17b678e66109140789ce95b5c1ba3607921f3f471c4e38280230a1147bc09",
+	"20_store_operations.sql":   "a2c80fce94bfa5408761205ddc2f367d6d7bdac66cc44fb86fd747657f9d7056",
+	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
+	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",
+	"45_customer_addresses.sql": "362d3664b50a1e4d9487d0095b5bc151d14a8bc3117309885c0a4bf1cee05f40",
+	"50_captains.sql":           "9f30e39044a49841fcbdfbb27d9f76602c6b02f6a7023c91335abde5538ef2b7",
+	"60_employees.sql":          "d98c969d4444dabe4e81036c28f931da7cc6dec21038ef2c245934ff3448a26b",
+	"70_notifications.sql":      "9d2b9b87e342fb25e24a9e7838ba1791e22ad8cd3f82e3d0e46569582f8e0b57",
 }
 
 type freshBaselineSource struct{ name, sql string }
@@ -129,7 +129,7 @@ func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSou
 		return err
 	}
 	defer tx.Rollback()
-	if err := requireRefoundationDatabase(ctx, tx); err != nil {
+	if err := requireFreshOwnerDatabase(ctx, tx, false); err != nil {
 		return fmt.Errorf("fresh DSH baseline denied: %w", err)
 	}
 	var alreadyExists bool

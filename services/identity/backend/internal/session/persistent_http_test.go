@@ -20,6 +20,7 @@ type persistentHTTPFixture struct {
 	err       error
 	grant     PersistentGrant
 	rotation  PersistentRotation
+	expected  *SessionContext
 }
 
 func (f *persistentHTTPFixture) check(operation string, digest [32]byte) {
@@ -37,8 +38,11 @@ func (f *persistentHTTPFixture) RotatePersistent(_ context.Context, digest [32]b
 	f.check("rotate", digest)
 	return f.rotation, f.err
 }
-func (f *persistentHTTPFixture) EndPersistent(_ context.Context, digest [32]byte) error {
+func (f *persistentHTTPFixture) EndPersistent(_ context.Context, digest [32]byte, expected *SessionContext) error {
 	f.check("end", digest)
+	if !reflect.DeepEqual(expected, f.expected) {
+		f.t.Fatalf("unexpected session context: %+v", expected)
+	}
 	return f.err
 }
 
@@ -158,6 +162,45 @@ func TestPersistentLifetimeRoleBoundary(t *testing.T) {
 			idle, absolute := persistentLifetime(tc.role)
 			if idle != tc.idle || absolute != tc.absolute {
 				t.Fatalf("lifetime=%d/%d want=%d/%d", idle, absolute, tc.idle, tc.absolute)
+			}
+		})
+	}
+}
+
+func TestPersistentEndContextAdmission(t *testing.T) {
+	token, digest := testToken(110)
+	for _, tc := range []struct {
+		name, method string
+		headers      []string
+		expected     *SessionContext
+		ownerErr     error
+		status       int
+	}{
+		{"expired access not required", "DELETE", []string{"customer:fixture-%D8%B9"}, &SessionContext{"fixture-\u0639", "customer"}, nil, 204},
+		{"wrong actor or role", "DELETE", []string{"customer:other"}, &SessionContext{"other", "customer"}, ErrPersistentContextChanged, 409},
+		{"duplicate context", "DELETE", []string{"customer:a", "customer:b"}, nil, nil, 400},
+		{"bad encoding", "DELETE", []string{"customer:%FF"}, nil, nil, 400},
+		{"coalesced values", "DELETE", []string{"customer:a,customer:b"}, nil, nil, 400},
+		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb"}, &SessionContext{"a,b", "customer"}, nil, 204},
+		{"invalid role", "DELETE", []string{"unknown:a"}, nil, nil, 400},
+		{"empty actor", "DELETE", []string{"customer:"}, nil, nil, 400},
+		{"no authority on rotation", "POST", []string{"customer:a"}, nil, nil, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &persistentHTTPFixture{t: t, digest: digest, operation: "end", expected: tc.expected, err: tc.ownerErr}
+			r := httptest.NewRequest(tc.method, PersistentRefreshPath, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			for _, v := range tc.headers {
+				r.Header.Add("X-Session-Context", v)
+			}
+			w := httptest.NewRecorder()
+			NewPersistentSessionHandler(f).ServeHTTP(w, r)
+			calls := 1
+			if tc.status == 400 {
+				calls = 0
+			}
+			if w.Code != tc.status || f.calls != calls {
+				t.Fatalf("status=%d calls=%d body=%s", w.Code, f.calls, w.Body.String())
 			}
 		})
 	}

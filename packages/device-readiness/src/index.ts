@@ -14,7 +14,7 @@ type ReadinessPort<R extends Ready> = Readonly<{
 
 const readDeadlineMs = 20_000;
 
-/** Own each read until completion, expiry or focus loss; native commands remain exclusive. */
+/** Scope owns permission facts; only an admitted native command owns its exclusive slot. */
 function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   const initial = Object.freeze({ kind: "checking" } as const);
   let reading: Reading<R> = initial;
@@ -24,28 +24,31 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
 
   function publish(next: Reading<R>) {
     if ((next.kind === "checking" || next.kind === "opening") && reading.kind === next.kind) return;
-    Object.freeze(next);
-    reading = next;
+    reading = Object.freeze(next);
     for (const notify of listeners) notify();
   }
 
   async function read(scope: Scope) {
     if (current !== scope || !scope.active || pending || scope.cancelRead) return;
-    await new Promise<void>(resolve => {
-      // Native reads are not cancellable. Retire the application attempt, not the native operation.
+    return new Promise<void>(resolve => {
+      const deadline = performance.now() + readDeadlineMs;
       const finish = (next: Reading<R> | null) => {
         if (scope.cancelRead !== cancel) return;
         scope.cancelRead = null;
         clearTimeout(timer);
-        if (next !== null) publish(next);
+        // Timer delivery may lag behind native completion. Elapsed time, not
+        // the timer callback, determines whether the receipt remains admissible.
+        if (next !== null) publish(performance.now() < deadline ? next : { kind: "unavailable" });
         resolve();
       };
       const cancel = () => finish(null);
       const timer = setTimeout(() => finish({ kind: "unavailable" }), readDeadlineMs);
       scope.cancelRead = cancel;
       publish(initial);
+      // Publishing may synchronously retire the scope. Never start a retired read.
       if (scope.cancelRead === cancel) {
-        void port.read().then(finish, () => finish({ kind: "unavailable" }));
+        if (performance.now() >= deadline) finish({ kind: "unavailable" });
+        else void port.read().then(finish, () => finish({ kind: "unavailable" }));
       }
     });
   }
@@ -54,7 +57,7 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
     current?.cancelRead?.();
     const scope: Scope = { active: port.supported && active, revision: 0, cancelRead: null };
     current = scope;
-    publish(pending ? port.busy : initial);
+    publish(scope.active && pending ? port.busy : initial);
     if (scope.active) void read(scope);
     return {
       setActive(next: boolean) {
@@ -63,7 +66,7 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
         scope.cancelRead?.();
         scope.active = enabled;
         scope.revision++;
-        publish(pending ? port.busy : initial);
+        publish(scope.active && pending ? port.busy : initial);
         if (enabled) void read(scope);
       },
       dispose() {
@@ -94,10 +97,12 @@ function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
     if (!action) return;
     pending = true;
     const revision = ++scope.revision;
-    publish(port.busy);
     let failed = false;
     try {
-      await action();
+      publish(port.busy);
+      // Reserve before notifying listeners, but dispatch only if the same
+      // interactive scope and revision survived synchronous publication.
+      if (current === scope && scope.active && scope.revision === revision) await action();
     } catch {
       failed = true;
     } finally {

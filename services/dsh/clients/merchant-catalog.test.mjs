@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDraftHistory, parseMerchantCatalogPage, parseMerchantInventorySummary, readMerchantCatalogDraftHistory, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "./merchant-catalog.ts";
 
+const fixtureBearer = Buffer.alloc(32, 7).toString("base64url");
 const offer = {
   id: "of-a", storeId: "store-a", productId: "p-a", name: "مادة تجريبية",
   variantId: "v-a", priceYer: "1200", stockUnits: 0, draftVersion: 1, productActive: false,
@@ -31,14 +32,14 @@ test("owner GET carries bearer and keyset only to local DSH without browser cook
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog?limit=20");
     assert.equal(init.method, "GET");
     assert.equal(init.credentials, "omit");
-    assert.equal(init.headers.Authorization, "Bearer synthetic-bearer");
+    assert.equal(init.headers.Authorization, "Bearer " + fixtureBearer);
     return new Response(JSON.stringify(page), {
       status: 200,
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
   });
   assert.deepEqual(await listMerchantCatalog("http://127.0.0.1:3202",
-    "store-a", "merchant-a", "synthetic-bearer", { limit: 20 }), page);
+    "store-a", "merchant-a", fixtureBearer, { limit: 20 }), page);
   assert.equal(calls, 1);
 });
 test("private catalog forwards literal search with keyset and rejects unsafe terms", async t => {
@@ -50,11 +51,11 @@ test("private catalog forwards literal search with keyset and rejects unsafe ter
     assert.equal(params.get("cursor"), "of-0");
     return Response.json(page, { headers: { "Cache-Control": "no-store" } });
   });
-  await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer",
+  await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer,
     { query: "مادة%_", cursor: "of-0" });
   for (const query of ["a".repeat(81), "\u0000", "\uD800"]) {
     await assert.rejects(() => listMerchantCatalog("http://127.0.0.1:3202",
-      "store-a", "merchant-a", "synthetic-bearer", { query }), { message: "INVALID_REQUEST" });
+      "store-a", "merchant-a", fixtureBearer, { query }), { message: "INVALID_REQUEST" });
   }
   assert.equal(calls, 1);
 });
@@ -65,7 +66,7 @@ test("owner status filter is forwarded and incompatible owner rows fail closed",
     assert.equal(new URL(url).searchParams.get("status"), "unpublished");
     return Response.json(page, { headers: { "Cache-Control": "no-store" } });
   });
-  const read = status => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer", { status });
+  const read = status => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, { status });
   assert.deepEqual(await read("unpublished"), page);
   await assert.rejects(() => read("invalid"), { message: "INVALID_REQUEST" });
   assert.equal(calls, 1);
@@ -77,11 +78,11 @@ test("owner failure, cacheable response and account switches fail closed", async
     headers: { "Content-Type": "application/json" },
   }));
   await assert.rejects(() => listMerchantCatalog("http://127.0.0.1:3202",
-    "store-a", "merchant-a", "synthetic-bearer"));
+    "store-a", "merchant-a", fixtureBearer));
   await assert.rejects(() => listMerchantCatalog("http://evil.invalid",
-    "store-a", "merchant-a", "synthetic-bearer"));
+    "store-a", "merchant-a", fixtureBearer));
   await assert.rejects(() => listMerchantCatalog("http://127.0.0.1:3202",
-    "store-a", "merchant-b", "synthetic-bearer"));
+    "store-a", "merchant-b", fixtureBearer));
 });
 
 const draftCommand = { operationId: "create-draft-0001", name: "مسودة", priceYer: "2400", stockUnits: 3 };
@@ -95,14 +96,14 @@ test("creating a Store draft sends an idempotent POST with bearer and no cookies
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog");
     assert.equal(init.method, "POST");
     assert.equal(init.credentials, "omit");
-    assert.equal(init.headers.Authorization, "Bearer synthetic-bearer");
+    assert.equal(init.headers.Authorization, "Bearer " + fixtureBearer);
     assert.deepEqual(JSON.parse(init.body), draftCommand);
     return Response.json({ offer: draftOffer, replay: false }, {
       status: 201, headers: { "Cache-Control": "no-store" },
     });
   });
   const result = await createMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand);
+    "http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand);
   assert.equal(result.offer.id, "of-new");
   assert.equal(result.replay, false);
   assert.equal(seen, 1);
@@ -112,7 +113,7 @@ test("idempotent replay returns the same owner Offer and no duplicate", async t 
     status: 200, headers: { "Cache-Control": "no-store" },
   }));
   assert.deepEqual(await createMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
+    "http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand), {
     offer: draftOffer, replay: true,
   });
 });
@@ -129,7 +130,7 @@ test("invalid or unsafe Merchant draft is denied before dispatch", async t => {
   ]) {
     assert.equal(validMerchantCatalogDraft(change), false);
     await assert.rejects(() => createMerchantCatalogDraft(
-      "http://127.0.0.1:3202", "store-a", "synthetic-bearer", change));
+      "http://127.0.0.1:3202", "store-a", fixtureBearer, change));
   }
   assert.equal(called, 0);
 });
@@ -138,14 +139,14 @@ test("owner cannot claim a draft was published or for another Store", async t =>
     offer: { ...draftOffer, published: true }, replay: false,
   }, { status: 201, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(() => createMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
+    "http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand), {
     message: "OPERATION_RESULT_UNKNOWN",
   });
 });
 test("lost draft write acknowledgment stays unknown and must reuse the operation ID", async t => {
   t.mock.method(globalThis, "fetch", async () => { throw Error("connection closed after commit"); });
   await assert.rejects(() => createMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "synthetic-bearer", draftCommand), {
+    "http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand), {
     message: "OPERATION_RESULT_UNKNOWN",
   });
 });
@@ -163,14 +164,14 @@ test("private merchant draft edit targets exact Store/Offer with CAS and authent
     assert.equal(url, "http://127.0.0.1:3202/v1/stores/store-a/catalog/of-new");
     assert.equal(init.method, "PATCH");
     assert.equal(init.credentials, "omit");
-    assert.equal(init.headers.Authorization, "Bearer synthetic-bearer");
+    assert.equal(init.headers.Authorization, "Bearer " + fixtureBearer);
     assert.deepEqual(JSON.parse(init.body), edited);
     return Response.json({ offer: editedOffer, replay: false }, {
       headers: { "Cache-Control": "no-store" },
     });
   });
   const result = await updateMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited);
+    "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, edited);
   assert.equal(result.offer.draftVersion, 2);
   assert.equal(calls, 1);
 });
@@ -179,7 +180,7 @@ test("same draft edit key replays immutable historical version", async t => {
     headers: { "Cache-Control": "no-store" },
   }));
   const result = await updateMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited);
+    "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, edited);
   assert.equal(result.replay, true);
   assert.equal(result.offer.draftVersion, 2);
 });
@@ -198,11 +199,11 @@ test("edit rejects unapproved or malformed version and cross-Store response befo
   ]) {
     assert.equal(validMerchantCatalogDraftEdit(change), false);
     await assert.rejects(() => updateMerchantCatalogDraft(
-      "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", change));
+      "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, change));
   }
   assert.equal(calls, 0);
   await assert.rejects(() => updateMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited), {
+    "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, edited), {
     message: "OPERATION_RESULT_UNKNOWN",
   });
   assert.equal(calls, 1);
@@ -212,11 +213,11 @@ test("owner version conflict is explicit and a lost edit acknowledgement remains
     status: 409, headers: { "Cache-Control": "no-store" },
   }));
   await assert.rejects(() => updateMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited),
+    "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, edited),
     { message: "CATALOG_DRAFT_VERSION_CONFLICT" });
   fetch.mock.mockImplementation(async () => { throw Error("connection closed after PostgreSQL COMMIT"); });
   await assert.rejects(() => updateMerchantCatalogDraft(
-    "http://127.0.0.1:3202", "store-a", "of-new", "synthetic-bearer", edited),
+    "http://127.0.0.1:3202", "store-a", "of-new", fixtureBearer, edited),
     { message: "OPERATION_RESULT_UNKNOWN" });
 });
 
@@ -233,10 +234,10 @@ test("complete inventory summary verifies owner scope and counter invariants", a
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url,"http://127.0.0.1:3202/v1/stores/store-a/inventory-summary");
     assert.equal(init.method,"GET");
-    assert.equal(init.headers.Authorization,"Bearer synthetic-bearer");
+    assert.equal(init.headers.Authorization,"Bearer " + fixtureBearer);
     return Response.json(summary,{headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await readMerchantInventorySummary("http://127.0.0.1:3202","store-a","merchant-a","synthetic-bearer"),summary);
+  assert.deepEqual(await readMerchantInventorySummary("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer),summary);
 });
 
 test("draft history is scoped, paginated, exact and bound to the original owner request", async t => {
@@ -258,11 +259,11 @@ test("draft history is scoped, paginated, exact and bound to the original owner 
     calls++;
     assert.equal(url,"http://127.0.0.1:3202/v1/stores/store-a/catalog/of-a/draft-history?limit=1&beforeVersion=4");
     assert.equal(init.method,"GET");
-    assert.equal(init.headers.Authorization,"Bearer synthetic-bearer");
+    assert.equal(init.headers.Authorization,"Bearer " + fixtureBearer);
     return Response.json(history,{headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","of-a","merchant-a","synthetic-bearer",{limit:1,beforeVersion:"4"}),history);
-  await assert.rejects(()=>readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","../bad","merchant-a","synthetic-bearer"),{code:"INVALID_REQUEST"});
+  assert.deepEqual(await readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","of-a","merchant-a",fixtureBearer,{limit:1,beforeVersion:"4"}),history);
+  await assert.rejects(()=>readMerchantCatalogDraftHistory("http://127.0.0.1:3202","store-a","../bad","merchant-a",fixtureBearer),{code:"INVALID_REQUEST"});
   assert.equal(calls,1);
   assert.throws(()=>parseMerchantCatalogDraftHistory(history,"merchant-a","store-a","of-a",1,"3"),{code:"OWNER_RESPONSE_INVALID"});
 });
@@ -356,9 +357,9 @@ test("catalog actor context follows the DSH owner UTF-8 contract at every read b
   for (const actor of invalidActors) for (const read of reads) assert.throws(() => read(actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
   for (const actor of invalidActors) {
-    await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
-    await assert.rejects(readMerchantInventorySummary("http://127.0.0.1:3202", "store-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
-    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", actor, "synthetic"), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", actor, fixtureBearer), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantInventorySummary("http://127.0.0.1:3202", "store-a", actor, fixtureBearer), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", actor, fixtureBearer), { status: 400, code: "INVALID_REQUEST" });
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -366,7 +367,7 @@ test("catalog actor context follows the DSH owner UTF-8 contract at every read b
 
 test("catalog resource selectors and search cannot coerce caller values", async t => {
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
-  const origin = "http://127.0.0.1:3202", actor = "merchant-a", bearer = "synthetic";
+  const origin = "http://127.0.0.1:3202", actor = "merchant-a", bearer = fixtureBearer;
   for (const invalid of [123, null, ["store-a"], { toString: () => "store-a" }, "", "store-a/foreign"]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, storeId: invalid, items: [] }, actor, invalid), { status: 502 });
     await assert.rejects(listMerchantCatalog(origin, invalid, actor, bearer), { status: 400 });
@@ -385,7 +386,7 @@ test("catalog resource selectors and search cannot coerce caller values", async 
 test("catalog page admission binds owner rows and continuation to the requested keyset", async t => {
   const second = { ...offer, id: "of-b" };
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(page, { headers: { "Cache-Control": "no-store" } }));
-  const read = options => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", "synthetic-bearer", options);
+  const read = options => listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, options);
   for (const [body, options] of [
     [page, { cursor: "of-a", limit: 1 }],
     [page, { cursor: "of-b", limit: 1 }],
@@ -422,7 +423,7 @@ test("catalog transports a complete bounded fifty-row Unicode owner page", async
   });
   try {
     const origin = "http://127.0.0.1:" + server.address().port;
-    assert.deepEqual(await listMerchantCatalog(origin, "store-a", "merchant-a", "synthetic-bearer", {
+    assert.deepEqual(await listMerchantCatalog(origin, "store-a", "merchant-a", fixtureBearer, {
       limit: 50, signal: AbortSignal.timeout(3000),
     }), body);
     assert.deepEqual(calls, ["/v1/stores/store-a/catalog?limit=50"]);

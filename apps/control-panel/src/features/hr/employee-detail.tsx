@@ -1,10 +1,12 @@
-import { type CompanyEmployeeRegistrationAudit, DshPublicError, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId } from "@bthwani/dsh";
+import { type CompanyEmployeeRegistrationAudit, DshPublicError, type EmployeeProfileHistory, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges } from "@bthwani/dsh";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { correctEmployeeProfile } from "./correct-employee-profile-action";
 import { employeeOwner } from "./employee-owner";
+import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
-export default async function EmployeeDetail({ id }: Readonly<{ id: string }>) {
+export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>) {
   const owner = await employeeOwner();
   if (owner.status !== "available") {
     const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية من Identity."
@@ -29,6 +31,14 @@ export default async function EmployeeDetail({ id }: Readonly<{ id: string }>) {
       }
     }
   }
+  let history: EmployeeProfileHistory | undefined;
+  const cursor = beforeVersion === undefined ? undefined : Number(beforeVersion);
+  if (beforeVersion !== undefined && (!/^[1-9][0-9]*$/.test(beforeVersion) || !Number.isSafeInteger(cursor) || cursor! < 2)) return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
+  try {
+    history = await listCompanyEmployeeProfileChanges(owner.origin, owner.bearer, id, cursor, AbortSignal.timeout(8000));
+  } catch (error) {
+    if (error instanceof DshPublicError && [401, 403].includes(error.status)) return <UnavailableRecord message="انتهت صلاحية الموارد البشرية." />;
+  }
   let record: Awaited<ReturnType<typeof getCompanyEmployee>>;
   try {
     record = await getCompanyEmployee(owner.origin, owner.bearer, id, AbortSignal.timeout(8000));
@@ -50,6 +60,20 @@ export default async function EmployeeDetail({ id }: Readonly<{ id: string }>) {
         {record.endDate ? <><dt>انتهاء العمل</dt><dd><time dir="ltr" dateTime={record.endDate}>{record.endDate}</time></dd></> : null}
         <dt>معرّف سجل الموظف</dt><dd><code dir="ltr">{record.id}</code></dd>
       </dl>
+      <EmployeeProfileForm key={owner.actorId + ":" + record.id + ":" + record.version} employee={record}
+        submit={correctEmployeeProfile.bind(null, owner.actorId, record.id, record.version)} />
+      <section aria-labelledby="employee-profile-history">
+        <h2 id="employee-profile-history">سجل تصحيحات الملف الوظيفي</h2>
+        {history ? history.items.length ? history.items.map(event => <article key={event.version}>
+          <h3>الإصدار {event.version}</h3>
+          <p>{event.reason} — <time dateTime={event.recordedAt}>{event.recordedAt}</time></p>
+          <p>المنفذ: <code dir="ltr">{event.changedByActorId}</code></p>
+          <p>السابق: {event.before.displayName} · {event.before.department} · {event.before.jobTitle}</p>
+          <p>اللاحق: {event.after.displayName} · {event.after.department} · {event.after.jobTitle}</p>
+        </article>) : <p>لا توجد تصحيحات مسجلة.</p> : <p role="status">تعذرت قراءة سجل التصحيحات.</p>}
+        {history?.nextBeforeVersion && <a href={"/hr/employees/" + record.id + "?beforeVersion=" + history.nextBeforeVersion}>التغييرات الأقدم</a>}
+        {beforeVersion !== undefined && <a href={"/hr/employees/" + record.id}>أحدث التغييرات</a>}
+      </section>
       <section aria-labelledby="employee-registration-heading">
         <h2 id="employee-registration-heading">سجل إنشاء الموظف</h2>
         {registration ? <dl className={styles.details}>

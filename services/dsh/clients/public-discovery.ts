@@ -2,7 +2,7 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { configuredOrigin, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
@@ -26,6 +26,12 @@ export interface PublicOffer {
   priceYer: number | string;
   available: true;
 }
+export interface MarketplaceOffer {
+  offer: PublicOffer;
+  storeName: string;
+  cityId: string;
+  verticalId: string;
+}
 export interface PublicOfferEstimate {
   storeId: string;
   offerId: string;
@@ -43,7 +49,6 @@ export interface PublicPage<T> {
 type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
 type SearchPaging = Paging & { query?: string };
 
-const publicId = /^[a-z0-9-]{1,64}$/;
 const cursorPattern = /^[A-Za-z0-9_-]{1,512}$/;
 const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
 const maxPriceYer = 9223372036854775807n;
@@ -57,9 +62,6 @@ function assertCurrent(signal?: AbortSignal): void {
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
-}
-export function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && publicId.test(value);
 }
 
 /** Stable public Customer route, not publication or checkout authority. */
@@ -127,20 +129,20 @@ export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["pri
 }
 
 const publicResponseByteLimit = 65536;
-type PublicReadKind = "page" | "detail" | "offer" | "estimate";
+type PublicReadKind = "page" | "marketplace-page" | "detail" | "offer" | "estimate";
 
-function publicFailure(status: number, kind: PublicReadKind, code: unknown): DshPublicError {
-  // Withdrawal is authoritative even when a gateway replaces the error body.
-  if (status === 404) return new DshPublicError(status, "NOT_FOUND");
-  const admitted = typeof code === "string" && (
-    (status === 400 && ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"].includes(code)) ||
-    (status === 403 && code === "ORIGIN_NOT_ALLOWED") ||
-    (status === 405 && code === "METHOD_NOT_ALLOWED") ||
-    (status === 409 && ((kind === "page" && code === "STALE_CURSOR") ||
-      (kind === "estimate" && code === "INSUFFICIENT_AVAILABLE_QUANTITY"))) ||
-    (status === 503 && code === "OWNER_UNAVAILABLE")
-  );
-  return new DshPublicError(status, admitted ? code : "OWNER_READ_FAILED");
+// Only documented status/operation pairs can supply a body-dependent recovery
+// instruction. All other failures are settled from headers without reading.
+function publicRecoveryCodes(status: number, kind: PublicReadKind): readonly string[] {
+  switch (status) {
+    case 400: return ["INVALID_REQUEST", "INVALID_CITY", "INVALID_VERTICAL", "INVALID_SEARCH", "INVALID_CURSOR", "INVALID_LIMIT"];
+    case 403: return ["ORIGIN_NOT_ALLOWED"];
+    case 405: return ["METHOD_NOT_ALLOWED"];
+    case 409: return kind === "page" || kind === "marketplace-page" ? ["STALE_CURSOR"] :
+      kind === "estimate" ? ["INSUFFICIENT_AVAILABLE_QUANTITY"] : [];
+    case 503: return ["OWNER_UNAVAILABLE"];
+    default: return [];
+  }
 }
 
 async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): Promise<unknown> {
@@ -157,25 +159,33 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
   }
   return consumeOwnerResponse(response, async () => {
     assertCurrent(signal);
-    const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    const status = response.status;
+    // A withdrawn resource cannot be restored by an error document. Discard
+    // its body immediately; a stalled body must not mask current withdrawal.
+    if (status === 404) throw new DshPublicError(status, "NOT_FOUND");
     if (!response.ok) {
-      let code: unknown;
-      if (mediaType === "application/json") {
+      const codes = publicRecoveryCodes(status, kind);
+      let code = "OWNER_READ_FAILED";
+      if (codes.length !== 0) {
         try {
           const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
-          if (body && onlyKeys(body, ["error"])) code = body.error;
+          if (body && onlyKeys(body, ["error"]) && typeof body.error === "string" && codes.includes(body.error)) {
+            code = body.error;
+          }
         } catch { /* No recovery instruction from an invalid error receipt. */ }
+        assertCurrent(signal);
       }
-      assertCurrent(signal);
-      throw publicFailure(response.status, kind, code);
+      throw new DshPublicError(status, code);
     }
-    if (response.status !== 200 || mediaType !== "application/json" ||
-      ((kind === "estimate" || kind === "offer") && response.headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
-      throw invalidReceipt();
-    }
+    if (status !== 200) throw invalidReceipt();
+    // The existing bounded decoder alone admits the media type, framing,
+    // Unicode and JSON. Detail prices and estimates also require no-store.
+    const representation = kind === "estimate" || kind === "offer" || kind === "marketplace-page" ? "private-json" : "json";
+    // A marketplace page adds bounded Store display names to up to 50 Offers.
+    const byteLimit = kind === "marketplace-page" ? 131072 : publicResponseByteLimit;
     let value: unknown;
     try {
-      value = await readBoundedOwnerJSON(response, publicResponseByteLimit, publicResponseByteLimit, signal);
+      value = await readBoundedOwnerJSON(response, byteLimit, byteLimit, signal, representation);
     } catch {
       assertCurrent(signal);
       throw invalidReceipt();
@@ -205,6 +215,11 @@ function isOffer(value: unknown): value is PublicOffer {
     onlyKeys(v, ["id", "storeId", "name", "variantId", "priceYer", "available"]) &&
     isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
     isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
+}
+function isMarketplaceOffer(value: unknown): value is MarketplaceOffer {
+  const v = record(value);
+  return v !== null && onlyKeys(v, ["offer", "storeName", "cityId", "verticalId"]) &&
+    isOffer(v.offer) && isPublicName(v.storeName, 120) && isPublicId(v.cityId) && isPublicId(v.verticalId);
 }
 function readPage<T>(
   value: unknown, options: Paging, validate: (v: unknown) => v is T,
@@ -302,6 +317,25 @@ export async function listPublicStores(
   if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
   pageParameters(url, request);
   return readPage(await ownerRead(url, "page", request.signal), request, isStore, item => item.id,
+    item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
+}
+
+export async function listMarketplaceOffers(
+  baseUrl: string, cityId: string, options: SearchPaging & { verticalId?: string } = {},
+): Promise<PublicPage<MarketplaceOffer>> {
+  const request = { ...options };
+  validateCityId(cityId);
+  validatePublicPaging(request);
+  validatePublicSearch(request.query);
+  if (request.verticalId !== undefined && !isPublicId(request.verticalId)) {
+    throw new DshPublicError(400, "INVALID_VERTICAL");
+  }
+  const url = endpoint(baseUrl, dshOperations.listMarketplaceOffers.path);
+  url.searchParams.set("city_id", cityId);
+  searchParameter(url, request);
+  if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
+  pageParameters(url, request);
+  return readPage(await ownerRead(url, "marketplace-page", request.signal), request, isMarketplaceOffer, item => item.offer.id,
     item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
 

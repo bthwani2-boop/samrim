@@ -30,7 +30,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("dedicated synthetic PostgreSQL URL absent")
 	}
-	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR")) {
+	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
 		t.Fatal("refusing any non-dedicated Captain PostgreSQL destination")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -40,14 +40,6 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil ||
-		databaseName != "refoundation_captain_agent02" {
-		t.Fatal("disposable DB identity mismatch")
-	}
 	suffix := make([]byte, 6)
 	if _, err = rand.Read(suffix); err != nil {
 		t.Fatal(err)
@@ -104,15 +96,15 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		page.Items[0].Phone != candidate.Phone || page.Items[0].Contacted {
 		t.Fatalf("durable readback with dedupe: %+v %v", page, err)
 	}
-	_, err = NewInterestService(interestIdentity{allow: false}, repo).List(ctx, "operator-test-token", InterestFilter{Limit: 20})
+	_, err = NewInterestService(interestIdentity{allow: false}, repo).List(ctx, testfixture.Bearer("operator-test-token"), InterestFilter{Limit: 20})
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("unpermitted operator could read personal data: %v", err)
 	}
-	entry, err := svc.MarkContacted(ctx, "operator-test-token", page.Items[0].ID)
+	entry, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
 	if err != nil || !entry.Contacted {
 		t.Fatalf("mark contacted: %+v %v", entry, err)
 	}
-	again, err := svc.MarkContacted(ctx, "operator-test-token", page.Items[0].ID)
+	again, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
 	if err != nil || !again.Contacted {
 		t.Fatalf("repeat marking: %+v %v", again, err)
 	}
@@ -209,5 +201,84 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if err = reader.QueryRowContext(ctx, "SELECT count(*) FROM pg_temp.captain_interest").Scan(&temporaryCount); err != nil || temporaryCount != 0 {
 		t.Fatalf("temporary table unexpectedly mutated: %d %v", temporaryCount, err)
 	}
+	t.Run("authority-loss-durable", func(t *testing.T) {
+		fourth := candidate
+		fourth.Phone = "774444444"
+		if e := repo.Insert(ctx, fourth); e != nil {
+			t.Fatal(e)
+		}
+		page, e := stored.List(ctx, InterestFilter{Limit: 20})
+		if e != nil || len(page.Items) != 4 || page.Items[0].Phone != fourth.Phone || page.Items[0].Contacted {
+			t.Fatalf("authority transition fixture: %+v %v", page, e)
+		}
+		id := page.Items[0].ID
+		operator := Actor{ID: "operator-1", Role: "operator"}
+		expectError := func(method, path, body string, status int, code string) {
+			t.Helper()
+			authority := &transitionAuthority{initial: operator, next: operator, revokePermission: true}
+			res := interestCall(NewInterestHTTPHandler(NewInterestService(authority, repo)), method, path, body, "operator-test-token")
+			if res.Code != status || strings.TrimSpace(res.Body.String()) != `{"error":"`+code+`"}` ||
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 || authority.permissions != 2 {
+				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d permissions=%d", method, path, res.Code, res.Body, authority.resolves, authority.permissions)
+			}
+		}
+		expectError(http.MethodGet, OperatorCaptainInterestPath, "", http.StatusForbidden, "FORBIDDEN")
+		path := OperatorCaptainInterestPath + "/" + strconv.FormatInt(id, 10) + "/contact"
+		expectError(http.MethodPatch, path, `{"contacted":true}`, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		var contactedAt, recoveredAt time.Time
+		var contactedBy, recoveredBy string
+		query := "SELECT contacted_at, contacted_by_actor FROM " + escaped + ".captain_interest WHERE id=$1"
+		if e := reader.QueryRowContext(ctx, query, id).Scan(&contactedAt, &contactedBy); e != nil || contactedAt.IsZero() || contactedBy != operator.ID {
+			t.Fatalf("unknown contact result lost durable state: %v %q %v", contactedAt, contactedBy, e)
+		}
+		res := interestCall(handler, http.MethodPatch, path, `{"contacted":true}`, "operator-test-token")
+		if res.Code != http.StatusOK {
+			t.Fatalf("authorized contact recovery: %d %s", res.Code, res.Body)
+		}
+		if e := reader.QueryRowContext(ctx, query, id).Scan(&recoveredAt, &recoveredBy); e != nil || !recoveredAt.Equal(contactedAt) || recoveredBy != contactedBy {
+			t.Fatalf("recovery changed first contact: %v %q %v", recoveredAt, recoveredBy, e)
+		}
+	})
+	t.Run("exact-interest-identity", func(t *testing.T) {
+		const max int64 = 9007199254740991
+		// This sequence belongs solely to the disposable fixture.
+		if _, e := db.ExecContext(ctx, "ALTER TABLE "+escaped+".captain_interest ALTER COLUMN id RESTART WITH 9007199254740990"); e != nil {
+			t.Fatal(e)
+		}
+		for _, phone := range []string{"775555555", "776666666"} {
+			entry := candidate
+			entry.Phone = phone
+			if e := repo.Insert(ctx, entry); e != nil {
+				t.Fatal(e)
+			}
+		}
+		page, e := stored.List(ctx, InterestFilter{Limit: 1})
+		if e != nil || len(page.Items) != 1 || page.Items[0].ID != max || page.NextCursor != "9007199254740991" {
+			t.Fatalf("last exact page: %#v %v", page, e)
+		}
+		page, e = stored.List(ctx, InterestFilter{Limit: 1, BeforeID: max})
+		if e != nil || len(page.Items) != 1 || page.Items[0].ID != max-1 {
+			t.Fatalf("exact continuation: %#v %v", page, e)
+		}
+		if _, e = stored.MarkContacted(ctx, max+1, "operator-1"); !errors.Is(e, ErrInvalidChange) {
+			t.Fatalf("unsafe contact: %v", e)
+		}
+		row, e := stored.MarkContacted(ctx, max, "operator-1")
+		if e != nil || row.ID != max || !row.Contacted {
+			t.Fatalf("exact contact: %#v %v", row, e)
+		}
+		if _, e = db.ExecContext(ctx, "UPDATE "+escaped+".captain_interest SET id=9007199254740992 WHERE id=9007199254740991"); e == nil {
+			t.Fatal("unsafe explicit id update committed")
+		}
+		excess := candidate
+		excess.Phone = "779999999"
+		if e = repo.Insert(ctx, excess); e == nil {
+			t.Fatal("exhausted sequence allocated an unsafe id")
+		}
+		var persisted int
+		if e = reader.QueryRowContext(ctx, "SELECT count(*) FROM "+escaped+".captain_interest WHERE id > $1 OR phone=$2", max, excess.Phone).Scan(&persisted); e != nil || persisted != 0 {
+			t.Fatalf("unsafe durable rows: %d %v", persisted, e)
+		}
+	})
 }
 func boolPtr(v bool) *bool { return &v }

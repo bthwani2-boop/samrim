@@ -1,4 +1,5 @@
-import { DshPublicError, isDateTime, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isDateTime, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -27,7 +28,6 @@ export type OperatorStoreRegistrationResult = {
   replay: boolean;
 };
 
-const publicId = /^[a-z0-9-]{1,64}$/;
 const operationId = /^[A-Za-z0-9._-]{8,128}$/;
 const termsVersionRule = /^[a-z0-9._-]{3,80}$/;
 const basePolicyKeys = ["cityId", "relation", "version", "enabled"];
@@ -50,9 +50,6 @@ function dataRecord(value: unknown, required: readonly string[], optional: reado
     return required.every(key => Object.hasOwn(result, key)) ? result : null;
   } catch { return null; }
 }
-function validCity(city: unknown): city is string {
-  return typeof city === "string" && publicId.test(city);
-}
 function validRelation(relation: unknown): relation is StoreRegistrationRelation {
   return relation === "MARKETPLACE" || relation === "DIRECT";
 }
@@ -71,16 +68,15 @@ function validReason(value: unknown): value is string {
   return boundedText(value, 300) && !/\p{Cc}/u.test(trimOwnerWhitespace(value));
 }
 
-export { validOwnerActorId as isStoreRegistrationPolicyActor };
 
 function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null {
   const p = dataRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
-  if (!p || !validCity(p.cityId) || !validRelation(p.relation) ||
+  if (!p || !isPublicId(p.cityId) || !validRelation(p.relation) ||
     !version(p.version) || typeof p.enabled !== "boolean" || (p.enabled && p.version === Number.MAX_SAFE_INTEGER)) return null;
   const base = { cityId: p.cityId, relation: p.relation, version: p.version, enabled: p.enabled };
   if (p.version === 0) return p.enabled === false && Object.keys(p).length === basePolicyKeys.length ? base : null;
   if (typeof p.termsVersion !== "string" || !termsVersionRule.test(p.termsVersion) ||
-    !validTerms(p.termsText) || !validOwnerActorId(p.changedByActor) ||
+    !validTerms(p.termsText) || !isIdentityActorId(p.changedByActor) ||
     !isDateTime(p.updatedAt) || (Object.hasOwn(p, "changeReason") && !validReason(p.changeReason))) return null;
   // Retained policies may omit an old audit reason. They are readable, but
   // cannot confirm a new command.
@@ -141,8 +137,8 @@ export function matchesOperatorStoreRegistrationChange(
 }
 
 function scopedPath(cityId: string, relation: StoreRegistrationRelation, path: string, bearer: string): string {
-  if (!validCity(cityId) || !validRelation(relation)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
+  if (!isPublicId(cityId) || !validRelation(relation)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   return path.replace("{cityID}", cityId).replace("{relation}", relation);

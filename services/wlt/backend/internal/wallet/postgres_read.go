@@ -19,37 +19,95 @@ func validFinancialInstant(at time.Time) bool {
 	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
 }
 
-func NewHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	mux, err := newWalletHandler(db, identityOrigin, false, dshOrigin...)
+// NewHandler mounts one canonical read/write serving mux in either isolated mode.
+// The entrypoint supplies the existing readiness callback; its database
+// admission remains independent of financial authorization.
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc) (http.Handler, error) {
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
 	if err != nil {
 		return nil, err
 	}
-	return mux, nil
+	mux, err := newWalletHandler(db, identityOrigin, containerMode, dshOrigin)
+	if err != nil {
+		return nil, err
+	}
+	mountAgreementCommandRoutes(mux,
+		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
+		},
+		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
+		},
+		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+			return recordAgreementProposal(ctx, db, peers, token, p)
+		},
+	)
+	if health != nil {
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", "GET")
+				failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+				return
+			}
+			if !admitWalletRead(r, false) {
+				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+				return
+			}
+			health(w, r)
+		})
+	}
+	return canonicalWalletPaths(mux), nil
 }
 
-// NewContainerHandler permits only the named, internal synthetic Identity service.
-// It does not expand the local CLI or preview origin trust boundary.
-func NewContainerHandler(db *sql.DB, identityOrigin string, dshOrigin ...string) (http.Handler, error) {
-	mux, err := newWalletHandler(db, identityOrigin, true, dshOrigin...)
+// The projection and its catalog admission use one actual PostgreSQL
+// connection. READ COMMITTED provides fresh observations around the bounded
+// projection read, including after a lock wait. No financial read can publish
+// a result from a rejected transaction. Identity and DSH are still checked
+// independently by the existing HTTP authority boundary.
+func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.Tx) (T, error)) (T, error) {
+	var empty T
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return empty, err
 	}
-	return mux, nil
+	defer tx.Rollback()
+	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+		return empty, err
+	}
+	result, err := read(tx)
+	if err != nil {
+		return empty, err
+	}
+	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+		return empty, err
+	}
+	if err := tx.Commit(); err != nil {
+		return empty, err
+	}
+	return result, nil
 }
 
 func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
 	if db == nil {
-		return nil, errors.New("WLT balance reader unavailable")
+		return nil, errors.New("WLT financial reader unavailable")
 	}
 	return newHandlerWithHistoryMode(identityOrigin, func(ctx context.Context, actorID string) (walletAmounts, error) {
-		var balance walletAmounts
-		err := db.QueryRowContext(ctx, balanceSQL, actorID).Scan(&balance.Posted, &balance.Available)
-		return balance, err
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
+			var balance walletAmounts
+			err := tx.QueryRowContext(ctx, balanceSQL, actorID).Scan(&balance.Posted, &balance.Available)
+			return balance, err
+		})
 	}, func(ctx context.Context, actorID string, cursor *historyCursor) (fundingHistory, error) {
-		return readFundingHistory(ctx, db, actorID, cursor)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (fundingHistory, error) {
+			return readFundingHistory(ctx, tx, actorID, cursor)
+		})
 	}, func(ctx context.Context, storeID string) (agreementResult, error) {
-		return readAgreement(ctx, db, storeID)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (agreementResult, error) {
+			return readAgreement(ctx, tx, storeID)
+		})
 	}, func(ctx context.Context, actor, checkout string) (allocationReadback, error) {
-		return readOrderPaymentAllocation(ctx, db, actor, checkout)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (allocationReadback, error) {
+			return readOrderPaymentAllocation(ctx, tx, actor, checkout)
+		})
 	}, containerMode, dshOrigin...)
 }

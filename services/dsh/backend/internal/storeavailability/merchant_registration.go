@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -26,7 +28,6 @@ var (
 	ErrRegistrationPolicyChanged   = errors.New("STORE_REGISTRATION_POLICY_CHANGED")
 )
 var termsVersionRule = regexp.MustCompile(`^[a-z0-9._-]{3,80}$`)
-var registrationPublicID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 // A Store is a DSH resource, never the Merchant's Identity account.
 type MerchantRegistrationRequest struct {
@@ -68,7 +69,7 @@ type MerchantStoreRegistrar struct {
 }
 
 func NewMerchantStoreRegistrar(identity IdentitySessions, grants *PostgresStoreGrants) (*MerchantStoreRegistrar, error) {
-	if identity == nil || grants == nil || grants.db == nil || !postgresSchemaRule.MatchString(grants.schema) {
+	if identity == nil || grants == nil || grants.db == nil || !ownerschema.Valid(grants.schema) {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	return &MerchantStoreRegistrar{identity: identity, grants: grants}, nil
@@ -92,12 +93,26 @@ func (s *MerchantStoreRegistrar) actor(ctx context.Context, token string) (strin
 	}
 	return a.Subject, nil
 }
+
+// Revalidate the exact authenticated actor before releasing owner data or a
+// command decision. A failed Identity lookup is not proof of revocation.
+func (s *MerchantStoreRegistrar) confirmMerchantActor(ctx context.Context, token, actor string) error {
+	current, err := s.actor(ctx, token)
+	if errors.Is(err, ErrIdentityUnavailable) {
+		return ErrIdentityUnavailable
+	}
+	if err != nil || current != actor {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
 func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 	name := strings.TrimSpace(v.Name)
 	if !operationIDRule.MatchString(v.OperationID) || len([]rune(name)) < 1 ||
 		len([]rune(name)) > 120 || !utf8.ValidString(name) ||
 		strings.ContainsFunc(v.Name, unicode.IsControl) ||
-		!registrationPublicID.MatchString(v.CityID) || !registrationPublicID.MatchString(v.VerticalID) ||
+		!publicid.Valid(v.CityID) || !publicid.Valid(v.VerticalID) ||
 		(v.Relation != "MARKETPLACE" && v.Relation != "DIRECT") ||
 		v.Latitude == nil || v.Longitude == nil || math.IsNaN(*v.Latitude) || math.IsInf(*v.Latitude, 0) ||
 		math.IsNaN(*v.Longitude) || math.IsInf(*v.Longitude, 0) ||
@@ -111,8 +126,12 @@ func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 // Options are read from active DSH city/vertical registries and explicitly enabled
 // versioned Store-admission policies. No client invents a city, fee or relation.
 func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (MerchantRegistrationOptions, error) {
-	if _, err := s.actor(ctx, token); err != nil {
+	actor, err := s.actor(ctx, token)
+	if err != nil {
 		return MerchantRegistrationOptions{}, err
+	}
+	if s.grants == nil || s.grants.db == nil {
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -125,19 +144,19 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
         JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.service_cities c ON c.id=p.city_id WHERE p.enabled AND c.active
         ORDER BY p.city_id,p.relation LIMIT 101`)
 	if err != nil {
-		return result, ErrStoreOwnerUnavailable
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	for rows.Next() {
 		if len(result.Choices) >= 100 {
 			rows.Close()
-			return result, ErrStoreOwnerUnavailable
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
 		var choice MerchantRegistrationChoice
 		if err = rows.Scan(&choice.CityID, &choice.Relation, &choice.PolicyVersion, &choice.TermsVersion, &choice.TermsText); err != nil {
 			rows.Close()
-			return result, ErrStoreOwnerUnavailable
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
-		if !validRegistrationRevision(choice.PolicyVersion, true) {
+		if !validRegistrationRevision(choice.PolicyVersion, true) || !publicid.Valid(choice.CityID) || !validRegistrationRelation(choice.Relation) || !termsVersionRule.MatchString(choice.TermsVersion) || !utf8.ValidString(choice.TermsText) || strings.TrimSpace(choice.TermsText) == "" || utf8.RuneCountInString(choice.TermsText) > 4000 || strings.ContainsRune(choice.TermsText, 0) {
 			rows.Close()
 			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
@@ -146,28 +165,32 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return result, ErrStoreOwnerUnavailable
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	rows, err = tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.verticals WHERE active ORDER BY id LIMIT 101`)
 	if err != nil {
-		return result, ErrStoreOwnerUnavailable
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	for rows.Next() {
 		if len(result.Verticals) >= 100 {
 			rows.Close()
-			return result, ErrStoreOwnerUnavailable
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
 		var id string
 		if err = rows.Scan(&id); err != nil {
 			rows.Close()
-			return result, ErrStoreOwnerUnavailable
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
+		}
+		if !publicid.Valid(id) {
+			rows.Close()
+			return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 		}
 		result.Verticals = append(result.Verticals, id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return result, ErrStoreOwnerUnavailable
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
 	// A city/relation policy is not actionable without an active vertical.
 	// Keep the empty vertical list so clients can distinguish the cause.
@@ -175,7 +198,10 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 		result.Choices = []MerchantRegistrationChoice{}
 	}
 	if err = tx.Commit(); err != nil {
-		return result, ErrStoreOwnerUnavailable
+		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
+	}
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+		return MerchantRegistrationOptions{}, err
 	}
 	return result, nil
 }
@@ -184,12 +210,15 @@ func (s *MerchantStoreRegistrar) readRegisteredStore(ctx context.Context, tx *sq
 	var store MerchantStore
 	var owner string
 	err := tx.QueryRowContext(ctx, `SELECT id,name,relation,published,owner_actor_id
-        FROM `+pq.QuoteIdentifier(s.grants.schema)+`.stores WHERE id=$1`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
+        FROM `+pq.QuoteIdentifier(s.grants.schema)+`.stores WHERE id=$1 FOR SHARE`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
 	if err != nil {
 		return MerchantStore{}, ErrStoreOwnerUnavailable
 	}
 	if owner != actorID {
 		return MerchantStore{}, ErrForbidden
+	}
+	if store.ID != storeID || !store.valid() {
+		return MerchantStore{}, ErrStoreOwnerUnavailable
 	}
 	return store, nil
 }
@@ -212,16 +241,39 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	}
 	sum := sha256.Sum256(body)
 	fingerprint := hex.EncodeToString(sum[:])
+	if s.grants == nil || s.grants.db == nil {
+		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
+	}
 	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84925, hashtext($1))", actorID); err != nil {
+	result, decisionErr := s.registerInTransaction(ctx, tx, actorID, input, fingerprint)
+	// Even a private business refusal must be scoped to the same current actor.
+	// A failed confirmation before commit rolls back every provisional effect.
+	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
+		return MerchantRegistrationResult{}, err
+	}
+	if decisionErr != nil {
+		return MerchantRegistrationResult{}, decisionErr
+	}
+	if err := tx.Commit(); err != nil {
+		return MerchantRegistrationResult{}, ErrUnknownResult
+	}
+	// A committed result cannot be recast as a refusal or leaked after authority loss.
+	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
+		return MerchantRegistrationResult{}, ErrUnknownResult
+	}
+	return result, nil
+}
+
+func (s *MerchantStoreRegistrar) registerInTransaction(ctx context.Context, tx *sql.Tx, actorID string, input MerchantRegistrationRequest, fingerprint string) (MerchantRegistrationResult, error) {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84925, hashtext($1))", actorID); err != nil {
 		return MerchantRegistrationResult{}, ErrStoreOwnerUnavailable
 	}
 	var previousHash, storeID string
-	err = tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands
         WHERE actor_id=$1 AND operation_id=$2`, actorID, input.OperationID).Scan(&previousHash, &storeID)
 	if err == nil {
 		if previousHash != fingerprint {
@@ -230,9 +282,6 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		store, readErr := s.readRegisteredStore(ctx, tx, storeID, actorID)
 		if readErr != nil {
 			return MerchantRegistrationResult{}, readErr
-		}
-		if err = tx.Commit(); err != nil {
-			return MerchantRegistrationResult{}, ErrUnknownResult
 		}
 		return MerchantRegistrationResult{Store: store, Replay: true}, nil
 	}
@@ -303,9 +352,6 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	if err != nil {
 		return MerchantRegistrationResult{}, ErrUnknownResult
 	}
-	if err = tx.Commit(); err != nil {
-		return MerchantRegistrationResult{}, ErrUnknownResult
-	}
 	return MerchantRegistrationResult{Store: MerchantStore{
 		ID: storeID, Name: input.Name, Relation: input.Relation, Published: false,
 	}, Replay: false}, nil
@@ -322,6 +368,9 @@ func (s *MerchantStoreRegistrar) Receipt(ctx context.Context, token, operationID
 	if !operationIDRule.MatchString(operationID) {
 		return MerchantRegistrationReceipt{}, ErrRegistrationInvalid
 	}
+	if s.grants == nil || s.grants.db == nil {
+		return MerchantRegistrationReceipt{}, ErrStoreOwnerUnavailable
+	}
 	result := MerchantRegistrationReceipt{OperationID: operationID}
 	err = s.grants.db.QueryRowContext(ctx, `SELECT s.id,s.name,s.relation,s.published
 		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_commands c JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.stores s ON s.id=c.store_id
@@ -331,15 +380,14 @@ func (s *MerchantStoreRegistrar) Receipt(ctx context.Context, token, operationID
 		return MerchantRegistrationReceipt{}, ErrStoreOwnerUnavailable
 	}
 	absent := errors.Is(err, sql.ErrNoRows)
-	current, err := s.actor(ctx, token)
-	if err != nil {
+	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
 		return MerchantRegistrationReceipt{}, err
-	}
-	if current != actorID {
-		return MerchantRegistrationReceipt{}, ErrForbidden
 	}
 	if absent {
 		return MerchantRegistrationReceipt{}, ErrRegistrationReceiptNotFound
+	}
+	if !result.Store.valid() {
+		return MerchantRegistrationReceipt{}, ErrStoreOwnerUnavailable
 	}
 	return result, nil
 }
@@ -353,7 +401,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
@@ -371,7 +419,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
@@ -390,7 +438,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrForbidden)
 			return
 		}
-		bearer, ok := bearerToken(r)
+		bearer, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return

@@ -438,6 +438,28 @@ func TestMerchantStandingRejectsAmbiguousOwnerWire(t *testing.T) {
 	}
 }
 
+func TestMerchantStandingRejectsMalformedSiblingBeforeAuthority(t *testing.T) {
+	for _, body := range []string{
+		`{"actorId":"merchant-one","stores":[{"id":"store-a","name":"Valid","relation":"DIRECT","published":true},{"id":"store-b","name":"a\u0085b","relation":"DIRECT","published":true}]}`,
+		`{"actorId":"merchant-one","stores":[{"id":"store-a","name":"Valid","relation":"DIRECT","published":true},{"id":"store-b","name":"a\u0000b","relation":"DIRECT","published":false}]}`,
+	} {
+		owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		reader, err := newIdentityReader(owner.URL, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relation, status := ownedStoreRelation(t.Context(), reader, owner.URL+merchantStandingPath, "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "merchant-one", "store-a")
+		owner.Close()
+		if relation != "" || status != 503 {
+			t.Errorf("invalid sibling admitted: %d %s", status, relation)
+		}
+	}
+}
+
 func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 	const session = `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
@@ -1163,7 +1185,8 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 	}{
 		{"exact maximum", "", func(*fundingHistory) {}, 200},
 		{"empty", "", func(p *fundingHistory) { p.Items = []fundingTransaction{} }, 200},
-		{"reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"partial reversal", cursor, func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 200},
+		{"complete orphan reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &original }, 503},
 		{"equal instant lower ID", cursor, func(*fundingHistory) {}, 200},
 		{"full continuation", "", func(p *fundingHistory) {
 			for n := 98; n >= 90; n-- {
@@ -1189,6 +1212,27 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		{"non UTC", "", func(p *fundingHistory) { p.Items[0].PostedAt = stamp.In(time.FixedZone("offset", 3600)) }, 503},
 		{"self reversal", "", func(p *fundingHistory) { p.Items[0].ReversesFundingID = &p.Items[0].FundingID }, 503},
 		{"invalid reversal ID", "", func(p *fundingHistory) { bad := "bad"; p.Items[0].ReversesFundingID = &bad }, 503},
+		{"exact reversal pair", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: original, AmountYER: first.AmountYER, PostedAt: stamp})
+		}, 200},
+		{"wrong reversal amount", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: original, AmountYER: "1", PostedAt: stamp})
+		}, 503},
+		{"duplicate reversal target", "", func(p *fundingHistory) {
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: "funding-0098", AmountYER: first.AmountYER, PostedAt: stamp, ReversesFundingID: &original})
+		}, 503},
+		{"reversal of reversal", "", func(p *fundingHistory) {
+			target := first.FundingID
+			p.Items[0].ReversesFundingID = &original
+			p.Items = append(p.Items, fundingTransaction{FundingID: "funding-0098", AmountYER: first.AmountYER, PostedAt: stamp, ReversesFundingID: &target})
+		}, 503},
+		{"reversal precedes original", "", func(p *fundingHistory) {
+			p.Items[0].FundingID = original
+			p.Items = append(p.Items, fundingTransaction{FundingID: first.FundingID, AmountYER: first.AmountYER, PostedAt: stamp.Add(-time.Second), ReversesFundingID: &original})
+		}, 503},
 		{"duplicate ID", "", func(p *fundingHistory) {
 			row := first
 			row.PostedAt = stamp.Add(-time.Second)
@@ -1262,3 +1306,234 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		})
 	}
 }
+
+func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	var ownerCalls atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ownerCalls.Add(1)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
+	}))
+	defer owner.Close()
+	mux, err := newHandlerWithHistoryMode(owner.URL, func(context.Context, string) (walletAmounts, error) {
+		t.Fatal("unauthenticated request reached financial balance")
+		return walletAmounts{}, nil
+	}, nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commandCalls atomic.Int32
+	deniedDecision := func(context.Context, string, AgreementDecision) (string, error) {
+		commandCalls.Add(1)
+		return "", ErrAgreementUnauthorized
+	}
+	deniedProposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+		commandCalls.Add(1)
+		return AgreementProposalReceipt{}, ErrAgreementUnauthorized
+	}
+	mountAgreementCommandRoutes(mux, deniedDecision, deniedDecision, deniedProposal)
+	handler := canonicalWalletPaths(mux)
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, "/v1/wallets/me", ""},
+		{http.MethodGet, "/v1/wallets/me/transactions", ""},
+		{http.MethodGet, "/v1/wallets/me/order-payment-allocations/checkout-0001", ""},
+		{http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", ""},
+		{http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", ""},
+		{http.MethodPost, merchantDecisionPath, validDecisionBody},
+		{http.MethodPost, financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)},
+		{http.MethodPost, proposalPath, proposalBody},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			for _, tc := range []struct {
+				values    []string
+				canonical bool
+			}{
+				{nil, false}, {[]string{""}, false}, {[]string{"Bearer malformed"}, false},
+				{[]string{token, token}, false}, {[]string{token + "="}, false},
+				{[]string{"Bearer " + strings.Repeat("A", 42) + "B"}, false},
+				{[]string{token + " "}, false}, {[]string{"bearer " + strings.TrimPrefix(token, "Bearer ")}, false},
+				{[]string{token + "," + token}, false}, {[]string{token}, true},
+			} {
+				beforeOwner, beforeCommand := ownerCalls.Load(), commandCalls.Load()
+				r := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+				for _, auth := range tc.values {
+					r.Header.Add("Authorization", auth)
+				}
+				if route.method == http.MethodPost {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if !tc.canonical && (ownerCalls.Load() != beforeOwner || commandCalls.Load() != beforeCommand) {
+					t.Fatal("invalid credential reached an owner")
+				}
+				challenges := w.Result().Header.Values("WWW-Authenticate")
+				if w.Code != http.StatusUnauthorized || len(challenges) != 1 || challenges[0] != `Bearer realm="wlt"` ||
+					w.Header().Get("Cache-Control") != "no-store" ||
+					w.Header().Get("Content-Type") != "application/json" ||
+					w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+					strings.TrimSpace(w.Body.String()) != `{"error":"UNAUTHORIZED"}` {
+					t.Errorf("unexpected authentication response: %d, challenge=%q, body=%s", w.Code, challenges, w.Body.String())
+				}
+			}
+		})
+	}
+	// Non-authentication failures retain their distinct status and body.
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{http.MethodGet, "/v1/wallets/me?actorId=foreign", http.StatusBadRequest},
+		{http.MethodPost, "/v1/wallets/me", http.StatusMethodNotAllowed},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.code || len(w.Result().Header.Values("WWW-Authenticate")) != 0 {
+			t.Fatalf("non-authentication rejection changed: %d %v", w.Code, w.Result().Header)
+		}
+	}
+}
+
+// The native reader can observe a body or trailers after initial metadata.
+// Admission must finish before the Identity/DSH/WLT owners are consulted.
+type lateWalletTrailer struct {
+	io.Reader
+	request *http.Request
+}
+
+func (b *lateWalletTrailer) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.request.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}}
+	}
+	return n, err
+}
+func (*lateWalletTrailer) Close() error { return nil }
+
+func TestWalletCompleteRequestAdmission(t *testing.T) {
+	var identityCalls atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identityCalls.Add(1)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
+	}))
+	defer owner.Close()
+	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/v1/wallets/me", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
+		t.Run(route, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				adjust func(*http.Request)
+			}{
+				{"unexpected-byte", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("x")) }},
+				{"read-failure", func(r *http.Request) { r.Body = io.NopCloser(io.MultiReader(&walletReadFailure{})) }},
+				{"content-encoding", func(r *http.Request) { r.Header.Set("Content-Encoding", "identity") }},
+				{"content-type", func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }},
+				{"announced-trailer", func(r *http.Request) { r.Header.Set("Trailer", "X-Owner-Fact") }},
+				{"initial-trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}} }},
+				{"late-trailer", func(r *http.Request) { r.Body = &lateWalletTrailer{Reader: strings.NewReader(""), request: r} }},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "uncontracted" }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := identityCalls.Load()
+					req := httptest.NewRequest(http.MethodGet, route, nil)
+					req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+					tc.adjust(req)
+					rec := httptest.NewRecorder()
+					mux.ServeHTTP(rec, req)
+					if rec.Code != 400 || identityCalls.Load() != before || strings.TrimSpace(rec.Body.String()) != "{\"error\":\"INVALID_REQUEST\"}" {
+						t.Errorf("invalid read escaped admission: code=%d owner calls=%d body=%s", rec.Code, identityCalls.Load()-before, rec.Body.String())
+					}
+				})
+			}
+		})
+	}
+	var commands atomic.Int32
+	decision := func(context.Context, string, AgreementDecision) (string, error) {
+		commands.Add(1)
+		return "RECORDED", nil
+	}
+	proposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+		commands.Add(1)
+		return AgreementProposalReceipt{Version: 1}, nil
+	}
+	handler := agreementCommandRoutes(decision, decision, proposal)
+	for _, route := range []struct{ path, body string }{{merchantDecisionPath, validDecisionBody}, {financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)}, {proposalPath, proposalBody}} {
+		t.Run(route.path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name   string
+				adjust func(*http.Request)
+			}{
+				{"contradictory-length", func(r *http.Request) { r.TransferEncoding = []string{"chunked"} }},
+				{"unsupported-transfer", func(r *http.Request) { r.ContentLength = -1; r.TransferEncoding = []string{"gzip"} }},
+				{"announced-trailer", func(r *http.Request) { r.Header.Set("Trailer", "X-Owner-Fact") }},
+				{"initial-trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}} }},
+				{"late-trailer", func(r *http.Request) { r.Body = &lateWalletTrailer{Reader: r.Body, request: r} }},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "uncontracted" }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := commands.Load()
+					req := decisionRequest(route.path, route.body)
+					tc.adjust(req)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != 400 || commands.Load() != before {
+						t.Errorf("invalid command escaped admission: code=%d calls=%d body=%s", rec.Code, commands.Load()-before, rec.Body.String())
+					}
+				})
+			}
+			// Test native protocol decoding, not a custom simulated parser.
+			for _, h2 := range []bool{false, true} {
+				t.Run(fmt.Sprintf("native-http2=%t", h2), func(t *testing.T) {
+					server := httptest.NewUnstartedServer(handler)
+					if h2 {
+						server.EnableHTTP2 = true
+						server.StartTLS()
+					} else {
+						server.Start()
+					}
+					defer server.Close()
+					for _, trailer := range []bool{true, false} {
+						before := commands.Load()
+						req, err := http.NewRequest(http.MethodPost, server.URL+route.path, strings.NewReader(route.body))
+						if err != nil {
+							t.Fatal(err)
+						}
+						req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+						req.Header.Set("Content-Type", "application/json")
+						req.ContentLength = -1
+						if trailer {
+							req.Trailer = http.Header{"X-Owner-Fact": []string{"unexpected"}}
+						}
+						resp, err := server.Client().Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = io.Copy(io.Discard, resp.Body)
+						_ = resp.Body.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantCode, wantCalls := 200, int32(1)
+						if trailer {
+							wantCode, wantCalls = 400, 0
+						}
+						if (resp.ProtoMajor == 2) != h2 || resp.StatusCode != wantCode || commands.Load()-before != wantCalls {
+							t.Errorf("native command h2=%t trailer=%t: protocol=%s status=%d calls=%d", h2, trailer, resp.Proto, resp.StatusCode, commands.Load()-before)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+type walletReadFailure struct{}
+
+func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }

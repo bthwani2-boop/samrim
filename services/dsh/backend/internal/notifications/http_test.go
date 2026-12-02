@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type testIdentity struct {
@@ -51,22 +52,23 @@ func TestInboxBoundary(t *testing.T) {
 		status, calls                  int
 		want                           string
 	}{
-		{"read", "GET", InboxPath, "", "Bearer valid", []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "recipient-a"},
-		{"captain", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer valid", []identityaccess.VerifiedActor{b, b}, nil, 200, 1, "recipient-b"},
-		{"ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer valid", []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "\"read\":true"},
+		{"read", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "recipient-a"},
+		{"captain", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{b, b}, nil, 200, 1, "recipient-b"},
+		{"ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "\"read\":true"},
+		{"noncanonical token", "GET", InboxPath, "", "Bearer " + strings.Repeat("A", 42) + "B", []identityaccess.VerifiedActor{a, a}, nil, 401, 0, "UNAUTHORIZED"},
 		{"no bearer", "GET", InboxPath, "", "", nil, nil, 401, 0, "UNAUTHORIZED"},
-		{"operator", "GET", InboxPath, "", "Bearer valid", []identityaccess.VerifiedActor{operator}, nil, 403, 0, "FORBIDDEN"},
-		{"changed actor", "GET", InboxPath, "", "Bearer valid", []identityaccess.VerifiedActor{a, b}, nil, 403, 1, "FORBIDDEN"},
-		{"expired read", "GET", InboxPath, "", "Bearer valid", []identityaccess.VerifiedActor{a}, nil, 401, 1, "UNAUTHORIZED"},
-		{"unknown ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer valid", []identityaccess.VerifiedActor{a}, nil, 503, 1, "OPERATION_RESULT_UNKNOWN"},
-		{"foreign ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer valid", []identityaccess.VerifiedActor{a, a}, ErrNotFound, 404, 1, "NOT_FOUND"},
-		{"foreign cursor", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer valid", []identityaccess.VerifiedActor{a, a}, ErrInvalid, 400, 1, "INVALID_REQUEST"},
-		{"query empty", "GET", InboxPath + "?", "", "Bearer valid", nil, nil, 400, 0, "INVALID_REQUEST"},
-		{"actor selector", "GET", InboxPath + "?actorId=recipient-b", "", "Bearer valid", nil, nil, 400, 0, "INVALID_REQUEST"},
-		{"duplicate", "GET", InboxPath + "?after=captain-standing-2&after=captain-standing-3", "", "Bearer valid", nil, nil, 400, 0, "INVALID_REQUEST"},
-		{"bad version", "POST", InboxPath + "/captain-standing-1/read", "", "Bearer valid", nil, nil, 404, 0, "NOT_FOUND"},
-		{"body", "POST", InboxPath + "/captain-standing-2/read", "{}", "Bearer valid", nil, nil, 400, 0, "INVALID_REQUEST"},
-		{"method", "PUT", InboxPath, "", "Bearer valid", nil, nil, 405, 0, "METHOD_NOT_ALLOWED"},
+		{"operator", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{operator}, nil, 403, 0, "FORBIDDEN"},
+		{"changed actor", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, b}, nil, 403, 1, "FORBIDDEN"},
+		{"expired read", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a}, nil, 401, 1, "UNAUTHORIZED"},
+		{"unknown ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a}, nil, 503, 1, "OPERATION_RESULT_UNKNOWN"},
+		{"foreign ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, ErrNotFound, 404, 1, "NOT_FOUND"},
+		{"foreign cursor", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, ErrInvalid, 400, 1, "INVALID_REQUEST"},
+		{"query empty", "GET", InboxPath + "?", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"actor selector", "GET", InboxPath + "?actorId=recipient-b", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"duplicate", "GET", InboxPath + "?after=captain-standing-2&after=captain-standing-3", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"bad version", "POST", InboxPath + "/captain-standing-1/read", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 404, 0, "NOT_FOUND"},
+		{"body", "POST", InboxPath + "/captain-standing-2/read", "{}", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"method", "PUT", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 405, 0, "METHOD_NOT_ALLOWED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := &testIdentity{actors: tc.actors}
@@ -78,6 +80,9 @@ func TestInboxBoundary(t *testing.T) {
 			NewHandler(identity, store).ServeHTTP(w, req)
 			if w.Code != tc.status || store.calls != tc.calls || !strings.Contains(w.Body.String(), tc.want) || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d calls=%d body=%s", w.Code, store.calls, w.Body.String())
+			}
+			if tc.name == "noncanonical token" && identity.calls != 0 {
+				t.Fatal("malformed credential reached Identity")
 			}
 			if store.calls > 0 && store.actor != tc.actors[0].Subject {
 				t.Fatalf("wrong recipient %q", store.actor)

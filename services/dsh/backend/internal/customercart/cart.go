@@ -10,11 +10,12 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -56,28 +57,38 @@ type Handler struct {
 	identity Identity
 }
 
-var schemaRule = regexp.MustCompile(`^dsh_test_[a-z0-9_]{1,50}$`)
-var resourceRule = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+// Twenty 64-character offer IDs and a 128-character operation ID can use
+// six JSON bytes per ASCII character, plus escaped keys and numeric fields.
+const cartCommandMaxBytes = 16 * 1024
+
 var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-var tokenRule = regexp.MustCompile(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)
 
 func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
-	if db == nil || identity == nil || !schemaRule.MatchString(schema) {
+	if db == nil || identity == nil || !ownerschema.Isolated(schema) {
 		return nil, errors.New("Customer Cart requires isolated DSH owner and Identity")
 	}
 	h := &Handler{db: db, schema: schema, identity: identity}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/carts", h.listCarts)
-	mux.HandleFunc("GET /v1/carts/{storeID}", h.get)
-	mux.HandleFunc("GET /v1/carts/{storeID}/merchandise-estimate", h.merchandiseEstimate)
-	mux.HandleFunc("GET /v1/carts/{storeID}/serviceability", h.deliveryServiceability)
+	read := func(pattern string, handler http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if !jsonwire.ReadEmpty(r) {
+				fail(w, 400, "INVALID_REQUEST")
+				return
+			}
+			handler(w, r)
+		})
+	}
+	read("GET /v1/carts", h.listCarts)
+	read("GET /v1/carts/{storeID}", h.get)
+	read("GET /v1/carts/{storeID}/merchandise-estimate", h.merchandiseEstimate)
+	read("GET /v1/carts/{storeID}/serviceability", h.deliveryServiceability)
 	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", h.checkoutReview)
 	mux.HandleFunc("PUT /v1/carts/{storeID}", h.put)
-	mux.HandleFunc("GET /v1/customers/me/favorite-stores", h.favorites)
-	mux.HandleFunc("GET /v1/customers/me/favorite-stores/{storeID}", h.favorites)
+	read("GET /v1/customers/me/favorite-stores", h.favorites)
+	read("GET /v1/customers/me/favorite-stores/{storeID}", h.favorites)
 	mux.HandleFunc("PUT /v1/customers/me/favorite-stores/{storeID}", h.favorites)
-	mux.HandleFunc("GET /v1/addresses", h.listAddresses)
-	mux.HandleFunc("GET /v1/addresses/{addressID}", h.getAddress)
+	read("GET /v1/addresses", h.listAddresses)
+	read("GET /v1/addresses/{addressID}", h.getAddress)
 	mux.HandleFunc("PUT /v1/addresses/{addressID}", h.saveAddress)
 	return mux, nil
 }
@@ -107,17 +118,6 @@ func writeResponse(w http.ResponseWriter, status int, value any) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
-func tokenOf(r *http.Request) string {
-	values := r.Header.Values("Authorization")
-	if len(values) != 1 {
-		return ""
-	}
-	v, ok := strings.CutPrefix(values[0], "Bearer ")
-	if !ok || !tokenRule.MatchString(v) {
-		return ""
-	}
-	return v
-}
 func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
@@ -146,6 +146,18 @@ func (h *Handler) stillCurrent(ctx context.Context, token, actor string) int {
 	}
 	return http.StatusOK
 }
+
+// Owner-derived rejections disclose private resource and command state too.
+// Release them only to the same current Customer, never to a revoked or
+// switched session. A rejected operation has not attempted a commit.
+func (h *Handler) rejectDecision(w http.ResponseWriter, ctx context.Context, token, actor string, status int, code string) {
+	if current := h.stillCurrent(ctx, token, actor); current != http.StatusOK {
+		fail(w, current, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	fail(w, status, code)
+}
+
 func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
 	level := sql.LevelReadCommitted
 	if !write {
@@ -210,12 +222,11 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 	return result, rows.Err()
 }
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
-	if !resourceRule.MatchString(r.PathValue("storeID")) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+	if !publicid.Valid(r.PathValue("storeID")) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -251,7 +262,7 @@ func validChange(change Change) bool {
 	}
 	seen := map[string]bool{}
 	for _, line := range change.Lines {
-		if !resourceRule.MatchString(line.OfferID) || line.Quantity < 1 || line.Quantity > 2147483647 || seen[line.OfferID] {
+		if !publicid.Valid(line.OfferID) || line.Quantity < 1 || line.Quantity > 2147483647 || seen[line.OfferID] {
 			return false
 		}
 		seen[line.OfferID] = true
@@ -261,11 +272,11 @@ func validChange(change Change) bool {
 func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	var change Change
-	if !resourceRule.MatchString(store) || !decodeCustomerCommand(w, r, 8192, &change) || !validChange(change) {
+	if !publicid.Valid(store) || !decodeCustomerCommand(w, r, cartCommandMaxBytes, &change) || !validChange(change) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -280,17 +291,16 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	digest := sha256.Sum256(material)
 	result, status := h.change(ctx, actor, store, token, change, digest[:])
 	if status != 200 {
-		code := "OPERATION_RESULT_UNKNOWN"
-		if status == 409 {
-			code = "CART_VERSION_OR_OPERATION_CONFLICT"
+		switch status {
+		case http.StatusConflict:
+			h.rejectDecision(w, ctx, token, actor, status, "CART_VERSION_OR_OPERATION_CONFLICT")
+		case http.StatusNotFound:
+			h.rejectDecision(w, ctx, token, actor, status, "STORE_OR_OFFER_NOT_AVAILABLE")
+		case http.StatusUnauthorized, http.StatusForbidden:
+			fail(w, status, "UNAUTHORIZED")
+		default:
+			fail(w, status, "OPERATION_RESULT_UNKNOWN")
 		}
-		if status == 404 {
-			code = "STORE_OR_OFFER_NOT_AVAILABLE"
-		}
-		if status == 401 || status == 403 {
-			code = "UNAUTHORIZED"
-		}
-		fail(w, status, code)
 		return
 	}
 	reply(w, result)
@@ -301,15 +311,24 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, 503
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_carts(actor_id,store_id,version)
-        VALUES ($1,$2,0) ON CONFLICT DO NOTHING`, actor, store)
+	// Admit a draft only against a real Store. Keep the Store key stable
+	// through commit and serialize mutations using the existing cart key.
+	// A Store that does not exist cannot create a draft or command.
+	schema := pq.QuoteIdentifier(h.schema)
+	_, err = tx.ExecContext(ctx, `INSERT INTO `+schema+`.customer_carts(actor_id,store_id,version)
+        SELECT $1,s.id,0 FROM `+schema+`.stores s WHERE s.id=$2 FOR KEY SHARE OF s
+        ON CONFLICT (actor_id,store_id) DO NOTHING`, actor, store)
 	if err != nil {
-		return ChangeResult{}, 503
+		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	var current int64
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts
-        WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current); err != nil {
-		return ChangeResult{}, 503
+	err = tx.QueryRowContext(ctx, `SELECT version FROM `+schema+`.customer_carts
+        WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChangeResult{}, http.StatusNotFound
+	}
+	if err != nil {
+		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	// The locked stored revision is authoritative. Corruption is an owner
 	// failure, never an optimistic conflict or permission to retry a write.

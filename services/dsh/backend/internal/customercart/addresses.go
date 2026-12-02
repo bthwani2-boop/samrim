@@ -13,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -52,7 +54,13 @@ type addressRead struct {
 
 var addressIDRule = regexp.MustCompile("^addr-[a-f0-9]{32}$")
 
-const addressPageLimit = 20
+const (
+	addressPageLimit = 20
+	// The owner contract bounds decoded text at 80+300 Unicode scalars.
+	// Supplementary scalars can take 12 JSON bytes each; allow escaped
+	// member names, city ID and envelope while retaining a fixed ceiling.
+	addressCommandMaxBytes = 8192
+)
 
 func validAddressText(s string, max int) bool {
 	n := utf8.RuneCountInString(s)
@@ -60,7 +68,7 @@ func validAddressText(s string, max int) bool {
 }
 func validAddressChange(v *AddressChange) bool {
 	v.Label, v.Details = strings.TrimSpace(v.Label), strings.TrimSpace(v.Details)
-	return resourceRule.MatchString(v.CityID) && validAddressText(v.Label, 80) && validAddressText(v.Details, 300) &&
+	return publicid.Valid(v.CityID) && validAddressText(v.Label, 80) && validAddressText(v.Details, 300) &&
 		v.Latitude != nil && v.Longitude != nil && !math.IsNaN(*v.Latitude) && !math.IsNaN(*v.Longitude) &&
 		math.Abs(*v.Latitude) <= 90 && math.Abs(*v.Longitude) <= 180 &&
 		v.ExpectedVersion != nil && *v.ExpectedVersion >= 0 && *v.ExpectedVersion < maxJSONSafeInteger
@@ -70,7 +78,7 @@ func validAddressChange(v *AddressChange) bool {
 // rejects ambiguous names and malformed Unicode before domain validation.
 func decodeAddressChange(w http.ResponseWriter, r *http.Request) (AddressChange, bool) {
 	var v AddressChange
-	if !decodeCustomerCommand(w, r, 4096, &v) || !validAddressChange(&v) {
+	if !decodeCustomerCommand(w, r, addressCommandMaxBytes, &v) || !validAddressChange(&v) {
 		return AddressChange{}, false
 	}
 	return v, true
@@ -85,14 +93,14 @@ func scanAddress(row interface{ Scan(...any) error }) (Address, error) {
 func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	after := params.Get("after")
-	if err != nil || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+	if err != nil ||
 		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !addressIDRule.MatchString(after))) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
@@ -136,14 +144,13 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
-	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
@@ -179,7 +186,7 @@ func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -194,18 +201,18 @@ func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	}
 	result, status := h.writeAddress(ctx, actor, token, id, change)
 	if status != 200 {
-		code := "OPERATION_RESULT_UNKNOWN"
 		switch status {
-		case 400:
-			code = "INVALID_REQUEST"
-		case 409:
-			code = "ADDRESS_VERSION_CONFLICT"
-		case 404:
-			code = "CITY_UNAVAILABLE"
-		case 401, 403:
-			code = "UNAUTHORIZED"
+		case http.StatusBadRequest:
+			fail(w, status, "INVALID_REQUEST")
+		case http.StatusConflict:
+			h.rejectDecision(w, ctx, token, actor, status, "ADDRESS_VERSION_CONFLICT")
+		case http.StatusNotFound:
+			h.rejectDecision(w, ctx, token, actor, status, "CITY_UNAVAILABLE")
+		case http.StatusUnauthorized, http.StatusForbidden:
+			fail(w, status, "UNAUTHORIZED")
+		default:
+			fail(w, status, "OPERATION_RESULT_UNKNOWN")
 		}
-		fail(w, status, code)
 		return
 	}
 	reply(w, result)

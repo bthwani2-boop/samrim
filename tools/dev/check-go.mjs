@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, posix, relative, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const services = Object.freeze(["identity", "dsh", "wlt"]);
@@ -47,15 +47,26 @@ export function parseVersion(output) {
   return /^go version go(\d+\.\d+\.\d+)(?=\s|$)/m.exec(output)?.[1] ?? null;
 }
 
-// Choose an existing exact toolchain; never download or modify machine PATH.
+// Resolve one exact installed executable for workspace and source checks.
+// An explicit absolute selection is authoritative; native discovery is used
+// only when it is absent. Never execute a relative candidate or retry via PATH.
 export function resolvePinnedGo(expected, env = process.env, spawn = spawnSync, platform = process.platform) {
   const windows = platform === "win32";
-  const lookup = spawn(windows ? "where.exe" : "which", windows ? ["go"] : ["-a", "go"], {
-    encoding: "utf8", windowsHide: true, env, timeout: 20000,
-  });
-  const candidates = lookup.status === 0
-    ? [...new Set(lookup.stdout.split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
-    : ["go"];
+  const path = windows ? win32 : posix;
+  const absolute = value => typeof value === "string" && path.isAbsolute(value) &&
+    (!windows || path.parse(value).root.length > 1);
+  let candidates;
+  if (env.GO_EXECUTABLE !== undefined) {
+    if (!absolute(env.GO_EXECUTABLE)) throw new Error("Exact Go executable must be an absolute path");
+    candidates = [env.GO_EXECUTABLE];
+  } else {
+    const lookup = spawn(windows ? "where.exe" : "which", windows ? ["go"] : ["-a", "go"], {
+      encoding: "utf8", windowsHide: true, env, timeout: 20000,
+    });
+    candidates = lookup.status === 0
+      ? [...new Set((lookup.stdout ?? "").split(/\r?\n/).map(value => value.trim()).filter(absolute))]
+      : [];
+  }
   const observed = [];
   for (const executable of candidates) {
     const result = spawn(executable, ["version"], {
@@ -66,7 +77,7 @@ export function resolvePinnedGo(expected, env = process.env, spawn = spawnSync, 
     if (version === expected) return executable;
     observed.push(version ?? "unavailable");
   }
-  throw new Error("Go version mismatch: expected " + expected + ", found " + observed.join(", "));
+  throw new Error("Go version mismatch: expected " + expected + ", found " + (observed.join(", ") || "unavailable"));
 }
 
 // This environment belongs only to native source checks, never to the
@@ -183,6 +194,7 @@ export function admitNativeGoTests(output, expectedPackages) {
   const packages = new Map();
   let passed = 0;
   let skipped = 0;
+  const deferred = [];
   const invalid = () => { throw new Error("NATIVE_GO_TEST_EVENT_INVALID"); };
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -240,7 +252,11 @@ export function admitNativeGoTests(output, expectedPackages) {
         if (state !== "running") throw new Error("NATIVE_GO_TEST_OUTCOME_WITHOUT_RUN");
         pkg.tests.set(testName, "complete");
         if (action === "pass") passed++;
-        else skipped++;
+        else {
+          if (/\s/u.test(name) || /\s/u.test(testName)) invalid();
+          skipped++;
+          deferred.push(name + "\t" + testName);
+        }
         break;
       default:
         invalid();
@@ -250,7 +266,7 @@ export function admitNativeGoTests(output, expectedPackages) {
   if (missing.length) throw new Error("NATIVE_GO_TEST_PACKAGE_INVENTORY_MISMATCH: missing=" + missing.join(", "));
   if ([...packages.values()].some(pkg => !pkg.complete)) throw new Error("NATIVE_GO_TEST_EXECUTION_INCOMPLETE");
   if (!passed) throw new Error("NATIVE_GO_TEST_EXECUTION_EMPTY");
-  return { passed, skipped };
+  return { passed, skipped, deferred: deferred.sort() };
 }
 export function admitNativeGoCoverage(output) {
   const totals = [...output.matchAll(/^total:\s+\(statements\)\s+(\d+(?:\.\d+)?)%\s*$/gm)];
@@ -266,6 +282,7 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env, expecte
     const output = run(executable, [...args, ...extra, "./..."], directory, env, 600000);
     const outcome = admitNativeGoTests(output, expectedPackages);
     console.log("NATIVE_GO_TEST_EXECUTION_PASS tests=" + outcome.passed + " skipped=" + outcome.skipped);
+    return outcome;
   };
   if (mode === "quick") {
     execute([]);
@@ -276,10 +293,10 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env, expecte
   const scratch = mkdtempSync(join(tmpdir(), "bthwani-go-"));
   try {
     const profile = join(scratch, "coverage.out");
-    execute(["-coverprofile=" + profile]);
+    const outcome = execute(["-coverprofile=" + profile]);
     // Native Go validates its own report; reject a valid but unmeasured profile.
     admitNativeGoCoverage(run(executable, ["tool", "cover", "-func=" + profile], directory, env));
-    return sonarReport ? readFileSync(profile) : undefined;
+    return sonarReport ? { profile: readFileSync(profile), deferred: outcome.deferred } : undefined;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -346,7 +363,10 @@ export function checkOwners(selected, check, log = console) {
   return results;
 }
 
-function requireFreshReports(directory) {
+function requireFreshReports(directory, revision) {
+  if (revision && lstatSync(join(directory, "go-deferred-tests.tsv"), { throwIfNoEntry: false })) {
+    throw new Error("Refusing existing deferred Go test evidence");
+  }
   if (lstatSync(directory, { throwIfNoEntry: false })) requireDirectory(directory);
   for (const name of services) {
     if (lstatSync(join(directory, name + "-go.out"), { throwIfNoEntry: false })) {
@@ -355,15 +375,21 @@ function requireFreshReports(directory) {
   }
 }
 
-function publishReports(directory, results) {
+function publishReports(directory, results, revision) {
   if (results.size !== services.length || services.some(name => {
-    const bytes = results.get(name);
-    return !Buffer.isBuffer(bytes) || bytes.length === 0;
+    const evidence = results.get(name);
+    return !Buffer.isBuffer(evidence?.profile) || evidence.profile.length === 0 || !Array.isArray(evidence.deferred);
   })) throw new Error("Incomplete Sonar Go coverage inventory");
-  requireFreshReports(directory);
+  requireFreshReports(directory, revision);
   mkdirSync(directory, { recursive: true });
   requireDirectory(directory);
-  for (const [name, profile] of results) writeFileSync(join(directory, name + "-go.out"), profile, { flag: "wx" });
+  const deferred = [...results.values()].flatMap(evidence => evidence.deferred).sort();
+  if (new Set(deferred).size !== deferred.length) throw new Error("Duplicate deferred Go test identity");
+  for (const [name, evidence] of results) writeFileSync(join(directory, name + "-go.out"), evidence.profile, { flag: "wx" });
+  if (revision) {
+    writeFileSync(join(directory, "go-deferred-tests.tsv"),
+      ["revision\t" + revision, ...deferred, ""].join("\n"), { flag: "wx" });
+  }
   console.log("SONAR_GO_REPORTS_PASS owners=" + results.size);
 }
 
@@ -407,12 +433,19 @@ export function main(argv = process.argv.slice(2), root = resolve(fileURLToPath(
   const formatter = join(goRoot, "bin", process.platform === "win32" ? "gofmt.exe" : "gofmt");
   const selected = moduleName ? [moduleName] : [...services];
   const coverage = join(root, "coverage");
-  if (sonarReport) requireFreshReports(coverage);
+  const revision = sonarReport && mode === "ci" ? run("git", ["rev-parse", "--verify", "HEAD"], root, env).trim() : undefined;
+  if (revision !== undefined && (!/^[a-f0-9]{40}$/.test(revision) || revision !== env.CI_SOURCE_SHA)) {
+    throw new Error("Deferred Go evidence candidate mismatch");
+  }
+  if (sonarReport) requireFreshReports(coverage, revision);
   const results = checkOwners(selected, name => {
     console.log("GO_SERVICE=" + name + " MODE=" + mode);
     return checkOwner(root, name, mode, sonarReport, executable, formatter, env);
   });
-  if (sonarReport) publishReports(coverage, results);
+  if (revision && run("git", ["rev-parse", "--verify", "HEAD"], root, env).trim() !== revision) {
+    throw new Error("Go evidence candidate changed during execution");
+  }
+  if (sonarReport) publishReports(coverage, results, revision);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -4,11 +4,12 @@ import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { createEmployeeDirectoryController } from "./employee-directory-controller";
-import { readEmployeeDetail, readEmployees, saveEmployee } from "./employee-transport";
+import { correctEmployeeProfile, readEmployeeDetail, readEmployeeHistory, readEmployees, saveEmployee } from "./employee-transport";
 
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const recoveryPort: EmployeeRegistrationRecoveryPort = {
@@ -22,51 +23,18 @@ const recoveryPort: EmployeeRegistrationRecoveryPort = {
   randomUUID,
 };
 const filters = [[undefined, "كل السجلات"], ["NO_END_DATE", "دون تاريخ انتهاء"], ["HAS_END_DATE", "بتاريخ انتهاء"]] as const;
-const labels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"], ["startDate", "بداية العمل (YYYY-MM-DD)"]] as const;
+const profileLabels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"]] as const;
+const labels = [...profileLabels, ["startDate", "بداية العمل (YYYY-MM-DD)"]] as const;
 
-function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; storeId: string }>) {
+function MerchantEmployees({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
   const controller = useMemo(() => createEmployeeDirectoryController({
-    actorId, storeId, recoveryPort, readEmployees, readEmployeeDetail, saveEmployee,
+    actorId, storeId, recoveryPort, readEmployees, readEmployeeDetail, saveEmployee, readEmployeeHistory, correctEmployeeProfile,
   }), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
-  useLayoutEffect(() => {
-    if (Platform.OS === "web") {
-      const foreground = () => document.visibilityState === "visible" && document.hasFocus();
-      const unmount = controller.mount(foreground());
-      const reconcile = () => {
-        if (foreground()) void controller.resume();
-        else controller.suspend();
-      };
-      const conceal = () => controller.suspend();
-      window.addEventListener("focus", reconcile);
-      window.addEventListener("blur", conceal);
-      document.addEventListener("visibilitychange", reconcile);
-      return () => {
-        window.removeEventListener("focus", reconcile);
-        window.removeEventListener("blur", conceal);
-        document.removeEventListener("visibilitychange", reconcile);
-        unmount();
-      };
-    }
-    let interacting = true;
-    const unmount = controller.mount(AppState.currentState === "active");
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active" && interacting) void controller.resume();
-      else controller.suspend();
-    });
-    const blur = Platform.OS === "android" ? AppState.addEventListener("blur", () => {
-      interacting = false;
-      controller.suspend();
-    }) : undefined;
-    const focus = Platform.OS === "android" ? AppState.addEventListener("focus", () => {
-      interacting = true;
-      if (AppState.currentState === "active") void controller.resume();
-    }) : undefined;
-    return () => { listener.remove(); blur?.remove(); focus?.remove(); unmount(); };
-  }, [controller]);
+  useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
 
-  const { items, cursor, endState, detail, ready, busy, directoryError, message, draft, recovery, locked } = view;
+  const { items, cursor, endState, detail, ready, busy, directoryError, message, draft, recovery, locked, profileDraft, profileOutcome, profileHistory } = view;
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
   const input = { ...button, color: theme.color, backgroundColor: theme.surface };
   const filterRadio = createRadioGroup({
@@ -110,6 +78,45 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
         <Text selectable style={{ color: theme.colorSecondary }}>معرّف الموظف: {detail.employee.id}</Text>
         <Text selectable style={{ color: theme.colorSecondary }}>المسجل: {detail.audit.registeredByActorId}</Text>
         <Text style={{ color: theme.colorSecondary }}>وقت التسجيل (UTC): {detail.audit.recordedAt}</Text>
+        <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>تصحيح الملف الوظيفي — الإصدار {detail.employee.version}</Text>
+        <Text style={{ color: theme.colorSecondary }}>الاسم والقسم والمسمى الوظيفي فقط؛ لا يغيّر التصحيح تاريخ العمل أو صلاحيات الدخول.</Text>
+        {profileDraft ? <View style={{ gap: 6 }}>
+          {profileLabels.map(([name, label]) => {
+            return <View key={name} style={{ gap: 4 }}>
+              <Text style={{ color: theme.color }}>{label}</Text>
+              <TextInput accessibilityLabel={"تصحيح " + label} value={profileDraft.profile[name]}
+                editable={!busy && (profileOutcome === null || profileOutcome === "invalid")}
+                onChangeText={value => controller.editProfile(view, name, value)} style={input} />
+            </View>;
+          })}
+          <Text style={{ color: theme.color }}>سبب التصحيح</Text>
+          <TextInput accessibilityLabel="سبب التصحيح" value={profileDraft.reason}
+            editable={!busy && (profileOutcome === null || profileOutcome === "invalid")}
+            onChangeText={value => controller.editProfile(view, "reason", value)} style={input} />
+          <Pressable accessibilityRole="button" testID="merchant-employee-profile-save" disabled={!controller.canCorrectProfile(view)}
+            accessibilityState={{ disabled: !controller.canCorrectProfile(view) }}
+            onPress={() => void controller.correctProfile(view)} style={{ ...button, backgroundColor: theme.actionBackground }}>
+            <Text style={{ color: theme.onAction, fontWeight: "700" }}>{profileOutcome === "unknown" ? "إعادة تأكيد التصحيح نفسه" : "حفظ التصحيح"}</Text>
+          </Pressable>
+        </View> : null}
+        <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>سجل تصحيحات الملف الوظيفي</Text>
+        <Pressable accessibilityRole="button" disabled={busy} onPress={() => void controller.loadProfileHistory(view)} style={button}>
+          <Text style={{ color: theme.interactiveText }}>{profileHistory ? "إعادة قراءة أحدث التصحيحات" : "قراءة سجل التصحيحات"}</Text>
+        </Pressable>
+        {profileHistory ? <View style={{ gap: 8 }}>
+          {profileHistory.items.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا توجد تصحيحات مسجلة في هذه الصفحة.</Text> : null}
+          {profileHistory.items.map(event => <View key={event.version} style={{ gap: 4, padding: 8, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 8 }}>
+            <Text style={{ color: theme.color, fontWeight: "700" }}>الإصدار {event.version} — {event.reason}</Text>
+            <Text style={{ color: theme.colorSecondary }}>قبل: {event.before.displayName} · {event.before.department} · {event.before.jobTitle}</Text>
+            <Text style={{ color: theme.colorSecondary }}>بعد: {event.after.displayName} · {event.after.department} · {event.after.jobTitle}</Text>
+            <Text selectable style={{ color: theme.colorSecondary }}>بواسطة: {event.changedByActorId}</Text>
+            <Text style={{ color: theme.colorSecondary }}>وقت التصحيح (UTC): {event.recordedAt}</Text>
+          </View>)}
+          {profileHistory.nextBeforeVersion !== null ? <Pressable accessibilityRole="button" disabled={busy}
+            onPress={() => void controller.loadProfileHistory(view, profileHistory.nextBeforeVersion ?? undefined)} style={button}>
+            <Text style={{ color: theme.interactiveText }}>عرض التصحيحات الأقدم</Text>
+          </Pressable> : null}
+        </View> : null}
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => controller.closeDetail(view)} style={button}><Text style={{ color: theme.interactiveText }}>إغلاق التفاصيل</Text></Pressable>
       </View> : null}
       {cursor ? <Pressable accessibilityRole="button" disabled={busy} onPress={() => void controller.loadMore(view)} style={button}>
@@ -130,7 +137,7 @@ function MerchantEmployees({ actorId, storeId }: Readonly<{ actorId: string; sto
   </View>;
 }
 
-export default function EmployeesScreen({ actorId, storeId }: Readonly<{ actorId?: string; storeId?: string }> = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
-  return <MerchantEmployees key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
+export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string }> = {}) {
+  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
+  return <MerchantEmployees access={access} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
 }

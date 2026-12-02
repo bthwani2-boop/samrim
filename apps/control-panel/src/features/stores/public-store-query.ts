@@ -45,15 +45,31 @@ export function parsePublishedOfferQuery(params: QueryParams): OfferBrowse | nul
   return isPublicId(store) && scope ? { storeId: store, ...scope } : null;
 }
 
-export function parsePublicCategoryQuery(params: QueryParams): StoreBrowse | null {
+export function parsePublicVerticalQuery(params: QueryParams): StoreBrowse | null {
   return admitsRouteQuery(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
+}
+
+export function parseCatalogTaxonomyQuery(params: QueryParams): { vertical: string; after?: string; verticalAfter?: string } | null {
+  if (!admitsRouteQuery(params, ["vertical", "after", "verticalAfter"])) return null;
+  const { vertical, after, verticalAfter } = params;
+  if (verticalAfter !== undefined) {
+    return vertical === undefined && after === undefined && isPublicId(verticalAfter) ? { vertical: "", verticalAfter } : null;
+  }
+  if (vertical === undefined && after === undefined) return { vertical: "" };
+  if (!isPublicId(vertical) || (after !== undefined && !isPublicId(after))) return null;
+  return { vertical, ...(after === undefined ? {} : { after }) };
 }
 
 type CatalogQuery =
   | { kind: "stores"; scope: StoreBrowse | null }
-  | { kind: "offers"; scope: OfferBrowse | null };
+  | { kind: "offers"; scope: OfferBrowse | null }
+  | { kind: "marketplace"; scope: StoreBrowse | null };
 
 export function parsePublicCatalogQuery(params: QueryParams, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
+  if (admitsRouteQuery(params, ["mode", "city", "vertical", "q", "cursor"]) && params.mode === "marketplace") {
+    const { mode: _mode, ...scope } = params;
+    return { kind: "marketplace", scope: parsePublicStoreBrowse(scope) };
+  }
   if (pathname === "/catalog/products" && admitsRouteQuery(params, ["city", "storeQ", "storeCursor"])) {
     return { kind: "stores", scope: parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor }) };
   }
@@ -95,5 +111,12 @@ export function publicStoreDetailHref(storeId: string, scope: StoreBrowse & Offe
 export function publishedOfferHref(scope: OfferBrowse, pathname: "/catalog" | "/catalog/products" = "/catalog"): string {
   const params = queryParams(scope, "store", scope.storeId);
   if (scope.cursor) params.set("cursor", scope.cursor);
+  return pathname + "?" + params.toString();
+}
+
+
+export function marketplaceOfferHref(scope: StoreBrowse, pathname: "/catalog" | "/catalog/products"): string {
+  const params = directoryParams(scope);
+  params.set("mode", "marketplace");
   return pathname + "?" + params.toString();
 }

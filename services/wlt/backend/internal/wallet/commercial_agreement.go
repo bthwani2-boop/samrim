@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -100,7 +101,7 @@ func readAdmittedAgreement(ctx context.Context, reader agreementReader, store st
 	return result, nil
 }
 
-func readAgreement(ctx context.Context, db *sql.DB, store string) (agreementResult, error) {
+func readAgreement(ctx context.Context, db *sql.Tx, store string) (agreementResult, error) {
 	result := agreementResult{StoreID: store}
 	var p agreementProposal
 	err := db.QueryRowContext(ctx, `SELECT version,operation_id,store_relation,fee_model,collector,currency,
@@ -119,4 +120,58 @@ func readAgreement(ctx context.Context, db *sql.DB, store string) (agreementResu
 	p.ProposedEffectiveAt = p.ProposedEffectiveAt.UTC()
 	result.Proposal = &p
 	return result, nil
+}
+
+// Review reads and commands share the same authoritative observation. Each
+// read retains its exact admitted DSH Store fact until disclosure; neither
+// an absent WLT proposal nor Finance permission alone identifies a Store.
+type agreementReadAuthority struct {
+	scope    agreementAuthority
+	standing *financialStanding
+}
+
+func (a *agreementReadAuthority) verify(ctx context.Context, auth string) (principal, int) {
+	a.scope.auth = auth
+	actor, standing, err := a.scope.current(ctx)
+	switch {
+	case errors.Is(err, ErrAgreementUnauthorized):
+		return principal{}, http.StatusUnauthorized
+	case errors.Is(err, ErrAgreementForbidden):
+		return principal{}, http.StatusForbidden
+	case err != nil:
+		return principal{}, http.StatusServiceUnavailable
+	}
+	if a.standing != nil && *a.standing != standing {
+		return principal{}, http.StatusForbidden
+	}
+	a.standing = &standing
+	return actor, http.StatusOK
+}
+
+func (a *agreementReadAuthority) read(ctx context.Context, reader agreementReader) (any, error) {
+	if a.standing == nil {
+		return nil, errors.New("agreement scope unavailable")
+	}
+	result, err := readAdmittedAgreement(ctx, reader, a.scope.store)
+	if err != nil {
+		return nil, err
+	}
+	if result.Proposal != nil && result.Proposal.Relation != a.standing.Relation {
+		return nil, errors.New("agreement owner relation mismatch")
+	}
+	return result, nil
+}
+
+func agreementReadHandler(peers agreementPeers, stage decisionStage, reader agreementReader) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		store := r.PathValue("storeID")
+		if !storeIDRule.MatchString(store) {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: store}}
+		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
+			return authority.read(ctx, reader)
+		}, false)
+	}
 }

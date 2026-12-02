@@ -18,18 +18,18 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedServingHandler(reader, executor, identityOrigin, dshOrigin, false)
+	commandHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(executor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedServingHandler(reader, reader, identityOrigin, dshOrigin, false)
+	deniedHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(owner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	readerServer := httptest.NewServer(readerHandler)
-	defer readerServer.Close()
+	deniedServer := httptest.NewServer(deniedHandler)
+	defer deniedServer.Close()
 	bps := int32(375)
 	proposal := wallet.AgreementProposal{
 		StoreID: "proposal-owner", OperationID: "proposal-owner-01", FeeModel: "COMMISSION",
@@ -40,8 +40,8 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	check := func(db *sql.DB, bearer string, input wallet.AgreementProposal, state string, want error) {
 		t.Helper()
 		origin := commandServer.URL
-		if db == reader {
-			origin = readerServer.URL
+		if db == owner {
+			origin = deniedServer.URL
 		}
 		switch want {
 		case nil:
@@ -59,7 +59,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	check(executor, merchant, proposal, "", wallet.ErrAgreementForbidden)
 	check(executor, other, proposal, "", wallet.ErrAgreementForbidden)
 	check(executor, revoked, proposal, "", wallet.ErrAgreementForbidden)
-	check(reader, proposer, proposal, "", wallet.ErrAgreementUnconfirmed)
+	check(owner, proposer, proposal, "", wallet.ErrAgreementUnconfirmed)
 	check(executor, proposer, proposal, "RECORDED", nil)
 	check(executor, proposer, proposal, "REPLAYED", nil)
 	changed := proposal
@@ -84,7 +84,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		!effective.Equal(proposal.ProposedEffectiveAt) || amountText != strconv.FormatInt(amount, 10) {
 		t.Fatalf("wrong durable proposal relation=%s state=%s actor=%s effective=%v amount=%s err=%v", relation, state, actor, effective, amountText, err)
 	}
-	duringStoreWait := func(store string, command func() error, change func()) error {
+	duringStoreWait := func(store string, command func(context.Context) error, change func()) error {
 		t.Helper()
 		lock, err := owner.BeginTx(ctx, nil)
 		if err != nil {
@@ -94,9 +94,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		if _, err = lock.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", store); err != nil {
 			t.Fatal(err)
 		}
-		done := make(chan error, 1)
-		go func() { done <- command() }()
-		waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
+		done := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", command)
 		change()
 		if err = lock.Commit(); err != nil {
 			t.Fatal(err)
@@ -111,8 +109,18 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	}
 	blocked := proposal
 	blocked.StoreID, blocked.OperationID = "proposal-lock", "proposal-lock-01"
-	err = duringStoreWait(blocked.StoreID, func() error {
-		_, err := wallet.RecordFinanceAgreementProposal(ctx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
+	err = duringStoreWait(blocked.StoreID, func(operationCtx context.Context) error {
+		_, err := wallet.RecordFinanceAgreementProposal(operationCtx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
+		return err
+	}, func() {
+		executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_wallet_balances FROM bthwani_wlt_runtime")
+	})
+	executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_wallet_balances TO bthwani_wlt_runtime")
+	if !errors.Is(err, wallet.ErrAgreementUnconfirmed) {
+		t.Fatalf("expected rollback after runtime grant changed during Store wait: %v", err)
+	}
+	err = duringStoreWait(blocked.StoreID, func(operationCtx context.Context) error {
+		_, err := wallet.RecordFinanceAgreementProposal(operationCtx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
 		return err
 	}, func() {
 		executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='proposal-lock'")
@@ -122,8 +130,8 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	}
 	missing := wallet.AgreementDecision{StoreID: blocked.StoreID, Version: 1, ProposalOperationID: blocked.OperationID,
 		OperationID: "review-missing-01", Decision: "FINANCE_APPROVED", Reason: "synthetic review"}
-	err = duringStoreWait(missing.StoreID, func() error {
-		_, err := wallet.RecordFinanceAgreementDecision(ctx, executor, identityOrigin, dshOrigin, proposer, missing, false)
+	err = duringStoreWait(missing.StoreID, func(operationCtx context.Context) error {
+		_, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, identityOrigin, dshOrigin, proposer, missing, false)
 		return err
 	}, func() {
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-proposer' AND permission='finance'")

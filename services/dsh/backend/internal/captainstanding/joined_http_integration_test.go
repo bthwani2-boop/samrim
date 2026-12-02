@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,38 +48,21 @@ func captainJoinedMigrationDir(owner string) string {
 }
 
 // The opt-in joined acceptance test starts TWO real Go owner servers against
-// ONE disposable PostgreSQL. It never connects to BThwani's retained runtime.
+// separate owner databases in ONE disposable PostgreSQL. It never connects to BThwani's retained runtime.
 func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_CAPTAIN_JOINED_HTTP_TEST") != "true" {
 		t.Skip("NOT_RUN: opt in to isolated joined Captain owner test")
 	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER") != "bthwani-session02-captain-pg" {
-		t.Fatal("refusing joined test without named disposable test namespace")
-	}
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		t.Fatal("joined test requires isolated Docker")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 {
-			t.Fatal("joined test requires network-none container")
-		}
-	}
 	dsn := os.Getenv("BTHWANI_CAPTAIN_TEST_DATABASE_URL")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		!isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
+		t.Fatal("joined Captain test requires its exact disposable owner connection")
+	}
 	u, err := url.Parse(dsn)
-	if err != nil || !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR")) || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_captain_agent02" || u.User == nil ||
-		u.User.Username() != "bt_cap_s02" || u.Query().Get("sslmode") != "disable" {
-		t.Fatal("joined Captain test must not access any retained or networked database")
+	if err != nil {
+		t.Fatal("admitted connection cannot be parsed")
 	}
-	password, hasPassword := u.User.Password()
-	if !hasPassword || password == "" {
-		t.Fatal("disposable postgres password missing")
-	}
+	password, _ := u.User.Password()
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	t.Cleanup(cancel)
 	db, err := sql.Open("postgres", dsn)
@@ -89,14 +71,8 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(8)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil ||
-		databaseName != "refoundation_captain_agent02" {
-		t.Fatal("database provenance mismatch")
-	}
+	identityDB, identityDSN := testfixture.OpenJoinedIdentity(t)
+	identityDB.SetMaxOpenConns(8)
 	nonce := make([]byte, 5)
 	if _, err = rand.Read(nonce); err != nil {
 		t.Fatal(err)
@@ -104,17 +80,19 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	suffix := fmt.Sprintf("%x", nonce)
 	identitySchema := "identity_test_captain_joined_" + suffix
 	dshSchema := "dsh_test_captain_joined_" + suffix
-	t.Cleanup(func() {
-		cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-		defer stop()
-		for _, schema := range []string{dshSchema, identitySchema} {
-			if _, err := db.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+	registerCleanup := func(ownerDB *sql.DB, schema string) {
+		t.Cleanup(func() {
+			cleanupCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if _, err := ownerDB.ExecContext(cleanupCtx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 				t.Error("failed to remove owned synthetic schema")
 			}
-		}
-	})
-	testfixture.Fresh(t, ctx, db, "identity", identitySchema, captainJoinedMigrationDir("identity"))
+		})
+	}
+	testfixture.Fresh(t, ctx, identityDB, "identity", identitySchema, captainJoinedMigrationDir("identity"))
+	registerCleanup(identityDB, identitySchema)
 	testfixture.Fresh(t, ctx, db, "dsh", dshSchema, captainJoinedMigrationDir("dsh"))
+	registerCleanup(db, dshSchema)
 
 	actors := identitySchema + ".actors"
 	roles := identitySchema + ".actor_roles"
@@ -124,13 +102,13 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	secondCustomer := "captain-joined-s02-b"
 	operator := "operator-joined-s02"
 	for _, actor := range []string{customer, secondCustomer, operator} {
-		if _, err = db.ExecContext(ctx, "INSERT INTO "+actors+
+		if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+actors+
 			" (id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp()-interval '1 hour')", actor); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, entry := range []struct{ actor, role string }{{customer, "customer"}, {secondCustomer, "customer"}, {operator, "operator"}} {
-		if _, err = db.ExecContext(ctx, "INSERT INTO "+roles+
+		if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+roles+
 			" (actor_id,role,status) VALUES($1,$2,'ACTIVE')", entry.actor, entry.role); err != nil {
 			t.Fatal(err)
 		}
@@ -143,7 +121,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		}
 		token := base64.RawURLEncoding.EncodeToString(raw)
 		digest := sha256.Sum256(raw)
-		_, err = db.ExecContext(ctx, "INSERT INTO "+sessions+
+		_, err = identityDB.ExecContext(ctx, "INSERT INTO "+sessions+
 			" (token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at) VALUES($1,$2,$3,1,1,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '30 minutes')", digest[:], actor, role)
 		if err != nil {
 			t.Fatal(err)
@@ -178,20 +156,20 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		})
 		return child
 	}
-	start("./identity-server",
+	start("/agent02/bin/identity",
 		"BTHWANI_ISOLATED_TEST_MODE=true",
 		"IDENTITY_DB_SCHEMA="+identitySchema,
-		"IDENTITY_TEST_DATABASE_URL="+dsn,
+		"IDENTITY_TEST_DATABASE_URL="+identityDSN,
 		"IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:33421",
 		"IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION=true",
 		"IDENTITY_DSH_CAPTAIN_STANDING_URL="+dshURL,
 		"IDENTITY_SYNTHETIC_PHONE_AUTH=false")
-	start("./dsh-server",
+	start("/agent02/bin/dsh",
 		"BTHWANI_ISOLATED_TEST_MODE=true",
 		"DSH_DB_SCHEMA="+dshSchema,
-		"REF_POSTGRES_USER=bt_cap_s02",
+		"REF_POSTGRES_USER="+testfixture.CaptainRole,
 		"REF_POSTGRES_PASSWORD="+password,
-		"REF_POSTGRES_DB=refoundation_captain_agent02",
+		"REF_POSTGRES_DB="+testfixture.CaptainDatabase,
 		"DSH_DB_HOST=127.0.0.1",
 		"DSH_LISTEN_ADDR=127.0.0.1:33422",
 		"DSH_IDENTITY_VERIFIER_URL="+identityURL,
@@ -370,7 +348,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	}
 	// Synthetic fixture grants only the explicitly registered 'operations' scope;
 	// this is NOT the original Operator, nor a live user or permission flow.
-	_, err = db.ExecContext(ctx, "INSERT INTO "+permissions+
+	_, err = identityDB.ExecContext(ctx, "INSERT INTO "+permissions+
 		"(actor_id,role,permission,state) VALUES($1,'operator','operations','ACTIVE')", operator)
 	if err != nil {
 		t.Fatal(err)
@@ -495,12 +473,12 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	}
 	// Existing synthetic permission/session fixtures are revoked independently.
 	// Every queue/detail read must consult the current Identity owner again.
-	if _, err = db.ExecContext(ctx, "UPDATE "+permissions+" SET state='REVOKED' WHERE actor_id=$1 AND permission='operations'", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+permissions+" SET state='REVOKED' WHERE actor_id=$1 AND permission='operations'", operator); err != nil {
 		t.Fatal(err)
 	}
 	queue("", operatorBearer, 403)
 	send("GET", operatorStanding, operatorBearer, "", 403)
-	if _, err = db.ExecContext(ctx, "UPDATE "+sessions+" SET revoked_at=clock_timestamp() WHERE actor_id=$1 AND role='operator'", operator); err != nil {
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+sessions+" SET revoked_at=clock_timestamp() WHERE actor_id=$1 AND role='operator'", operator); err != nil {
 		t.Fatal(err)
 	}
 	queue("", operatorBearer, 401)
@@ -510,6 +488,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer independent.Close()
+	independentIdentity, _ := testfixture.OpenJoinedIdentity(t)
 	var finalStatus string
 	var finalVersion int64
 	if err = independent.QueryRowContext(ctx, "SELECT status,version FROM "+dshSchema+".captain_standing WHERE actor_id=$1", customer).Scan(&finalStatus, &finalVersion); err != nil || finalStatus != "SUSPENDED" || finalVersion != 3 {
@@ -524,18 +503,18 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatalf("independent notification readback count=%d read=%d err=%v", notificationCount, readCount, err)
 	}
 	var roleCount int
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+roles+" WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'", customer).Scan(&roleCount); err != nil || roleCount != 1 {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+roles+" WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'", customer).Scan(&roleCount); err != nil || roleCount != 1 {
 		t.Fatalf("Identity role count=%d err=%v", roleCount, err)
 	}
 	var sessionsCount int
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount); err != nil || sessionsCount != 2 {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount); err != nil || sessionsCount != 2 {
 		t.Fatalf("durable Identity Captain credentials count=%d err=%v", sessionsCount, err)
 	}
 	var revokedPermissions, revokedSessions int
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+permissions+" WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil || revokedPermissions != 1 {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+permissions+" WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil || revokedPermissions != 1 {
 		t.Fatal("revoked Operator permission not durable")
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND revoked_at IS NOT NULL", operator).Scan(&revokedSessions); err != nil || revokedSessions != 1 {
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND revoked_at IS NOT NULL", operator).Scan(&revokedSessions); err != nil || revokedSessions != 1 {
 		t.Fatal("revoked Operator session not durable")
 	}
 	t.Logf("PASS real Identity HTTP + real DSH HTTP + PostgreSQL owner readback: Captain actor=%s, current DSH standing=%s version=%d, audit=%d, Identity role=%d sessions=%d; synthetic only", customer, finalStatus, finalVersion, auditCount, roleCount, sessionsCount)

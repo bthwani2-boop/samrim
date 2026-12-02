@@ -46,8 +46,12 @@ func (h *operatorPasskeyRecoveryHandler) ServeHTTP(w http.ResponseWriter, r *htt
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 65536)
-	proof, ceremonyID, credential, err := parseInitialRegistrationBody(r.Body, finish)
+	raw, ok := readJSONRequest(w, r, 65536)
+	if !ok {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
+	proof, ceremonyID, credential, err := parseInitialRegistrationBody(raw, finish)
 	if err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return

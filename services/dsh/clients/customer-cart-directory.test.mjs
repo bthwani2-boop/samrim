@@ -91,3 +91,25 @@ test("directory admits one exact data snapshot without executing accessors or it
   assert.deepEqual(dsh.parseCustomerCartDirectory(new Proxy(page,{get:fail}),actor),page);
   assert.equal(calls,0);
 });
+
+test("full directory representation admits escaped contracted identifiers and names", async t => {
+  const carts = Array.from({ length: 20 }, (_, i) => ({
+    ...first, storeId: "a".repeat(62) + String(i).padStart(2, "0"),
+    storeName: "\u{1f600}".repeat(120), version: Number.MAX_SAFE_INTEGER, lineCount: 20,
+  }));
+  const full = { actorId: actor, carts, nextCursor: carts.at(-1).storeId };
+  const raw = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00")
+    .replaceAll(/"a{62}\d{2}"/g, text => text.replaceAll("a", "\\u0061"));
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  t.mock.method(globalThis, "fetch", async () => new Response(body, {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }));
+  assert.deepEqual(await dsh.listCurrentCustomerCarts(origin, bearer, actor), full);
+  body = raw.padEnd(65536, " ");
+  assert.deepEqual(await dsh.listCurrentCustomerCarts(origin, bearer, actor), full);
+  body += " ";
+  await assert.rejects(dsh.listCurrentCustomerCarts(origin, bearer, actor), { code: "OWNER_RESPONSE_INVALID" });
+  body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
+  await assert.rejects(dsh.listCurrentCustomerCarts(origin, bearer, actor), { code: "OWNER_RESPONSE_INVALID" });
+});

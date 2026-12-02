@@ -11,7 +11,9 @@
     "./navigation": "./src/navigation.tsx",
     "./appearance-preferences": "./src/appearance-preferences.tsx",
     "./radio-group": "./src/radio-group.ts",
-    "./notification-settings": "./src/notification-settings.tsx"
+    "./notification-settings": "./src/notification-settings.tsx",
+    "./notification-inbox-state": "./src/notification-inbox-state.ts",
+    "./notification-inbox": "./src/notification-inbox.tsx"
   },
   "dependencies": {
     "@bthwani/design-system": "workspace:*",

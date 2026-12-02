@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -42,6 +44,10 @@ func validProfileText(s string, min, max int) bool {
 	length := utf8.RuneCountInString(s)
 	return utf8.ValidString(s) && s == strings.TrimSpace(s) && length >= min && length <= max && !strings.ContainsFunc(s, unicode.IsControl)
 }
+func (p MerchantStoreProfile) valid() bool {
+	return p.Version >= 1 && p.Version <= 9007199254740991 && validProfileText(p.Name, 1, 120) && validProfileText(p.Description, 0, 1000)
+}
+
 func validateProfileChange(c MerchantStoreProfileChange) bool {
 	return operationIDRule.MatchString(c.OperationID) && c.ExpectedVersion >= 1 && c.ExpectedVersion < 9007199254740991 && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
 }
@@ -56,7 +62,7 @@ func (s *MerchantStoreRegistrar) readProfile(ctx context.Context, queryRow func(
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantStoreProfile{}, ErrForbidden
 	}
-	if err != nil {
+	if err != nil || !p.valid() {
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
 	return p, nil
@@ -67,21 +73,17 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 	if err != nil {
 		return MerchantStoreProfile{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) {
+	if !publicid.Valid(storeID) {
 		return MerchantStoreProfile{}, ErrRegistrationInvalid
 	}
-	if s.grants == nil {
+	if s.grants == nil || s.grants.db == nil {
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
-	profile, err := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
-	if err != nil {
+	profile, decisionErr := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
 		return MerchantStoreProfile{}, err
 	}
-	current, err := s.actor(ctx, token)
-	if err != nil || current != actor {
-		return MerchantStoreProfile{}, ErrUnauthorized
-	}
-	return profile, nil
+	return profile, decisionErr
 }
 
 func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
@@ -89,10 +91,10 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
-	if !registrationPublicID.MatchString(storeID) || !validateProfileChange(change) {
+	if !publicid.Valid(storeID) || !validateProfileChange(change) {
 		return MerchantStoreProfileResult{}, ErrRegistrationInvalid
 	}
-	if s.grants == nil {
+	if s.grants == nil || s.grants.db == nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
 	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -106,6 +108,23 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84933,hashtext($1))", actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
+	result, decisionErr := s.changeProfileInTransaction(ctx, tx, actor, storeID, change)
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+		return MerchantStoreProfileResult{}, err
+	}
+	if decisionErr != nil {
+		return MerchantStoreProfileResult{}, decisionErr
+	}
+	if err := tx.Commit(); err != nil {
+		return MerchantStoreProfileResult{}, ErrUnknownResult
+	}
+	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+		return MerchantStoreProfileResult{}, ErrUnknownResult
+	}
+	return result, nil
+}
+
+func (s *MerchantStoreRegistrar) changeProfileInTransaction(ctx context.Context, tx *sql.Tx, actor, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
 	p, err := s.readProfile(ctx, tx.QueryRowContext, actor, storeID, true)
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
@@ -115,6 +134,9 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	var priorExpected, priorVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+schema+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
 	replay := err == nil
+	if replay && (priorExpected < 1 || priorExpected >= 9007199254740991 || priorVersion != priorExpected+1 || !validProfileText(priorName, 1, 120) || !validProfileText(priorDescription, 0, 1000) || (priorStore == storeID && priorVersion > p.Version)) {
+		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
+	}
 	switch {
 	case replay:
 		if priorStore != storeID || priorExpected != change.ExpectedVersion || priorName != change.Name || priorDescription != change.Description {
@@ -129,10 +151,6 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		// Publication denies a fresh write, but is not a terminal command
 		// receipt: a future withdrawal may reopen profile editing.
 		if p.Published || p.Version != change.ExpectedVersion {
-			current, authErr := s.actor(ctx, token)
-			if authErr != nil || current != actor {
-				return MerchantStoreProfileResult{}, ErrUnauthorized
-			}
 			if p.Published {
 				return MerchantStoreProfileResult{}, ErrStoreProfilePublished
 			}
@@ -154,73 +172,73 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		}
 		p.Name, p.Description, p.Version = change.Name, change.Description, p.Version+1
 	}
-	current, err := s.actor(ctx, token)
-	if err != nil || current != actor {
-		return MerchantStoreProfileResult{}, ErrUnauthorized
-	}
-	if err = tx.Commit(); err != nil {
-		return MerchantStoreProfileResult{}, ErrUnknownResult
-	}
-	current, err = s.actor(ctx, token)
-	if err != nil || current != actor {
-		return MerchantStoreProfileResult{}, ErrUnknownResult
-	}
 	return MerchantStoreProfileResult{Profile: p, Replay: replay}, nil
 }
 
 func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handler {
 	mux := http.NewServeMux()
-	serve := func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/stores/{storeID}/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		storeID := r.PathValue("storeID")
-		if !registrationPublicID.MatchString(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
+		// ServeMux's GET pattern also matches HEAD. Only the explicitly
+		// contracted PATCH method may reach the profile command owner.
+		switch r.Method {
+		case http.MethodGet, http.MethodPatch:
+		default:
+			w.Header().Set("Allow", "GET, PATCH")
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "METHOD_NOT_ALLOWED"})
 			return
 		}
-		token, ok := bearerToken(r)
+
+		storeID := r.PathValue("storeID")
+		if !publicid.Valid(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+			(r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
+			return
+		}
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		if r.Method == http.MethodGet {
+
+		switch r.Method {
+		case http.MethodGet:
 			profile, err := service.ReadStoreProfile(ctx, token, storeID)
 			if err != nil {
 				writeFailure(w, err)
 				return
 			}
-			writeJSON(w, 200, profile)
-			return
+			writeJSON(w, http.StatusOK, profile)
+		case http.MethodPatch:
+			var input struct {
+				OperationID     *string `json:"operationId"`
+				ExpectedVersion *int64  `json:"expectedVersion"`
+				Name            *string `json:"name"`
+				Description     *string `json:"description"`
+			}
+			if decodeUniqueJSON(w, r, 16*1024, &input) != nil || input.OperationID == nil || input.ExpectedVersion == nil || input.Name == nil || input.Description == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
+				return
+			}
+			change := MerchantStoreProfileChange{OperationID: *input.OperationID, ExpectedVersion: *input.ExpectedVersion, Name: *input.Name, Description: *input.Description}
+			if !validateProfileChange(change) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
+				return
+			}
+			result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
+			switch {
+			case errors.Is(err, ErrStoreProfilePublished):
+				writeJSON(w, http.StatusForbidden, map[string]string{"code": ErrStoreProfilePublished.Error()})
+			case errors.Is(err, ErrStoreProfileVersionConflict):
+				writeJSON(w, http.StatusConflict, map[string]string{"code": ErrStoreProfileVersionConflict.Error()})
+			case err != nil:
+				writeFailure(w, err)
+			default:
+				writeJSON(w, http.StatusOK, result)
+			}
 		}
-		var input struct {
-			OperationID     *string `json:"operationId"`
-			ExpectedVersion *int64  `json:"expectedVersion"`
-			Name            *string `json:"name"`
-			Description     *string `json:"description"`
-		}
-		if decodeUniqueJSON(w, r, 16*1024, &input) != nil || input.OperationID == nil || input.ExpectedVersion == nil || input.Name == nil || input.Description == nil {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
-			return
-		}
-		change := MerchantStoreProfileChange{OperationID: *input.OperationID, ExpectedVersion: *input.ExpectedVersion, Name: *input.Name, Description: *input.Description}
-		if !validateProfileChange(change) {
-			writeJSON(w, 400, map[string]string{"code": "INVALID_STORE_PROFILE"})
-			return
-		}
-		result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
-		switch {
-		case errors.Is(err, ErrStoreProfilePublished):
-			writeJSON(w, 403, map[string]string{"code": ErrStoreProfilePublished.Error()})
-		case errors.Is(err, ErrStoreProfileVersionConflict):
-			writeJSON(w, 409, map[string]string{"code": ErrStoreProfileVersionConflict.Error()})
-		case err != nil:
-			writeFailure(w, err)
-		default:
-			writeJSON(w, 200, result)
-		}
-	}
-	mux.HandleFunc("GET /v1/stores/{storeID}/profile", serve)
-	mux.HandleFunc("PATCH /v1/stores/{storeID}/profile", serve)
+	})
 	return mux
 }

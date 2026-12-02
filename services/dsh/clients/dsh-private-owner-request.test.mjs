@@ -4,7 +4,7 @@ import { DshPublicError } from "./client-core.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 const origin = "http://127.0.0.1:3202";
-const bearer = "synthetic-opaque-bearer";
+const bearer = Buffer.alloc(32, 7).toString("base64url");
 const path = "/v1/stores/store-a/availability";
 const change = { operationId: "operation-1234", expectedVersion: 2, reason: "synthetic" };
 function json(body = { storeId: "store-a" }, status = 200, headers = {}) {
@@ -162,7 +162,7 @@ test("malformed successful response remains invalid GET and uncertain PATCH", as
 
 test("shared private transport rejects malformed bearer without coercion or dispatch", async t => {
   const calls = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected dispatch"));
-  for (const token of [null, [], [bearer], "", bearer + " ", "a b", 7, {}, undefined]) {
+  for (const token of [null, [], [bearer], bearer.slice(0, -1) + "B", "", bearer + " ", "a b", 7, {}, undefined]) {
     await errorCode(() => privateOwnerRequest(origin, path, token, "GET"), 401, "UNAUTHENTICATED");
     await errorCode(() => privateOwnerRequest(origin, path, token, "PATCH", change), 401, "UNAUTHENTICATED");
   }
@@ -206,15 +206,58 @@ test("private rejection evidence is bound to the requested operation and owner f
   }
 });
 
-test("unrecognised route and unavailable error body cannot confer definitive rejection", async t => {
+test("unrecognised route is denied before dispatch and unavailable error cannot confer definitive rejection", async t => {
   let response = json({ code: "STORE_NOT_FOUND" }, 404);
   const mock = t.mock.method(globalThis, "fetch", async () => response);
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 404, "STORE_NOT_FOUND");
   response = json({ code: "STORE_NOT_FOUND" }, 404);
   await errorCode(() => privateOwnerRequest(origin, "/v1/operators/cities/sanaa/delivery-policy", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
   response = json({ code: "STORE_NOT_FOUND" }, 404);
-  await errorCode(() => privateOwnerRequest(origin, "/v1/unknown", bearer, "GET"), 502, "OWNER_RESPONSE_INVALID");
+  await errorCode(() => privateOwnerRequest(origin, "/v1/unknown", bearer, "GET"), 0, "DSH_ENDPOINT_UNSAFE");
   response = json({ code: "private server detail" }, 500);
   await errorCode(() => privateOwnerRequest(origin, path, bearer, "GET"), 503, "OWNER_UNAVAILABLE");
-  assert.equal(mock.mock.callCount(), 4);
+  assert.equal(mock.mock.callCount(), 3);
+});
+
+test("DSH rejects header delivery at or beyond the elapsed deadline before its timer", async t => {
+  for (const method of ["GET", "PATCH"]) {
+    for (const delay of [10000, 10001]) {
+      for (const status of [200, 409]) {
+        await t.test(method + "/" + delay + "/" + status, async t => {
+          let elapsed = 0, cancelled = 0, calls = 0, reads = 0;
+          let transport;
+          const caller = new AbortController();
+          t.mock.method(performance, "now", () => elapsed);
+          t.mock.method(globalThis, "fetch", async (_url, init) => {
+            calls++;
+            transport = init.signal;
+            elapsed = delay;
+            return new Response(new ReadableStream({
+              pull(stream) {
+                reads++;
+                stream.enqueue(new TextEncoder().encode(JSON.stringify(status === 200 ?
+                  { storeId: "store-a" } : { code: "STORE_AVAILABILITY_VERSION_CONFLICT" })));
+                stream.close();
+              },
+              cancel() { cancelled++; },
+            }, { highWaterMark: 0 }), {
+              status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+            });
+          });
+          await errorCode(() => privateOwnerRequest(origin, path, bearer, method,
+            method === "PATCH" ? change : undefined, caller.signal),
+            0, method === "PATCH" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
+          assert.equal(transport.aborted, true);
+          assert.equal(caller.signal.aborted, false);
+          assert.equal(cancelled, 1);
+          assert.equal(reads, 0);
+          assert.equal(calls, 1);
+          t.mock.restoreAll();
+          t.mock.method(globalThis, "fetch", async () => json({ recovered: true }));
+          assert.deepEqual(await privateOwnerRequest(origin, path, bearer, method,
+            method === "PATCH" ? change : undefined, caller.signal), { recovered: true });
+        });
+      }
+    }
+  }
 });

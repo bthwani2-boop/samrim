@@ -20,6 +20,7 @@ const session = (expiresAt = now + 60000, actorId = actor) =>
 function harness(t, storeId, overrides = {}) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
   let active = false;
+  let observer;
   const states = [], reads = [], writes = [], verifications = [];
   const owner = createFavoriteStoresView({
     storeId, active: () => active,
@@ -29,9 +30,10 @@ function harness(t, storeId, overrides = {}) {
     verify: async (signal, expected) => { verifications.push({ signal, expected }); return session(); },
     write: async (signal, expected, id, favorite) => { writes.push({ signal, expected, id, favorite }); return detail(favorite); },
     ...overrides,
-  }, view => states.push(view));
+  }, view => { states.push(view); observer?.(view); });
   t.after(owner.stop);
   return { owner, states, reads, writes, verifications, state: () => states.at(-1) ?? emptyFavoriteStoresView,
+    observe(callback) { observer = callback; },
     visible(value) { active = value; owner.sync(); },
     tick(ms) { t.mock.timers.tick(ms); },
   };
@@ -61,6 +63,70 @@ test("unfocused or hidden entry performs no read; foreground sync is single and 
   h.tick(120000);
   assert.equal(h.reads.length, 2);
   assert.deepEqual(h.state(), emptyFavoriteStoresView);
+});
+
+test("retired foreground entry cannot dispatch its first read after publication", async t => {
+  const h = harness(t, "store-a");
+  h.observe(() => { h.observe(undefined); h.visible(false); });
+  h.visible(true);
+  await settle();
+  assert.equal(h.reads.length, 0);
+  assert.deepEqual(h.state(), emptyFavoriteStoresView);
+});
+
+test("retired or expired action cannot dispatch after busy publication", async t => {
+  const h = harness(t, "store-a");
+  h.visible(true);
+  await settle();
+  h.observe(state => {
+    if (state.busy) { h.observe(undefined); h.visible(false); }
+  });
+  await h.owner.change(h.state().view, "store-a", false);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(h.state(), emptyFavoriteStoresView);
+  h.visible(true);
+  await settle();
+  const original = h.state().view;
+  h.observe(state => {
+    if (state.busy) { h.observe(undefined); t.mock.timers.setTime(original.expiresAt); }
+  });
+  await h.owner.change(original, "store-a", false);
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.state().view, null);
+  assert.equal(h.state().busy, false);
+});
+
+test("expired page cannot dispatch public detail or identity readback", async t => {
+  const pending = deferred();
+  let publicCalls = 0;
+  const h = harness(t, undefined, {
+    readPublic: () => { publicCalls++; return pending.promise; },
+  });
+  h.visible(true);
+  await settle();
+  assert.equal(publicCalls, 1);
+  t.mock.timers.setTime(now + 60000);
+  pending.resolve([{ id: "store-a", name: "store-a" }]);
+  await settle();
+  assert.equal(h.verifications.length, 0);
+  assert.equal(h.state().view, null);
+});
+
+test("hiding a newly published receipt retires its expiry and poll before they can dispatch", async t => {
+  const h = harness(t, "store-a");
+  h.observe(state => {
+    if (state.view) { h.observe(undefined); h.owner.hide(); }
+  });
+  h.visible(true);
+  await settle();
+  assert.deepEqual(h.state(), emptyFavoriteStoresView);
+  h.tick(120000);
+  await settle();
+  assert.equal(h.verifications.length, 0);
+  assert.equal(h.reads.length, 1);
+  h.owner.stop();
+  h.owner.sync();
+  assert.equal(h.reads.length, 1);
 });
 
 test("detached owner replies cannot replace the next foreground entry", async t => {
@@ -112,9 +178,12 @@ test("unknown mutation clears the verified snapshot; retry performs owner read r
 
 test("pagination and removal use the exact current actor, snapshot and cursor", async t => {
   const h = harness(t, undefined, {
-    readPage: async (_signal, expected, after) => after
-      ? (assert.equal(expected, actor), assert.equal(after, "store-a"), page(["store-b"]))
-      : page(["store-a"], "store-a"),
+    readPage: async (_signal, expected, after) => {
+      if (!after) return page(["store-a"], "store-a");
+      assert.equal(expected, actor);
+      assert.equal(after, "store-a");
+      return page(["store-b"]);
+    },
   });
   h.visible(true);
   await settle();
@@ -141,6 +210,34 @@ test("foreign actor or malformed receipt cannot publish; stopped mutation cannot
   pending.resolve({ ...detail(false), value: { ...detail(false).value, actorId: "synthetic-b" } });
   await work;
   assert.equal(h.state().view.favorite, true);
+});
+
+test("mismatched store, desired state or expired mutation receipts never confirm the action", async t => {
+  const replies = [
+    { ...detail(false), value: { ...detail(false).value, storeId: "store-b" } },
+    detail(true),
+    detail(false, now),
+  ];
+  const h = harness(t, "store-a", { write: async () => replies.shift() });
+  h.visible(true);
+  await settle();
+  for (let i = 0; i < 3; i++) {
+    await h.owner.change(h.state().view, "store-a", false);
+    assert.equal(h.state().view, null);
+    assert.equal(h.state().busy, false);
+    assert.ok(h.state().message);
+    h.owner.refresh();
+    await settle();
+  }
+  assert.equal(h.state().view.favorite, true);
+});
+
+test("an expired Identity readback cannot establish favorite list proof", async t => {
+  const h = harness(t, undefined, { verify: async () => session(now) });
+  h.visible(true);
+  await settle();
+  assert.equal(h.state().view, null);
+  assert.ok(h.state().message);
 });
 
 test("initial owner rejection, mismatched detail and invalid expiry never publish a private view", async t => {

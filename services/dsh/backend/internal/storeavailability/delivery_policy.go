@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -26,7 +27,7 @@ type CityDeliveryPolicyReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, city string) (CityDeliveryPolicy, error) {
-	if !cityPolicyIDRule.MatchString(city) {
+	if !publicid.Valid(city) {
 		return CityDeliveryPolicy{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
@@ -62,13 +63,13 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 // A verified active city may lack a policy, or have a radius with no
 // approved tariff. Neither state invents an approved tariff or payable quote.
 func validDeliveryProjection(p CityDeliveryPolicy, city string) bool {
-	if !cityPolicyIDRule.MatchString(city) || p.CityID != city {
+	if !publicid.Valid(city) || p.CityID != city {
 		return false
 	}
 	if p.Version == 0 {
 		return p.RadiusMetres == 0 && p.UpdatedAt.IsZero() && p.DistanceBands == nil
 	}
-	if p.Version < 1 || p.Version > maxCityPolicyVersion ||
+	if p.Version < 1 || p.Version > maxOperationalVersion ||
 		p.RadiusMetres < 1 || p.RadiusMetres > 2147483647 || p.UpdatedAt.IsZero() {
 		return false
 	}
@@ -96,7 +97,7 @@ func decodeDeliveryProjection(p *CityDeliveryPolicy, raw []byte, city string) bo
 }
 
 func matchesDeliveryChange(p CityDeliveryPolicy, city string, expected, radius int64, bands []DistanceBand) bool {
-	return expected >= 0 && expected < maxCityPolicyVersion &&
+	return expected >= 0 && expected < maxOperationalVersion &&
 		validDeliveryProjection(p, city) && p.Version == expected+1 && p.RadiusMetres == radius &&
 		p.DistanceBands != nil && slices.EqualFunc(p.DistanceBands, bands, func(a, b DistanceBand) bool {
 		return a.RatePerKmMinor == b.RatePerKmMinor &&
@@ -123,16 +124,11 @@ func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPol
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, err := reader.ReadCityDeliveryPolicy(ctx, r.PathValue("cityID"))
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
-			return
-		}
-		current, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if actor != current {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		if !validDeliveryProjection(p, r.PathValue("cityID")) {
@@ -163,7 +159,7 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 			DistanceMetres  *int64          `json:"distanceMetres"`
 			DistanceBands   json.RawMessage `json:"distanceBands"`
 		}
-		if decodeUniqueJSON(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || *input.ExpectedVersion < 0 || *input.ExpectedVersion > maxCityPolicyVersion ||
+		if decodeUniqueJSON(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || *input.ExpectedVersion < 0 || *input.ExpectedVersion > maxOperationalVersion ||
 			input.RadiusMetres == nil || *input.RadiusMetres < 1 || *input.RadiusMetres > 2147483647 ||
 			input.DistanceMetres == nil || *input.DistanceMetres < 0 || *input.DistanceMetres > *input.RadiusMetres {
 			writeFailure(w, ErrInvalidChange)
@@ -178,6 +174,9 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		defer cancel()
 		city := r.PathValue("cityID")
 		current, err := reader.ReadCityDeliveryPolicy(ctx, city)
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -188,14 +187,6 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		}
 		if current.Version != *input.ExpectedVersion {
 			writeFailure(w, ErrPolicyVersionConflict)
-			return
-		}
-		currentActor, ok := authorizeCityPolicyOperator(w, r, identity)
-		if !ok {
-			return
-		}
-		if currentActor != actor {
-			writeFailure(w, ErrForbidden)
 			return
 		}
 		writeJSON(w, http.StatusOK, struct {

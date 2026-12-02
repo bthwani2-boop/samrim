@@ -1,3 +1,5 @@
+import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
   readonly status: number;
@@ -34,18 +36,28 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   return root;
 }
 
+/** Compose an owner-relative path without ever resolving untrusted data as
+ * an authority. The caller's route-specific admission still owns selectors.
+ * Do not normalize dot segments or accept alternate URL forms.
+ */
 export function endpoint(baseUrl: string, path: string): URL {
   const root = configuredOrigin(baseUrl);
-  const pathname = path.split("?")[0] ?? "";
-  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") ||
+  if (typeof path !== "string") throw new DshPublicError(0, "DSH_ENDPOINT_INVALID");
+  const separator = path.indexOf("?");
+  const pathname = separator === -1 ? path : path.slice(0, separator);
+  const search = separator === -1 ? "" : path.slice(separator);
+  if (!pathname.startsWith("/") || pathname.startsWith("//") || path.includes("\\") ||
     path.includes("#") || Array.from(path).some(character =>
       character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127) ||
     /(^|\/)(?:\.|%2e){1,2}(\/|$)/i.test(pathname)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  const target = new URL(path, root);
-  if (target.origin !== root.origin) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
-  return target;
+  // The URL already has the admitted scheme, host and port. Only path and
+  // query slots can be populated by resource selectors; never reparse them
+  // as a relative/absolute URL that can affect the network destination.
+  root.pathname = pathname;
+  root.search = search;
+  return root;
 }
 
 /** Bound the UTF-8 representation without allocating an encoded copy or
@@ -78,14 +90,9 @@ export function trimOwnerWhitespace(value: string): string {
   return value.slice(start, end);
 }
 
-/** Reference to an Identity actor, matching the existing DSH Go owner:
- * nonempty valid UTF-8, at most 128 bytes, no edge whitespace or controls.
- * An actor reference binds a response; it does not confer authorization.
- */
-export function validOwnerActorId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 &&
-    !/^\p{White_Space}|\p{White_Space}$/u.test(value) &&
-    !/\p{Cc}/u.test(value) && utf8Within(value, 128);
+/** DSH OpenAPI PublicId: primitive ASCII identifier, not resource authorization. */
+export function isPublicId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
 }
 
 export function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
@@ -108,65 +115,57 @@ export function isDateTime(value: unknown): value is string {
 
 const bodyDeadlineMs = 5_000;
 
-// One best-effort cancellation boundary handles native synchronous access and
-// asynchronous cancellation alike. Callers never wait for transport cleanup.
-async function discardStream(acquire: () => { cancel(): Promise<void> } | null): Promise<void> {
-  try {
-    await acquire()?.cancel();
-  } catch {
-    // Cleanup failure must not replace the established owner outcome.
-  }
-}
-
-function discardUnread(response: Response): void {
-  void discardStream(() => {
-    if (response.bodyUsed) return null;
-    const body = response.body;
-    return body && !body.locked ? body : null;
-  });
-}
-
-// A response body has its own established byte and read budget. Header
-// acquisition must also settle even when a native fetch ignores cancellation.
+// Header acquisition and the separately documented body-read phase retain
+// distinct budgets. A timer wakes stalled I/O; the monotonic deadline is the
+// admission authority even when a ready microtask runs before that timer.
 const headerDeadlineMs = 10_000;
 
 export async function fetchOwnerHeaders(input: string | URL, init: RequestInit): Promise<Response> {
   const caller = init.signal;
   const stale = () => new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  const expired = () => new Error("DSH owner header deadline exceeded");
   if (caller?.aborted) throw stale();
 
+  const expires = performance.now() + headerDeadlineMs;
   const transport = new AbortController();
-  let interrupted = false;
   let rejectStopped!: (error: Error) => void;
   const stopped = new Promise<never>((_, reject) => { rejectStopped = reject; });
+  const current = () => !transport.signal.aborted && !caller?.aborted && performance.now() < expires;
+  const failure = () => caller?.aborted ? stale() : expired();
+
   function interrupt(error: Error): void {
-    if (interrupted) return;
-    interrupted = true;
+    if (transport.signal.aborted) return;
     rejectStopped(error);
     transport.abort();
   }
+  function admit(response: Response): Response {
+    if (current()) return response;
+    discardResponse(response);
+    const error = failure();
+    interrupt(error);
+    throw error;
+  }
+
   const onAbort = () => interrupt(stale());
   caller?.addEventListener("abort", onAbort, { once: true });
-  const deadline = setTimeout(() => interrupt(new Error("DSH owner header deadline exceeded")), headerDeadlineMs);
+  const deadline = setTimeout(() => interrupt(failure()), headerDeadlineMs);
 
   try {
     const pending = (async () => {
-      const response = await fetch(input, { ...init, signal: transport.signal });
-      if (interrupted) {
-        discardUnread(response);
-        throw stale();
+      if (!current()) {
+        const error = failure();
+        interrupt(error);
+        throw error;
       }
-      return response;
+      return admit(await fetch(input, { ...init, signal: transport.signal }));
     })();
-    const response = await Promise.race([pending, stopped]);
-    if (caller?.aborted) {
-      discardUnread(response);
-      throw stale();
-    }
-    return response;
+    return admit(await Promise.race([pending, stopped]));
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", onAbort);
+    // A rejected native fetch can settle after the elapsed boundary before
+    // the timer fires. Retire that transport too, without aborting its caller.
+    if (!current() && !transport.signal.aborted) transport.abort();
   }
 }
 
@@ -178,171 +177,27 @@ export async function consumeOwnerResponse<T>(
   try {
     return await consume();
   } finally {
-    discardUnread(response);
+    discardResponse(response);
   }
 }
 
-// Native JSON parsing owns syntax. One bounded token pass establishes the
-// original document's interoperable member names, scalar strings and numbers
-// before lossy native decoding can hide ambiguity.
-function exactWireInteger(lexeme: string): boolean {
-  if (!Number.isSafeInteger(Number(lexeme))) return false;
-  const [coefficient = "", exponent = "0"] = lexeme.split(/[eE]/);
-  const [whole = "", fraction = ""] = coefficient.split(".");
-  const digits = whole.replace(/^-/, "") + fraction;
-  if (!/[1-9]/.test(digits)) return true;
-  const scale = Number(exponent) - fraction.length;
-  return scale >= 0 || (-scale < digits.length && !/[1-9]/.test(digits.slice(scale)));
-}
-
-function admitOwnerDocument(text: string): unknown {
-  const document: unknown = JSON.parse(text);
-  type ObjectFrame = { names: Set<string>; name?: string; parentName: string | undefined };
-  const stack: (ObjectFrame | null)[] = [];
-  const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/g;
-  for (const token of text.matchAll(tokens)) {
-    const lexeme = token[0];
-    const frame = stack.at(-1);
-    switch (lexeme) {
-      case "{":
-        stack.push({ names: new Set(), parentName: frame?.name });
-        continue;
-      case "[":
-        stack.push(null);
-        continue;
-      case "}":
-      case "]":
-        stack.pop();
-        continue;
-    }
-
-    if (lexeme.startsWith('"')) {
-      const value = JSON.parse(lexeme) as string;
-      // UTF-8 decoding cannot reject lone surrogates introduced by JSON escapes.
-      if (!utf8Within(value, 3 * value.length)) throw new Error("Invalid DSH owner Unicode string");
-      let next = token.index + lexeme.length;
-      while (/[ \t\r\n]/.test(text.charAt(next))) next++;
-      if (text.charAt(next) === ":") {
-        if (!frame || frame.names.has(value)) throw new Error("Duplicate DSH owner member");
-        frame.names.add(value);
-        frame.name = value;
-      }
-      continue;
-    }
-
-    // The owner contracts admit decimals only for coordinates and measured
-    // evidence distance. Money, counters and versions remain exact integers.
-    const decimal = frame?.name === "latitude" || frame?.name === "longitude" ||
-      (frame?.name === "distanceMetres" && frame.parentName === "evidence");
-    if (decimal ? !Number.isFinite(Number(lexeme)) : !exactWireInteger(lexeme)) {
-      throw new Error("Invalid DSH owner number");
-    }
-  }
-  return document;
-}
-
-type OwnerFrame = { ceiling: number; expected: number | null };
-
-function admitOwnerFrame(
-  headers: Headers, maxTextLength: number, maxBytes: number, representation: "json" | "private-json",
-): OwnerFrame {
-  if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0 ||
-      !Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error("Invalid DSH owner reply bounds");
-  const media = headers.get("Content-Type");
-  if (media === null || !/^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media) ||
-      (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store")) {
-    throw new Error("Invalid DSH owner representation");
-  }
-  const length = headers.get("Content-Length");
-  const transfer = headers.get("Transfer-Encoding");
-  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) {
-    throw new Error("Invalid DSH owner reply framing");
-  }
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared) ||
-      declared <= 0 || declared > maxBytes)) throw new Error("Oversized or invalid DSH owner reply length");
-  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
-  if (encoding === "identity") return { ceiling: declared ?? maxBytes, expected: declared };
-  // Fetch returns decoded content, while Content-Length describes encoded octets.
-  if (!["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new Error("Invalid DSH owner content encoding");
-  return { ceiling: maxBytes, expected: null };
-}
-
-function decodeOwnerBytes(bytes: Uint8Array, maxTextLength: number): unknown {
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) throw new Error("Invalid DSH owner BOM");
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  if (!decoder.fatal) throw new Error("DSH owner strict UTF-8 decoder unavailable");
-  const text = decoder.decode(bytes);
-  if (text.length > maxTextLength) throw new Error("Oversized DSH owner reply");
-  return admitOwnerDocument(text);
-}
-
-// One native byte-stream owner for public, private and same-origin DSH replies.
-// Preserve both independent bounds and the absolute deadline on every read.
+// DSH owns its independent text/byte limits and numeric wire policy, not the stream engine.
 export async function readBoundedOwnerJSON(
   response: Response, maxTextLength: number, strictByteLimit?: number, signal?: AbortSignal,
   representation: "json" | "private-json" = "json",
 ): Promise<unknown> {
-  const maxBytes = strictByteLimit ?? 3 * maxTextLength;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let ended = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
   try {
-    if (signal?.aborted) throw new Error("DSH owner read cancelled");
-    const frame = admitOwnerFrame(response.headers, maxTextLength, maxBytes, representation);
-    const body = response.body;
-    if (!body?.getReader || typeof TextDecoder !== "function") throw new Error("DSH owner reply stream unavailable");
-    const acquired = body.getReader();
-    reader = acquired;
-    const expires = performance.now() + bodyDeadlineMs;
-    const assertCurrent = () => {
-      if (signal?.aborted) throw new Error("DSH owner read cancelled");
-      if (performance.now() >= expires) throw new Error("DSH owner body deadline exceeded");
-    };
-    const stopped = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("DSH owner body deadline exceeded")), bodyDeadlineMs);
-      if (signal) {
-        onAbort = () => reject(new Error("DSH owner read cancelled"));
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
-      }
-    });
-    const result = await Promise.race([
-      stopped,
-      (async () => {
-        const bytes = new Uint8Array(frame.ceiling);
-        let size = 0;
-        for (;;) {
-          assertCurrent();
-          const chunk = await acquired.read();
-          assertCurrent();
-          if (chunk.done) {
-            ended = true;
-            if (frame.expected !== null && size !== frame.expected) throw new Error("DSH owner reply length mismatch");
-            return decodeOwnerBytes(bytes.subarray(0, size), maxTextLength);
-          }
-          if (!(chunk.value instanceof Uint8Array)) throw new Error("Invalid DSH owner byte stream");
-          if (chunk.value.byteLength > bytes.length - size) {
-            throw new Error(frame.expected === null ? "Oversized DSH owner reply" : "DSH owner reply length mismatch");
-          }
-          bytes.set(chunk.value, size);
-          size += chunk.value.byteLength;
-        }
-      })(),
-    ]);
-    assertCurrent();
-    return result;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener("abort", onAbort);
-    const acquired = reader;
-    if (acquired) {
-      if (!ended) void discardStream(() => acquired);
-      try { acquired.releaseLock(); } catch { /* Cleanup cannot replace the established result. */ }
-    } else if (representation === "json") {
-      // Private replies are enclosed by consumeOwnerResponse.
-      discardUnread(response);
-    }
+    return await readBoundedBody(response, {
+      mode: "json", maxBytes: strictByteLimit ?? 3 * maxTextLength, timeoutMs: bodyDeadlineMs, signal: signal ?? null,
+      allowEncoded: true, boundEncoded: true, discardUnacquired: representation === "json",
+      admitHeaders(headers) {
+        if (!Number.isSafeInteger(maxTextLength) || maxTextLength <= 0) throw new Error("Invalid DSH owner reply bounds");
+        if (representation === "private-json" && headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new Error("Invalid DSH owner representation");
+      },
+    }, bytes => parseJSONDocument(decodeHTTPText(bytes, maxTextLength), (member, parent) =>
+      member === "latitude" || member === "longitude" || (member === "distanceMetres" && parent === "evidence") ? "finite" : "integer"));
+  } catch (error) {
+    if (error instanceof HttpBodyError && error.kind === "bounds") throw new Error("Oversized DSH owner reply", { cause: error });
+    throw error;
   }
 }

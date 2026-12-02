@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
@@ -129,7 +130,8 @@ test("funding timestamps and cursors cannot exceed the PostgreSQL owner domain",
 
 test("reversal links and page continuation must be internally consistent", () => {
   const reversal = { ...older, reversesFundingId: "funding-original" };
-  assert.deepEqual(parseCustomerFundingHistory(page([reversal])), page([reversal]));
+  assert.deepEqual(parseCustomerFundingHistory(page([reversal]), cursor), page([reversal]));
+  assert.throws(() => parseCustomerFundingHistory(page([reversal])), { status: 502 });
   for (const original of [older.fundingId, "", null, 123]) {
     assert.throws(() => parseCustomerFundingHistory(page([{ ...older, reversesFundingId: original }])), { status: 502 });
   }
@@ -152,6 +154,7 @@ test("all customer financial projections preserve the Identity UTF-8 actor domai
     ["\uFEFFactor", true], ["actor\u00A0", false], ["\u2003actor", false],
     ["a\u0000b", false], ["a\u0085b", false], ["a\uD800", false],
   ]) {
+    assert.equal(isIdentityActorId(actorId), admitted);
     const balance = {actorId, currency: "YER", balanceYer: "1", availableYer: "1"};
     const history = { ...page([]), actorId };
     const allocation = {actorId, checkoutId, allocation: null};
@@ -171,7 +174,7 @@ test("all customer financial projections preserve the Identity UTF-8 actor domai
 test("funding history cannot hide or inject transactions through non-JSON array properties", () => {
   let invoked = 0;
   const hidden = [older];
-  hidden[Symbol.iterator] = function () { invoked++; return [][Symbol.iterator](); };
+  hidden[Symbol.iterator] = () => { invoked++; return [][Symbol.iterator](); };
   const accessor = [older];
   Object.defineProperty(accessor, "0", { get() { invoked++; return older; } });
   const inherited = Array(1);
@@ -181,4 +184,42 @@ test("funding history cannot hide or inject transactions through non-JSON array 
   }
   assert.equal(invoked, 0);
   assert.deepEqual(parseCustomerFundingHistory(page([older])), page([older]));
+});
+
+test("visible funding reversals preserve the original journal identity, amount and instant", () => {
+  const original = { ...older, fundingId: "funding-original" };
+  const reversal = { ...older, fundingId: "funding-reversal", reversesFundingId: original.fundingId };
+  assert.deepEqual(parseCustomerFundingHistory(page([reversal, original])), page([reversal, original]));
+  const invalid = [
+    [reversal, { ...original, amountYer: "1" }],
+    [reversal, { ...reversal, fundingId: "funding-repeated" }],
+    [reversal, { ...original, reversesFundingId: "funding-third" }],
+    [{ ...original, postedAt: stamp }, reversal],
+  ];
+  for (const items of invalid) assert.throws(() => parseCustomerFundingHistory(page(items)), { status: 502 });
+});
+
+test("accumulated funding history admits only the exact descending continuation", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: stamp,
+  }));
+  const nextCursor = Buffer.from(stamp + "|" + items.at(-1).fundingId).toString("base64url");
+  const first = parseCustomerFundingHistory({ ...page(items), hasMore: true, nextCursor });
+  const good = parseCustomerFundingHistory(page([older]), nextCursor);
+  assert.deepEqual(mergeCustomerFundingHistory(first, good), page([...items, older]));
+  // A separately valid first page is not necessarily a valid continuation.
+  const newer = parseCustomerFundingHistory(page([{ ...older, postedAt: "2026-11-21T00:00:00Z" }]));
+  assert.throws(() => mergeCustomerFundingHistory(first, newer), { status: 502 });
+});
+
+test("funding accumulation rejects forged continuation boundaries and repeated keys", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: stamp,
+  }));
+  const nextCursor = Buffer.from(stamp + "|" + items.at(-1).fundingId).toString("base64url");
+  const first = parseCustomerFundingHistory({ ...page(items), hasMore: true, nextCursor });
+  const good = parseCustomerFundingHistory(page([older]), nextCursor);
+  assert.throws(() => mergeCustomerFundingHistory({ ...first, nextCursor: cursor }, good), { status: 502 });
+  assert.throws(() => mergeCustomerFundingHistory(first, page([items[0]])), { status: 502 });
+  assert.deepEqual(mergeCustomerFundingHistory(first, page([])), page(items));
 });

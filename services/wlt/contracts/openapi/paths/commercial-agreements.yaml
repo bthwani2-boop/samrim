@@ -3,14 +3,14 @@ paths:
     get:
       operationId: getOperatorCommercialAgreementReview
       summary: Read the latest Store agreement proposal and its review state
-      description: Requires a current Operator session and explicit Identity finance grant, rechecked after the WLT owner read. Missing proposal is null. No actor/reason history, effective agreement, checkout authority or money mutation is returned or inferred.
+      description: Requires a current Operator session, explicit Identity finance grant and canonical DSH Store standing (owner and relation) before and after the WLT read. Missing proposal is null only for a currently admitted Store. No actor/reason history, effective agreement, checkout authority or money mutation is returned or inferred.
       security:
         - OpaqueSession: []
       parameters:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       responses:
         '200':
           description: Latest recorded proposal or explicit absence
@@ -25,13 +25,9 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401':
-          description: Current Identity session required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
-          description: Explicit current Finance permission required
+          description: Explicit current Finance permission and unchanged Store standing required
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
@@ -56,7 +52,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       responses:
         '200':
           description: Latest owned Store proposal or explicit absence
@@ -71,11 +67,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401':
-          description: Current Identity session required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: Current Merchant Store ownership required
           content:
@@ -95,7 +87,7 @@ paths:
     post:
       operationId: recordIsolatedMerchantAgreementDecision
       summary: Record isolated Merchant consent or refusal
-      description: Disposable isolated owner integration only, not mounted by the read-only serving binary. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []
@@ -103,7 +95,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:
@@ -126,11 +118,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementDecisionError' }
-        '401':
-          description: Current Identity session required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementDecisionError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: Current owner authority denied
           content:
@@ -156,7 +144,7 @@ paths:
       operationId: recordIsolatedFinanceAgreementProposal
       summary: Record proposed terms for an isolated Store agreement
       description: >-
-        Disposable owner integration only. Identity verifies the Finance Operator and DSH verifies current
+        Isolated development serving command. Identity verifies the Finance Operator and DSH verifies current
         Store standing. WLT records a proposal at the next version and replays identical operations.
         Reconcile an uncertain result using the same operation ID and payload. This operation creates
         neither consent nor agreement activation, and does not change wallet balances.
@@ -167,7 +155,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:
@@ -185,11 +173,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementProposalError' }
-        '401':
-          description: Current Identity session required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementProposalError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: Finance or Store authority denied
           content:
@@ -214,7 +198,7 @@ paths:
     post:
       operationId: recordIsolatedFinanceAgreementDecision
       summary: Record an isolated Finance review decision
-      description: Disposable isolated owner integration only, not mounted by the read-only serving binary. Requires current explicit Finance permission and DSH standing, exact consented proposal and distinct authority. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current explicit Finance permission and DSH standing, exact consented proposal and distinct authority. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []
@@ -222,7 +206,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
       requestBody:
         required: true
         content:
@@ -245,11 +229,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementDecisionError' }
-        '401':
-          description: Current Identity session required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/AgreementDecisionError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: Current owner authority denied
           content:

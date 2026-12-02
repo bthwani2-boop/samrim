@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {test} from "node:test";
 import {merchantCatalogImport,parseMerchantCatalogImportResult,validMerchantCatalogImportChange} from "./catalog-import.ts";
 
+const fixtureBearer = Buffer.alloc(32, 7).toString("base64url");
 const actor="merchant-a",store="store-a",run="run-0001",sourceSha256="a".repeat(64);
 const change={sourceSha256,rows:[{row:2,name:"Milk",priceYer:"9223372036854775807",stockUnits:"0",offerId:"of-draft",expectedVersion:4},{row:3,name:"Other",priceYer:"",stockUnits:"0"}]};
 const initial={actorId:actor,storeId:store,runId:run,sourceSha256,total:2,processed:0,accepted:0,held:0,failed:0,offset:0,outcomes:[]};
@@ -44,15 +45,15 @@ test("client binds generated operation and exact manifest, keeps same run on rea
   try{
     globalThis.fetch=async(url,init)=>{calls.push({url:new URL(url),init});const v=init.method==="PUT"?initial:complete;return Response.json(v,{headers:{"Cache-Control":"no-store"}});};
     const signal=new AbortController().signal;
-    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",signal,change);
-    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PATCH",signal);
-    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","GET",signal);
+    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",signal,change);
+    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PATCH",signal);
+    await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"GET",signal);
     assert.deepEqual(calls.map(c=>c.init.method),["PUT","PATCH","GET"]);
-    assert.ok(calls.every(c=>c.url.pathname==="/v1/stores/store-a/catalog-imports/run-0001"&&c.init.headers.Authorization==="Bearer synthetic"));
+    assert.ok(calls.every(c=>c.url.pathname==="/v1/stores/store-a/catalog-imports/run-0001"&&c.init.headers.Authorization==="Bearer " + fixtureBearer));
     assert.deepEqual(JSON.parse(calls[0].init.body),change);
     assert.equal(calls[1].init.body,undefined);
     assert.equal(calls[2].init.body,undefined);
-    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","GET",AbortSignal.abort()),{code:"OWNER_RESPONSE_STALE"});
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"GET",AbortSignal.abort()),{code:"OWNER_RESPONSE_STALE"});
     assert.equal(calls.length,3);
   }finally{globalThis.fetch=original;}
 });
@@ -72,18 +73,18 @@ test("import acknowledgement binds the manifest actually sent, not mutable calle
     input.rows.push({row:4,name:"Later",priceYer:"1",stockUnits:"0"});
     return Response.json(initial,{headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",new AbortController().signal,input),initial);
+  assert.deepEqual(await merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",new AbortController().signal,input),initial);
 });
 test("an invalid runtime method cannot dispatch an advance",async t=>{
   t.mock.method(globalThis,"fetch",()=>assert.fail("must not dispatch"));
-  await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","DELETE",new AbortController().signal),{code:"INVALID_REQUEST"});
+  await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"DELETE",new AbortController().signal),{code:"INVALID_REQUEST"});
 });
 
 
 test("a replayed start receipt must identify the exact selected draft and next version",async t=>{
   let reply=complete;
   t.mock.method(globalThis,"fetch",async()=>Response.json(reply,{headers:{"Cache-Control":"no-store"}}));
-  const invoke=()=>merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,"synthetic","PUT",new AbortController().signal,change);
+  const invoke=()=>merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",new AbortController().signal,change);
   assert.deepEqual(await invoke(),complete);
   for(const wrong of [
     {...complete,outcomes:[{...complete.outcomes[0],offerId:"of-foreign"},complete.outcomes[1]]},
@@ -117,7 +118,7 @@ test("import outcome pages bind the requested offset to the current durable rece
     });
   });
   const read = offset => merchantCatalogImport(
-    "http://127.0.0.1:3202", actor, store, run, "synthetic", "GET",
+    "http://127.0.0.1:3202", actor, store, run, fixtureBearer, "GET",
     new AbortController().signal, undefined, offset,
   );
   assert.deepEqual(await read(0), { ...result, offset: 0, outcomes: outcomes.slice(0, 25) });
@@ -129,7 +130,7 @@ test("import outcome pages bind the requested offset to the current durable rece
     await assert.rejects(read(offset), { code: "INVALID_REQUEST" });
   }
   await assert.rejects(merchantCatalogImport(
-    "http://127.0.0.1:3202", actor, store, run, "synthetic", "PATCH",
+    "http://127.0.0.1:3202", actor, store, run, fixtureBearer, "PATCH",
     new AbortController().signal, undefined, 1,
   ), { code: "INVALID_REQUEST" });
   assert.deepEqual(offsets, [null, "25", "5000", "25"]);
@@ -162,7 +163,7 @@ test("import actor context is a canonical owner string before dispatch and recei
   for (const id of invalidActors) assert.throws(() => parseMerchantCatalogImportResult({ ...complete, actorId: id }, id, store, run), { status: 502, code: "OWNER_RESPONSE_INVALID" });
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid actor must not dispatch"));
   for (const id of invalidActors) for (const method of ["GET", "PUT", "PATCH"]) {
-    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", id, store, run, "synthetic", method, new AbortController().signal, method === "PUT" ? change : undefined), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", id, store, run, fixtureBearer, method, new AbortController().signal, method === "PUT" ? change : undefined), { status: 400, code: "INVALID_REQUEST" });
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -172,7 +173,7 @@ test("import receipt and dispatch share exact Store and run context admission", 
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid scope must not dispatch"));
   for (const [badStore, badRun] of [[123, run], [["store-a"], run], ["../store", run], [store, null], [store, [run]], [store, "short"]]) {
     assert.throws(() => parseMerchantCatalogImportResult({ ...complete, storeId: badStore, runId: badRun }, actor, badStore, badRun), { status: 502, code: "OWNER_RESPONSE_INVALID" });
-    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, badStore, badRun, "synthetic", "GET", new AbortController().signal), { status: 400, code: "INVALID_REQUEST" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, badStore, badRun, fixtureBearer, "GET", new AbortController().signal), { status: 400, code: "INVALID_REQUEST" });
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -190,7 +191,7 @@ test("manifest admission enforces dense rows, exact shape and wire byte budget",
     { ...change, rows: [null] }, { ...change, rows: [{ ...change.rows[1], row: 2, extra: true }] },
     { ...change, rows: oversized }]) {
     assert.equal(validMerchantCatalogImportChange(invalid), false);
-    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, invalid), { code: "INVALID_REQUEST" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, fixtureBearer, "PUT", new AbortController().signal, invalid), { code: "INVALID_REQUEST" });
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -203,7 +204,7 @@ test("receipt admission rejects malformed structures and mismatched start commit
   t.mock.method(globalThis, "fetch", async () => Response.json(reply, { headers: { "Cache-Control": "no-store" } }));
   for (const wrong of [{ ...initial, sourceSha256: "b".repeat(64) }, { ...initial, total: 3 }]) {
     reply = wrong;
-    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PUT", new AbortController().signal, change), { code: "OPERATION_RESULT_UNKNOWN" });
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, fixtureBearer, "PUT", new AbortController().signal, change), { code: "OPERATION_RESULT_UNKNOWN" });
   }
 });
 
@@ -223,10 +224,59 @@ test("advance acknowledges the actual committed chunk, including completed retry
     outcomes: [{ row: 27, status: "HELD", reason: "UNSELECTED" }] };
   let reply = result;
   t.mock.method(globalThis, "fetch", async () => Response.json(reply, { headers: { "Cache-Control": "no-store" } }));
-  const advance = () => merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, "synthetic", "PATCH", new AbortController().signal);
+  const advance = () => merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, fixtureBearer, "PATCH", new AbortController().signal);
   assert.deepEqual(await advance(), result);
   reply = { ...result, offset: 26, outcomes: [] };
   assert.deepEqual(await advance(), reply);
   reply = { ...result, offset: 24, outcomes: [{ row: 26, status: "HELD", reason: "UNSELECTED" }, ...result.outcomes] };
   await assert.rejects(advance(), { code: "OPERATION_RESULT_UNKNOWN" });
+});
+
+test("catalog import manifests admit only own plain data without invoking accessors", async t => {
+  let reads = 0;
+  const accessor = (value, key) => Object.defineProperty({...value}, key, {
+    enumerable: true, get() { reads++; return value[key]; },
+  });
+  const hidden = value => Object.defineProperty({...value}, "private", {value: true});
+  const symbol = value => ({...value, [Symbol("private")]: true});
+  const arrayAccessor = Object.defineProperty([...change.rows], "0", {
+    enumerable: true, get() { reads++; return change.rows[0]; },
+  });
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid manifest must not dispatch"));
+  for (const input of [
+    accessor(change, "sourceSha256"), hidden(change), symbol(change),
+    {...change,rows:[accessor(change.rows[0],"offerId"),change.rows[1]]},
+    {...change,rows:[hidden(change.rows[0]),change.rows[1]]},
+    {...change,rows:[symbol(change.rows[0]),change.rows[1]]},
+    {...change,rows:arrayAccessor},
+    {...change,rows:Object.defineProperty([...change.rows], "private", {value:true})},
+    {...change,rows:Object.assign([...change.rows], {[Symbol("private")]:true})},
+    {...change,rows:[Object.assign(Object.create({offerId:"of-draft"}),change.rows[1],{row:2})]},
+  ]) {
+    assert.equal(validMerchantCatalogImportChange(input),false);
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",new AbortController().signal,input),{code:"INVALID_REQUEST"});
+  }
+  assert.equal(reads,0);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("catalog import receipt snapshots reject non-data records and arrays without invoking accessors", () => {
+  let reads=0;
+  const accessor=(value,key)=>Object.defineProperty({...value},key,{enumerable:true,get(){reads++;return value[key];}});
+  const hidden=value=>Object.defineProperty({...value},"private",{value:true});
+  const symbol=value=>({...value,[Symbol("private")]:true});
+  for(const value of [
+    accessor(complete,"actorId"),hidden(complete),symbol(complete),
+    {...complete,outcomes:[accessor(complete.outcomes[0],"resultVersion"),complete.outcomes[1]]},
+    {...complete,outcomes:[hidden(complete.outcomes[0]),complete.outcomes[1]]},
+    {...complete,outcomes:[symbol(complete.outcomes[0]),complete.outcomes[1]]},
+    {...complete,outcomes:Object.defineProperty([...complete.outcomes],"0",{enumerable:true,get(){reads++;return complete.outcomes[0];}})},
+    {...complete,outcomes:Object.defineProperty([...complete.outcomes],"private",{value:true})},
+    {...complete,outcomes:Object.assign([...complete.outcomes],{[Symbol("private")]:true})},
+  ]) assert.throws(()=>parseMerchantCatalogImportResult(value,actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+  assert.equal(reads,0);
+  const input=structuredClone(complete);
+  const accepted=parseMerchantCatalogImportResult(input,actor,store,run);
+  input.outcomes[0].offerId="changed";
+  assert.deepEqual(accepted,complete);
 });

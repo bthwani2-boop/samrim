@@ -1,6 +1,6 @@
 import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{
@@ -11,6 +11,7 @@ type OwnerRequest = Readonly<{
   change?: unknown;
   acceptedStatuses?: readonly number[];
   byteLimit?: number;
+  admit?: () => boolean;
 }>;
 type Document = Record<string, unknown>;
 type State = { enabled: boolean; session: VerifiedIdentitySession | null; renewalRequired: boolean };
@@ -47,7 +48,8 @@ async function browserLock<T>(signal: AbortSignal, mode: "exclusive" | "shared",
 async function request(method: Method, query: string, encodedActor: string | undefined, data: string | undefined,
   statuses: readonly number[], byteLimit: number, signal: AbortSignal, auth = false): Promise<{ status: number; document: Document }> {
   const writing = method !== "GET";
-  const error = (status: number, code: string) => auth ? new IdentityClientError(status, code) : new DshPublicError(status, code);
+  const error = (status: number, code: string, retryAfter?: string | null) =>
+    auth ? new IdentityClientError(status, code, retryAfter) : new DshPublicError(status, code);
   const invalid = () => error(502, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
   const stale = () => error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
   if (signal.aborted) throw stale();
@@ -94,7 +96,8 @@ async function request(method: Method, query: string, encodedActor: string | und
     if (signal.aborted) throw stale();
     if (!reply.ok) {
       const code = value && exact(value, ["code"]) && typeof value.code === "string" && /^[A-Z0-9_]{1,64}$/u.test(value.code) ? value.code : null;
-      throw error(reply.status, writing && (reply.status >= 500 || !code) ? "OPERATION_RESULT_UNKNOWN" : code ?? "OWNER_UNAVAILABLE");
+      throw error(reply.status, writing && (reply.status >= 500 || !code) ? "OPERATION_RESULT_UNKNOWN" : code ?? "OWNER_UNAVAILABLE",
+        reply.headers.get("Retry-After"));
     }
     if (!value) throw invalid();
     return { status: reply.status, document: value };
@@ -106,7 +109,7 @@ async function request(method: Method, query: string, encodedActor: string | und
 }
 
 export async function requestMerchantOwnerDocument({
-  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024,
+  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024, admit,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
   if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   let encodedActor: string;
@@ -119,7 +122,10 @@ export async function requestMerchantOwnerDocument({
   const selector = query.toString();
   const data = change === undefined ? undefined : JSON.stringify(change);
   const statuses = [...acceptedStatuses];
-  return browserLock(signal, "shared", () => request(method, selector, encodedActor, data, statuses, byteLimit, signal));
+  return browserLock(signal, "shared", () => {
+    if (admit && !admit()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    return request(method, selector, encodedActor, data, statuses, byteLimit, signal);
+  });
 }
 export async function readBrowserAdmission(signal: AbortSignal) {
   return browserLock(signal, "exclusive", async () => {
@@ -157,6 +163,9 @@ export async function submitBrowserAdmissionCode(ticket: string, code: string, s
     } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
   });
 }
-export async function signOutBrowserAdmission(signal: AbortSignal): Promise<void> {
-  await browserLock(signal, "exclusive", () => request("DELETE", "", undefined, undefined, [204], 4096, signal, true));
+export async function signOutBrowserAdmission(signal: AbortSignal, expectedActorId: string | null): Promise<void> {
+  if (expectedActorId !== null && !isIdentityActorId(expectedActorId)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+  const query = expectedActorId === null ? "recovery=installed" : "";
+  const encodedActor = expectedActorId === null ? undefined : encodeURIComponent(expectedActorId);
+  await browserLock(signal, "exclusive", () => request("DELETE", query, encodedActor, undefined, [204], 4096, signal, true));
 }

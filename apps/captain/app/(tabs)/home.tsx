@@ -13,7 +13,7 @@ export default function CaptainHomeRoute() {
         <Pressable testID="captain-notifications-link" accessibilityRole="link"
           style={{ minHeight: 48, justifyContent: "center", paddingHorizontal: 14, alignSelf: "flex-start",
             borderRadius: 10, borderWidth: 1, borderColor: theme.borderColor }}>
-          <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>إعدادات الإشعارات</Text>
+          <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>الإشعارات</Text>
         </Pressable>
       </Link>
     </CaptainHomeScreen>

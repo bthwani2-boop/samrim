@@ -1,4 +1,4 @@
-import { type CustomerCartDirectory, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
+import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
@@ -17,7 +17,7 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
       try {
         signal.throwIfAborted();
         if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: 32768, timeoutMs: 2000 });
+          const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: customerCartDirectoryMaxBytes, timeoutMs: 2000 });
           signal.throwIfAborted();
           value = parseCustomerCartDirectory(body, before.actorId, after);
         }

@@ -9,7 +9,7 @@ IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 The live repository owners govern every applicable Spec Kit phase:
 
-- [Agent execution law](../../AGENTS.md): scope, authorization, mandatory tools, concurrency, proof, review and delivery.
+- [Agent execution law](../../AGENTS.md): scope, authorization, tool applicability, concurrency, proof, review and delivery.
 - [Repository structure](../../REPOSITORY-STRUCTURE.md): placement, ownership and consumer cutover.
 - [Governance index](../../governance/README.md): each decision belongs to its named domain owner.
 - [Engineering law](../../governance/engineering.md#mandatory-removal-and-clean-refoundation): mandatory whole-foundation deletion and reconstruction for authorized remediation, no individual finding or line repair, no executor-created exceptions, protected-state boundaries and whole-scope proof.

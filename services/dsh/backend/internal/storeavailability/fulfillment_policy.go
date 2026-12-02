@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -46,7 +48,7 @@ func canonicalFulfillmentModes(modes []string) ([]string, bool) {
 }
 
 func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, write bool) (*sql.Tx, error) {
-	if source == nil || source.db == nil || !strings.HasPrefix(source.schema, "dsh_test_") {
+	if source == nil || source.db == nil || !ownerschema.Isolated(source.schema) {
 		return nil, ErrPolicyUnavailable
 	}
 	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
@@ -72,7 +74,7 @@ func validFulfillmentReason(reason string) bool {
 
 // One owner projection contract for SQL reads, checkout evidence and HTTP.
 func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation string) bool {
-	if !cityPolicyIDRule.MatchString(city) || !validRegistrationRelation(relation) ||
+	if !publicid.Valid(city) || !validRegistrationRelation(relation) ||
 		policy.CityID != city || policy.Relation != relation {
 		return false
 	}
@@ -83,7 +85,7 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 	if policy.Version == 0 {
 		return len(modes) == 0 && policy.ChangedByActor == "" && policy.Reason == "" && policy.UpdatedAt == nil
 	}
-	if policy.Version < 1 || policy.Version > maxCityPolicyVersion ||
+	if policy.Version < 1 || policy.Version > maxOperationalVersion ||
 		!identityaccess.ValidActorID(policy.ChangedByActor) || !validFulfillmentReason(policy.Reason) ||
 		policy.UpdatedAt == nil || policy.UpdatedAt.IsZero() {
 		return false
@@ -94,9 +96,9 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 
 func admitFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, rawReason string) ([]string, string, bool) {
 	if !utf8.ValidString(rawReason) || utf8.RuneCountInString(rawReason) > 300 ||
-		!identityaccess.ValidActorID(actor) || !cityPolicyIDRule.MatchString(city) ||
+		!identityaccess.ValidActorID(actor) || !publicid.Valid(city) ||
 		!validRegistrationRelation(relation) || !operationIDRule.MatchString(operation) ||
-		expected < 0 || expected >= maxCityPolicyVersion {
+		expected < 0 || expected >= maxOperationalVersion {
 		return nil, "", false
 	}
 	normalized, valid := canonicalFulfillmentModes(modes)
@@ -108,7 +110,7 @@ func admitFulfillmentChange(actor, city, relation, operation string, expected in
 }
 
 func matchesFulfillmentChange(policy CityFulfillmentPolicy, actor, city, relation string, expected int64, modes []string, reason string) bool {
-	return expected >= 0 && expected < maxCityPolicyVersion &&
+	return expected >= 0 && expected < maxOperationalVersion &&
 		validFulfillmentProjection(policy, city, relation) && policy.Version == expected+1 &&
 		policy.ChangedByActor == actor && policy.Reason == reason && slices.Equal(policy.AllowedModes, modes)
 }
@@ -161,7 +163,7 @@ func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, schema, city, 
 }
 
 func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Context, city, relation string) (CityFulfillmentPolicy, error) {
-	if !cityPolicyIDRule.MatchString(city) || !validRegistrationRelation(relation) {
+	if !publicid.Valid(city) || !validRegistrationRelation(relation) {
 		return CityFulfillmentPolicy{}, ErrInvalidChange
 	}
 	tx, err := source.beginFulfillmentPolicy(ctx, false)
@@ -256,25 +258,15 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 
-		// Recheck the same current Operator before emitting private data or
-		// issuing an owner command after parsing the client request.
-		stillAuthorized := func() bool {
-			current, ok := authorizeCityPolicyOperator(w, r, identity)
-			if !ok {
-				return false
-			}
-			if current != actor {
-				writeFailure(w, ErrForbidden)
-				return false
-			}
-			return true
-		}
 		if r.Method == http.MethodGet {
 			if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 				writeFailure(w, ErrInvalidChange)
 				return
 			}
 			policy, err := owner.ReadCityFulfillmentPolicy(ctx, city, relation)
+			if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+				return
+			}
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -283,9 +275,7 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 				writeFailure(w, ErrPolicyUnavailable)
 				return
 			}
-			if stillAuthorized() {
-				writeJSON(w, http.StatusOK, policy)
-			}
+			writeJSON(w, http.StatusOK, policy)
 			return
 		}
 
@@ -304,10 +294,13 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		if !stillAuthorized() {
+		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
 			return
 		}
 		policy, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, city, relation, input.OperationID, *input.ExpectedVersion, normalized, reason)
+		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+			return
+		}
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -328,6 +321,6 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 // orderability test stages. A role from one stage has no authority in another.
 func IsolatedCheckoutPrincipal(database, role string) bool {
 	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
-		(database == "bthwani_refoundation" && role == "bthwani_ci") ||
-		(database == "orderability_agent02" && role == "bthwani_agent02")
+		(database == RegressionDatabase && role == RegressionOwnerRole) ||
+		(database == ownerschema.OrderabilityDatabase && role == ownerschema.OrderabilityOwnerRole)
 }

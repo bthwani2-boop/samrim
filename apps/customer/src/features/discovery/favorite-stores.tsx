@@ -1,9 +1,9 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { DshPublicError, getPublicStore, type PublicStore } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport";
 
 import { createFavoriteStoresView, emptyFavoriteStoresView } from "./favorite-stores-view";
@@ -23,7 +23,7 @@ export default function FavoriteStores({ storeId }: Readonly<{ storeId?: string 
   const [state, setState] = useState(emptyFavoriteStoresView);
   const lifecycle = useRef<ReturnType<typeof createFavoriteStoresView> | null>(null);
 
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, active => {
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
     const owner = createFavoriteStoresView({
       storeId, active,
       readDetail: readFavoriteStore,

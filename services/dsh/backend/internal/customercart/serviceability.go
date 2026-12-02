@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -32,13 +34,13 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	address := params.Get("addressId")
-	if err != nil || r.URL.ForceQuery || len(params) != 1 || len(params["addressId"]) != 1 || !resourceRule.MatchString(store) || !addressIDRule.MatchString(address) || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !addressIDRule.MatchString(address) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")

@@ -8,6 +8,7 @@ import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const browser = "http://localhost:18102";
 const path = "/api/customer-auth/addresses";
 const servicePath = "/api/customer-auth/serviceability";
@@ -27,7 +28,7 @@ const json = (res, status, body) => {
 function request(route = path, query = "", method = "GET", body, overrides = {}) {
   return new Request(browser + route + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
     ...(method === "PUT" ? { Origin: browser, "Content-Type": "application/json" } : {}), ...overrides,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
@@ -49,6 +50,7 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (identityFailure?.status === 401 || revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, identity);
   });
@@ -188,6 +190,7 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
       const outgoing = request(target.pathname, target.search, init.method, init.body ? JSON.parse(init.body) : undefined, init.headers);
       if (init.method === "PUT") mutable.label = "Changed after dispatch";
       const reply = await (target.pathname === servicePath ? serviceability : init.method === "PUT" ? PUT : GET)(outgoing);
+      if (target.pathname === servicePath) current = { ...current, sessionExpiresAt: new Date(Date.parse(current.sessionExpiresAt) - 30000).toISOString() };
       if (afterChange) current = session("other-customer");
       return reply;
     }
@@ -197,7 +200,10 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
   assert.deepEqual(await writeVerifiedAddress(unicode, id, mutable, signal()), { actorId: unicode, address, replay: false });
   assert.equal(f.row().label, "Home");
   assert.deepEqual((await readVerifiedAddress(signal(), unicode, id)).address, address);
-  assert.equal((await readVerifiedDeliveryServiceability(unicode, store, id, signal())).status, "UNAVAILABLE");
+  const beforeExpiry = Date.parse(current.sessionExpiresAt);
+  const verifiedServiceability = await readVerifiedDeliveryServiceability(unicode, store, id, signal());
+  assert.equal(verifiedServiceability.expiresAt, beforeExpiry - 30000);
+  assert.equal(verifiedServiceability.value.status, "UNAVAILABLE");
   await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, label: "Different" }, signal()), { status: 409, code: "ADDRESS_VERSION_CONFLICT" });
   afterChange = true;
   await assert.rejects(writeVerifiedAddress(unicode, id, { ...change, expectedVersion: 1 }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
@@ -225,7 +231,8 @@ test("native adapter uses original SDK with isolated emulator admission and reje
       if (denyAfter) return { kind: "signed-out" };
       if (expireAfter) return { kind: "unavailable" };
       if ("error" in outcome) throw outcome.error;
-      return { kind: "ready", value: outcome.value, expiresAt: Date.parse(current.sessionExpiresAt) };
+      const verifiedUntil = Date.parse(current.sessionExpiresAt) - (outcome.value.storeId === store ? 30000 : 0);
+      return { kind: "ready", value: outcome.value, expiresAt: verifiedUntil };
     },
   };
   const api = createNativeAddressTransport(binding);
@@ -246,7 +253,10 @@ test("native adapter uses original SDK with isolated emulator admission and reje
   assert.deepEqual((await api.readVerifiedAddresses(signal())).page.items, []);
   assert.deepEqual(await api.writeVerifiedAddress(actor, id, change, signal()), { actorId: actor, address, replay: false });
   assert.deepEqual((await api.readVerifiedAddress(signal(), actor, id)).address, address);
-  assert.equal((await api.readVerifiedDeliveryServiceability(actor, store, id, signal())).status, "UNAVAILABLE");
+  const beforeExpiry = Date.parse(current.sessionExpiresAt);
+  const verifiedServiceability = await api.readVerifiedDeliveryServiceability(actor, store, id, signal());
+  assert.equal(verifiedServiceability.expiresAt, beforeExpiry - 30000);
+  assert.equal(verifiedServiceability.value.status, "UNAVAILABLE");
   await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "ADDRESS_VERSION_CONFLICT" });
   expireAfter = true;
   await assert.rejects(api.writeVerifiedAddress(actor, id, { ...change, label: "Different" }, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
@@ -348,7 +358,7 @@ test("address BFF keeps Identity and operation-specific Commerce refusals separa
     assert.equal((await GET(request())).status, 503);
   }
   process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.dshOrigin;
-  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   assert.equal((await GET(request(path, "", "GET", undefined, { "Content-Length": "1" }))).status, 400);
   assert.equal((await PUT(request(path, "?addressId=bad", "PUT", change))).status, 400);
   assert.equal(f.calls.length, 0);
@@ -447,4 +457,51 @@ test("Web address admission preserves only verified operation-specific receipts"
   current = null;
   await assert.rejects(verifyAddressSession(signal()), { code: "UNAUTHORIZED" });
   assert.equal(calls, 9);
+});
+
+test("address Web boundary accepts full contracted escaped Unicode without owner field loss", async t => {
+  const f = await owners(t);
+  const value = { ...change, label: "\u{1f600}".repeat(80), details: "\u{1f600}".repeat(300) };
+  const raw = JSON.stringify(value).replaceAll("\u{1f600}", "\\ud83d\\ude00");
+  assert.ok(Buffer.byteLength(raw) > 4096);
+  const send = body => PUT(new Request(request(path, "?addressId=" + id, "PUT", change), { body }));
+  const response = await send(raw);
+  assert.equal(response.status, 200);
+  assert.equal(f.row().label, value.label);
+  assert.equal(f.row().details, value.details);
+  assert.equal((await send(raw.padEnd(8192, " "))).status, 200);
+  for (const invalid of [raw.padEnd(8193, " "), raw.replace('"label":"', '"label":"a'), raw.replace("\\ud83d\\ude00", "\\ud800")]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
+  assert.equal(f.calls.length, 2);
+});
+
+test("Web address reads admit a full contracted page without relaxing smaller operations", async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: async (_name, _options, run) => run() } } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    ...address, id: "addr-" + (i + 1).toString(16).padStart(32, "0"), cityId: "a".repeat(64),
+    label: "\u{1f600}".repeat(80), details: "\u{1f600}".repeat(300), version: Number.MAX_SAFE_INTEGER,
+  }));
+  const full = { actorId: actor, items, nextCursor: items.at(-1).id };
+  const raw = JSON.stringify(full);
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async url => {
+    const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, session: session(), renewalRequired: false }, { headers });
+    return new Response(body, { headers, status });
+  });
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor)).page, full);
+  body = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00").padEnd(128 * 1024, " ");
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor)).page, full);
+  body += " ";
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  body = JSON.stringify({ actorId: actor, address }).padEnd(32769, " ");
+  await assert.rejects(readVerifiedAddress(signal(), actor, id), { code: "OWNER_UNAVAILABLE" });
+  status = 400;
+  body = JSON.stringify({ error: "INVALID_REQUEST" }).padEnd(32769, " ");
+  await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
 });

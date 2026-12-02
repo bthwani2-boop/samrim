@@ -1,9 +1,9 @@
-import { getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern } from "@bthwani/dsh";
+import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicSearchInputPattern } from "@bthwani/dsh";
 import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { parsePublicCatalogQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
+import { marketplaceOfferHref, parsePublicCatalogQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 
@@ -17,28 +17,48 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
     return <WorkspaceUnavailable title="الكتالوج المركزي" description="يلزم تصريح الكتالوج الحالي من Identity." owner="Identity" />;
   }
 
-  const params = await searchParams;
   const products = pathname === "/catalog/products";
-  const selection = parsePublicCatalogQuery(params, pathname);
-  const choosingStore = selection.kind === "stores";
-  const scope = selection.kind === "offers" ? selection.scope : { storeId: "", query: "" };
+  const selection = parsePublicCatalogQuery(await searchParams, pathname);
+  const marketplace = selection.kind === "marketplace";
+  const scope = selection.kind === "offers" ? selection.scope : null;
+  const marketScope = marketplace ? selection.scope : null;
   const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
+  let marketOffers: PublicPage<MarketplaceOffer> | null = null;
+  let cities: PublicPage<string> | null = null;
+  let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";
-  if (!scope) {
+  let optionsError = "";
+  if (selection.scope === null) {
     error = "معلمات المتجر أو البحث أو الصفحة غير صالحة. أعد البحث من البداية.";
-  } else if (scope.storeId && !owner) {
+  } else if ((scope?.storeId || marketplace) && !owner) {
     error = "اتصال DSH غير مهيأ؛ لا توجد عروض مؤكدة.";
-  } else if (scope.storeId && owner) {
+  } else if (marketScope && owner) {
+    const results = await Promise.allSettled([
+      listPublicCities(owner, { limit: 50, signal: AbortSignal.timeout(5000) }),
+      marketScope.city ? listPublicVerticals(owner, marketScope.city, { limit: 50, signal: AbortSignal.timeout(5000) }) : Promise.resolve(null),
+      marketScope.city ? listMarketplaceOffers(owner, marketScope.city, {
+        ...(marketScope.vertical ? { verticalId: marketScope.vertical } : {}),
+        ...(marketScope.query ? { query: marketScope.query } : {}),
+        ...(marketScope.cursor ? { cursor: marketScope.cursor } : {}),
+        limit: 20, signal: AbortSignal.timeout(5000),
+      }) : Promise.resolve(null),
+    ] as const);
+    if (results[0].status === "fulfilled") cities = results[0].value;
+    if (results[1].status === "fulfilled") verticals = results[1].value;
+    if (results[0].status === "rejected" || results[1].status === "rejected") {
+      optionsError = "تعذّرت قراءة بعض خيارات المدينة والنشاط من DSH؛ يمكن إدخال المعرّف الصحيح مباشرة.";
+    }
+    if (results[2].status === "fulfilled") marketOffers = results[2].value;
+    else error = "تعذّر تأكيد عروض السوق من DSH. أعد القراءة من أول صفحة.";
+  } else if (scope?.storeId && owner) {
     try {
-      // Public Store/Offer reads do not confer Store management or publication authority.
       store = await getPublicStore(owner, scope.storeId, AbortSignal.timeout(5000));
       offers = await listPublicOffers(owner, scope.storeId, {
         ...(scope.query ? { query: scope.query } : {}),
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
-        limit: 20,
-        signal: AbortSignal.timeout(5000),
+        limit: 20, signal: AbortSignal.timeout(5000),
       });
     } catch {
       store = null;
@@ -47,19 +67,48 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
     }
   }
 
+  const rows = marketOffers
+    ? marketOffers.items.map(item => ({ offer: item.offer, storeName: item.storeName, verticalId: item.verticalId }))
+    : offers?.items.map(offer => ({ offer, storeName: store?.name ?? "", verticalId: store?.verticalId ?? "" }));
+  const next = marketScope ? marketOffers?.nextCursor : offers?.nextCursor;
+  const cursor = marketScope?.cursor ?? scope?.cursor;
+  const href = (nextCursor?: string) => marketScope
+    ? marketplaceOfferHref({ city: marketScope.city, query: marketScope.query, ...(marketScope.vertical ? { vertical: marketScope.vertical } : {}), ...(nextCursor ? { cursor: nextCursor } : {}) }, pathname)
+    : scope ? publishedOfferHref({ storeId: scope.storeId, query: scope.query, ...(nextCursor ? { cursor: nextCursor } : {}) }, pathname) : pathname;
+
   return (
     <main className={styles.workspace} aria-labelledby="operator-catalog-title">
       <header className={catalogStyles.intro}>
         <span className={catalogStyles.eyebrow}>الكتالوج</span>
         <h1 id="operator-catalog-title">{products ? "المنتجات المنشورة" : "الكتالوج المركزي — العروض المنشورة"}</h1>
-        <p>استعرض العروض العامة المؤكدة من DSH لمتجر محدد. لا تعرض هذه الصفحة المسودات أو المخزون الخاص،
+        <p>استعرض العروض العامة المؤكدة من DSH لمتجر محدد أو ابحث عبر السوق المنشور. لا تعرض هذه الصفحة المسودات أو المخزون الخاص،
           ولا تمنح صلاحية تعديل السعر أو النشر أو إنشاء طلب.</p>
       </header>
 
       {selection.kind === "stores" && <PublicMarketOverview storePicker={selection.scope} action="/catalog/products"
         canVisitStores={false} canVisitCatalog />}
-      {products && !choosingStore && <a href={pathname}>اختيار متجر آخر</a>}
-      <form action={pathname} method="get" className={catalogStyles.filters} aria-label="تصفية العروض المنشورة">
+      <nav aria-label="نطاق البحث" className={catalogStyles.pagination}>
+        <a href={pathname} aria-current={!marketplace ? "page" : undefined}>عروض متجر محدد</a>
+        <a href={pathname + "?mode=marketplace"} aria-current={marketplace ? "page" : undefined}>البحث عبر متاجر السوق</a>
+      </nav>
+      {marketplace ? <form action={pathname} method="get" className={catalogStyles.filters} aria-label="البحث عبر متاجر السوق">
+        <input type="hidden" name="mode" value="marketplace" />
+        <label className={catalogStyles.field}>
+          المدينة
+          <input name="city" required pattern="[a-z0-9\\-]{1,64}" maxLength={64} list="market-offer-cities" defaultValue={marketScope?.city ?? ""} />
+          <datalist id="market-offer-cities">{cities?.items.map(id => <option key={id} value={id} />)}</datalist>
+        </label>
+        <label className={catalogStyles.field}>
+          نوع النشاط (اختياري)
+          <input name="vertical" pattern="[a-z0-9\\-]{1,64}" maxLength={64} list="market-offer-verticals" defaultValue={marketScope?.vertical ?? ""} />
+          <datalist id="market-offer-verticals">{verticals?.items.map(item => <option key={item.id} value={item.id} />)}</datalist>
+        </label>
+        <label className={catalogStyles.field}>
+          اسم المنتج
+          <input name="q" pattern={publicSearchInputPattern} title={publicSearchInputTitle} defaultValue={marketScope?.query ?? ""} />
+        </label>
+        <button type="submit" className={catalogStyles.submit}>بحث العروض في السوق</button>
+      </form> : <form action={pathname} method="get" className={catalogStyles.filters} aria-label="تصفية العروض المنشورة">
         <label className={catalogStyles.field}>
           معرّف المتجر المنشور
           <input name="store" aria-label="معرّف المتجر المنشور" required
@@ -72,7 +121,9 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
             defaultValue={scope?.query ?? ""} placeholder="اسم المنتج" />
         </label>
         <button type="submit" className={catalogStyles.submit}>عرض العروض</button>
-      </form>
+      </form>}
+      {optionsError ? <p role="status">{optionsError}</p> : null}
+      {marketplace && !marketScope?.city && !error ? <p role="status">حدد مدينة للبحث في عروض متاجر السوق المنشورة.</p> : null}
 
       {!products && scope && !scope.storeId && !error ? (
         <div role="status" className={catalogStyles.empty}>
@@ -81,19 +132,18 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
         </div>
       ) : null}
       {error ? <p role="alert" className={catalogStyles.error}>{error}</p> : null}
-      {error && scope?.cursor ? <a href={publishedOfferHref({ storeId: scope.storeId, query: scope.query }, pathname)}>
-        العودة إلى أول صفحة
-      </a> : null}
+      {error && cursor ? <a href={href()}>العودة إلى أول صفحة</a> : null}
 
-      {store && offers && scope ? (
+      {rows && (marketOffers || (store && offers)) ? (
         <section className={catalogStyles.results} aria-label="العروض المنشورة لدى DSH">
           <div className={catalogStyles.resultsHeader}>
             <div>
-              <h2>{store.name}</h2>
-              <p role="status">العروض المعروضة في هذه الصفحة: {offers.items.length} من أصل صفحة محدودة بحد أقصى 20 عرضًا.</p>
+              <h2>{marketplace ? "عروض السوق المنشورة" : store?.name}</h2>
+              <p role="status">العروض المعروضة في هذه الصفحة: {rows.length} — مراجعة DSH: {marketOffers?.revision ?? offers?.revision}.</p>
+              {marketplace && <p>النتائج تخص السوق المنشور فقط؛ الأسعار ليست عرضًا ملزمًا لإتمام الطلب.</p>}
             </div>
           </div>
-          {offers.items.length === 0 ? (
+          {rows.length === 0 ? (
             <p className={catalogStyles.empty}>لا توجد عروض منشورة مطابقة للبحث.</p>
           ) : (
             <div className={catalogStyles.tableScroll}>
@@ -101,20 +151,18 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
                 <thead>
                   <tr>
                     <th scope="col">المنتج</th>
+                    {marketplace && <><th scope="col">المتجر</th><th scope="col">نوع النشاط</th></>}
                     <th scope="col">حالة العرض</th>
                     <th scope="col">السعر المنشور</th>
                     <th scope="col">رقم العرض</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {offers.items.map(offer => (
+                  {rows.map(({ offer, storeName, verticalId }) => (
                     <tr key={offer.id}>
                       <td><strong>{offer.name}</strong></td>
-                      <td>
-                        <span className={offer.available ? catalogStyles.available : catalogStyles.unavailable}>
-                          {offer.available ? "متاح" : "غير متاح"}
-                        </span>
-                      </td>
+                      {marketplace && <><td><a href={publishedOfferHref({ storeId: offer.storeId, query: marketScope?.query ?? "" }, pathname)}>{storeName}</a></td><td>{verticalId}</td></>}
+                      <td><span className={offer.available ? catalogStyles.available : catalogStyles.unavailable}>{offer.available ? "متاح" : "غير متاح"}</span></td>
                       <td><code dir="ltr">{String(offer.priceYer)} YER</code></td>
                       <td><code dir="ltr">{offer.id}</code></td>
                     </tr>
@@ -124,12 +172,8 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
             </div>
           )}
           <nav aria-label="صفحات العروض" className={catalogStyles.pagination}>
-            {scope.cursor ? <a href={publishedOfferHref({ storeId: scope.storeId, query: scope.query }, pathname)}>
-              العودة إلى أول صفحة
-            </a> : null}
-            {offers.nextCursor ? <a href={publishedOfferHref({
-              storeId: scope.storeId, query: scope.query, cursor: offers.nextCursor,
-            }, pathname)}>الصفحة التالية</a> : null}
+            {cursor ? <a href={href()}>العودة إلى أول صفحة</a> : null}
+            {next ? <a href={href(next)}>الصفحة التالية</a> : null}
           </nav>
         </section>
       ) : null}

@@ -106,6 +106,19 @@ type Service struct {
 	now      func() time.Time
 }
 
+// All operational revisions crossing JSON number boundaries share the same exact
+// interoperable integer domain. Version zero is reserved for unconfigured city
+// policies, never a Store availability snapshot.
+const maxOperationalVersion int64 = 9007199254740991
+
+func validOperationalVersion(version int64) bool {
+	return version >= 1 && version <= maxOperationalVersion
+}
+
+func validAvailabilityExpectedVersion(version int64) bool {
+	return version >= 1 && version < maxOperationalVersion
+}
+
 var operationIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 func NewService(identity IdentitySessions, grants StoreGrants, policies PolicySource, repo Repository) (*Service, error) {
@@ -161,9 +174,9 @@ func (s *Service) Change(ctx context.Context, token string, change Change) (Snap
 	if err != nil {
 		return Snapshot{}, false, err
 	}
-	if !operationIDRule.MatchString(change.OperationID) || change.ExpectedVersion < 1 ||
+	if !operationIDRule.MatchString(change.OperationID) || !validAvailabilityExpectedVersion(change.ExpectedVersion) ||
 		len([]rune(strings.TrimSpace(change.Reason))) < 1 ||
-		len([]rune(change.Reason)) > 300 || change.PreparationMinutes < 0 {
+		len([]rune(change.Reason)) > 300 || change.PreparationMinutes < 0 || change.PreparationMinutes > 1440 {
 		return Snapshot{}, false, ErrInvalidChange
 	}
 	change.Reason = strings.TrimSpace(change.Reason)
@@ -198,7 +211,7 @@ func (s *Service) Change(ctx context.Context, token string, change Change) (Snap
 	if err != nil {
 		return Snapshot{}, false, ErrPolicyUnavailable
 	}
-	if limits.Version < 1 || limits.MaxPreparationMinutes < 0 || limits.MaxPause < 0 {
+	if !validOperationalVersion(limits.Version) || limits.MaxPreparationMinutes < 0 || limits.MaxPreparationMinutes > 1440 || limits.MaxPause < 0 || limits.MaxPause > 31536000*time.Second {
 		return Snapshot{}, false, ErrPolicyUnavailable
 	}
 	if change.PreparationMinutes > limits.MaxPreparationMinutes {

@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 // Exercise the actual owner handlers, including the final repository boundary.
@@ -68,10 +70,10 @@ func TestCaptainCommandFraming(t *testing.T) {
 				req.Header.Add("Content-Encoding", v)
 			}
 			if strings.HasPrefix(c.path, standingPath) {
-				req.Header.Set("Authorization", "Bearer operator-credential")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("operator-credential"))
 			}
 			if strings.HasPrefix(c.path, contactPath) {
-				req.Header.Set("Authorization", "Bearer operator-test-token")
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("operator-test-token"))
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)

@@ -1,9 +1,10 @@
-import { DshPublicError, onlyKeys, trimOwnerWhitespace, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const storeId = /^[a-z0-9-]{1,64}$/;
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const pageSize = 30;
@@ -16,9 +17,10 @@ export interface EmployeeRecord {
   jobTitle: string;
   startDate: string;
   endDate: string | null;
+  version: number;
 }
 
-export type EmployeeRegistration = Omit<EmployeeRecord, "id" | "endDate"> & { operationId: string };
+export type EmployeeRegistration = Omit<EmployeeRecord, "id" | "endDate" | "version"> & { operationId: string };
 // These public type names remain supported by the existing Operator consumers.
 export type CompanyEmployee = EmployeeRecord;
 export type CompanyEmployeeRegistration = EmployeeRegistration;
@@ -77,8 +79,8 @@ function validEmploymentFields(value: Record<string, unknown>): boolean {
 
 function isEmployee(value: unknown): value is EmployeeRecord {
   return object(value) &&
-    onlyKeys(value, ["id", "displayName", "department", "jobTitle", "startDate", "endDate"]) &&
-    isCompanyEmployeeId(value.id) && validEmploymentFields(value) &&
+    onlyKeys(value, ["id", "displayName", "department", "jobTitle", "startDate", "endDate", "version"]) &&
+    isCompanyEmployeeId(value.id) && validVersion(value.version) && validEmploymentFields(value) &&
     (value.endDate === null || (validDate(value.endDate) &&
       typeof value.startDate === "string" && value.endDate >= value.startDate));
 }
@@ -122,7 +124,7 @@ export function parseEmployeeDetail(result: unknown, id: string): EmployeeRecord
 export function parseEmployeeRegistrationAudit(result: unknown, id: string): CompanyEmployeeRegistrationAudit {
   if (!isCompanyEmployeeId(id) || !object(result) ||
     !onlyKeys(result, ["employeeId", "registeredByActorId", "recordedAt"]) ||
-    result.employeeId !== id || !validOwnerActorId(result.registeredByActorId)) {
+    result.employeeId !== id || !isIdentityActorId(result.registeredByActorId)) {
     throw invalidReceipt();
   }
 
@@ -191,7 +193,7 @@ async function registerEmployee(
 }
 
 function merchantEmployeePath(path: string, store: string): string {
-  if (typeof store !== "string" || !storeId.test(store)) throw invalidQuery();
+  if (!isPublicId(store)) throw invalidQuery();
   return path.replace("{storeID}", store);
 }
 
@@ -216,3 +218,97 @@ export async function getMerchantEmployeeRegistrationAudit(owner: string, bearer
 export async function registerMerchantEmployee(owner: string, bearer: string, store: string, input: CompanyEmployeeRegistration, signal?: AbortSignal) {
   return registerEmployee(owner, bearer, merchantEmployeePath(dshOperations.registerMerchantEmployee.path, store), input, signal);
 }
+
+export type EmployeeProfileFields = Pick<EmployeeRecord, "displayName" | "department" | "jobTitle">;
+export type EmployeeProfileChange = { expectedVersion: number; profile: EmployeeProfileFields; reason: string };
+export type EmployeeProfileEvent = { employeeId: string; version: number; changedByActorId: string; recordedAt: string; reason: string; before: EmployeeProfileFields; after: EmployeeProfileFields };
+export type EmployeeProfileHistory = { items: EmployeeProfileEvent[]; nextBeforeVersion: number | null };
+
+function validVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+}
+
+function profileFields(input: unknown, normalize = false): EmployeeProfileFields | undefined {
+  const fields = ownerRecord(input);
+  if (!fields || !exactOwnerKeys(fields, ["displayName", "department", "jobTitle"])) return undefined;
+  const clean = (value: unknown) => normalize && typeof value === "string" ? trimOwnerWhitespace(value) : value;
+  const displayName = clean(fields.displayName), department = clean(fields.department), jobTitle = clean(fields.jobTitle);
+  if (!validText(displayName, 120) || !validText(department, 80) || !validText(jobTitle, 80)) return undefined;
+  return { displayName, department, jobTitle };
+}
+
+function sameProfile(a: EmployeeProfileFields, b: EmployeeProfileFields): boolean {
+  return a.displayName === b.displayName && a.department === b.department && a.jobTitle === b.jobTitle;
+}
+
+export function normalizeEmployeeProfileChange(input: unknown): EmployeeProfileChange {
+  const fields = ownerRecord(input);
+  const profile = profileFields(fields?.profile, true);
+  const reason = typeof fields?.reason === "string" ? trimOwnerWhitespace(fields.reason) : undefined;
+  if (!fields || !exactOwnerKeys(fields, ["expectedVersion", "profile", "reason"]) ||
+    !validVersion(fields.expectedVersion) || fields.expectedVersion === Number.MAX_SAFE_INTEGER ||
+    !profile || !validText(reason, 240)) throw new DshPublicError(400, "EMPLOYEE_PROFILE_INVALID");
+  return { expectedVersion: fields.expectedVersion, profile, reason };
+}
+
+export function parseEmployeeProfileEvent(input: unknown, id: string): EmployeeProfileEvent {
+  const event = ownerRecord(input);
+  const before = profileFields(event?.before), after = profileFields(event?.after);
+  if (!event || !exactOwnerKeys(event, ["employeeId", "version", "changedByActorId", "recordedAt", "reason", "before", "after"]) ||
+    !isCompanyEmployeeId(id) || event.employeeId !== id || !validVersion(event.version) || event.version < 2 ||
+    !isIdentityActorId(event.changedByActorId) || !validText(event.reason, 240) ||
+    typeof event.recordedAt !== "string" || !utcTimestamp.test(event.recordedAt) ||
+    !validDate(event.recordedAt.slice(0, 10)) || !Number.isFinite(Date.parse(event.recordedAt)) ||
+    new Date(event.recordedAt).toISOString().slice(0, 19) !== event.recordedAt.slice(0, 19) ||
+    !before || !after || sameProfile(before, after)) throw invalidReceipt();
+  return { employeeId: id, version: event.version, changedByActorId: event.changedByActorId, recordedAt: event.recordedAt, reason: event.reason, before, after };
+}
+
+export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVersion?: number): EmployeeProfileHistory {
+  const page = ownerRecord(input);
+  const rows = ownerList(page?.items, pageSize);
+  if (!page || !exactOwnerKeys(page, ["items", "nextBeforeVersion"]) || !rows || !isCompanyEmployeeId(id) ||
+    (beforeVersion !== undefined && (!validVersion(beforeVersion) || beforeVersion < 2))) throw invalidReceipt();
+  const items = rows.map(row => parseEmployeeProfileEvent(row, id));
+  const last = items.at(-1);
+  if (items.some((row, index) => (beforeVersion !== undefined && row.version >= beforeVersion) ||
+    (index > 0 && (row.version !== items[index - 1]!.version - 1 || !sameProfile(row.after, items[index - 1]!.before)))) ||
+    (page.nextBeforeVersion !== null && (items.length !== pageSize || !last || last.version <= 2 || page.nextBeforeVersion !== last.version)) ||
+    (page.nextBeforeVersion === null && last && last.version !== 2)) throw invalidReceipt();
+  return { items, nextBeforeVersion: page.nextBeforeVersion as number | null };
+}
+
+// The same exact receipt admission serves the direct SDK and same-origin
+// Merchant browser projection. A historical event is not a new current row.
+export function parseEmployeeProfileChangeReceipt(input: unknown, id: string, actor: string, change: EmployeeProfileChange): EmployeeProfileEvent {
+  try {
+    const expected = normalizeEmployeeProfileChange(change);
+    const event = parseEmployeeProfileEvent(input, id);
+    if (!isIdentityActorId(actor) || event.version !== expected.expectedVersion + 1 || event.changedByActorId !== actor ||
+      event.reason !== expected.reason || !sameProfile(event.after, expected.profile)) throw invalidReceipt();
+    return event;
+  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+}
+
+async function changeProfile(owner: string, bearer: string, path: string, id: string, actor: string, input: EmployeeProfileChange, signal?: AbortSignal): Promise<EmployeeProfileEvent> {
+  const change = normalizeEmployeeProfileChange(input);
+  if (!isIdentityActorId(actor)) throw invalidQuery();
+  const result = await privateOwnerRequest(owner, employeePath(path, id), bearer, "PATCH", change, signal);
+  return parseEmployeeProfileChangeReceipt(result, id, actor, change);
+}
+
+async function listProfileChanges(owner: string, bearer: string, path: string, id: string, beforeVersion?: number, signal?: AbortSignal): Promise<EmployeeProfileHistory> {
+  if (beforeVersion !== undefined && (!validVersion(beforeVersion) || beforeVersion < 2)) throw invalidQuery();
+  const query = beforeVersion === undefined ? "" : "?beforeVersion=" + beforeVersion;
+  const result = await privateOwnerRequest(owner, employeePath(path, id) + query, bearer, "GET", undefined, signal, [200], 256 * 1024);
+  return parseEmployeeProfileHistory(result, id, beforeVersion);
+}
+
+export const changeCompanyEmployeeProfile = (owner: string, bearer: string, id: string, actor: string, input: EmployeeProfileChange, signal?: AbortSignal) =>
+  changeProfile(owner, bearer, dshOperations.changeCompanyEmployeeProfile.path, id, actor, input, signal);
+export const listCompanyEmployeeProfileChanges = (owner: string, bearer: string, id: string, beforeVersion?: number, signal?: AbortSignal) =>
+  listProfileChanges(owner, bearer, dshOperations.listCompanyEmployeeProfileChanges.path, id, beforeVersion, signal);
+export const changeMerchantEmployeeProfile = (owner: string, bearer: string, store: string, id: string, actor: string, input: EmployeeProfileChange, signal?: AbortSignal) =>
+  changeProfile(owner, bearer, merchantEmployeePath(dshOperations.changeMerchantEmployeeProfile.path, store), id, actor, input, signal);
+export const listMerchantEmployeeProfileChanges = (owner: string, bearer: string, store: string, id: string, beforeVersion?: number, signal?: AbortSignal) =>
+  listProfileChanges(owner, bearer, merchantEmployeePath(dshOperations.listMerchantEmployeeProfileChanges.path, store), id, beforeVersion, signal);

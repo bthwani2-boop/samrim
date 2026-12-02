@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type reviewRepository struct {
@@ -32,7 +34,7 @@ func (r *reviewRepository) List(_ context.Context, status Status, after string, 
 func reviewRequest(handler http.Handler, path, token string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest("GET", path, nil)
 	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
 	}
 	req.Header.Set("X-Actor-ID", "forged-operator")
 	req.Header.Set("X-Role", "operator")
@@ -68,7 +70,7 @@ func TestOperatorCaptainReviewQueueAndCurrentDetail(t *testing.T) {
 	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &got) != nil || len(got) != 3 || got["status"] != "PENDING" {
 		t.Fatalf("private detail shape: %d %s", detail.Code, detail.Body.String())
 	}
-	if id.permissions != 3 || repo.changes != 0 {
+	if id.permissions != 6 || repo.changes != 0 {
 		t.Fatalf("reviews bypassed authorization or wrote data: permissions=%d changes=%d", id.permissions, repo.changes)
 	}
 }

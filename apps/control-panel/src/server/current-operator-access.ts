@@ -1,18 +1,22 @@
 import "server-only";
-import { IdentityClientError, reviewOriginalOperatorPermissions } from "@bthwani/identity";
+import { IdentityClientError, isIdentityCredential, reviewOriginalOperatorPermissions } from "@bthwani/identity";
 import { cookies } from "next/headers";
 import { cache } from "react";
 import { type OperatorAccessState, type OriginalOperatorPermissionState, readOperatorAccessState, readOriginalOperatorPermissionState } from "./operator-passkey-access";
-import { OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "./operator-passkey-config";
+import { operatorCredentialNames, resolveIsolatedOperatorConfig } from "./operator-passkey-config";
 
 // React cache is scoped to one server render/request, not a shared actor cache.
 // Every new navigation rechecks the Identity owner; missing service fails closed.
 const currentOperatorConnection = cache(async () => {
   const config = resolveIsolatedOperatorConfig(process.env);
   if (!config) return null;
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  return bearer ? { config, bearer } : null;
+  const bearer = (await cookies()).get(operatorCredentialNames(config).access)?.value;
+  return isIdentityCredential(bearer) ? { config, bearer } : null;
 });
+
+export async function currentOperatorCredential() {
+  return (await currentOperatorConnection())?.bearer;
+}
 
 export const currentOperatorAccessState = cache(async (): Promise<OperatorAccessState> => {
   const connection = await currentOperatorConnection();

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicCategoryQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
+import { marketplaceOfferHref, parseCatalogTaxonomyQuery, parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublicVerticalQuery, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
 
 test("directory empty state and scoped filters round trip", () => {
   assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });
@@ -163,11 +163,40 @@ test("catalog route admits exactly one of the published store picker or offer qu
 });
 
 test("category pagination admits only its own city and cursor selectors", () => {
-  assert.deepEqual(parsePublicCategoryQuery({}), { city: "", query: "" });
-  assert.deepEqual(parsePublicCategoryQuery({ city: "sanaa", cursor: "next_2" }), { city: "sanaa", query: "", cursor: "next_2" });
+  assert.deepEqual(parsePublicVerticalQuery({}), { city: "", query: "" });
+  assert.deepEqual(parsePublicVerticalQuery({ city: "sanaa", cursor: "next_2" }), { city: "sanaa", query: "", cursor: "next_2" });
   for (const params of [null, [], { cursor: "next" }, { city: "sanaa", q: "tea" },
     { city: "sanaa", vertical: "grocery" }, { city: "sanaa", cursor: "." }, Object.create({ city: "sanaa" }),
     Object.defineProperty({ city: "sanaa" }, "q", { value: "foreign" })]) {
-    assert.equal(parsePublicCategoryQuery(params), null);
+    assert.equal(parsePublicVerticalQuery(params), null);
+  }
+});
+
+
+test("catalog marketplace search is a separate exact city/vertical/query/cursor domain", () => {
+  const scope = { city: "sanaa", vertical: "grocery", query: "دقيق & +", cursor: "page_2" };
+  const params = { mode: "marketplace", city: "sanaa", vertical: "grocery", q: " دقيق & + ", cursor: "page_2" };
+  for (const route of ["/catalog", "/catalog/products"]) {
+    assert.deepEqual(parsePublicCatalogQuery(params, route), { kind: "marketplace", scope });
+    const url = new URL(marketplaceOfferHref(scope, route), "https://example.invalid");
+    assert.equal(url.pathname, route);
+    assert.deepEqual(parsePublicCatalogQuery(Object.fromEntries(url.searchParams), route), { kind: "marketplace", scope });
+    assert.deepEqual(parsePublicCatalogQuery({ mode: "marketplace" }, route), { kind: "marketplace", scope: { city: "", query: "" } });
+    for (const bad of [{ ...params, store: "other" }, { ...params, storeQ: "x" }, { ...params, city: ["sanaa", "aden"] },
+      { ...params, vertical: "../admin" }, { ...params, cursor: "." }, { mode: "marketplace", q: "x" },
+      { mode: "marketplace", cursor: "next" }, { ...params, mode: ["marketplace", "marketplace"] }]) {
+      assert.equal(parsePublicCatalogQuery(bad, route).scope, null);
+    }
+  }
+});
+
+
+test("taxonomy selects an owner vertical independently of city and public continuation", () => {
+  assert.deepEqual(parseCatalogTaxonomyQuery({}), { vertical: "" });
+  assert.deepEqual(parseCatalogTaxonomyQuery({verticalAfter:"food"}), {vertical:"",verticalAfter:"food"});
+  for (const invalid of [{verticalAfter:"."},{verticalAfter:"food",vertical:"food"},{verticalAfter:"food",after:"leaf"},{verticalAfter:["food","retail"]},{verticalAfter:"food",city:"sanaa"}]) assert.equal(parseCatalogTaxonomyQuery(invalid),null);
+  assert.deepEqual(parseCatalogTaxonomyQuery({ vertical: "food", after: "leaf" }), { vertical: "food", after: "leaf" });
+  for (const invalid of [{ after: "leaf" }, { vertical: ["food", "other"] }, { vertical: "food", city: "sanaa" }, { vertical: "food", cursor: "leaf" }, { vertical: "food", after: "." }]) {
+    assert.equal(parseCatalogTaxonomyQuery(invalid), null);
   }
 });

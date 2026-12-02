@@ -1,11 +1,12 @@
-// WLT SDK: read-only serving operations and explicitly isolated agreement commands.
+// WLT SDK: scoped financial reads and authenticated isolated agreement commands.
 // The owner alone selects and writes financial facts.
 
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltReadError } from "./errors.ts";
-export { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+export { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 export {
   type AgreementDecisionInput, type AgreementDecisionReceipt, type AgreementProposalInput, type AgreementProposalReceipt,
+  confirmMerchantAgreementDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,
   WltDecisionError, WltProposalError,
 } from "./isolated-agreement-command.ts";

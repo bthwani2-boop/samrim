@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
@@ -24,7 +25,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 	mux.Handle("GET /v1/stores/mine", NewMerchantStandingHandler(service.identity, reader))
 	mux.HandleFunc("GET /v1/stores/{storeID}/availability", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -38,7 +39,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 	})
 	mux.HandleFunc("PATCH /v1/stores/{storeID}/availability", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -114,7 +115,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 func NewMerchantStandingHandler(identity IdentitySessions, reader MerchantStoreLister) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -136,18 +137,6 @@ func decodeUniqueJSON(w http.ResponseWriter, r *http.Request, limit int64, targe
 		return ErrInvalidChange
 	}
 	return nil
-}
-
-func bearerToken(r *http.Request) (string, bool) {
-	values := r.Header.Values("Authorization")
-	if len(values) != 1 || !strings.HasPrefix(values[0], "Bearer ") {
-		return "", false
-	}
-	token := strings.TrimPrefix(values[0], "Bearer ")
-	if token == "" || strings.TrimSpace(token) != token || strings.ContainsAny(token, " \r\n\t") {
-		return "", false
-	}
-	return token, true
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

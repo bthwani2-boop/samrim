@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
@@ -57,7 +59,7 @@ func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
 	readHTTP := func(h http.Handler) (int, MerchantStoreStanding) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
-		request.Header.Set("Authorization", "Bearer synthetic-session-01")
+		request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-session-01"))
 		recorder := httptest.NewRecorder()
 		h.ServeHTTP(recorder, request)
 		if recorder.Header().Get("Cache-Control") != "no-store" {
@@ -96,6 +98,29 @@ func TestMerchantOwnedStoresRealPostgresAndHTTPReadback(t *testing.T) {
 		if status, _ := readHTTP(guardedHandler); status != tc.want {
 			t.Fatalf("role %s denied=%v: HTTP %d wanted %d", tc.role, tc.denied, status, tc.want)
 		}
+	}
+
+	// A completed ownership query cannot authorize release after session loss.
+	for _, tc := range []struct {
+		name       string
+		finalActor VerifiedActor
+		finalError error
+		want       int
+	}{
+		{name: "revoked", finalError: ErrUnauthorized, want: http.StatusUnauthorized},
+		{name: "changed", finalActor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}, want: http.StatusUnauthorized},
+		{name: "unavailable", finalError: ErrIdentityUnavailable, want: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &merchantStandingRecheckIdentity{
+				fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}},
+				finalActor:   tc.finalActor, finalError: tc.finalError,
+			}
+			status, body := readHTTP(NewMerchantStandingHandler(identity, grants))
+			if status != tc.want || identity.calls != 2 || body.ActorID != "" || len(body.Stores) != 0 {
+				t.Fatalf("session recheck status=%d calls=%d standing=%+v", status, identity.calls, body)
+			}
+		})
 	}
 
 	// Transfer ownership using a separate connection; read the durable DB state

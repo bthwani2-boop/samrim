@@ -1,7 +1,4 @@
-import {
-  type CustomerAddressChange, evaluateDeliveryServiceability, getCustomerAddress,
-  isCustomerAddressId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress,
-} from "@bthwani/dsh";
+import { type CustomerAddressChange, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
@@ -14,6 +11,9 @@ type Command =
   | { kind: "save"; id: string; change: CustomerAddressChange };
 type Method = "GET" | "PUT" | "SERVICEABILITY";
 
+// Match DSH's bounded address command: full escaped Unicode fits,
+// independently of the decoded label/details limits enforced by the SDK.
+const addressCommandMaxBytes = 8192;
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const reject = (status: number, error: string) => Response.json({ error }, { status, headers });
 const unavailable = () => reject(503, "OWNER_UNAVAILABLE");
@@ -26,12 +26,12 @@ async function admit(request: Request, method: Method): Promise<Command | null> 
       request.headers.has("Transfer-Encoding"))) return null;
   if (method === "SERVICEABILITY") {
     const store = query.get("storeId");
-    return query.size === 2 && id && isCustomerAddressId(id) && store && /^[a-z0-9-]{1,64}$/.test(store)
+    return query.size === 2 && id && isCustomerAddressId(id) && store && isPublicId(store)
       ? { kind: "serviceability", id, store } : null;
   }
   if (method === "PUT") {
     if (query.size !== 1 || !id || !isCustomerAddressId(id)) return null;
-    const change = normalizeCustomerAddressChange(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 4096, timeoutMs: 2000 }));
+    const change = normalizeCustomerAddressChange(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: addressCommandMaxBytes, timeoutMs: 2000 }));
     return change ? { kind: "save", id, change } : null;
   }
   if (id !== null) return query.size === 1 && isCustomerAddressId(id) ? { kind: "read", id } : null;
@@ -60,7 +60,7 @@ export async function handleCustomerAddressOwner(request: Request, method: Metho
   } catch { return unavailable(); }
   const path = method === "SERVICEABILITY" ? "/api/customer-auth/serviceability" : "/api/customer-auth/addresses";
   if (!trustedCustomerRequest(request, config, method === "PUT" ? "PUT" : "GET", path, true)) return reject(403, "FORBIDDEN");
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400, "INVALID_REQUEST");
   if (!cookies.access) return reject(401, "UNAUTHORIZED");
   const expected = readCustomerContext(request);

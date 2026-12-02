@@ -171,15 +171,14 @@ func verifyMerchantAdmissionIntegration(
 	if err != nil || real.ActorID != "customer-self" || real.Role != "merchant" {
 		t.Fatalf("new role-bound session not durable from independent DB: %#v %v", real, err)
 	}
-	// Re-enter an already ACTIVE Merchant using only a fresh verified Customer
-	// credential. Previous Merchant secrets must become invalid in the SAME
-	// PostgreSQL commit as their successor, even after a lost first response.
+	// Re-enter an active Merchant using verified Customer proof. Each issued
+	// credential must remain usable independently.
 	reentered := resume(selfToken)
 	if reentered.err != nil || reentered.status != http.StatusOK || reentered.body.AccessToken == admitted.body.AccessToken {
 		t.Fatalf("verified Merchant re-entry failed: status=%d err=%v", reentered.status, reentered.err)
 	}
-	if _, status, err := readSession(admitted.body.AccessToken); err != nil || status != http.StatusUnauthorized {
-		t.Fatalf("old Merchant token survived rotation: status=%d err=%v", status, err)
+	if _, status, err := readSession(admitted.body.AccessToken); err != nil || status != http.StatusOK {
+		t.Fatalf("new Merchant sign-in invalidated an existing session: status=%d err=%v", status, err)
 	}
 	reenteredPrincipal, status, err := readSession(reentered.body.AccessToken)
 	if err != nil || status != http.StatusOK || reenteredPrincipal.ActorID != "customer-self" || reenteredPrincipal.Role != "merchant" {
@@ -196,8 +195,8 @@ func verifyMerchantAdmissionIntegration(
 	var activeSessions int
 	if err := independent.QueryRowContext(ctx,
 		"SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='merchant' AND revoked_at IS NULL", "customer-self").
-		Scan(&activeSessions); err != nil || activeSessions != 1 {
-		t.Fatalf("Merchant re-entry did not rotate credentials atomically: active=%d err=%v", activeSessions, err)
+		Scan(&activeSessions); err != nil || activeSessions != 2 {
+		t.Fatalf("Merchant re-entry did not retain both credentials: active=%d err=%v", activeSessions, err)
 	}
 	if retry := post(selfToken); retry.err != nil || retry.status != http.StatusConflict {
 		t.Fatalf("direct registration replay created duplicate role: %d %v", retry.status, retry.err)
@@ -220,10 +219,12 @@ func verifyMerchantAdmissionIntegration(
 	if _, status, err = readSession(selfToken); err != nil || status != http.StatusOK {
 		t.Fatalf("Customer session was invalidated by Merchant logout: %d %v", status, err)
 	}
+	if _, status, err = readSession(admitted.body.AccessToken); err != nil || status != http.StatusOK {
+		t.Fatalf("logout invalidated another Merchant session: %d %v", status, err)
+	}
 
-	// Concurrent re-entry must serialize all role credential rotations.
-	// Multiple callers may receive a token, but only ONE Merchant token can
-	// remain current after every transaction commits.
+	// Concurrent re-entry serializes role checks and gives every verified
+	// caller a usable credential.
 	races := make(chan result, 12)
 	var rotationGroup sync.WaitGroup
 	for i := 0; i < 12; i++ {
@@ -244,7 +245,7 @@ func verifyMerchantAdmissionIntegration(
 	}
 	if err := independent.QueryRowContext(ctx,
 		"SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='merchant' AND revoked_at IS NULL", "customer-self").
-		Scan(&activeSessions); err != nil || activeSessions != 1 {
+		Scan(&activeSessions); err != nil || activeSessions != 1+len(lastCandidates) {
 		t.Fatalf("concurrent Merchant re-entry left %d active credentials: %v", activeSessions, err)
 	}
 	currentCredentials := 0
@@ -259,10 +260,10 @@ func verifyMerchantAdmissionIntegration(
 			t.Fatalf("concurrent re-entry returned unrelated/invalid status=%d actor=%s", status, identity.ActorID)
 		}
 	}
-	if currentCredentials != 1 {
-		t.Fatalf("concurrent Merchant re-entry left %d accepted credentials, want one", currentCredentials)
+	if currentCredentials != len(lastCandidates) {
+		t.Fatalf("concurrent Merchant re-entry left %d accepted credentials, want %d", currentCredentials, len(lastCandidates))
 	}
-	fmt.Println("IDENTITY_MERCHANT_SESSION_ROTATION_DURABLE_RACE_PASS")
+	fmt.Println("IDENTITY_MERCHANT_INDEPENDENT_SESSIONS_DURABLE_RACE_PASS")
 
 	exec("UPDATE "+actors+" SET auth_version=auth_version+1 WHERE id=$1", "customer-stale")
 	if got := post(staleToken); got.err != nil || got.status != http.StatusUnauthorized {

@@ -1,5 +1,4 @@
-import { validOwnerActorId } from "@bthwani/dsh";
-import { IdentityClientError, readVerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isIdentityActorId, readVerifiedIdentitySession } from "@bthwani/identity";
 
 export type CustomerWebConfig = Readonly<{ browser: string; owner: string }>;
 function loopback(raw: string | undefined): string | null {
@@ -43,7 +42,7 @@ export function readCustomerContext(request: Request): string | null {
   if (!encoded) return null;
   try {
     const actor = decodeURIComponent(encoded);
-    return validOwnerActorId(actor) && encodeURIComponent(actor) === encoded ? actor : null;
+    return isIdentityActorId(actor) && encodeURIComponent(actor) === encoded ? actor : null;
   } catch {
     return null;
   }

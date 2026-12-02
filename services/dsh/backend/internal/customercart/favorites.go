@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -43,16 +45,12 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	var after string
 	if list && !write {
 		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !resourceRule.MatchString(query.Get("after")))) {
+		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
 			fail(w, 400, "INVALID_REQUEST")
 			return
 		}
 		after = query.Get("after")
-	} else if !resourceRule.MatchString(store) || r.URL.RawQuery != "" {
-		fail(w, 400, "INVALID_REQUEST")
-		return
-	}
-	if r.URL.ForceQuery || (!write && (r.ContentLength != 0 || len(r.TransferEncoding) > 0)) {
+	} else if !publicid.Valid(store) || r.URL.RawQuery != "" {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -67,7 +65,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
@@ -117,7 +115,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 			err = tx.QueryRowContext(ctx, `SELECT s.id FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
 				WHERE s.id=$1 AND s.published AND c.active AND v.active FOR SHARE OF s,c,v`, store).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
-				fail(w, 404, "STORE_UNAVAILABLE")
+				h.rejectDecision(w, ctx, token, actor, http.StatusNotFound, "STORE_UNAVAILABLE")
 				return
 			}
 			if err == nil {

@@ -1,8 +1,9 @@
+import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CustomerFundingHistory, CustomerFundingTransaction } from "./types.ts";
-import { actorValid, exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
+import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 type FundingKey = Readonly<{ timestamp: string; fundingId: string }>;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -76,32 +77,78 @@ function admitTransaction(value: unknown): { transaction: CustomerFundingTransac
   return { transaction: { ...transaction, reversesFundingId: original }, key };
 }
 
-function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
+// One relationship rule for wire pages and the accumulated Customer history.
+// A partial history may omit the original, a complete history may not.
+function assertFundingRelationships(items: readonly CustomerFundingTransaction[], complete: boolean): void {
+  const byID = new Map<string, CustomerFundingTransaction>();
+  const reversed = new Set<string>();
+  for (const item of items) {
+    if (byID.has(item.fundingId)) throw new WltReadError(502);
+    byID.set(item.fundingId, item);
+    const target = item.reversesFundingId;
+    if (target !== undefined) {
+      if (target === item.fundingId || reversed.has(target)) throw new WltReadError(502);
+      reversed.add(target);
+    }
+  }
+  for (const item of items) {
+    const target = item.reversesFundingId;
+    if (target === undefined) continue;
+    const original = byID.get(target);
+    if (original === undefined) {
+      if (complete) throw new WltReadError(502);
+      continue;
+    }
+    const originalTime = postgresUtcInstant(original.postedAt);
+    const reversalTime = postgresUtcInstant(item.postedAt);
+    if (original.reversesFundingId !== undefined || original.amountYer !== item.amountYer ||
+        originalTime === null || reversalTime === null || originalTime > reversalTime) {
+      throw new WltReadError(502);
+    }
+  }
+}
+
+// One sequence admission for bounded owner pages and accumulated history.
+function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: boolean): CustomerFundingHistory {
   const { actorId, currency, items: rawItems, hasMore, nextCursor } =
     exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
-  if (!actorValid(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
-  const entries = exactArray(rawItems, 0, 10);
-  if (hasMore ? typeof nextCursor !== "string" || entries.length !== 10 : nextCursor !== null) {
-    throw new WltReadError(502);
-  }
+  if (!isIdentityActorId(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
+  const entries = exactArray(rawItems, 0, accumulated ? Number.MAX_SAFE_INTEGER : 10);
+  if (hasMore
+    ? typeof nextCursor !== "string" || entries.length === 0 || entries.length % 10 !== 0
+    : nextCursor !== null) throw new WltReadError(502);
 
   const items: CustomerFundingTransaction[] = [];
   let previous = boundary;
-  const seen = new Set(boundary ? [boundary.fundingId] : []);
   for (const raw of entries) {
     const { transaction, key } = admitTransaction(raw);
-    if (seen.has(key.fundingId) || (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
-    seen.add(key.fundingId);
+    if (key.fundingId === boundary?.fundingId || (previous && !strictlyOlder(key, previous))) throw new WltReadError(502);
     items.push(transaction);
     previous = key;
   }
   if (hasMore) {
-    if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) {
-      throw new WltReadError(502);
-    }
+    if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) throw new WltReadError(502);
     return { actorId, currency, items, hasMore, nextCursor };
   }
   return { actorId, currency, items, hasMore, nextCursor: null };
+}
+
+// Independently valid pages may not form a valid continuation. Bind the
+// next sequence to the actual accumulated tail, then validate all relationships.
+export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
+  const prefix = admitHistory(current, null, true);
+  if (!prefix.hasMore || prefix.nextCursor === null) throw new WltReadError(502);
+  const continuation = admitHistory(next, decodeCursor(prefix.nextCursor, 502), false);
+  if (continuation.actorId !== prefix.actorId || continuation.currency !== prefix.currency) throw new WltReadError(502);
+  const items = [...prefix.items, ...continuation.items];
+  assertFundingRelationships(items, !continuation.hasMore);
+  return { ...continuation, items };
+}
+
+function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
+  const result = admitHistory(value, boundary, false);
+  assertFundingRelationships(result.items, boundary === null && !result.hasMore);
+  return result;
 }
 
 export function parseCustomerFundingHistory(value: unknown, requestedCursor?: string): CustomerFundingHistory {

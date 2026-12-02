@@ -3,30 +3,39 @@
 STATUS: IMPLEMENTATION_IN_PROGRESS
 OWNER: WLT
 
-WLT owns financial facts: wallets, ledger, fees, commercial agreements,
-cash custody, payout and settlement. Identity owns actors, sessions and
-platform permissions; DSH owns Stores, Orders and commercial relations.
-See [finance governance](../../governance/finance.md) for binding policy.
+WLT is the authoritative read/write financial service. It alone owns wallets,
+ledger, fees, commercial agreements, cash custody, payout and settlement.
+Identity owns actors, sessions and platform permissions; DSH owns Stores,
+Orders and commercial relations. See [finance governance](../../governance/finance.md)
+and the [WLT runtime transition decision](../../governance/engineering.md#local-development-data-lifecycle).
 
-## Current isolated development boundary
+## Implemented scope and runtime admission
 
-The serving Go owner is read-only. Its public contract contains five
-protected financial GET operations (Customer balance, funding history,
-checkout allocation/release readback, Merchant Store agreement review and
-Operator agreement review) and a development health probe. The
-[OpenAPI owner](contracts/openapi/README.md) lists the exact operations and
-authorization; the [SDK boundary](clients/README.md) describes their
-consumers. A recorded proposal is not an effective agreement; allocation
-readback is not a captured payment or a confirmed Order.
+The [OpenAPI entrypoint](contracts/openapi/wlt.openapi.yaml) defines financial
+reads and transactional commands. The [contract guide](contracts/openapi/README.md)
+and [SDK guide](clients/README.md) identify their admission boundaries.
 
-The [SQL baseline](database/schema/) owns immutable funding records,
-balanced ledger projections, commercial agreement proposals/decisions and
-order payment allocations/releases. Posted and available whole YER are
-returned as exact decimal text. The serving reader cannot execute financial
-commands or access private relations. Synthetic funding/reversal and fixed
-provider-evidence verification use the separately scoped
-[sandbox](database/sandbox/) and explicit CLI commands described in the
-[runtime guide](backend/README.md); these are not payment-rail activation.
+- The canonical isolated development listener mounts five protected
+  financial reads, development health and three authenticated agreement
+  commands: Finance proposal creation, Merchant consent/refusal and Finance
+  approval/rejection. One restricted runtime principal reads projections and
+  executes only the two admitted transactional functions. Approval is not
+  effective-agreement activation.
+- The [SQL baseline](database/schema/) owns immutable funding records,
+  balanced ledger projections, commercial agreement proposals/decisions and
+  order payment allocations/releases. Posted and available whole YER are
+  exact decimal text. Allocation readback is not a captured payment or a
+  confirmed Order.
+- Synthetic funding/reversal and fixed provider-evidence verification use
+  the separately scoped [sandbox](database/sandbox/) and explicit CLI
+  commands documented in the [runtime guide](backend/README.md).
+
+The fresh baseline and runtime implement the scoped read/write target.
+A retained deployment requires separately authorized permission transition
+and runtime handoff after contract, isolated PostgreSQL, concurrency,
+recovery and financial integrity proof.
+Do not grant direct ledger mutation or activate retained-data permissions
+without the required authorization.
 
 Source, generated operations, disposable PostgreSQL tests and serving
 runtime provenance are independent evidence. No production rail, live

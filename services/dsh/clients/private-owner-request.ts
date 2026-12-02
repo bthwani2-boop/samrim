@@ -1,3 +1,4 @@
+import { isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -24,6 +25,9 @@ const employeeRead: FailurePolicy = { field: "code", statuses: {
 const employeeDetail: FailurePolicy = { field: "code", statuses: { ...employeeRead.statuses, 404: ["EMPLOYEE_NOT_FOUND"] } };
 const employeeWrite: FailurePolicy = { field: "code", statuses: {
   ...employeeRead.statuses, 400: ["EMPLOYEE_REGISTRATION_INVALID"], 409: ["EMPLOYEE_OPERATION_REUSED"],
+} };
+const employeeProfileWrite: FailurePolicy = { field: "code", statuses: {
+  ...employeeDetail.statuses, 400: ["EMPLOYEE_PROFILE_INVALID", "EMPLOYEE_QUERY_INVALID"], 409: ["EMPLOYEE_PROFILE_CONFLICT"],
 } };
 const customerRead = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"], 403: ["UNAUTHORIZED_OR_OWNER_UNAVAILABLE"],
@@ -62,6 +66,10 @@ const failurePolicies = {
   getOperatorStoreRegistrationPolicy: registrationRead,
   listOperatorStoreRegistrationPolicyHistory: registrationRead,
   changeOperatorStoreRegistrationPolicy: { field: "code", statuses: { ...registrationRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"] } },
+  listOperatorCatalogVerticals: storeRead,
+  changeOperatorCatalogVertical: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
+  listOperatorCatalogCategories: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"] } },
+  changeOperatorCatalogCategory: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["CATALOG_CATEGORY_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorStorePublicationReview: storeRead,
   listCurrentMerchantStores: { field: "code", statuses: {
     401: ["UNAUTHENTICATED"], 403: ["STORE_OPERATION_FORBIDDEN"],
@@ -81,6 +89,10 @@ const failurePolicies = {
   getCompanyEmployee: employeeDetail,
   getCompanyEmployeeRegistrationAudit: employeeDetail,
   registerCompanyEmployee: employeeWrite,
+  changeCompanyEmployeeProfile: employeeProfileWrite,
+  listCompanyEmployeeProfileChanges: employeeDetail,
+  changeMerchantEmployeeProfile: employeeProfileWrite,
+  listMerchantEmployeeProfileChanges: employeeDetail,
   listMerchantEmployees: employeeRead,
   getMerchantEmployee: employeeDetail,
   getMerchantEmployeeRegistrationAudit: employeeDetail,
@@ -110,7 +122,10 @@ const failurePolicies = {
   markOperatorCaptainInterestContacted: captainDetail,
 } satisfies Partial<Record<Operation, FailurePolicy>>;
 
-function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined {
+// The same owner-authored operation registry admits the outbound request
+// and interprets its rejection. Unknown paths/methods must never carry a
+// bearer, even when an otherwise trusted origin is configured.
+function admitPrivateOperation(url: URL, method: OwnerMethod): FailurePolicy {
   const segments = url.pathname.split("/");
   for (const [name, policy] of Object.entries(failurePolicies) as [Operation, FailurePolicy][]) {
     const operation = dshOperations[name];
@@ -119,11 +134,10 @@ function failurePolicy(url: URL, method: OwnerMethod): FailurePolicy | undefined
     if (template.length === segments.length && template.every((part, index) =>
       part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
   }
-  return undefined;
+  throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
 }
 
-async function readFailure(response: Response, policy: FailurePolicy | undefined, signal?: AbortSignal): Promise<string | undefined> {
-  if (!policy) return undefined;
+async function readFailure(response: Response, policy: FailurePolicy, signal?: AbortSignal): Promise<string | undefined> {
   try {
     const body = await readBoundedOwnerJSON(response, policy.failureByteLimit ?? defaultTextLimit, policy.failureByteLimit, signal, "private-json");
     if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -140,7 +154,7 @@ export async function privateOwnerRequest(
   change?: unknown, signal?: AbortSignal, acceptedStatuses: readonly number[] = [200],
   responseByteLimit?: number,
 ): Promise<unknown> {
-  if (typeof bearer !== "string" || !bearer || bearer.trim() !== bearer || /\s/.test(bearer)) {
+  if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const mutating = method !== "GET";
@@ -152,6 +166,7 @@ export async function privateOwnerRequest(
   };
   const invalid = () => new DshPublicError(502, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
   const url = endpoint(baseUrl, path);
+  const policy = admitPrivateOperation(url, method);
   stale();
 
   let response: Response;
@@ -172,7 +187,7 @@ export async function privateOwnerRequest(
   return consumeOwnerResponse(response, async () => {
     stale();
     if (!response.ok) {
-      const code = await readFailure(response, failurePolicy(url, method), signal);
+      const code = await readFailure(response, policy, signal);
       stale();
       if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
       if (code !== undefined) throw new DshPublicError(response.status, code);

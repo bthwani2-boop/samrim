@@ -4,7 +4,7 @@ import PublicStoreDetail from "../../src/features/stores/store-detail-screen";
 
 export default function StoreRoute() {
   const { id: value, ...params } = useLocalSearchParams<{
-    id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[];
+    id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[];
   }>();
   const storeId = readPublicStoreId(value);
   if (storeId === null) {

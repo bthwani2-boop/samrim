@@ -7,6 +7,7 @@ import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createNativeFavoriteStores } from "./favorite-stores-session.ts";
 import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const browser = "http://localhost:18101";
 const path = "/api/customer-auth/favorite-stores";
 const actorId = "synthetic-customer";
@@ -17,7 +18,7 @@ const ownerPath = "/v1/customers/me/favorite-stores";
 function request(query = "", method = "GET", overrides = {}) {
   return new Request(browser + path + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: `${customerCookieName}=${token}`, "X-Customer-Context": actorId,
+    Cookie: `${customerCookieName(cookieOwner())}=${token}`, "X-Customer-Context": actorId,
     ...(method === "PUT" ? { Origin: browser } : {}), ...overrides,
   } });
 }
@@ -47,6 +48,7 @@ async function owners(t, activeActor = actorId) {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     identityReads++;
+    if (identityFailure?.status === 401 || revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     if (revoked) return json(res, 401, { error: "UNAUTHORIZED" });
     return json(res, 200, identity);
@@ -386,7 +388,7 @@ test("favorite routes reject invalid configuration and distinguish detached or m
     assert.equal((await GET(request())).status, 503);
   }
   process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.dshOrigin;
-  assert.equal((await GET(request("", "GET", { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request("", "GET", { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   assert.equal((await PUT(request("?storeId=store-a&favorite=true", "PUT", { "Content-Length": "1" }))).status, 400);
   assert.equal((await GET(request("?storeId=INVALID"))).status, 400);
   assert.equal(f.calls.length, 0);

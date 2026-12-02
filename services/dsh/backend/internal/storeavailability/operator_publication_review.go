@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -50,15 +50,15 @@ func publicationReviewCursor(raw string) (string, bool) {
 		return "", false
 	}
 	v, ok := q["after"]
-	if !ok || len(v) != 1 || !registrationPublicID.MatchString(v[0]) {
+	if !ok || len(v) != 1 || !publicid.Valid(v[0]) {
 		return "", false
 	}
 	return v[0], true
 }
 
 func (g *PostgresStoreGrants) readPublicationReview(ctx context.Context, cityID, relation, after string) (PublicationReviewPage, error) {
-	if !registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) ||
-		(after != "" && !registrationPublicID.MatchString(after)) {
+	if !publicid.Valid(cityID) || !validRegistrationRelation(relation) ||
+		(after != "" && !publicid.Valid(after)) {
 		return PublicationReviewPage{}, ErrInvalidChange
 	}
 	if g == nil || g.db == nil {
@@ -132,7 +132,7 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		token, ok := bearerToken(r)
+		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -140,7 +140,7 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 		cityID, relation := r.PathValue("cityID"), r.PathValue("relation")
 		after, ok := publicationReviewCursor(r.URL.RawQuery)
 		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
-			!registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) {
+			!publicid.Valid(cityID) || !validRegistrationRelation(relation) {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}

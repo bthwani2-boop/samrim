@@ -1,9 +1,9 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { getPublicOffer, getPublicStore, publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Share, Text, View } from "react-native";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { createStorefrontShareAction, type StoreShareState } from "./store-share";
 
 export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Readonly<{
@@ -29,7 +29,7 @@ export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Read
   // Keep the action for this mounted target, not just one focus entry:
   // an already dispatched native share/clipboard handoff is exclusive
   // until it settles, even if the route temporarily loses focus.
-  useEffect(() => bindCustomerForeground(Platform.OS, AppState, active => {
+  useEffect(() => bindRouteForeground(Platform.OS, AppState, active => {
     const current = createStorefrontShareAction({
       storeId, offerId, origin,
       visible: () => focused.current && active(),

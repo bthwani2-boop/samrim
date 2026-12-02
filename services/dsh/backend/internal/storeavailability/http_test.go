@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
@@ -25,14 +27,14 @@ func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
 		{"unauthenticated GET", "GET", "", "", 401},
 		{"unauthenticated PATCH", "PATCH", `{}`, "", 401},
 		{"invalid JWT header", "GET", "", "Bearer whitespace token", 401},
-		{"unknown field", "PATCH", `{"operationId":"merchant-0001","admin":true}`, "Bearer valid-token", 400},
-		{"duplicate operation identity", "PATCH", `{"operationId":"merchant-0001","OperationID":"merchant-0002","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`, "Bearer valid-token", 400},
-		{"duplicate nested schedule selector", "PATCH", `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"Weekday":2,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`, "Bearer valid-token", 400},
-		{"invalid JSON", "PATCH", `{"operationId":`, "Bearer valid-token", 400},
-		{"oversized request", "PATCH", strings.Repeat("x", 20*1024), "Bearer valid-token", 400},
-		{"JSON trailing text", "PATCH", `{}{"another":1}`, "Bearer valid-token", 400},
-		{"missing version", "PATCH", `{}`, "Bearer valid-token", 400},
-		{"unsupported content type", "PATCH", `{}`, "Bearer valid-token", 400},
+		{"unknown field", "PATCH", `{"operationId":"merchant-0001","admin":true}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"duplicate operation identity", "PATCH", `{"operationId":"merchant-0001","OperationID":"merchant-0002","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"duplicate nested schedule selector", "PATCH", `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"Weekday":2,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"invalid JSON", "PATCH", `{"operationId":`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"oversized request", "PATCH", strings.Repeat("x", 20*1024), "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"JSON trailing text", "PATCH", `{}{"another":1}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"missing version", "PATCH", `{}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
+		{"unsupported content type", "PATCH", `{}`, "Bearer " + testfixture.Bearer("valid-token"), 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(tc.method, "/v1/stores/store-one/availability", strings.NewReader(tc.body))
@@ -56,8 +58,8 @@ func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
 		t.Fatalf("unauthorized input mutated owner %d times", count)
 	}
 	duplicate := httptest.NewRequest("GET", "/v1/stores/store-one/availability", nil)
-	duplicate.Header.Add("Authorization", "Bearer token-one")
-	duplicate.Header.Add("Authorization", "Bearer token-two")
+	duplicate.Header.Add("Authorization", "Bearer "+testfixture.Bearer("token-one"))
+	duplicate.Header.Add("Authorization", "Bearer "+testfixture.Bearer("token-two"))
 	duplicateResult := httptest.NewRecorder()
 	handler.ServeHTTP(duplicateResult, duplicate)
 	if duplicateResult.Code != http.StatusUnauthorized {
@@ -109,7 +111,7 @@ func TestHTTPResponseUsesStableNoSecretErrorCodes(t *testing.T) {
 	s, _ := NewService(deny, fakeGrant{denied: true}, fakePolicy{}, fakeRepo{&count})
 	handler, _ := NewHandler(s)
 	req := httptest.NewRequest("GET", "/v1/stores/not-owned/availability", nil)
-	req.Header.Set("Authorization", "Bearer sentinel")
+	req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("sentinel"))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
@@ -143,7 +145,7 @@ func TestHTTPStoreOwnerOutageIsRecoverableWithoutDisclosure(t *testing.T) {
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`
 	for _, method := range []string{http.MethodGet, http.MethodPatch} {
 		req := httptest.NewRequest(method, "/v1/stores/store-one/availability", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer valid-token")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid-token"))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, req)
@@ -166,7 +168,7 @@ func TestHTTPAcceptsOneScopedValidatedUpdate(t *testing.T) {
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`
 	for _, contentType := range []string{"application/json", "application/json; charset=utf-8"} {
 		req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer validated-token")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("validated-token"))
 		req.Header.Set("Content-Type", contentType)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
@@ -221,7 +223,7 @@ func TestHTTPRejectsImplicitReplacementDefaults(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPatch, "/v1/stores/store-one/availability", strings.NewReader(tc.body))
-			req.Header.Set("Authorization", "Bearer valid-token")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid-token"))
 			req.Header.Set("Content-Type", "application/json")
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
@@ -328,7 +330,7 @@ func TestRequiredCommandFieldsBeforeOwner(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Authorization", "Bearer synthetic")
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, r)
 			if w.Code != c.want {
@@ -358,7 +360,7 @@ func TestHTTPNewPauseRejectsPrecisionLostBeforeGoParsing(t *testing.T) {
 		body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[],"preparationMinutes":25,"reason":"Schedule update","pausedUntil":"` + tc.stamp + `"}`
 		req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer current")
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("current"))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		if w.Code != tc.status {

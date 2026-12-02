@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
 import { POST } from "../../../app/api/customer-auth/checkout-review+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { createCartDisplayLifetime } from "../cart/cart-session.ts";
 import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read.ts";
 import { readCheckoutReview } from "./checkout-review-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "customer-a";
 const storeId = "store-a";
 const token = Buffer.alloc(32, 14).toString("base64url");
@@ -27,7 +30,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(body = input, extra = {}, query = "?storeId=store-a") {
   return new Request(browser + route + query, { method: "POST", headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId,
     "Content-Type": "application/json", ...extra,
   }, body: JSON.stringify(body) });
 }
@@ -44,6 +47,7 @@ async function owners(t) {
   const identity = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, current);
   });
   const owner = await listen(t, async (req, res) => {
@@ -141,7 +145,7 @@ test("route preserves exact admitted conflicts without disclosing stale identity
 });
 test("route refuses encoded or malformed bodies and invalid context", async t => {
   const state = await owners(t);
-  for (const extra of [{ "Content-Encoding": "gzip" }, { "X-Customer-Context": "%" }, { "X-Customer-Context": "" }, { Cookie: "bthwani_customer_auth=invalid" }, { "Content-Type": "text/plain" }]) {
+  for (const extra of [{ "Content-Encoding": "gzip" }, { "X-Customer-Context": "%" }, { "X-Customer-Context": "" }, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }, { "Content-Type": "text/plain" }]) {
     assert.equal((await POST(request(input, extra))).status, 400);
   }
   assert.equal((await POST(request(input, {}, "?storeId=../x"))).status, 400);
@@ -365,4 +369,65 @@ test("checkout review rejects late completion even before a delayed deadline tim
     });
     assert.deepEqual(result, { kind: "unavailable" });
   }
+});
+
+test("checkout review presentation uses the existing earliest receipt lifetime for both ready and conflict", () => {
+  const source = readFileSync(new URL("./checkout-review-form.tsx", import.meta.url), "utf8");
+  assert.match(source, /createCartDisplayLifetime\(foreground,/);
+  assert.match(source, /entry\.admitExpiry\(Date\.parse\(session\.sessionExpiresAt\)\)/);
+  assert.match(source, /\(read\.kind === "ready" \|\| read\.kind === "conflict"\) && !entry\.admitExpiry\(read\.expiresAt\)/);
+  assert.doesNotMatch(source, /expiry = setTimeout/);
+});
+
+test("verified review outcomes shorten the shared presentation lifetime and cannot renew a successor", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  for (const outcome of [{ kind: "ready", review }, { kind: "conflict", code: "CART_VERSION_CONFLICT" }]) {
+    const scopes = [], concealed = [];
+    const lifetime = createCartDisplayLifetime(() => true, entry => {
+      scopes.push(entry);
+      return () => concealed.push(entry);
+    });
+    try {
+      lifetime.sync();
+      const entry = scopes[0];
+      const earliest = Date.now() + 1000;
+      assert.equal(entry.admitExpiry(earliest + 3000), true);
+      const receipt = await runCheckoutReview(actorId, storeId, input, new AbortController().signal,
+        async () => ({ ...outcome, expiresAt: earliest }));
+      assert.equal(receipt.kind, outcome.kind);
+      assert.equal(entry.admitExpiry(receipt.expiresAt), true);
+      assert.equal(entry.admitExpiry(earliest + 6000), true);
+      t.mock.timers.tick(999);
+      assert.equal(entry.isCurrent(), true);
+      t.mock.timers.tick(1);
+      assert.equal(entry.isCurrent(), false);
+      assert.deepEqual(concealed, [entry]);
+      assert.equal(scopes.length, 2);
+      assert.equal(entry.admitExpiry(earliest + 10000), false);
+      assert.equal(scopes[1].isCurrent(), true);
+    } finally {
+      lifetime.dispose();
+    }
+  }
+});
+
+test("checkout review admits full escaped recipient text without owner admission for invalid commands", async t => {
+  const state = await owners(t);
+  state.setStatus(409);
+  state.setValue({ error: "CART_VERSION_CONFLICT" });
+  const command = { ...input, recipientPurpose: "OTHER", fulfillmentMode: "PARTNER_CAPTAIN",
+    addressId: "addr-" + "1".repeat(32), expectedAddressVersion: 2,
+    recipientName: "\u{1f600}".repeat(100), recipientPhone: "+967700000001",
+    deliveryInstructions: "\u{1f600}".repeat(300),
+  };
+  const raw = JSON.stringify(command).replaceAll("\u{1f600}", "\\ud83d\\ude00");
+  assert.ok(Buffer.byteLength(raw) > 4096);
+  const send = body => POST(new Request(request(), { body }));
+  assert.equal((await send(raw)).status, 409);
+  assert.deepEqual(state.calls[0], command);
+  assert.equal((await send(raw.padEnd(8192, " "))).status, 409);
+  for (const invalid of [raw.padEnd(8193, " "), raw.replace('"recipientName":"', '"recipientName":"a'), raw.replace("\\ud83d\\ude00", "\\ud800")]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
+  assert.equal(state.calls.length, 2);
 });

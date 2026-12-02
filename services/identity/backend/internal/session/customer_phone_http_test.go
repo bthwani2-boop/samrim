@@ -83,7 +83,7 @@ func TestCustomerPhoneHandlerRestrictsSyntheticSMTPDestination(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), tc.address, tc.containerMode, "+967770000003", ca)
+			h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), tc.address, tc.containerMode, "+967770000003", ca, "")
 			if tc.allowed != (err == nil && h != nil) {
 				t.Fatalf("destination admission mismatch: %v", err)
 			}
@@ -103,7 +103,7 @@ func TestCustomerPhoneHandlerRequiresDedicatedCATrust(t *testing.T) {
 		{"leaf only", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Certificate[0]})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1025", false, "+967770000003", tc.bundle)
+			h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1025", false, "+967770000003", tc.bundle, "")
 			if err == nil || h != nil {
 				t.Fatal("invalid trust material admitted")
 			}
@@ -114,7 +114,7 @@ func TestCustomerPhoneHandlerRequiresDedicatedCATrust(t *testing.T) {
 func TestCustomerPhoneHandlerRejectsInvalidAllowlist(t *testing.T) {
 	ca, _ := phoneTestTrust(t, "127.0.0.1")
 	for _, phones := range []string{"", "+12025559999", "+967770000003\r\nBcc: attacker@example.test"} {
-		h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1025", false, phones, ca)
+		h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1025", false, phones, ca, "")
 		if err == nil || h != nil {
 			t.Fatal("invalid synthetic allowlist admitted")
 		}
@@ -123,7 +123,7 @@ func TestCustomerPhoneHandlerRejectsInvalidAllowlist(t *testing.T) {
 
 func TestCustomerPhoneHandlerRejectsUnapprovedPhoneBeforeStorage(t *testing.T) {
 	ca, _ := phoneTestTrust(t, "127.0.0.1")
-	h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1", false, "+967770000003", ca)
+	h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1", false, "+967770000003", ca, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,5 +424,126 @@ func TestPhoneVerificationJSONRejectsAmbiguousFieldsBeforeOwner(t *testing.T) {
 		if rr.Code != http.StatusBadRequest {
 			t.Errorf("ambiguous verification JSON reached owner: %d", rr.Code)
 		}
+	}
+}
+
+func TestPhoneChallengeBrowserOriginsFailClosedByDefault(t *testing.T) {
+	ca, _ := phoneTestTrust(t, "127.0.0.1")
+	h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1", false, "+967770000003", ca, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{PhoneChallengePath, PhoneVerifyPath} {
+		for _, origin := range []string{"http://localhost:8081", "http://foreign.invalid", "null", ""} {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", origin)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Errorf("origin %q on %s: status %d, origin %q", origin, path, rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+			}
+		}
+	}
+}
+
+func TestPhoneChallengeBrowserOriginConfiguration(t *testing.T) {
+	for _, raw := range []string{
+		"*", "null", "https://localhost:8081", "http://localhost", "http://localhost:80",
+		"http://localhost:08081", "http://localhost:0", "http://localhost:65536",
+		"http://localhost:8081/", "http://localhost:8081?x=y", "http://localhost:8081#x",
+		"http://localhost.evil:8081", "http://LOCALHOST:8081", "http://127.0.0.2:8081",
+		"http://user@localhost:8081", "http://localhost:8081,",
+		"http://localhost:8081,http://localhost:8081", " http://localhost:8081",
+	} {
+		if _, err := phoneChallengeBrowserOrigins(raw); err == nil {
+			t.Errorf("invalid origin configuration admitted: %q", raw)
+		}
+	}
+	for _, raw := range []string{"", "http://localhost:8081,http://127.0.0.1:8082"} {
+		if _, err := phoneChallengeBrowserOrigins(raw); err != nil {
+			t.Errorf("valid configuration rejected: %q: %v", raw, err)
+		}
+	}
+}
+
+func TestPhoneChallengeDirectBrowserHTTP(t *testing.T) {
+	const origin = "http://localhost:8081"
+	ca, _ := phoneTestTrust(t, "127.0.0.1")
+	h, err := NewCustomerPhoneHandler(&PostgresReader{}, strings.Repeat("01", 32), "127.0.0.1:1", false, "+967770000003", ca, origin+",http://127.0.0.1:8082")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := server.Client()
+	type scenario struct {
+		name, method, path, origin, body string
+		headers                          map[string][]string
+		status                           int
+		grant                            bool
+	}
+	cases := []scenario{
+		{"preflight", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"cache-control,content-type"}}, 204, true},
+		{"native invalid input", "POST", PhoneChallengePath, "", "{}", map[string][]string{"Content-Type": {"application/json"}}, 400, false},
+		{"direct invalid input", "POST", PhoneChallengePath, origin, "{}", map[string][]string{"Content-Type": {"application/json"}, "Cache-Control": {"no-store"}}, 400, true},
+		{"other admitted origin", "POST", PhoneChallengePath, "http://127.0.0.1:8082", "{}", map[string][]string{"Content-Type": {"application/json"}}, 400, true},
+		{"foreign", "POST", PhoneChallengePath, "http://localhost:8083", "{}", map[string][]string{"Content-Type": {"application/json"}}, 403, false},
+		{"opaque", "POST", PhoneChallengePath, "null", "{}", nil, 403, false},
+		{"verify never exposed", "POST", PhoneVerifyPath, origin, "{}", map[string][]string{"Content-Type": {"application/json"}}, 403, false},
+		{"verification preflight denied", "OPTIONS", PhoneVerifyPath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"content-type"}}, 403, false},
+		{"cookie denied", "POST", PhoneChallengePath, origin, "{}", map[string][]string{"Cookie": {"synthetic=value"}}, 403, false},
+		{"bearer denied", "POST", PhoneChallengePath, origin, "{}", map[string][]string{"Authorization": {"Bearer synthetic"}}, 403, false},
+		{"duplicate origin", "POST", PhoneChallengePath, "", "{}", map[string][]string{"Origin": {origin, origin}}, 403, false},
+		{"wrong method", "GET", PhoneChallengePath, origin, "", nil, 403, false},
+		{"wrong preflight method", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"DELETE"}, "Access-Control-Request-Headers": {"content-type"}}, 403, false},
+		{"credential preflight", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"authorization,content-type"}}, 403, false},
+		{"duplicate requested header", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"content-type,Content-Type"}}, 403, false},
+		{"missing content type", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"cache-control"}}, 403, false},
+		{"duplicate method", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST", "POST"}, "Access-Control-Request-Headers": {"content-type"}}, 403, false},
+		{"preflight body", "OPTIONS", PhoneChallengePath, origin, "{}", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"content-type"}}, 403, false},
+		{"preflight query", "OPTIONS", PhoneChallengePath + "?x=1", origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"content-type"}}, 403, false},
+		{"private network grant denied", "OPTIONS", PhoneChallengePath, origin, "", map[string][]string{"Access-Control-Request-Method": {"POST"}, "Access-Control-Request-Headers": {"content-type"}, "Access-Control-Request-Private-Network": {"true"}}, 403, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, server.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			for name, values := range tc.headers {
+				for _, value := range values {
+					req.Header.Add(name, value)
+				}
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOrigin := ""
+			if tc.grant {
+				wantOrigin = tc.origin
+			}
+			if res.StatusCode != tc.status || res.Header.Get("Access-Control-Allow-Origin") != wantOrigin ||
+				res.Header.Get("Access-Control-Allow-Credentials") != "" || res.Header.Get("Set-Cookie") != "" ||
+				res.Header.Get("Cache-Control") != "no-store" || !strings.Contains(res.Header.Get("Vary"), "Origin") {
+				t.Fatalf("unexpected response: %d %v %s", res.StatusCode, res.Header, body)
+			}
+			if tc.status == 204 && (len(body) != 0 || res.Header.Get("Access-Control-Allow-Methods") != "POST" ||
+				res.Header.Get("Access-Control-Allow-Headers") != "Cache-Control, Content-Type") {
+				t.Fatal("invalid preflight grant")
+			}
+			if tc.grant && tc.method == "POST" && res.Header.Get("Access-Control-Expose-Headers") != "Retry-After" {
+				t.Fatal("direct owner retry metadata not exposed")
+			}
+		})
 	}
 }

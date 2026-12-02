@@ -3,6 +3,8 @@ package customercart
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -279,5 +281,101 @@ func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
 	if w.Code != 200 || w.Body.String() != "{\"actorId\":\"customer-a\",\"storeId\":\"store-a\",\"version\":0,\"lines\":[]}\n" ||
 		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("success=%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestCustomerReadRepresentationAdmission(t *testing.T) {
+	handler, err := NewHandler(&sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/carts", "/v1/carts/store-a", "/v1/carts/store-a/merchandise-estimate?expectedVersion=0", "/v1/carts/store-a/serviceability?addressId=" + commandAdmissionAddressID, "/v1/customers/me/favorite-stores", "/v1/customers/me/favorite-stores/store-a", "/v1/addresses", "/v1/addresses/" + commandAdmissionAddressID} {
+		t.Run(path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				alter func(*http.Request)
+				want  int
+			}{
+				{"valid", func(*http.Request) {}, 401},
+				{"media", func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }, 400},
+				{"encoding", func(r *http.Request) { r.Header.Set("Content-Encoding", "gzip") }, 400},
+				{"trailer declaration", func(r *http.Request) { r.Header.Set("Trailer", "X-Extra") }, 400},
+				{"trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Extra": []string{"value"}} }, 400},
+				{"undeclared content", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("x")); r.ContentLength = 0 }, 400},
+				{"fragment", func(r *http.Request) { r.URL.Fragment = "extra" }, 400},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest("GET", path, nil)
+					tc.alter(req)
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					if w.Code != tc.want {
+						t.Fatalf("got %d want %d", w.Code, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCustomerCartOwnerSchemaDomain(t *testing.T) {
+	for _, size := range []int{1, 50, 51, 54, 55} {
+		schema := "dsh_test_" + strings.Repeat("a", size)
+		handler, err := NewHandler(&sql.DB{}, schema, commandAdmissionIdentity{})
+		want := size <= 54
+		if (err == nil && handler != nil) != want {
+			t.Errorf("schema length %d: admitted=%v want=%v", len(schema), err == nil, want)
+		}
+	}
+	for _, schema := range []string{"dsh", "public", "dsh_test_", "identity_test_dev", "dsh_test_a.b", "dsh_test_ع", "dsh_test_A", "dsh_test_a\x00"} {
+		if handler, err := NewHandler(&sql.DB{}, schema, commandAdmissionIdentity{}); err == nil || handler != nil {
+			t.Errorf("invalid isolated schema admitted: %q", schema)
+		}
+	}
+}
+
+func TestCustomerCommandFullWireDomains(t *testing.T) {
+	handler, err := NewHandler(&sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf(`{"offerId":"%s%02d","quantity":2147483647}`, strings.Repeat(`\u0061`, 62), i))
+	}
+	cart := `{"operationId":"` + strings.Repeat(`\u0061`, 128) + `","expectedVersion":9007199254740990,"lines":[` + strings.Join(lines, ",") + `]}`
+	checkout := `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"OTHER","fulfillmentMode":"PARTNER_CAPTAIN","addressId":"addr-00000000000000000000000000000001","expectedAddressVersion":2,"recipientName":"` + strings.Repeat(`\ud83d\ude00`, 100) + `","recipientPhone":"+967700000001","deliveryInstructions":"` + strings.Repeat(`\ud83d\ude00`, 300) + `"}`
+	for _, route := range []struct {
+		name, method, path, body string
+		oldLimit, limit          int
+	}{
+		{"cart", "PUT", "/v1/carts/store-a", cart, 8192, 16384},
+		{"checkout", "POST", "/v1/carts/store-a/checkout-review", checkout, 4096, 8192},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			if len(route.body) <= route.oldLimit || len(route.body) > route.limit {
+				t.Fatalf("invalid test size: %d", len(route.body))
+			}
+			for _, tc := range []struct {
+				name, body string
+				want       int
+			}{
+				{"full", route.body, 401},
+				{"exact ceiling", route.body + strings.Repeat(" ", route.limit-len(route.body)), 401},
+				{"over ceiling", route.body + strings.Repeat(" ", route.limit-len(route.body)+1), 400},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(route.method, route.path, strings.NewReader(tc.body))
+					req.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					// Valid representation must proceed to authentication, without
+					// touching an owner or admitting any unauthorized effect.
+					if w.Code != tc.want {
+						t.Fatalf("status=%d want=%d bytes=%d", w.Code, tc.want, len(tc.body))
+					}
+				})
+			}
+		})
 	}
 }

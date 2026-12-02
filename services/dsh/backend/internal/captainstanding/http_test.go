@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *testing.T) {
@@ -14,7 +16,7 @@ func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *
 	request := func(method, path, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
 		if token != "" {
-			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
 		}
 		r.Header.Set("X-Actor-ID", "forged-operator")
 		r.Header.Set("X-Role", "operator")
@@ -57,7 +59,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	post := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
-	post.Header.Set("Authorization", "Bearer verified-customer-session")
+	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer-session"))
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, post)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"PENDING"`) {
@@ -66,7 +68,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	identity.actor.Role = "captain"
 	w = httptest.NewRecorder()
 	post = httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
-	post.Header.Set("Authorization", "Bearer captain-session")
+	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("captain-session"))
 	handler.ServeHTTP(w, post)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("Captain session re-applied to self: %d", w.Code)
@@ -80,7 +82,7 @@ func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
 	for _, actor := range []string{"%00", "a%01b", "a%C2%85b", "%FF", "%5C", "%2F", ".", ".."} {
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {
 			r := httptest.NewRequest(method, operatorCaptainPrefix+actor+"/standing", nil)
-			r.Header.Set("Authorization", "Bearer synthetic")
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
 			if handler.AllowsMethod(r, method) {
 				t.Errorf("preflight admitted %s %q", method, actor)
 			}
@@ -110,7 +112,7 @@ func TestCaptainOperatorStandingPatchRejectsAmbiguousAndForgedInput(t *testing.T
 	handler := NewHTTPHandler(NewService(identity, owner))
 	patch := func(body string) int {
 		r := httptest.NewRequest(http.MethodPatch, "/v1/operators/captains/captain-17/standing", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer operator-credential")
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("operator-credential"))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-Actor-ID", "captain-18")
 		w := httptest.NewRecorder()
@@ -148,7 +150,7 @@ func TestInactiveCaptainApplicationHTTPReturnsForbiddenInsteadOfInactiveStanding
 			identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
 			handler := NewHTTPHandler(NewService(identity, owner))
 			request := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
-			request.Header.Set("Authorization", "Bearer verified-customer")
+			request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
 			if response.Code != http.StatusForbidden ||
@@ -170,11 +172,11 @@ func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T)
 		encoding           string
 		want               int
 	}{
-		{"duplicate authorization", "", "", []string{"Bearer valid-session", "Bearer another-session"}, "", http.StatusUnauthorized},
+		{"duplicate authorization", "", "", []string{"Bearer " + testfixture.Bearer("valid-session"), "Bearer " + testfixture.Bearer("another-session")}, "", http.StatusUnauthorized},
 		{"embedded whitespace", "", "", []string{"Bearer valid session"}, "", http.StatusUnauthorized},
-		{"unexpected body", "{}", "", []string{"Bearer valid-session"}, "", http.StatusBadRequest},
-		{"unexpected encoding", "", "", []string{"Bearer valid-session"}, "gzip", http.StatusBadRequest},
-		{"unexpected query", "", "?unexpected=1", []string{"Bearer valid-session"}, "", http.StatusBadRequest},
+		{"unexpected body", "{}", "", []string{"Bearer " + testfixture.Bearer("valid-session")}, "", http.StatusBadRequest},
+		{"unexpected encoding", "", "", []string{"Bearer " + testfixture.Bearer("valid-session")}, "gzip", http.StatusBadRequest},
+		{"unexpected query", "", "?unexpected=1", []string{"Bearer " + testfixture.Bearer("valid-session")}, "", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}

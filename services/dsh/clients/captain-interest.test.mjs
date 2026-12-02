@@ -271,3 +271,19 @@ test("public intake serializes the same field snapshot it validates", async t =>
   assert.equal(reads, 1);
   assert.equal(network.mock.callCount(), 1);
 });
+
+test("interest identity and cursor preserve the last exact JSON integer", async t => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const network = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init.method === "PATCH") {
+      assert.equal(String(url), origin + "/v1/operators/captain-interest/" + max + "/contact");
+      return reply({ ...record, id: max, contacted: true });
+    }
+    return reply({ items: [{ ...record, id: max }], nextCursor: String(max) });
+  });
+  assert.equal((await listOperatorCaptainInterest(origin, bearer, { limit: 1 })).nextCursor, String(max));
+  assert.equal((await markOperatorCaptainInterestContacted(origin, bearer, max)).id, max);
+  await assert.rejects(listOperatorCaptainInterest(origin, bearer, { before: max + 1 }), { code: "INVALID_REQUEST" });
+  await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, max + 1), { code: "INVALID_REQUEST" });
+  assert.equal(network.mock.callCount(), 2);
+});

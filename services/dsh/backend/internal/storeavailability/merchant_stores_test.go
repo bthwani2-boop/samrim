@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type merchantStoreListFake struct {
@@ -81,9 +84,9 @@ func TestMerchantStoreStandingHTTP(t *testing.T) {
 		name, authorization string
 		status              int
 	}{
-		{"current merchant", "Bearer opaque-merchant", 200},
+		{"current merchant", "Bearer " + testfixture.Bearer("opaque-merchant"), 200},
 		{"missing bearer", "", 401},
-		{"duplicate bearer", "Bearer opaque-merchant", 401},
+		{"duplicate bearer", "Bearer " + testfixture.Bearer("opaque-merchant"), 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
@@ -142,6 +145,9 @@ func TestMerchantStandingActorRepresentation(t *testing.T) {
 func TestMerchantStandingBoundsAndEmptyProjection(t *testing.T) {
 	for _, count := range []int{0, 100, 101} {
 		stores := make([]MerchantStore, count)
+		for i := range stores {
+			stores[i] = MerchantStore{ID: fmt.Sprintf("store-%d", i), Name: "Valid store", Relation: "DIRECT"}
+		}
 		if count == 0 {
 			stores = nil
 		}
@@ -158,5 +164,92 @@ func TestMerchantStandingBoundsAndEmptyProjection(t *testing.T) {
 		} else if err != nil || standing.Stores == nil || len(standing.Stores) != count {
 			t.Fatalf("count=%d standing=%+v error=%v", count, standing, err)
 		}
+	}
+}
+
+func TestMerchantStandingRejectsInvalidRowsBeforePublication(t *testing.T) {
+	good := MerchantStore{ID: "store-a", Name: "Valid store", Relation: "DIRECT"}
+	invalid := []MerchantStore{
+		{ID: "../other", Name: "Valid", Relation: "DIRECT"},
+		{ID: "store-b", Name: "a\u0085b", Relation: "DIRECT"},
+		{ID: "store-b", Name: "\u3000", Relation: "DIRECT"},
+		{ID: "store-b", Name: strings.Repeat("a", 121), Relation: "DIRECT"},
+		{ID: "store-b", Name: string([]byte{0xff}), Relation: "DIRECT"},
+		{ID: "store-b", Name: "Valid", Relation: "UNKNOWN"},
+		good,
+	}
+	for _, bad := range invalid {
+		rows := []MerchantStore{good, bad}
+		reader := &merchantStoreListFake{result: &rows}
+		handler := NewMerchantStandingHandler(fakeIdentity{actor: VerifiedActor{Subject: "actor-a", Role: MerchantRole}}, reader)
+		req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-merchant"))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != 503 || strings.Contains(rec.Body.String(), "Valid store") {
+			t.Errorf("invalid row %q admitted: %d %s", bad.Name, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+type merchantStandingRecheckIdentity struct {
+	fakeIdentity
+	calls      int
+	finalActor VerifiedActor
+	finalError error
+}
+
+func (i *merchantStandingRecheckIdentity) ResolveCurrentSession(ctx context.Context, token string) (VerifiedActor, error) {
+	i.calls++
+	if i.calls == 1 {
+		return i.fakeIdentity.ResolveCurrentSession(ctx, token)
+	}
+	return i.finalActor, i.finalError
+}
+
+func TestMerchantStandingRechecksAuthorityAfterRead(t *testing.T) {
+	const privateName = "Private synthetic Store"
+	original := VerifiedActor{Subject: "actor-a", Role: MerchantRole}
+	for _, tc := range []struct {
+		name    string
+		current VerifiedActor
+		failure error
+		status  int
+		code    string
+	}{
+		{"unchanged", original, nil, 200, ""},
+		{"revoked", VerifiedActor{}, ErrUnauthorized, 401, "UNAUTHENTICATED"},
+		{"other actor", VerifiedActor{Subject: "actor-b", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED"},
+		{"other role", VerifiedActor{Subject: "actor-a", Role: OperatorRole}, nil, 401, "UNAUTHENTICATED"},
+		{"invalid actor", VerifiedActor{Subject: "", Role: MerchantRole}, nil, 401, "UNAUTHENTICATED"},
+		{"identity unavailable", VerifiedActor{}, ErrIdentityUnavailable, 503, "IDENTITY_OWNER_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &merchantStandingRecheckIdentity{fakeIdentity: fakeIdentity{actor: original}, finalActor: tc.current, finalError: tc.failure}
+			stores := []MerchantStore{{ID: "store-one", Name: privateName, Relation: "DIRECT"}}
+			reader := &merchantStoreListFake{result: &stores}
+			handler := NewMerchantStandingHandler(identity, reader)
+			req := httptest.NewRequest(http.MethodGet, "/v1/stores/mine", nil)
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic-merchant"))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != tc.status || identity.calls != 2 || reader.calls != 1 || reader.owner != original.Subject {
+				t.Fatalf("status=%d calls=%d reads=%d owner=%q body=%s", w.Code, identity.calls, reader.calls, reader.owner, w.Body.String())
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("private response must not be cached")
+			}
+			if tc.status == 200 {
+				var standing MerchantStoreStanding
+				if json.Unmarshal(w.Body.Bytes(), &standing) != nil || standing.ActorID != original.Subject || len(standing.Stores) != 1 || standing.Stores[0] != stores[0] {
+					t.Fatalf("wrong admitted projection: %s", w.Body.String())
+				}
+			} else {
+				var failure map[string]string
+				if json.Unmarshal(w.Body.Bytes(), &failure) != nil || len(failure) != 1 || failure["code"] != tc.code || strings.Contains(w.Body.String(), privateName) {
+					t.Fatalf("wrong refusal or private data: %s", w.Body.String())
+				}
+			}
+		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -60,7 +61,7 @@ func validRegistrationRelation(relation string) bool {
 func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
 	reason := strings.TrimSpace(change.Reason)
 	text := strings.TrimSpace(change.TermsText)
-	return registrationPublicID.MatchString(change.CityID) && validRegistrationRelation(change.Relation) &&
+	return publicid.Valid(change.CityID) && validRegistrationRelation(change.Relation) &&
 		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 &&
 		change.ExpectedVersion < maxRegistrationRevision && validRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
 		termsVersionRule.MatchString(change.TermsVersion) &&
@@ -72,7 +73,7 @@ func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bo
 func (s *MerchantStoreRegistrar) ReadRegistrationPolicy(
 	ctx context.Context, cityID, relation string,
 ) (StoreRegistrationPolicy, error) {
-	if !registrationPublicID.MatchString(cityID) || !validRegistrationRelation(relation) {
+	if !publicid.Valid(cityID) || !validRegistrationRelation(relation) {
 		return StoreRegistrationPolicy{}, ErrRegistrationInvalid
 	}
 	policy := StoreRegistrationPolicy{CityID: cityID, Relation: relation}
@@ -246,8 +247,13 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 	}
 	mux := http.NewServeMux()
 	const path = "/v1/operators/cities/{cityID}/store-registration-policy/{relation}"
-	handle := func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET, PATCH")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		if !validRegistrationRelation(r.PathValue("relation")) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
@@ -256,13 +262,24 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 		if !ok {
 			return
 		}
-		if r.Method == http.MethodGet {
-			policy, err := s.ReadRegistrationPolicy(r.Context(), r.PathValue("cityID"), r.PathValue("relation"))
-			if err != nil {
-				writeRegistrationFailure(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, policy)
+		policy, err := s.ReadRegistrationPolicy(r.Context(), r.PathValue("cityID"), r.PathValue("relation"))
+		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
+			return
+		}
+		if err != nil {
+			writeRegistrationFailure(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, policy)
+	})
+	mux.HandleFunc("PATCH "+path, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !validRegistrationRelation(r.PathValue("relation")) {
+			writeRegistrationFailure(w, ErrRegistrationInvalid)
+			return
+		}
+		actor, ok := authorizeCityPolicyOperator(w, r, s.identity)
+		if !ok {
 			return
 		}
 		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
@@ -283,13 +300,21 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			return
 		}
 		input := StoreRegistrationPolicyChange{CityID: r.PathValue("cityID"), Relation: r.PathValue("relation"), OperationID: wire.OperationID, ExpectedVersion: *wire.ExpectedVersion, Enabled: *wire.Enabled, TermsVersion: wire.TermsVersion, TermsText: wire.TermsText, Reason: wire.Reason}
+		if !validStoreRegistrationPolicyChange(input) {
+			writeRegistrationFailure(w, ErrRegistrationInvalid)
+			return
+		}
+		// No new command enters the owner under an expired or changed grant.
+		// Once dispatched, preserve the immutable receipt and replay semantics.
+		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
+			return
+		}
 		result, err := s.ApplyRegistrationPolicy(r.Context(), actor, input)
+		if !confirmPolicyCommand(w, r, s.identity, actor) {
+			return
+		}
 		if err != nil {
-			if errors.Is(err, ErrRegistrationInvalid) {
-				writeRegistrationFailure(w, err)
-				return
-			}
-			if errors.Is(err, ErrRegistrationPolicyChanged) {
+			if errors.Is(err, ErrRegistrationInvalid) || errors.Is(err, ErrRegistrationPolicyChanged) {
 				writeRegistrationFailure(w, err)
 				return
 			}
@@ -297,16 +322,7 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			return
 		}
 		writeJSON(w, http.StatusOK, result)
-	}
-	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET, PATCH")
-			w.WriteHeader(405)
-			return
-		}
-		handle(w, r)
 	})
-	mux.HandleFunc("PATCH "+path, handle)
 	mux.HandleFunc("GET "+path+"/history", storeRegistrationPolicyHistoryHandler(s))
 	return mux, nil
 }

@@ -10,7 +10,10 @@ const origin = "http://127.0.0.1:3203";
 const store = "store-a";
 const receipt = { storeId: store, version: input.version, proposalOperationId: input.proposalOperationId,
   operationId: input.operationId, state: "RECORDED" };
-const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+const reply = (value, status = 200) => Response.json(value, { status, headers: {
+  "Cache-Control": "no-store",
+  ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
+} });
 const proposal = Object.freeze({
   expectedVersion: 0, operationId: "proposal-0001", feeModel: "SUBSCRIPTION", collector: "STORE_MANAGED",
   subscriptionAmountYer: "9007199254740993", subscriptionPeriodDays: 30, fulfillmentModes: ["CUSTOMER_PICKUP"],
@@ -101,11 +104,31 @@ test("isolated SDK exposes both exact decision routes, never retries automatical
   assert.deepEqual(JSON.parse(calls[1][1].body), finance);
 });
 
+test("configured Android host loopback admits only Merchant consent, with the same exact request and receipt", async t => {
+  const bridge = "http://10.0.2.2:3203";
+  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge), bridge);
+  const request = t.mock.method(globalThis, "fetch", async () => reply(receipt));
+  const signal = AbortSignal.timeout(2000);
+  assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(bridge, token, store, input, signal), receipt);
+  assert.equal(request.mock.callCount(), 1);
+  const [url, options] = request.mock.calls[0].arguments;
+  assert.equal(String(url), bridge + "/v1/merchants/stores/store-a/commercial-agreement/decisions");
+  assert.equal(options.headers.Authorization, "Bearer " + token);
+  assert.equal(options.redirect, "error");
+  assert.equal(options.credentials, "omit");
+  assert.deepEqual(JSON.parse(options.body), input);
+  await assert.rejects(sdk.recordIsolatedFinanceAgreementProposal(bridge, token, store, proposal, signal),
+    { outcome: "NOT_SENT", status: 503 });
+  await assert.rejects(sdk.recordIsolatedFinanceAgreementDecision(bridge, token, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
+    { outcome: "NOT_SENT", status: 503 });
+  assert.equal(request.mock.callCount(), 1);
+});
+
 test("invalid local configuration, role, fields and pre-abort dispatch nothing", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => assert.fail("must not dispatch"));
   const signal = new AbortController().signal;
   for (const [host, bearer, id, body] of [
-    ["http://10.0.2.2:3203",token,store,input], ["https://example.com",token,store,input],
+    ["http://10.0.2.3:3203",token,store,input], ["http://10.0.2.2:65536",token,store,input], ["http://10.0.2.2:03203",token,store,input], ["https://example.com",token,store,input],
     [origin,"invalid",store,input], [origin,token,"../store",input],
     [origin,token,store,{...input,version:0}], [origin,token,store,{...input,version:2.5}],
     [origin,token,store,{...input,reason:" "}], [origin,token,store,{...input,reason:"bad\nreason"}],
@@ -205,7 +228,7 @@ test("isolated commands share primitive connection admission and preserve NOT_SE
     (base, bearer) => sdk.recordIsolatedFinanceAgreementDecision(base, bearer, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
   ];
   for (const invoke of commands) {
-    for (const base of [null, [origin], new String(origin), changing, "http://10.0.2.2:3203"]) {
+    for (const base of [null, [origin], new String(origin), changing, "http://10.0.2.3:3203", "http://10.0.2.2:3203/"]) {
       await assert.rejects(() => invoke(base, token), { outcome: "NOT_SENT", status: 503 });
     }
     for (const bearer of [null, [token], new String(token), credential, token + "\n"]) {

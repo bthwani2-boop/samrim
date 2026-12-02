@@ -43,6 +43,7 @@ const response = (value, status = 200, headers = {}) =>
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="identity"' } : {}),
       ...headers,
     },
   });
@@ -353,6 +354,24 @@ test("session scope is parsed from exactly the three owner fields and never impl
   }
 });
 
+test("actor admission does not depend on a platform TextEncoder", async () => {
+  const { isIdentityActorId, parseVerifiedIdentitySession } = await import("./index.ts");
+  const original = globalThis.TextEncoder;
+  try {
+    globalThis.TextEncoder = undefined;
+    for (const actorId of ["a", "a".repeat(128), "\u0639".repeat(64), "\u{1F600}".repeat(32), "\ufeff", "e\u0301", "\u00e9", "a%b"]) {
+      assert.equal(isIdentityActorId(actorId), true);
+      assert.equal(parseVerifiedIdentitySession({ ...principal(), actorId }).actorId, actorId);
+    }
+    for (const actorId of [null, "", "a".repeat(129), "\u0639".repeat(65), "\u{1F600}".repeat(33), "\ud800", "\udc00", "a\u0085b", "a\u0000b", "\u00a0a", "a\u3000"]) {
+      assert.equal(isIdentityActorId(actorId), false);
+      assert.throws(() => parseVerifiedIdentitySession({ ...principal(), actorId }), { code: "OWNER_RESPONSE_INVALID" });
+    }
+  } finally {
+    globalThis.TextEncoder = original;
+  }
+});
+
 test("verified Identity actor IDs follow Go's UTF-8 byte and Unicode control limits", async () => {
   for (const actorId of ["ع".repeat(64), "\uFEFFactor"]) {
     const allowed = { ...principal(), actorId };
@@ -583,7 +602,7 @@ test("late Identity denial must not sign out a replacement account or confirm a 
   const current = new AbortController();
   const denied = new Response(new ReadableStream({ pull(stream) { current.abort(); stream.enqueue(new TextEncoder().encode(JSON.stringify({ error: "UNAUTHORIZED" }))); stream.close(); } }, { highWaterMark: 0 }), {
     status: 401,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": 'Bearer realm="identity"' },
   });
   await withFetch(async () => denied,
     () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer, current.signal),
@@ -734,7 +753,7 @@ for (const status of [200, 401]) {
   test(`non-cooperative Identity body cancellation: ${status}`, async () => {
     const controller = new AbortController(), stalled = Promise.withResolvers(), started = Promise.withResolvers();
     let cancelled = false;
-    const res = new Response(new ReadableStream({ pull() { started.resolve(); return stalled.promise; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    const res = new Response(new ReadableStream({ pull() { started.resolve(); return stalled.promise; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}) } });
     await withFetch(async () => res, () => expectPromptCancellation(
       () => readVerifiedIdentitySession(origin, bearer, controller.signal), started.promise, controller,
       "OWNER_RESPONSE_STALE", () => stalled.reject(new Error("late bridge failure"))));
@@ -1082,6 +1101,7 @@ test("Identity aborts oversized success and denial streams before buffering the 
     }, { highWaterMark: 0 });
     const res = new Response(stream, {status, headers: {
       "Content-Type": "application/json", "Cache-Control": "no-store",
+      ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}),
     }});
     await withFetch(async () => res, () => status === 201 ?
       rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN") :
@@ -1115,6 +1135,7 @@ test("Identity stops stalled bodies on an absolute deadline and releases the rea
       cancel() { cancelled = true; },
     }, { highWaterMark: 0 }), { status, headers: {
       "Content-Type": "application/json", "Cache-Control": "no-store",
+      ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}),
     } });
     await withFetch(async () => res, async () => {
       const pending = status === 201 ?
@@ -1683,7 +1704,7 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   let calls = 0;
   const server = createServer((req, res) => {
     calls++;
-    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store"});
+    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store",...(reply.status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {})});
     res.end(reply.body);
   });
   await new Promise((resolve, reject) => {
@@ -1695,6 +1716,10 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   const write = () => admitCurrentCustomerAsMerchant(base,bearer);
   try {
     for (const [status,body,headers] of [
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store"}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":'Bearer realm="wlt"'}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":'Basic realm="identity"'}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":['Bearer realm="identity"','Bearer realm="identity"']}],
       [401,'{"error":"FORBIDDEN"}'],
       [401,'{"error":"UNAUTHORIZED","extra":true}'],
       [401,'{"error":"FORBIDDEN","error":"UNAUTHORIZED"}'],
@@ -1735,6 +1760,17 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   } finally {
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));
+  }
+});
+
+test("phone challenge preserves only a bounded Retry-After header", async () => {
+  const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
+  for (const [header, retryAfterSeconds] of [["47", 47], ["900", 900], ["901", undefined], ["3, 4", undefined]]) {
+    await withFetch(async () => new Response('{"error":"PHONE_CHALLENGE_LIMIT"}', {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Retry-After": header },
+    }), () => assert.rejects(issue, error => error.code === "PHONE_CHALLENGE_LIMIT" &&
+      error.retryAfterSeconds === retryAfterSeconds));
   }
 });
 
@@ -1871,4 +1907,136 @@ test("Identity native HTTP reads bound the decoded gzip representation rather th
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("Identity wire admission rejects invalid Unicode and nonintegral numbers before domain interpretation", async () => {
+  const { ownerRequest } = await import("./transport.ts");
+  const request = () => ownerRequest(origin, "/v1/session", bearer, "GET", 200);
+  for (const raw of ['{"nested":["\\ud800"]}', '{"\\udfff":1}', '{"nested":[1.25]}', '{"nested":[1.00000000000000001]}']) {
+    await withFetch(async () => new Response(raw, {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    }), async () => rejectsAs(request, 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => new Response('{"nested":["\\ud83d\\ude00","صنعاء",20e-1]}', {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }), async () => assert.deepEqual(await request(), { nested: ["😀", "صنعاء", 2] }));
+});
+
+test("Identity admits no late owner receipt before the abort timer runs", async t => {
+  for (const operation of ["read", "command"]) {
+    for (const phase of ["headers", "metadata", "acquire", "chunk", "end", "decode"]) {
+      await t.test(operation + "/" + phase, async t => {
+        let elapsed = 0, released = 0, cancelled = 0, reads = 0;
+        let ownerSignal;
+        const caller = new AbortController();
+        const value = operation === "read" ? principal() : admission();
+        const bytes = Buffer.from(JSON.stringify(value));
+        t.mock.method(performance, "now", () => elapsed);
+        const body = {
+          locked: false,
+          async cancel() { cancelled++; },
+          getReader() {
+            if (phase === "acquire") elapsed = 12000;
+            return {
+              async read() {
+                reads++;
+                if (phase === "chunk" || phase === "end" && reads === 2) elapsed = 12000;
+                return reads === 1 ? { done: false, value: bytes } : { done: true };
+              },
+              async cancel() { cancelled++; },
+              releaseLock() { released++; },
+            };
+          },
+        };
+        if (phase === "decode") {
+          const decode = TextDecoder.prototype.decode;
+          t.mock.method(TextDecoder.prototype, "decode", function(...args) {
+            elapsed = 12000;
+            return decode.apply(this, args);
+          });
+        }
+        t.mock.method(globalThis, "fetch", async (_url, options) => {
+          ownerSignal = options.signal;
+          if (phase === "headers") elapsed = 12000;
+          return {
+            status: operation === "read" ? 200 : 201,
+            get headers() {
+              if (phase === "metadata") elapsed = 12000;
+              return new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
+            },
+            body,
+          };
+        });
+        const call = operation === "read" ?
+          () => readVerifiedIdentitySession(origin, bearer, caller.signal) :
+          () => admitCurrentCustomerAsMerchant(origin, bearer, caller.signal);
+        await rejectsAs(call, 0, operation === "read" ? "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN");
+        assert.equal(ownerSignal.aborted, true);
+        assert.equal(caller.signal.aborted, false);
+        assert.equal(released, ["headers", "metadata"].includes(phase) ? 0 : 1);
+        assert.equal(cancelled, ["end", "decode"].includes(phase) ? 0 : 1);
+        if (phase === "acquire") assert.equal(reads, 0);
+        t.mock.restoreAll();
+        await withFetch(async () => response(value, operation === "read" ? 200 : 201),
+          async () => assert.deepEqual(await call(), value));
+      });
+    }
+  }
+});
+
+
+test("persistent logout narrows the exact presented refresh family without supplying actor authority", async () => {
+  const context = { actorId: "fixture-\u0639, customer", role: "customer" };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.method, "DELETE");
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId));
+    assert.equal("body" in options, false);
+    return response({error:"SESSION_CONTEXT_CHANGED"},409);
+  }, async () => {
+    await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    for (const invalid of [null, {actorId:"",role:"customer"}, {actorId:"a",role:"unknown"}, {actorId:"a\x00",role:"customer"}]) {
+      await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+    }
+  });
+  assert.equal(calls,1);
+  await withFetch(async()=>response({error:"SESSION_CONTEXT_CHANGED"},409),
+    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
+});
+
+test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+  const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
+  const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
+  for (const run of [issue, verify]) {
+    await withFetch(async () => response({error:"FORBIDDEN"},403),
+      () => rejectsAs(run,403,"FORBIDDEN"));
+    for (const [body,status] of [[{error:"FORBIDDEN",extra:true},403],[{error:"FORBIDDEN"},400],
+      [{error:"VERIFICATION_REQUIRED"},403],[{error:"FORBIDDEN"},503]]) {
+      await withFetch(async () => response(body,status),
+        () => rejectsAs(run,status>=500?status:502,"OPERATION_RESULT_UNKNOWN"));
+    }
+    await withFetch(async () => {throw new TypeError("Failed to fetch");},
+      () => rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN"));
+  }
+  await withFetch(async () => response({error:"FORBIDDEN"},403),
+    () => rejectsAs(() => readVerifiedIdentitySession(origin,bearer),502,"OWNER_RESPONSE_INVALID"));
+});
+
+test("Identity bearer refusal requires the exact contracted challenge", async () => {
+  const read = () => readVerifiedIdentitySession(origin, bearer);
+  const mutate = () => establishPersistentIdentitySession(origin, bearer);
+  for (const [call, invalid] of [[read,"OWNER_RESPONSE_INVALID"],[mutate,"OPERATION_RESULT_UNKNOWN"]]) {
+    for (const challenge of [null,'Bearer realm="wlt"','Basic realm="identity"','Bearer realm="identity", Bearer realm="identity"']) {
+      const headers = challenge === null ? {} : {"WWW-Authenticate":challenge};
+      await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store",...headers}}),
+        () => rejectsAs(call,502,invalid));
+    }
+    await withFetch(async () => response({error:"UNAUTHORIZED"},401,{"WWW-Authenticate":'Bearer realm="identity"'}),
+      () => rejectsAs(call,401,"UNAUTHORIZED"));
+  }
+  await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
+    () => rejectsAs(() => verifyCustomerPhoneChallenge(origin,"a".repeat(48),"123456"),401,"UNAUTHORIZED"));
 });

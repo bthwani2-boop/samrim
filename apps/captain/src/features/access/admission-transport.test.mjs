@@ -53,7 +53,7 @@ function fixture(options = {}) {
       async issueCustomerPhoneChallenge() { return "fixture-ticket"; },
     },
     dsh: {
-      async readApprovedCaptainStanding() { return { status: "APPROVED" }; },
+      async readApprovedCaptainStanding() { return options.standing?.() ?? { status: "APPROVED" }; },
       async readCaptainApplication() { throw new Error("unexpected application read"); },
       async requestCaptainApplication() { throw new Error("unexpected application mutation"); },
     },
@@ -74,7 +74,7 @@ function fixture(options = {}) {
     ...dependencies,
   });
   return {
-    stored, count,
+    stored, count, api,
     verify: () => api.verifyCaptainCode("fixture-ticket", "123456", new AbortController().signal),
     read: () => api.readCaptainAdmission(new AbortController().signal),
     leave: (expectedActor, signal = new AbortController().signal) => api.leaveCaptainAdmission(signal, expectedActor),
@@ -213,7 +213,9 @@ for (const admissionStatus of [201, 409, 503]) {
     const expiry = new Date(Date.now() + 600000).toISOString();
     const principal = role => ({ actorId, role, sessionExpiresAt: expiry });
     const issued = accessToken => ({ accessToken, sessionExpiresAt: expiry });
-    const standing = { actorId, status: "APPROVED", version: 1 };
+    const standing = { actorId, status: "APPROVED", version: 2 };
+    const eventId = "captain-standing-2";
+    let notificationRead = false;
     const calls = [];
     const unexpected = [];
     let phoneBody;
@@ -254,6 +256,15 @@ for (const admissionStatus of [201, 409, 503]) {
       const { token, key } = observe("dsh", req);
       if ((key === "GET /v1/actors/me/captain-eligibility" && token === customerToken) ||
           (key === "GET /v1/captains/me/standing" && token === captainToken)) return reply(res, 200, standing);
+      if (key === "GET /v1/actors/me/notifications" && token === captainToken) {
+        return reply(res, 200, { actorId, unreadCount: notificationRead ? 0 : 1, items: [
+          { id: eventId, kind: "CAPTAIN_STANDING_APPROVED", occurredAt: "2026-12-01T05:00:00.000000Z", read: notificationRead },
+        ] });
+      }
+      if (key === "POST /v1/actors/me/notifications/" + eventId + "/read" && token === captainToken) {
+        notificationRead = true;
+        return reply(res, 200, { actorId, id: eventId, read: true });
+      }
       unexpected.push(["dsh", key]);
       return reply(res, 403, { error: "FORBIDDEN" });
     });
@@ -279,6 +290,15 @@ for (const admissionStatus of [201, 409, 503]) {
       assert.deepEqual(await api.readCaptainAdmission(signal), {
         enabled: true, standingReady: true, recoveryRequired: false, session: principal("captain"), standing,
       });
+      const readInbox = () => api.withVerifiedCaptainOwner(signal, standing, false,
+        (origin, token, actor, lifetime) => dsh.listActorNotifications(origin, token, actor, undefined, lifetime));
+      const mark = () => api.withVerifiedCaptainOwner(signal, standing, true,
+        (origin, token, actor, lifetime) => dsh.markActorNotificationRead(origin, token, actor, eventId, lifetime));
+      assert.equal((await readInbox()).value.unreadCount, 1);
+      assert.deepEqual((await mark()).value, { actorId, id: eventId, read: true });
+      assert.equal((await readInbox()).value.unreadCount, 0);
+      assert.deepEqual((await mark()).value, { actorId, id: eventId, read: true });
+      assert.equal((await readInbox()).value.items[0].read, true);
       await assert.rejects(api.leaveCaptainAdmission(signal, "foreign-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
       assert.equal(stored.get(accessKey), captainToken);
       stored.set(pendingKey, "refreshing");
@@ -417,4 +437,46 @@ test("unconfigured admission cannot authorize recovery or a new login", async ()
     assert.equal(h.stored.get(refreshKey), refresh);
     assert.equal(h.count("revoke-refresh"), 0);
   }
+});
+
+test("Captain owner operation binds the current actor and standing before and after dispatch", async () => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  const h = fixture({ rotate: true, standing: () => standing });
+  const signal = new AbortController().signal;
+  const receipt = await h.api.withVerifiedCaptainOwner(signal, standing, false, async (origin, token, actor) => {
+    assert.equal(origin, "http://127.0.0.1:3202");
+    assert.equal(token, bearer);
+    assert.equal(actor, session.actorId);
+    return { actorId: actor };
+  });
+  assert.deepEqual(receipt.value, { actorId: session.actorId });
+  assert.ok(receipt.expiresAt > Date.now());
+});
+
+test("Captain owner operation rejects changed recipient, standing, credentials and cancelled results", async () => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  for (const change of ["actor", "version", "credential", "abort", "receipt"]) {
+    let current = standing;
+    const h = fixture({ rotate: true, standing: () => current });
+    const controller = new AbortController();
+    let dispatched = false;
+    const expected = change === "actor" ? { ...standing, actorId: "foreign" } : standing;
+    await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, expected, false, async () => {
+      dispatched = true;
+      if (change === "version") current = { ...standing, version: 3 };
+      if (change === "credential") h.stored.set(accessKey, "different");
+      if (change === "abort") controller.abort();
+      return { actorId: change === "receipt" ? "foreign" : session.actorId };
+    }));
+    assert.equal(dispatched, change !== "actor");
+  }
+});
+
+test("Captain acknowledgement with uncertain result is never reported as confirmed", async () => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  const h = fixture({ rotate: true, standing: () => standing });
+  await assert.rejects(h.api.withVerifiedCaptainOwner(new AbortController().signal, standing, true, async () => {
+    h.stored.set(pendingKey, "sign-out");
+    return { actorId: session.actorId };
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
 });

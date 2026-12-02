@@ -6,8 +6,7 @@
   "main": "expo-router/entry",
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",
-    "dev": "expo start --dev-client --localhost",
-    "web": "expo start --web --localhost",
+    "dev": "expo start --dev-client --localhost --port 8083",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "check:config": "node ../../tools/mobile/verify-app-identity.mjs --app captain"
   },

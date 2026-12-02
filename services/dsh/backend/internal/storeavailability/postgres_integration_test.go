@@ -4,13 +4,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
+	"github.com/lib/pq"
 )
 
 // This test uses a real, separately isolated PostgreSQL container. The SQL
@@ -378,7 +380,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	getRequest := httptest.NewRequest(http.MethodGet, "/v1/stores/"+id+"/availability", nil)
-	getRequest.Header.Set("Authorization", "Bearer test-only-identity-placeholder")
+	getRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test-only-identity-placeholder"))
 	getResponse := httptest.NewRecorder()
 	handler.ServeHTTP(getResponse, getRequest)
 	if getResponse.Code != http.StatusOK || !strings.Contains(getResponse.Body.String(), "\"version\":3") {
@@ -386,7 +388,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	}
 	patchBody := `{"operationId":"agent02-http-0003","expectedVersion":3,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":20,"reason":"Authorized owner HTTP test"}`
 	patchRequest := httptest.NewRequest(http.MethodPatch, "/v1/stores/"+id+"/availability", strings.NewReader(patchBody))
-	patchRequest.Header.Set("Authorization", "Bearer test-only-identity-placeholder")
+	patchRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test-only-identity-placeholder"))
 	patchRequest.Header.Set("Content-Type", "application/json")
 	patchResponse := httptest.NewRecorder()
 	handler.ServeHTTP(patchResponse, patchRequest)
@@ -404,7 +406,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	noGrantService, _ := NewService(fakeIdentity{actor: VerifiedActor{Subject: "synthetic-merchant-02", Role: MerchantRole}}, grants, policy, repo)
 	noGrantHandler, _ := NewHandler(noGrantService)
 	deniedRequest := httptest.NewRequest(http.MethodGet, "/v1/stores/"+id+"/availability", nil)
-	deniedRequest.Header.Set("Authorization", "Bearer wrong-store-session")
+	deniedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("wrong-store-session"))
 	deniedResponse := httptest.NewRecorder()
 	noGrantHandler.ServeHTTP(deniedResponse, deniedRequest)
 	if deniedResponse.Code != http.StatusForbidden {
@@ -413,7 +415,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	revokedService, _ := NewService(fakeIdentity{denied: true}, grants, policy, repo)
 	revokedHandler, _ := NewHandler(revokedService)
 	revokedRequest := httptest.NewRequest(http.MethodPatch, "/v1/stores/"+id+"/availability", strings.NewReader(patchBody))
-	revokedRequest.Header.Set("Authorization", "Bearer revoked-identity")
+	revokedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("revoked-identity"))
 	revokedRequest.Header.Set("Content-Type", "application/json")
 	revokedResponse := httptest.NewRecorder()
 	revokedHandler.ServeHTTP(revokedResponse, revokedRequest)
@@ -583,6 +585,67 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	}
 	t.Run("HTTP historical replay survives elapsed pause and owner policy drift", func(t *testing.T) {
 		assertHistoricalHTTPReplay(t, ctx, db, schema, repo, grants, policy)
+	})
+	t.Run("Exact operational version persistence and last receipt", func(t *testing.T) {
+		const maxExact int64 = 9007199254740991
+		const boundaryCity = "exact-version-city"
+		const boundaryStore = "exact-version-store"
+		// Disposable boundary fixture: start near the limit without fabricating
+		// billions of commands or weakening the actual owner constraints.
+		for _, statement := range []string{
+			"INSERT INTO " + schema + ".service_cities(id,active,timezone_name) VALUES ('" + boundaryCity + "',true,'Asia/Aden')",
+			"INSERT INTO " + schema + ".store_operational_limits(city_id,max_pause_seconds,max_preparation_minutes,version,changed_by_actor,change_reason) VALUES ('" + boundaryCity + "',3600,1440,1,'synthetic-operator','Boundary policy')",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('" + boundaryStore + "','synthetic-merchant-01','" + boundaryCity + "','grocery','MARKETPLACE','Boundary Store',false)",
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".store_operational_availability(store_id,store_timezone,version,preparation_minutes,changed_by_actor,change_reason) VALUES ($1,'Asia/Aden',$2,0,'synthetic-merchant-01','Boundary fixture')", boundaryStore, maxExact-1); err != nil {
+			t.Fatal(err)
+		}
+		last := AuthorizedChange{Change: Change{StoreID: boundaryStore, OperationID: "last-exact-version-01",
+			ExpectedVersion: maxExact - 1, Timezone: "Asia/Aden", Weekly: []WeeklyWindow{},
+			PreparationMinutes: 1440, Reason: "Last exact revision"},
+			ActorID: "synthetic-merchant-01", AuthoritySource: "MERCHANT_STORE_GRANT", PolicyVersion: 1}
+		unsafe := last
+		unsafe.OperationID, unsafe.PolicyVersion = "unsafe-policy-version-01", maxExact+1
+		if _, _, err := repo.Apply(ctx, unsafe); !errors.Is(err, ErrPolicyUnavailable) {
+			t.Fatalf("unsafe policy admitted: %v", err)
+		}
+		result, replay, err := repo.Apply(ctx, last)
+		if err != nil || replay || result.Version != maxExact || result.PreparationMinutes != 1440 {
+			t.Fatalf("last exact version: %+v replay=%v err=%v", result, replay, err)
+		}
+		result, replay, err = repo.Apply(ctx, last)
+		if err != nil || !replay || result.Version != maxExact {
+			t.Fatalf("last receipt did not replay: %+v replay=%v err=%v", result, replay, err)
+		}
+		exhausted := last
+		exhausted.OperationID, exhausted.ExpectedVersion = "exhausted-version-01", maxExact
+		if _, _, err := repo.Apply(ctx, exhausted); !errors.Is(err, ErrInvalidChange) {
+			t.Fatalf("exhausted version admitted: %v", err)
+		}
+		rejectCheck := func(query string, args ...any) {
+			t.Helper()
+			_, err := db.ExecContext(ctx, query, args...)
+			var pg *pq.Error
+			if !errors.As(err, &pg) || pg.Code != "23514" {
+				t.Fatalf("expected CHECK constraint refusal, got %v", err)
+			}
+		}
+		rejectCheck("UPDATE "+schema+".store_operational_availability SET version=$2 WHERE store_id=$1", boundaryStore, maxExact+1)
+		rejectCheck("INSERT INTO "+schema+".store_operational_commands(store_id,operation_id,request_hash,resulting_version,result_snapshot) SELECT store_id,'invalid-receipt-01',request_hash,$2,result_snapshot FROM "+schema+".store_operational_commands WHERE store_id=$1", boundaryStore, maxExact-1)
+		rejectCheck("INSERT INTO "+schema+".store_operational_limits_audit(city_id,version,max_pause_seconds,max_preparation_minutes,acting_actor_id,reason) VALUES ($1,$2,0,0,'synthetic-operator','Unsafe audit')", boundaryCity, maxExact+1)
+		var version, receipts, audits int64
+		err = db.QueryRowContext(ctx, "SELECT a.version,(SELECT count(*) FROM "+schema+".store_operational_commands c WHERE c.store_id=a.store_id),(SELECT count(*) FROM "+schema+".store_operational_audit u WHERE u.store_id=a.store_id) FROM "+schema+".store_operational_availability a WHERE a.store_id=$1", boundaryStore).Scan(&version, &receipts, &audits)
+		if err != nil || version != maxExact || receipts != 1 || audits != 1 {
+			t.Fatalf("unsafe revision changed durable state: version=%d receipts=%d audits=%d err=%v", version, receipts, audits, err)
+		}
+		fresh, err := repo.ReadAuthorized(ctx, boundaryStore, last.ActorID, last.AuthoritySource)
+		if err != nil || fresh.Version != maxExact {
+			t.Fatalf("last exact owner readback: %+v err=%v", fresh, err)
+		}
 	})
 	t.Logf("PASS real DSH PostgreSQL: store=%s finalVersion=%d audits=%d, policy versions 1->2 frozen; concurrent identical key exactly once, denied calls preserved state", id, updated.Version, updatedAudits)
 }

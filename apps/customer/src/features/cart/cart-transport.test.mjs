@@ -10,6 +10,7 @@ import { pendingCartChange } from "./cart-session.ts";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "customer-cart-test", storeId = "store-a", token = Buffer.alloc(32, 14).toString("base64url");
 const browser = "http://localhost:18101";
 const route = "/api/customer-auth/cart";
@@ -23,7 +24,7 @@ const json = (value, status = 200) => Response.json(value, { status, headers: { 
 const signal = () => AbortSignal.timeout(5000);
 function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
   return new Request(browser + path, { method, headers: {
-    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName + "=" + token,
+    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName(cookieOwner()) + "=" + token,
     "X-Customer-Context": actorId, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extra,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
@@ -40,6 +41,7 @@ async function owners(t) {
   const identity = await listen(t, (req, res) => {
     identityReads++;
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    if (revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, session());
   });
   const owner = await listen(t, async (req, res) => {
@@ -244,4 +246,25 @@ test("expired and malformed Identity evidence fails closed before owner dispatch
   });
   assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
   assert.equal(pendingCartChange(actor, storeId), undefined);
+});
+
+test("cart command admits all twenty full escaped offer IDs without weakening rejection", async t => {
+  const state = await owners(t);
+  state.fail(409, "CART_VERSION_OR_OPERATION_CONFLICT");
+  const command = {
+    operationId: "a".repeat(128), expectedVersion: 1,
+    lines: Array.from({ length: 20 }, (_, i) => ({ offerId: "a".repeat(62) + String(i).padStart(2, "0"), quantity: 2147483647 })),
+  };
+  const escaped = text => text.replaceAll("a", "\\u0061");
+  const raw = JSON.stringify(command)
+    .replaceAll(command.operationId, escaped(command.operationId))
+    .replaceAll(/"a{62}\d{2}"/g, text => escaped(text));
+  assert.ok(Buffer.byteLength(raw) > 8192);
+  const send = body => putCart(new Request(request("PUT", undefined, change), { body }));
+  assert.equal((await send(raw)).status, 409);
+  assert.deepEqual(state.calls[0][2], command);
+  assert.equal((await send(raw.padEnd(16384, " "))).status, 409);
+  assert.equal((await send(raw.padEnd(16385, " "))).status, 400);
+  assert.equal((await send(JSON.stringify({ ...command, lines: [...command.lines, { offerId: "extra", quantity: 1 }] }))).status, 400);
+  assert.equal(state.calls.length, 2);
 });

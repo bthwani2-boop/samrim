@@ -1,4 +1,4 @@
-import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
@@ -49,7 +49,7 @@ export async function runCheckoutReview(actor: string, store: string, input: Cus
   operation: (submitted: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<ReviewState>): Promise<ReviewState> {
   const unavailable = { kind: "unavailable" } as const;
   if (caller.aborted || typeof actor !== "string" || !actor || typeof store !== "string" ||
-      !/^[a-z0-9-]{1,64}$/.test(store)) return unavailable;
+      !isPublicId(store)) return unavailable;
   const cutoff = performance.now() + 12000;
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);

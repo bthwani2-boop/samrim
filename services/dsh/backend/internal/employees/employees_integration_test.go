@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,8 +33,8 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_EMPLOYEES_TEST") != "true" {
 		t.Skip("requires explicitly isolated DSH PostgreSQL")
 	}
-	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
-		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
+	if os.Getenv("DSH_DB_HOST") != "127.0.0.1" || os.Getenv("REF_POSTGRES_DB") != "bthwani_dsh_regression_test" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires the isolated loopback DSH database")
 	}
 	db, err := discovery.OpenFromEnvironment()
@@ -42,12 +43,12 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	var admitted bool
-	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_refoundation'
-		AND current_user='bthwani_ci' AND session_user=current_user
+	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_dsh_regression_test'
+		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
 		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
 		AND d.datdba=r.oid AND r.rolcanlogin
 		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
 		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
 		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
 		t.Fatal("requires the disposable non-elevated CI database owner")
@@ -439,6 +440,87 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 				t.Errorf("unexpected filter result %s: %d %s", tc.path, w.Code, w.Body)
 			}
 		}
+	})
+
+	t.Run("VersionedProfileCorrection", func(t *testing.T) {
+		path := root + "/" + id
+		initial := expect("GET", path, "hr-current", "", 200)
+		var original employee
+		if json.Unmarshal(initial.Body.Bytes(), &original) != nil || original.Version != 1 {
+			t.Fatal("initial version", initial.Body.String())
+		}
+		change := profileChange{ExpectedVersion: 1, Profile: profileFields{DisplayName: "Corrected employee", Department: "Operations", JobTitle: "Coordinator"}, Reason: "Corrected registration"}
+		payload := func(c profileChange) string {
+			b, e := json.Marshal(c)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return string(b)
+		}
+		body := payload(change)
+		results := make(chan *httptest.ResponseRecorder, 8)
+		for i := 0; i < 8; i++ {
+			go func() { results <- request("PATCH", path, "hr-current", body) }()
+		}
+		var first profileEvent
+		for i := 0; i < 8; i++ {
+			w := <-results
+			var event profileEvent
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.Version != 2 || event.After != change.Profile || event.Reason != change.Reason || event.Before.DisplayName != original.DisplayName {
+				t.Fatalf("concurrent receipt %d %s", w.Code, w.Body)
+			}
+			if i == 0 {
+				first = event
+			} else if event != first {
+				t.Fatal("replay differs")
+			}
+		}
+		var version, count int64
+		if err := readback.QueryRowContext(t.Context(), "SELECT profile_version,(SELECT count(*) FROM "+schema+".employee_profile_changes WHERE employee_id=$1) FROM "+schema+".employees WHERE id=$1", id).Scan(&version, &count); err != nil || version != 2 || count != 1 {
+			t.Fatalf("durability %d %d %v", version, count, err)
+		}
+		conflict := change
+		conflict.Reason = "different reason"
+		expect("PATCH", path, "hr-current", payload(conflict), 409)
+		conflict = change
+		conflict.ExpectedVersion = 2
+		expect("PATCH", path, "hr-current", payload(conflict), 409)
+		expect("PATCH", root+"/"+merchantID, "hr-current", body, 404)
+		expect("PATCH", a2Root+"/"+id, "merchant-a", body, 404)
+		expect("PATCH", a2Root+"/"+created, "merchant-b", body, 403)
+		expect("GET", root+"/"+merchantID+"/profile-changes", "hr-current", "", 404)
+		for v := int64(2); v <= 32; v++ {
+			next := change
+			next.ExpectedVersion = v
+			next.Profile.JobTitle = "Role " + strconv.FormatInt(v, 10)
+			expect("PATCH", path, "hr-current", payload(next), 200)
+		}
+		replay := expect("PATCH", path, "hr-current", body, 200)
+		var old profileEvent
+		if json.Unmarshal(replay.Body.Bytes(), &old) != nil || old != first {
+			t.Fatal("original replay lost")
+		}
+		history := expect("GET", path+"/profile-changes", "hr-current", "", 200)
+		var page profileHistoryPage
+		if json.Unmarshal(history.Body.Bytes(), &page) != nil || len(page.Items) != 30 || page.Items[0].Version != 33 || page.NextBeforeVersion == nil || *page.NextBeforeVersion != 4 {
+			t.Fatalf("history %s", history.Body)
+		}
+		more := expect("GET", path+"/profile-changes?beforeVersion=4", "hr-current", "", 200)
+		if json.Unmarshal(more.Body.Bytes(), &page) != nil || len(page.Items) != 2 || page.Items[0].Version != 3 || page.Items[1] != first || page.NextBeforeVersion != nil {
+			t.Fatalf("continuation %s", more.Body)
+		}
+		if _, err := readback.ExecContext(t.Context(), "UPDATE "+schema+".employees SET display_name='Unlogged',profile_version=profile_version+1 WHERE id=$1", id); err == nil {
+			t.Fatal("unaudited profile update accepted")
+		}
+		if _, err := readback.ExecContext(t.Context(), "DELETE FROM "+schema+".employee_profile_changes WHERE employee_id=$1", id); err == nil {
+			t.Fatal("audit deletion accepted")
+		}
+		if err := readback.QueryRowContext(t.Context(), "SELECT profile_version FROM "+schema+".employees WHERE id=$1", id).Scan(&version); err != nil || version != 33 {
+			t.Fatalf("version after rejected write %d %v", version, err)
+		}
+		expect("PATCH", a2Root+"/"+created, "merchant-a", body, 200)
+		expect("GET", a2Root+"/"+created+"/profile-changes", "merchant-a", "", 200)
+		expect("GET", aRoot+"/"+created+"/profile-changes", "merchant-a", "", 403)
 	})
 	revoked.Store(true)
 	expect("GET", root+"/"+id, "hr-current", "", 401)

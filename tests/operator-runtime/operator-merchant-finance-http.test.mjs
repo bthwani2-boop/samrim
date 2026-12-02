@@ -75,10 +75,11 @@ test("merchant finance routes keep protected real-HTTP backward compatibility", 
   }));
   const port = await freePort();
   const base = "http://localhost:" + port;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
 
   const request = async (route) => {
     return fetch(base + route, {
-      headers: { cookie: "bthwani_operator_session=" + token },
+      headers: { cookie: cookiePrefix + "bthwani_operator_session=" + token },
       redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(7000),
     });
   };

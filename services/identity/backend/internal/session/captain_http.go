@@ -31,19 +31,12 @@ func (h *captainHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 		return
 	}
-	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" {
+	if !admitEmptyRequest(r) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	auth := r.Header.Values("Authorization")
-	if len(auth) != 1 {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-		return
-	}
-	if _, err := bearerDigest(auth[0]); err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	auth, _, admitted := admitAuthorization(w, r.Header)
+	if !admitted {
 		return
 	}
 	if h == nil || h.admission == nil {
@@ -55,9 +48,9 @@ func (h *captainHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var issued MerchantAdmission
 	var err error
 	if admit {
-		issued, err = h.admission.Admit(ctx, auth[0])
+		issued, err = h.admission.Admit(ctx, auth)
 	} else {
-		issued, err = h.admission.Resume(ctx, auth[0])
+		issued, err = h.admission.Resume(ctx, auth)
 	}
 	if err != nil {
 		code, status := "OWNER_UNAVAILABLE", http.StatusServiceUnavailable

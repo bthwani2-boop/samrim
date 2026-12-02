@@ -4,7 +4,13 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-The previous unified launcher and device-specific operations guide have been removed during runtime refoundation. No replacement launcher is admitted yet. Use the verified source-only checks below; do not infer shared runtime readiness or replay old provisioning instructions. Protected owner data and credentials remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
+Start all four application development servers on Surface from the repository root:
+
+    pnpm dev
+
+Customer Web is at `http://localhost:8081`, Merchant Web at `http://localhost:8082`, Captain uses Metro on port `8083`, and Operator is at `http://localhost:13000`. Start one app with `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). Customer and Merchant also support `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web`. For Android, use the installed Expo development client; Expo handles device launch when running an app interactively.
+
+The root command uses native pnpm workspace scripts, not a custom launcher or a verification gate. Expo watches application source and shared client dependencies, resolving other modules on demand. The retired launcher remains removed. Backend readiness, credentials and protected data are separate from application startup and remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
 
 ## Pinned toolchain and verification
 
@@ -70,7 +76,7 @@ Expo configuration obtains mobile keys from explicitly provided variables or the
 
 ## Native Spec Kit and applicable Graphify
 
-Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for the authoritative tool applicability and evidence contract. Native Spec Kit is required for every repository engineering task. Use the native CLI directly, including through authorized remote control; agent integration management and integrity checks are conditional as defined by AGENTS.md. Preserve managed assets and use the project constitution as a router, not another governance authority.
+Follow [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance) for authoritative tool applicability, managed assets and evidence. For an applicable Spec Kit task, use the native CLI directly:
 
     specify version
     specify check
@@ -84,24 +90,27 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-When Graphify adds useful relationship or dependency analysis, follow the authoritative lifecycle in [AGENTS.md](AGENTS.md#6-mandatory-evidence-and-acceptance). The previous source watcher is retired. On the canonical Surface checkout, inspect the available index, explicitly refresh only when needed, then verify the current graph:
+For applicable local relationship analysis, follow the [Graphify lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, update the single native local index (default `sync`) when useful:
 
-    node tools/dev/graphify-local.mjs status
-    # For an initially absent/unverified index, use refresh; for a known index, use sync.
-    node tools/dev/graphify-local.mjs refresh
-    # Or, instead of refresh:
-    node tools/dev/graphify-local.mjs sync
-    node tools/dev/graphify-local.mjs status
-    node tools/dev/graphify-local.mjs query "task-relevant source and consumers"
-    node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
+    node tools/dev/graphify-local.mjs
 
-Do not run refresh and sync as a routine pair. Read-only operations never rebuild; no replacement watcher or automated scheduler is admitted. A legacy stamp needs explicit refresh; sync reuses only matching source, graph and engine identity, otherwise rebuilding from clean scratch output. Follow the owner's lock recovery and provenance requirements; INVALIDATED graph evidence can aid diagnosis but cannot establish acceptance.
+Graphify owns incremental updates and its native OS writer lock. Explore the diagnostic graph without rebuilding or scanning source, preserving native output and exit codes:
 
-For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
+    node tools/dev/graphify-local.mjs query "task-relevant source and consumers" --budget 4000
+    node tools/dev/graphify-local.mjs affected "symbol"
+    node tools/dev/graphify-local.mjs cycles
+
+When current graph evidence is actually needed, run one fresh native code-only extraction, exact path-membership check and task-relevant query in disposable output:
+
+    node tools/dev/graphify-local.mjs prove tools/dev/graphify-local.mjs tools/dev/source-snapshot.mjs -- query "captureSourceSnapshot" --budget 4000
+
+The proof reports source and engine identity and graph digest, without touching the diagnostic index. Inspect actual query relationships and direct owner source; file membership alone is not relationship proof. No custom lock, publication stamp, staged index or CI integration.
+
+For changes to this local adapter or its affected inputs, run its actual native integration tests directly on the authorized checkout, outside CI:
 
     node --test tools/dev/graphify-local.test.mjs
 
-Shared source-admission tests run in the native workspace suite and on Windows under the source-snapshot owner. The Graphify developer suite runs separately. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
+Shared source-admission tests remain with the native source-snapshot owner. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
 
 ## Nx, dependencies and CI
 

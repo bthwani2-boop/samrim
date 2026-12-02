@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"fmt"
-	"net"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,11 +20,11 @@ type storeFixtureStage struct {
 
 var orderabilityStage = storeFixtureStage{
 	"BTHWANI_DSH_TEST_DATABASE_URL", "BTHWANI_DSH_TEST_CONTAINER",
-	"bthwani-session02-orderability-pg", "orderability_agent02", "bthwani_agent02",
+	"bthwani-ci-dsh-orderability-pg", testfixture.OrderabilityDatabase, testfixture.OrderabilityRole,
 }
 var merchantStage = storeFixtureStage{
 	"BTHWANI_MERCHANT_TEST_DATABASE_URL", "BTHWANI_MERCHANT_TEST_CONTAINER",
-	"bthwani-session01-merchant-pg", "merchant_agent01", "bthwani_session01",
+	"bthwani-ci-dsh-merchant-pg", testfixture.MerchantDatabase, testfixture.MerchantRole,
 }
 
 func orderabilityFixture(t *testing.T, prefix string, timeout time.Duration) (*sql.DB, context.Context, string, string) {
@@ -43,17 +41,8 @@ func merchantFixture(t *testing.T, prefix string, timeout time.Duration) (*sql.D
 // query prevents lib/pq overrides; a missing password must not consult ambient
 // credentials. The actual role and fresh baseline are verified separately.
 func admitStoreFixtureDSN(stage storeFixtureStage, dsn, container, isolated, hostAddr, service string) bool {
-	u, err := url.Parse(dsn)
-	if err != nil || u == nil || u.User == nil || u.Scheme != "postgres" ||
-		u.Host != "127.0.0.1:5432" || u.Path != "/"+stage.database ||
-		u.User.Username() != stage.role || u.RawQuery != "sslmode=disable" ||
-		u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" || u.Opaque != "" ||
-		u.ForceQuery || strings.Contains(dsn, "#") || hostAddr != "" || service != "" ||
-		isolated != "true" || container != stage.container {
-		return false
-	}
-	password, present := u.User.Password()
-	return present && password != ""
+	return isolated == "true" && container == stage.container &&
+		testfixture.AdmitOwnerDSN("dsh", stage.database, stage.role, dsn, hostAddr, service)
 }
 
 // One admission and lifecycle for the two exact native CI stages. The
@@ -70,26 +59,6 @@ func storePostgresFixture(t *testing.T, stage storeFixtureStage, prefix string, 
 	}
 	if !admitStoreFixtureDSN(stage, dsn, os.Getenv(stage.containerEnv), os.Getenv("BTHWANI_ISOLATED_TEST_MODE"), os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
 		t.Fatal("refusing non-disposable Store fixture database")
-	}
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		t.Fatal("fixture requires Docker")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatal("fixture network unavailable")
-	}
-	loopback := false
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 {
-			continue
-		}
-		if iface.Flags&net.FlagLoopback == 0 {
-			t.Fatal("fixture has an active external network")
-		}
-		loopback = true
-	}
-	if !loopback {
-		t.Fatal("fixture requires loopback")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
@@ -121,13 +90,16 @@ func storePostgresFixture(t *testing.T, stage storeFixtureStage, prefix string, 
 func TestStorePostgresFixtureDSNAdmission(t *testing.T) {
 	for _, stage := range []storeFixtureStage{orderabilityStage, merchantStage} {
 		t.Run(stage.database, func(t *testing.T) {
-			base := "postgres://" + stage.role + ":fixture-only@127.0.0.1:5432/" + stage.database + "?sslmode=disable"
+			password := strings.Repeat("a", 64)
+			base := "postgres://" + stage.role + ":" + password + "@127.0.0.1:5432/" + stage.database + "?sslmode=disable"
 			if !admitStoreFixtureDSN(stage, base, stage.container, "true", "", "") {
 				t.Fatal("exact disposable stage denied")
 			}
 			for _, input := range []struct{ name, dsn, container, mode, hostAddr, service string }{
-				{"missing password", strings.Replace(base, ":fixture-only", "", 1), stage.container, "true", "", ""},
-				{"empty password", strings.Replace(base, "fixture-only", "", 1), stage.container, "true", "", ""},
+				{"missing password", strings.Replace(base, ":"+password, "", 1), stage.container, "true", "", ""},
+				{"empty password", strings.Replace(base, password, "", 1), stage.container, "true", "", ""},
+				{"fixed password", strings.Replace(base, password, "synthetic-only", 1), stage.container, "true", "", ""},
+				{"uppercase password", strings.Replace(base, password, strings.ToUpper(password), 1), stage.container, "true", "", ""},
 				{"wrong role", strings.Replace(base, stage.role, "other", 1), stage.container, "true", "", ""},
 				{"wrong database", strings.Replace(base, stage.database, "other", 1), stage.container, "true", "", ""},
 				{"remote host", strings.Replace(base, "127.0.0.1", "198.51.100.25", 1), stage.container, "true", "", ""},

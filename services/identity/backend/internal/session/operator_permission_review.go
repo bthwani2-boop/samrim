@@ -21,7 +21,7 @@ type OperatorPermissionReview struct {
 // ReviewOperatorPermissions gives the current original Operator a consistent
 // read of an active Operator's scope revisions, including their own.
 func (r *PostgresReader) ReviewOperatorPermissions(
-	ctx context.Context, authorization, target string,
+	ctx context.Context, authorization, target string, allowOtherOperators bool,
 ) (OperatorPermissionReview, error) {
 	if !operatorAdminID.MatchString(target) {
 		return OperatorPermissionReview{}, ErrOperatorAdminInvalid
@@ -50,7 +50,7 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}
-	if !original {
+	if !original || (!allowOtherOperators && principal.ActorID != target) {
 		return OperatorPermissionReview{}, ErrOperatorAdminForbidden
 	}
 
@@ -93,7 +93,7 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 	return result, nil
 }
 
-func NewOperatorPermissionReviewHandler(owner *PostgresReader) http.Handler {
+func NewOperatorPermissionReviewHandler(owner *PostgresReader, allowOtherOperators bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		noStore(w)
 		if r.Method != http.MethodGet {
@@ -101,19 +101,17 @@ func NewOperatorPermissionReviewHandler(owner *PostgresReader) http.Handler {
 			respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 			return
 		}
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		if !admitEmptyRequest(r) {
 			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 			return
 		}
-		authorizations := r.Header.Values("Authorization")
-		if len(authorizations) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-			respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+		authorization, _, admitted := admitAuthorization(w, r.Header)
+		if !admitted {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
-		result, err := owner.ReviewOperatorPermissions(ctx, authorizations[0], r.PathValue("actorId"))
+		result, err := owner.ReviewOperatorPermissions(ctx, authorization, r.PathValue("actorId"), allowOtherOperators)
 		switch {
 		case errors.Is(err, ErrOperatorAdminInvalid):
 			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})

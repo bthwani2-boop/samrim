@@ -1,10 +1,10 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerCartDirectory, DshPublicError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 
 type Context = { after: string | undefined; actor: string | undefined };
@@ -175,7 +175,7 @@ export default function MultiStoreCheckoutScreen() {
     if (focused.current && foreground.current() && !active.current) load();
   }, [load]);
 
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, isForeground => {
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isForeground => {
     focused.current = true;
     foreground.current = isForeground;
     return {

@@ -138,6 +138,8 @@ test("allocation SDK sends only the known checkout and verifies real HTTP respon
     headers = { ...headers, "cache-control": "no-store" };
     for (const [denial, error] of [[400,"INVALID_REQUEST"], [401,"UNAUTHORIZED"], [403,"FORBIDDEN"]]) {
       status = denial;
+      if (denial === 401) headers["www-authenticate"] = 'Bearer realm="wlt"';
+      else delete headers["www-authenticate"];
       reply = result;
       await assert.rejects(() => read(), { status: 502 });
       reply = { error };

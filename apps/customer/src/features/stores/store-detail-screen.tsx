@@ -16,7 +16,7 @@ import { type PublicStoreDetailState, readLinkedOffer, recoverPublicStoreDetail,
 type Props = Readonly<{ storeID?: string; fullPage?: boolean }>;
 
 export default function PublicStoreDetail({ storeID, fullPage = false }: Props) {
-  const params = useLocalSearchParams<{ id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; offer?: string | string[] }>();
+  const params = useLocalSearchParams<{ id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
   const id = storeID ?? (typeof params.id === "string" ? params.id : "");
   const browse = readStoreBrowseScope(params, "");
   const linkedOffer = readLinkedOffer(params.offer);

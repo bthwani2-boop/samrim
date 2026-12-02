@@ -1,0 +1,164 @@
+import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
+import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
+
+type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
+type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview; decision?: DecisionStatus }>;
+const hidden: View = Object.freeze({ state: "hidden" });
+const timeoutMs = 8000;
+type Read = (actorId: string, storeId: string, signal: AbortSignal) => Promise<CommercialAgreementReview>;
+type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
+type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean) => Promise<void>;
+
+export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
+  let view: View = hidden;
+  let binding: { source: MerchantWorkspaceAccess } | null = null;
+  let active: Request | null = null;
+  const listeners = new Set<() => void>();
+
+  function publish(next: View) {
+    view = Object.freeze(next);
+    for (const listener of listeners) listener();
+  }
+  function admitted() {
+    if (!binding) return false;
+    const parent = binding.source.getSnapshot();
+    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
+      !!parent.standing?.value.stores.some(store => store.id === storeId);
+  }
+  // The same parent authority governs both dispatch and snapshot observation.
+  // Reading a snapshot is side-effect free, including when expiry precedes a notification.
+  function getSnapshot() {
+    return view === hidden || !admitted() ? hidden : view;
+  }
+  function retire(request: Request) {
+    active = null;
+    clearTimeout(request.timer);
+  }
+  function conceal() {
+    const request = active;
+    if (request) retire(request);
+    try {
+      if (view !== hidden) publish(hidden);
+    } finally {
+      request?.controller.abort();
+    }
+  }
+  function expired(request: Request) {
+    if (active !== request) return;
+    const owned = binding;
+    const previous = view;
+    retire(request);
+    request.controller.abort();
+    // Abort listeners may synchronously replace the binding or request.
+    if (binding === owned && view === previous && !active) {
+      publish(admitted() ? request.timeoutView : hidden);
+    }
+  }
+
+  // An operation must retain its actual generation, authority and elapsed
+  // budget at every admission boundary, not only when its timer fires.
+  function admit(request: Request) {
+    if (active !== request) return false;
+    if (!admitted()) {
+      conceal();
+      return false;
+    }
+    if (performance.now() >= request.deadline) {
+      expired(request);
+      return false;
+    }
+    return true;
+  }
+
+  function begin(timeoutView: View) {
+    const controller = new AbortController();
+    const request: Request = {
+      controller, deadline: performance.now() + timeoutMs, timeoutView,
+      timer: setTimeout(() => expired(request), timeoutMs),
+    };
+    active = request;
+    return request;
+  }
+
+  async function load() {
+    if (!admitted() || active) return;
+    const request = begin({ state: "error" });
+    try {
+      publish({ state: "loading" });
+      if (!admit(request)) return;
+      const value = await read(actorId, storeId, request.controller.signal);
+      if (!admit(request)) return;
+      const review = parseCommercialAgreementReview(value, storeId);
+      if (review.proposal) {
+        Object.freeze(review.proposal.fulfillmentModes);
+        Object.freeze(review.proposal);
+      }
+      if (!admit(request)) return;
+      retire(request);
+      publish({ state: "ready", review: Object.freeze(review) });
+    } catch {
+      if (!admit(request)) return;
+      retire(request);
+      publish({ state: "error" });
+    }
+  }
+
+  async function decide(expected: View, decision: MerchantDecision["decision"], reason: string) {
+    if (!submit || active || expected !== getSnapshot() || expected.state !== "ready") return;
+    const proposal = expected.review.proposal;
+    if (proposal?.reviewState !== "AWAITING_MERCHANT_CONSENT") return;
+    const status = (value: DecisionStatus): View => ({ state: "ready", review: expected.review, decision: value });
+    const request = begin(status("uncertain"));
+    try {
+      publish(status("sending"));
+      if (!admit(request)) return;
+      await submit(actorId, storeId, { decision, reason, version: proposal.version, proposalOperationId: proposal.operationId },
+        request.controller.signal, () => admit(request));
+      if (!admit(request)) return;
+      retire(request);
+      void load();
+    } catch (error) {
+      if (!admit(request)) return;
+      retire(request);
+      const result = error instanceof WltDecisionError && error.outcome !== "UNCONFIRMED"
+        ? error.status === 400 ? "invalid" : "rejected" : "uncertain";
+      publish(status(result));
+    }
+  }
+
+  function bindWorkspace(source: MerchantWorkspaceAccess) {
+    if (binding) throw Error("Agreement already mounted");
+    const owned = { source };
+    binding = owned;
+    let unsubscribe: (() => void) | undefined;
+    function reconcile() {
+      if (binding !== owned) return;
+      if (!admitted()) conceal();
+      else if (view === hidden && !active) void load();
+    }
+    function stop() {
+      if (binding !== owned) return;
+      binding = null;
+      try { unsubscribe?.(); } finally { conceal(); }
+    }
+    try {
+      unsubscribe = source.subscribe(reconcile);
+      reconcile();
+      return stop;
+    } catch (error) {
+      stop();
+      throw error;
+    }
+  }
+  function refresh(expected: View) {
+    if (expected !== getSnapshot() || expected === hidden || active) return;
+    void load();
+  }
+  return {
+    getSnapshot,
+    getServerSnapshot: () => hidden,
+    subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    bindWorkspace, refresh, decide,
+  };
+}

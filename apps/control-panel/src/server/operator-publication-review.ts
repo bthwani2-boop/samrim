@@ -1,9 +1,8 @@
 import "server-only";
 import { DshPublicError, listOperatorStorePublicationReview } from "@bthwani/dsh";
-import { cookies } from "next/headers";
 import { isReviewStoreInScope, parsePublicationReviewScope } from "../features/stores/publication-review-query";
-import { currentOperatorAccess } from "./current-operator-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "./operator-passkey-config";
+import { currentOperatorAccess, currentOperatorCredential } from "./current-operator-access";
+import { isolatedOperatorOrigin } from "./operator-passkey-config";
 
 export async function readOperatorPublicationReview(
   input: Record<string, string | string[] | undefined>, storeId?: string,
@@ -14,7 +13,7 @@ export async function readOperatorPublicationReview(
   if (!scope || (storeId !== undefined && !isReviewStoreInScope(storeId, scope))) return { kind: "invalid" } as const;
   if (!scope.city) return { kind: "unselected", scope } as const;
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+  const bearer = await currentOperatorCredential();
   if (!origin || !bearer) return { kind: "unavailable", scope } as const;
   try {
     const page = await listOperatorStorePublicationReview(origin, scope.city, scope.relation, bearer, scope.after,

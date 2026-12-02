@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
@@ -116,9 +117,11 @@ type page[T any] struct {
 type publicRouteKind uint8
 
 const (
-	publicCities publicRouteKind = iota + 1
+	publicHealth publicRouteKind = iota + 1
+	publicCities
 	publicVerticals
 	publicStores
+	publicMarketplaceOffers
 	publicStoreDetail
 	publicOffers
 	publicOfferDetail
@@ -143,9 +146,11 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 			return publicRoute{kind: publicVerticals}, true
 		case "stores":
 			return publicRoute{kind: publicStores}, true
+		case "offers":
+			return publicRoute{kind: publicMarketplaceOffers}, true
 		}
 	}
-	if len(parts) < 5 || parts[3] != "stores" || !validID(parts[4]) {
+	if len(parts) < 5 || parts[3] != "stores" || !publicid.Valid(parts[4]) {
 		return publicRoute{}, false
 	}
 	route := publicRoute{storeID: parts[4]}
@@ -154,9 +159,9 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 		route.kind = publicStoreDetail
 	case len(parts) == 6 && parts[5] == "offers":
 		route.kind = publicOffers
-	case len(parts) == 7 && parts[5] == "offers" && validID(parts[6]):
+	case len(parts) == 7 && parts[5] == "offers" && publicid.Valid(parts[6]):
 		route.kind, route.offerID = publicOfferDetail, parts[6]
-	case len(parts) == 8 && parts[5] == "offers" && validID(parts[6]) && parts[7] == "estimate":
+	case len(parts) == 8 && parts[5] == "offers" && publicid.Valid(parts[6]) && parts[7] == "estimate":
 		route.kind, route.offerID = publicEstimate, parts[6]
 	default:
 		return publicRoute{}, false
@@ -172,9 +177,18 @@ func (s *Server) publicOrigin(r *http.Request) string {
 	return ""
 }
 
-func publicReadEnvelope(r *http.Request, route publicRoute) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && !r.URL.ForceQuery &&
-		((route.kind != publicStoreDetail && route.kind != publicOfferDetail) || r.URL.RawQuery == "")
+// Read framing and query admission are shared by readiness, dispatch and
+// preflight. Only routes with documented selectors admit a query.
+func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
+	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.ForceQuery {
+		return false
+	}
+	switch kind {
+	case publicCities, publicVerticals, publicStores, publicMarketplaceOffers, publicOffers, publicEstimate:
+		return true
+	default:
+		return r.URL.RawQuery == ""
+	}
 }
 
 // Preflight describes only an admitted public GET and its supported headers;
@@ -182,7 +196,7 @@ func publicReadEnvelope(r *http.Request, route publicRoute) bool {
 func publicPreflight(w http.ResponseWriter, r *http.Request, route publicRoute, matched bool, origin string) {
 	w.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
 	requested := r.Header.Values("Access-Control-Request-Method")
-	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route) {
+	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route.kind) {
 		errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
 		return
 	}
@@ -240,7 +254,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
-	if !publicReadEnvelope(r, route) {
+	if !publicReadEnvelope(r, route.kind) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -255,7 +269,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listStores(ctx, w, r)
 	case publicStoreDetail:
 		s.storeDetail(ctx, w, route.storeID)
-	case publicOffers:
+	case publicMarketplaceOffers, publicOffers:
 		s.listOffers(ctx, w, r, route.storeID)
 	case publicOfferDetail:
 		s.offerDetail(ctx, w, route.storeID, route.offerID)
@@ -264,16 +278,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Readiness covers the same configured public projections that handle requests.
-// Zero-row reads validate their SQL and access without scanning business data or
-// requiring a nonempty catalog. The revision and projections share one snapshot.
+// Readiness rechecks the dedicated runtime's actual database and principal
+// before reading the configured owner projections. An earlier startup check
+// cannot authorize a role after its effective privileges have changed.
 func (s *Server) verifyPublicReadiness(ctx context.Context) error {
-	tx, err := s.Owner.viewTx(ctx)
+	owner := s.Owner
+	if owner == nil || owner.DB == nil {
+		return errors.New("DSH owner unavailable")
+	}
+	var database string
+	if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
+		return err
+	}
+	if database == storeavailability.DevelopmentDatabase {
+		if err := storeavailability.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
+			return err
+		}
+	}
+
+	// The revision and zero-row projection reads share one snapshot. They
+	// validate actual SQL access without requiring nonempty business data.
+	tx, err := owner.viewTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := s.Owner.revision(ctx, tx); err != nil {
+	if _, err := owner.revision(ctx, tx); err != nil {
 		return err
 	}
 	stores, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{limit: 0})
@@ -286,7 +316,7 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 	if err := stores.Err(); err != nil {
 		return err
 	}
-	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements)
+	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
 	if err != nil {
 		return err
 	}
@@ -301,7 +331,12 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return
+	}
+	if !publicReadEnvelope(r, publicHealth) {
+		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -313,17 +348,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"})
 }
 
-func validID(v string) bool {
-	if len(v) == 0 || len(v) > 64 {
-		return false
-	}
-	for _, c := range v {
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-			return false
-		}
-	}
-	return true
-}
 func jsonResponse(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

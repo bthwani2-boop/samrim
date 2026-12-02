@@ -1,14 +1,8 @@
-import {
-  type AgreementCollector,
-  agreementCollectors,
-  agreementFulfillmentFrom,
-  agreementMember,
-  agreementStoreValid,
-  type FulfillmentMode,
-} from "./commercial-agreement.ts";
+import { isPublicId } from "@bthwani/dsh";
+import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitOwnerConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitAgreementCommandConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -92,7 +86,7 @@ function validReason(value: unknown): value is string {
     !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function admitDecision<D extends Decision>(input: AgreementDecisionInput<D>, choices: readonly D[]): AgreementDecisionInput<D> {
+function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
     const { version, proposalOperationId, operationId, decision, reason } = exactRecord(
       input, ["version", "proposalOperationId", "operationId", "decision", "reason"],
@@ -108,7 +102,11 @@ function admitDecision<D extends Decision>(input: AgreementDecisionInput<D>, cho
   throw new WltDecisionError("NOT_SENT", 400);
 }
 
-function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
+export function prepareMerchantAgreementDecision(input: unknown): AgreementDecisionInput<MerchantDecision> {
+  return admitDecision(input, ["ACCEPTED", "DECLINED"]);
+}
+
+export function prepareFinanceAgreementProposal(input: unknown): AgreementProposalInput {
   try {
     const {
       expectedVersion, operationId, feeModel, collector, fulfillmentModes, proposedEffectiveAt, reason,
@@ -146,13 +144,13 @@ function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
   throw new WltProposalError("NOT_SENT", 400);
 }
 
-function admitConnection(origin: string, bearer: string, storeId: string, ErrorType: CommandError): void {
+function admitConnection(origin: string, bearer: string, storeId: string, operation: CommandOperation, ErrorType: CommandError): void {
+  if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
   try {
-    admitOwnerConnection(origin, bearer, "command");
+    admitAgreementCommandConnection(origin, bearer, operation.path.replace("{storeID}", storeId));
   } catch (error) {
     throw new ErrorType("NOT_SENT", error instanceof WltReadError ? error.status : 503);
   }
-  if (!agreementStoreValid(storeId)) throw new ErrorType("NOT_SENT", 400);
 }
 
 // Only an exact receipt or a recognized owner rejection resolves a command.
@@ -169,11 +167,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
     );
 
     if (status === 200) {
-      const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
-      if (Object.entries(expected).every(([key, field]) => receipt[key] === field) &&
-        (receipt.state === "RECORDED" || receipt.state === "REPLAYED")) {
-        return Object.freeze({ ...expected, state: receipt.state });
-      }
+      return confirmReceipt(value, expected);
     } else {
       const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
       if (code && exactRecord(value, ["error"]).error === code) {
@@ -186,11 +180,23 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
   throw new ErrorType("UNCONFIRMED", 503);
 }
 
+function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknown, expected: T): Readonly<T & Pick<AgreementReceipt, "state">> {
+  const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
+  if (!Object.entries(expected).every(([key, field]) => receipt[key] === field) ||
+      (receipt.state !== "RECORDED" && receipt.state !== "REPLAYED")) throw new WltReadError(502);
+  return Object.freeze({ ...expected, state: receipt.state });
+}
+
+export function confirmMerchantAgreementDecision(value: unknown, storeId: string, command: AgreementDecisionInput<MerchantDecision>): AgreementDecisionReceipt {
+  const { operationId, proposalOperationId, version } = command;
+  return confirmReceipt(value, { storeId, operationId, proposalOperationId, version });
+}
+
 async function recordDecision<D extends Decision>(
   operation: DecisionOperation, choices: readonly D[], origin: string,
   bearer: string, storeId: string, input: AgreementDecisionInput<D>, signal: AbortSignal,
 ): Promise<AgreementDecisionReceipt> {
-  admitConnection(origin, bearer, storeId, WltDecisionError);
+  admitConnection(origin, bearer, storeId, operation, WltDecisionError);
   const command = admitDecision(input, choices);
   return submit(operation, origin, bearer, {
     storeId,
@@ -200,12 +206,12 @@ async function recordDecision<D extends Decision>(
   }, command, signal, WltDecisionError, "DECISION_CONFLICT");
 }
 
-// Disposable local integration only; no activation or serving-binary write authority.
+// Authenticated isolated development proposal; no financial activation authority.
 export async function recordIsolatedFinanceAgreementProposal(
   origin: string, bearer: string, storeId: string, input: AgreementProposalInput, signal: AbortSignal,
 ): Promise<AgreementProposalReceipt> {
-  admitConnection(origin, bearer, storeId, WltProposalError);
-  const command = admitProposal(input);
+  admitConnection(origin, bearer, storeId, wltOperations.recordIsolatedFinanceAgreementProposal, WltProposalError);
+  const command = prepareFinanceAgreementProposal(input);
   return submit(wltOperations.recordIsolatedFinanceAgreementProposal, origin, bearer, {
     storeId,
     version: command.expectedVersion + 1,
@@ -225,4 +231,8 @@ export function recordIsolatedFinanceAgreementDecision(
 ): Promise<AgreementDecisionReceipt> {
   return recordDecision(wltOperations.recordIsolatedFinanceAgreementDecision, ["FINANCE_APPROVED", "FINANCE_REJECTED"],
     origin, bearer, storeId, input, signal);
+}
+
+export function prepareFinanceAgreementDecision(input: unknown): AgreementDecisionInput<"FINANCE_APPROVED" | "FINANCE_REJECTED"> {
+  return admitDecision(input, ["FINANCE_APPROVED", "FINANCE_REJECTED"]);
 }

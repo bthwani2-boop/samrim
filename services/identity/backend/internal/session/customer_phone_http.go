@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/smtp"
@@ -25,15 +24,16 @@ const (
 )
 
 type customerPhoneHandler struct {
-	owner  *PostgresReader
-	key    []byte
-	smtp   *phoneSMTP
-	phones map[string]struct{}
+	owner          *PostgresReader
+	key            []byte
+	smtp           *phoneSMTP
+	phones         map[string]struct{}
+	browserOrigins map[string]struct{}
 }
 
 // NewCustomerPhoneHandler admits only isolated synthetic phone verification.
 // Destination, dedicated trust roots and recipient are never caller-controlled.
-func NewCustomerPhoneHandler(owner *PostgresReader, keyHex, address string, containerMode bool, approvedPhones string, caPEM []byte) (http.Handler, error) {
+func NewCustomerPhoneHandler(owner *PostgresReader, keyHex, address string, containerMode bool, approvedPhones string, caPEM []byte, browserOrigins string) (http.Handler, error) {
 	key, err := hex.DecodeString(keyHex)
 	if owner == nil || err != nil || len(key) != 32 {
 		return nil, errors.New("invalid isolated phone verification configuration")
@@ -50,7 +50,92 @@ func NewCustomerPhoneHandler(owner *PostgresReader, keyHex, address string, cont
 		}
 		phones[phone] = struct{}{}
 	}
-	return &customerPhoneHandler{owner: owner, key: key, smtp: delivery, phones: phones}, nil
+	origins, err := phoneChallengeBrowserOrigins(browserOrigins)
+	if err != nil {
+		return nil, err
+	}
+	return &customerPhoneHandler{owner: owner, key: key, smtp: delivery, phones: phones, browserOrigins: origins}, nil
+}
+
+// This owner is isolated development only. An absent configuration grants no
+// browser origin. Match the browser's serialized origin, not a URL pattern,
+// host suffix, normalized spelling or a different service's allowlist.
+func phoneChallengeBrowserOrigins(raw string) (map[string]struct{}, error) {
+	origins := make(map[string]struct{})
+	if raw == "" {
+		return origins, nil
+	}
+	for _, origin := range strings.Split(raw, ",") {
+		address, ok := strings.CutPrefix(origin, "http://")
+		host, port, err := net.SplitHostPort(address)
+		number, portErr := strconv.ParseUint(port, 10, 16)
+		_, duplicate := origins[origin]
+		if !ok || err != nil || portErr != nil || number == 0 || number == 80 ||
+			strconv.FormatUint(number, 10) != port ||
+			(host != "localhost" && host != "127.0.0.1") || duplicate ||
+			origin != "http://"+net.JoinHostPort(host, port) {
+			return nil, errors.New("invalid isolated phone challenge browser origin")
+		}
+		origins[origin] = struct{}{}
+	}
+	return origins, nil
+}
+
+// Admit the one anonymous browser operation directly at Identity. A CORS
+// grant is not proof of identity: the challenge still applies the existing
+// phone allowlist, cooldown, delivery, and durable single-use constraints.
+// Verification must not expose the native credential receipt to a browser.
+func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Request) bool {
+	headers := w.Header()
+	headers.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+	origin := r.Header.Values("Origin")
+	if len(origin) == 0 {
+		return true
+	}
+	deny := func() bool {
+		phoneError(w, http.StatusForbidden, "FORBIDDEN")
+		return false
+	}
+	if len(origin) != 1 || r.URL.EscapedPath() != PhoneChallengePath ||
+		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
+		return deny()
+	}
+	if _, allowed := h.browserOrigins[origin[0]]; !allowed {
+		return deny()
+	}
+	if r.Method == http.MethodOptions {
+		method := r.Header.Values("Access-Control-Request-Method")
+		fields := r.Header.Values("Access-Control-Request-Headers")
+		if len(method) != 1 || method[0] != http.MethodPost || len(fields) != 1 ||
+			len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 || !admitEmptyRequest(r) {
+			return deny()
+		}
+		seen := make(map[string]bool)
+		for _, field := range strings.Split(fields[0], ",") {
+			name := strings.ToLower(strings.Trim(field, " \t"))
+			if seen[name] || (name != "cache-control" && name != "content-type") {
+				return deny()
+			}
+			seen[name] = true
+		}
+		if !seen["content-type"] {
+			return deny()
+		}
+		headers.Set("Access-Control-Allow-Origin", origin[0])
+		headers.Set("Access-Control-Allow-Methods", http.MethodPost)
+		headers.Set("Access-Control-Allow-Headers", "Cache-Control, Content-Type")
+		w.WriteHeader(http.StatusNoContent)
+		return false
+	}
+	if r.Method != http.MethodPost ||
+		len(r.Header.Values("Access-Control-Request-Method")) != 0 ||
+		len(r.Header.Values("Access-Control-Request-Headers")) != 0 ||
+		len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 {
+		return deny()
+	}
+	headers.Set("Access-Control-Allow-Origin", origin[0])
+	headers.Set("Access-Control-Expose-Headers", "Retry-After")
+	return true
 }
 
 func phoneError(w http.ResponseWriter, status int, code string) {
@@ -59,6 +144,9 @@ func phoneError(w http.ResponseWriter, status int, code string) {
 
 func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
+	if !h.admitBrowser(w, r) {
+		return
+	}
 	w.Header().Set("Allow", "POST")
 	if r.Method != http.MethodPost {
 		phoneError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
@@ -70,7 +158,11 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	body := http.MaxBytesReader(w, r.Body, 512)
+	body, ok := readJSONRequest(w, r, 512)
+	if !ok {
+		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
 	switch r.URL.Path {
 	case PhoneChallengePath:
 		h.challenge(ctx, w, body)
@@ -81,11 +173,11 @@ func (h *customerPhoneHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, body io.Reader) {
+func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWriter, body []byte) {
 	var input struct {
 		Phone string `json:"phone"`
 	}
-	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil {
+	if jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) != nil {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -94,8 +186,10 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 		return
 	}
 	ticket, code, err := h.owner.issuePhoneChallenge(ctx, h.key, input.Phone)
+	var limit *phoneChallengeLimit
 	switch {
-	case errors.Is(err, errPhoneLimit):
+	case errors.As(err, &limit):
+		w.Header().Set("Retry-After", strconv.Itoa(limit.retryAfterSeconds))
 		phoneError(w, http.StatusTooManyRequests, "PHONE_CHALLENGE_LIMIT")
 		return
 	case err != nil:
@@ -115,12 +209,12 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	respond(w, http.StatusCreated, map[string]string{"ticket": ticket})
 }
 
-func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body io.Reader) {
+func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body []byte) {
 	var input struct {
 		Ticket string `json:"ticket"`
 		Code   string `json:"code"`
 	}
-	if jsonv2.UnmarshalRead(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
+	if jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
 		!phoneTicket.MatchString(input.Ticket) || !phoneCode.MatchString(input.Code) {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return

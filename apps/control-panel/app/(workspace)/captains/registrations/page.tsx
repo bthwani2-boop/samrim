@@ -2,12 +2,14 @@ import {
   DshPublicError, listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
 } from "@bthwani/dsh";
-import { cookies, headers } from "next/headers";
+import { isIdentityCredential } from "@bthwani/identity";
+import { headers } from "next/headers";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { currentOperatorCredential } from "../../../../src/server/current-operator-access";
 import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
+import { isolatedOperatorOrigin, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 
 type Query = Record<string, string | string[] | undefined>;
 type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";
@@ -32,8 +34,8 @@ async function connection(mutation: boolean) {
       ["authorization", "x-actor-id", "x-operator-role", "x-role"].some(name => request.has(name))) {
     return { status: "denied" } as const;
   }
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
-  if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(bearer)) return { status: "denied" } as const;
+  const bearer = await currentOperatorCredential();
+  if (!isIdentityCredential(bearer)) return { status: "denied" } as const;
   const state = await readOperatorAccessState(config, bearer);
   if (state.status === "unavailable") return { status: "unavailable" } as const;
   if (state.status !== "verified" || !state.access.grants.includes("operations")) return { status: "denied" } as const;

@@ -16,13 +16,13 @@ import (
 // Run only against the two disposable databases created by the owner CI stage.
 func verifyIdentityRestore(t *testing.T, ctx context.Context, source, schema, revoked, restricted, active string) {
 	t.Helper()
-	const sourceDB = "bthwani_refoundation"
-	const targetDB = "bthwani_refoundation_identity_restore"
+	const sourceDB = identityReadbackDatabase
+	const targetDB = identityRestoreDatabase
 	password := os.Getenv("BTHWANI_CI_DISPOSABLE_PASSWORD")
 	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(password) {
 		t.Fatal("Identity restore requires a valid ephemeral CI credential")
 	}
-	prefix := "postgres://bthwani_ci:" + password + "@127.0.0.1:5432/"
+	prefix := "postgres://" + identityReadbackRole + ":" + password + "@127.0.0.1:5432/"
 	const suffix = "?sslmode=disable"
 	if source != prefix+sourceDB+suffix || !IsIsolatedTestSchema(schema) {
 		t.Fatal("Identity restore requires the isolated CI source and schema")
@@ -33,14 +33,14 @@ func verifyIdentityRestore(t *testing.T, ctx context.Context, source, schema, re
 	}
 	defer db.Close()
 	var admitted bool
-	err = db.QueryRowContext(ctx, "SELECT current_database()='bthwani_refoundation_identity_restore' AND current_user='bthwani_ci' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", schema).Scan(&admitted)
+	err = db.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)=current_user) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3)", targetDB, identityReadbackRole, schema).Scan(&admitted)
 	if err != nil || !admitted {
 		t.Fatal("restore target is not an empty disposable namespace")
 	}
 	archive := filepath.Join(t.TempDir(), "identity-owner.dump")
 	run := func(binary string, args ...string) {
 		t.Helper()
-		connection := []string{"--host=127.0.0.1", "--port=5432", "--username=bthwani_ci", "--no-password"}
+		connection := []string{"--host=127.0.0.1", "--port=5432", "--username=" + identityReadbackRole, "--no-password"}
 		command := exec.CommandContext(ctx, binary, append(connection, args...)...)
 		command.Env = []string{"PATH=" + os.Getenv("PATH"), "PGPASSWORD=" + password, "PGSSLMODE=disable", "LC_ALL=C"}
 		if err := command.Run(); err != nil {

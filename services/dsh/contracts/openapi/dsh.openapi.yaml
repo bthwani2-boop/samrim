@@ -14,6 +14,8 @@ paths:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores'
   /v1/public/stores/{id}:
     $ref: './paths/stores.yaml#/paths/~1v1~1public~1stores~1{id}'
+  /v1/public/offers:
+    $ref: './paths/offers.yaml#/paths/~1v1~1public~1offers'
   /v1/public/stores/{id}/offers:
     $ref: './paths/offers.yaml#/paths/~1v1~1public~1stores~1{id}~1offers'
   /v1/public/stores/{id}/offers/{offerId}:
@@ -40,6 +42,14 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
+  /v1/operators/verticals:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals'
+  /v1/operators/verticals/{verticalID}:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}'
+  /v1/operators/verticals/{verticalID}/categories:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
+  /v1/operators/verticals/{verticalID}/categories/{categoryID}:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
   /v1/stores/{storeID}/catalog:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog'
   /v1/stores/{storeID}/catalog/{offerID}:
@@ -86,12 +96,16 @@ paths:
     $ref: './paths/employees.yaml#/paths/~1v1~1operators~1employees'
   /v1/operators/employees/{id}:
     $ref: './paths/employees.yaml#/paths/~1v1~1operators~1employees~1{id}'
+  /v1/operators/employees/{id}/profile-changes:
+    $ref: './paths/employees.yaml#/paths/~1v1~1operators~1employees~1{id}~1profile-changes'
   /v1/operators/employees/{id}/registration-audit:
     $ref: './paths/employees.yaml#/paths/~1v1~1operators~1employees~1{id}~1registration-audit'
   /v1/stores/{storeID}/employees:
     $ref: './paths/employees.yaml#/paths/~1v1~1stores~1{storeID}~1employees'
   /v1/stores/{storeID}/employees/{id}:
     $ref: './paths/employees.yaml#/paths/~1v1~1stores~1{storeID}~1employees~1{id}'
+  /v1/stores/{storeID}/employees/{id}/profile-changes:
+    $ref: './paths/employees.yaml#/paths/~1v1~1stores~1{storeID}~1employees~1{id}~1profile-changes'
   /v1/stores/{storeID}/employees/{id}/registration-audit:
     $ref: './paths/employees.yaml#/paths/~1v1~1stores~1{storeID}~1employees~1{id}~1registration-audit'
   /v1/operators/cities/{cityID}/store-publication-review/{relation}:
@@ -123,6 +137,18 @@ components:
       required: true
       schema: { $ref: '#/components/schemas/PublicId' }
   schemas:
+    IdentityActorId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
+      description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
+    CaptainStandingPathActorId:
+      allOf:
+        - { $ref: '#/components/schemas/IdentityActorId' }
+      pattern: '^[^/\\]+$'
+      not: { enum: ['.', '..'] }
+      description: Canonical Identity actor ID addressable as a Captain review path segment.
     PositiveInt64Yer:
       type: string
       description: Canonical positive whole YER as decimal text, from 1 through 9223372036854775807.
@@ -147,7 +173,7 @@ components:
       required: [storeId, actorId, name, description, published, version]
       properties:
         storeId: { $ref: '#/components/schemas/PublicId' }
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         name: { type: string, minLength: 1, maxLength: 120 }
         description: { type: string, maxLength: 1000 }
         published: { type: boolean }
@@ -165,7 +191,7 @@ components:
           maxItems: 3
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         reason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
       if:
@@ -221,7 +247,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         runId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
@@ -300,19 +326,93 @@ components:
       additionalProperties: false
       required: [actorId, storeId, totalOffers, publishedOffers, availableOffers, unavailableOffers, stockoutOffers]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         totalOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         publishedOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         availableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         unavailableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
         stockoutOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    CatalogCategory:
+      type: object
+      additionalProperties: false
+      required: [id, verticalId, parentId, name, active, version]
+      properties:
+        id: { $ref: '#/components/schemas/PublicId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        active: { type: boolean }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CatalogVertical:
+      type: object
+      additionalProperties: false
+      required: [id, active, version]
+      properties:
+        id: { $ref: '#/components/schemas/PublicId' }
+        active: { type: boolean }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CatalogVerticalPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogVertical' } }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
+    CatalogVerticalChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedVersion, active, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        active: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    CatalogVerticalReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, operationId, vertical, replay]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        vertical: { $ref: '#/components/schemas/CatalogVertical' }
+        replay: { type: boolean }
+    CatalogCategoryPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogCategory' } }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
+    CatalogCategoryChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedVersion, name, active, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        active: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    CatalogCategoryReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, operationId, category, replay]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        category: { $ref: '#/components/schemas/CatalogCategory' }
+        replay: { type: boolean }
     MerchantCatalogPage:
       type: object
       additionalProperties: false
       required: [actorId, storeId, items]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         items:
           type: array
@@ -324,7 +424,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, addressId, status]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
         status: { type: string, enum: [SERVICEABLE, UNSERVICEABLE, UNAVAILABLE] }
@@ -367,7 +467,7 @@ components:
       additionalProperties: false
       required: [actorId, items]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         items:
           type: array
           maxItems: 20
@@ -378,7 +478,7 @@ components:
       additionalProperties: false
       required: [actorId, address, replay]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         address: { $ref: '#/components/schemas/CustomerAddress' }
         replay: { type: boolean }
     CustomerCartLine:
@@ -397,7 +497,7 @@ components:
       additionalProperties: false
       required: [actorId, carts]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         carts:
           type: array
           maxItems: 20
@@ -416,7 +516,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, version, lines]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         version: { type: integer, minimum: 0, maximum: 9007199254740991 }
         lines:
@@ -456,7 +556,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, cartVersion, lines, merchandiseSubtotalYer, checkoutReady]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         lines:
@@ -508,7 +608,7 @@ components:
       additionalProperties: false
       required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
@@ -649,7 +749,7 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryEntry:
@@ -662,7 +762,7 @@ components:
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryPage:
@@ -761,7 +861,12 @@ components:
       required: [id, name, relation, published]
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 120 }
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          pattern: '^[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000-\u001f\u007f-\u009f]*$'
+          description: Exact stored name of 1-120 Unicode scalar values, nonblank and without C0/C1 controls. Preserve the original name without trimming or normalization.
         relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         published: { type: boolean }
     MerchantStoreStanding:
@@ -769,10 +874,12 @@ components:
       additionalProperties: false
       required: [actorId, stores]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         stores:
           type: array
           maxItems: 100
+          uniqueItems: true
+          description: Complete current owner projection; Store IDs are unique even across otherwise distinct rows. Reject the whole projection if any row is invalid.
           items: { $ref: '#/components/schemas/MerchantOwnedStore' }
     PublicOffer:
       type: object
@@ -853,10 +960,10 @@ components:
       required: [cityId, version, maxPauseSeconds, maxPreparationMinutes, changedByActor, changeReason, updatedAt]
       properties:
         cityId: { $ref: '#/components/schemas/PublicId' }
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        changedByActor: { type: string, minLength: 1, maxLength: 128 }
+        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
     CityStoreOperationalPolicyHistoryPage:
@@ -869,14 +976,14 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/CityStoreOperationalPolicy' }
-        nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+        nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,15}$', description: Canonical decimal version from 1 through 9007199254740991 }
     CityStoreOperationalPolicyChange:
       type: object
       additionalProperties: false
       required: [operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason]
       properties:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, description: 0 only for deliberate first provisioning }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990, description: 0 only for deliberate first provisioning }
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
         reason: { type: string, minLength: 1, maxLength: 300 }
@@ -917,22 +1024,34 @@ components:
           description: Null when no operational schedule has been configured; an empty array explicitly closes the whole week. Both remain closed for ordering.
           items: { $ref: '#/components/schemas/OperationalWeeklyWindow' }
         pausedUntil: { type: string, format: date-time, description: Omitted when the Store has no explicit pause }
-        preparationMinutes: { type: integer, minimum: 0 }
-        version: { type: integer, minimum: 1 }
-        actingActorId: { type: string, maxLength: 128 }
+        preparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        actingActorId:
+          oneOf:
+            - { const: '' }
+            - { $ref: '#/components/schemas/IdentityActorId' }
         reason: { type: string, maxLength: 300 }
+      if:
+        properties:
+          weekly: { type: 'null' }
+      then:
+        properties:
+          actingActorId: { const: '' }
+      else:
+        properties:
+          actingActorId: { $ref: '#/components/schemas/IdentityActorId' }
     OperationalAvailabilityChange:
       type: object
       additionalProperties: false
       required: [operationId, expectedVersion, weekly, preparationMinutes, reason]
       properties:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         weekly:
           type: array
           items: { $ref: '#/components/schemas/OperationalWeeklyWindow' }
         pausedUntil: { type: [string, 'null'], format: date-time }
-        preparationMinutes: { type: integer, minimum: 0 }
+        preparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
         reason: { type: string, minLength: 1, maxLength: 300 }
     OperationalAvailabilityResult:
       type: object
@@ -948,7 +1067,7 @@ components:
       properties:
         code:
           type: string
-          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
+          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, CATALOG_VERTICAL_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
     PublicVertical:
       type: object
       additionalProperties: false
@@ -990,6 +1109,26 @@ components:
           items: { $ref: '#/components/schemas/PublicStore' }
         revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+    MarketplaceOffer:
+      type: object
+      additionalProperties: false
+      required: [offer, storeName, cityId, verticalId]
+      properties:
+        offer: { $ref: '#/components/schemas/PublicOffer' }
+        storeName: { type: string, minLength: 1, maxLength: 120 }
+        cityId: { $ref: '#/components/schemas/PublicId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+    MarketplaceOfferPage:
+      type: object
+      additionalProperties: false
+      required: [items, revision]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MarketplaceOffer' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     OfferPage:
       type: object
       additionalProperties: false
@@ -1011,17 +1150,30 @@ components:
       additionalProperties: false
       required: [actorId, status, version]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, const: APPROVED }
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740989 }
     Standing:
       type: object
       additionalProperties: false
       required: [actorId, status, version]
       properties:
-        actorId: { type: string, minLength: 1, maxLength: 128 }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
         status: { type: string, enum: [PENDING, APPROVED, SUSPENDED, REVOKED] }
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      allOf:
+        - if:
+            properties:
+              status: { enum: [PENDING, APPROVED] }
+          then:
+            properties:
+              version: { maximum: 9007199254740989 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              version: { maximum: 9007199254740990 }
     OperatorCaptainStandingPage:
       type: object
       additionalProperties: false
@@ -1038,9 +1190,22 @@ components:
       required: [status, expectedVersion, operationId, reason]
       properties:
         status: { type: string, enum: [APPROVED, SUSPENDED, REVOKED] }
-        expectedVersion: { type: integer, minimum: 1 }
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         reason: { type: string, minLength: 1, maxLength: 300 }
+      allOf:
+        - if:
+            properties:
+              status: { const: APPROVED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740988 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740989 }
     CaptainInterestInput:
       type: object
       additionalProperties: false
@@ -1061,12 +1226,17 @@ components:
       required: [received]
       properties:
         received: { type: boolean, const: true }
+    CaptainInterestId:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+      description: Exact positive JSON integer identifying a candidate.
     CaptainInterestRecord:
       type: object
       additionalProperties: false
       required: [id, name, phone, city, district, vehicleType, phoneType, experienced, contacted, createdAt]
       properties:
-        id: { type: integer, minimum: 1 }
+        id: { $ref: '#/components/schemas/CaptainInterestId' }
         name: { type: string, minLength: 4, maxLength: 100 }
         phone: { type: string, pattern: '^7[0-9]{8}$' }
         city: { type: string, minLength: 2, maxLength: 80 }
@@ -1087,7 +1257,7 @@ components:
           type: array
           maxItems: 50
           items: { $ref: '#/components/schemas/CaptainInterestRecord' }
-        nextCursor: { type: string, pattern: '^[0-9]+$' }
+        nextCursor: { type: string, pattern: '^[1-9][0-9]{0,15}$', description: Canonical decimal representation of the final item id on a full page with more results. }
     CaptainInterestError:
       type: object
       additionalProperties: false

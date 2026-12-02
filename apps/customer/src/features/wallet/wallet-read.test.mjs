@@ -7,6 +7,7 @@ import { GET as balanceRoute } from "../../../app/api/customer-auth/wallet+api.t
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const token = Buffer.alloc(32, 7).toString("base64url");
 const browser = "http://localhost:18101";
 const balancePath = "/api/customer-auth/wallet";
@@ -20,10 +21,12 @@ const signal = () => AbortSignal.timeout(3000);
 const admit = async () => ({ enabled: true, session: session() });
 
 function request(path = balancePath, overrides = {}) {
-  return new Request(browser + path, { headers: {
+  const headers = new Headers({
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, ...overrides,
-  } });
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actorId),
+  });
+  for (const [name, value] of Object.entries(overrides)) headers.set(name, value);
+  return new Request(browser + path, { headers });
 }
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -47,7 +50,10 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     identityCalls.push([req.method, req.url, req.headers.authorization]);
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
-    if (revoked || req.headers.authorization !== "Bearer " + token) return json(res, 401, { error: "UNAUTHORIZED" });
+    if (revoked || req.headers.authorization !== "Bearer " + token) {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return json(res, 401, { error: "UNAUTHORIZED" });
+    }
     return json(res, 200, identity);
   });
   const walletOrigin = await listen(t, (req, res) => {
@@ -74,6 +80,38 @@ async function owners(t) {
   };
 }
 
+test("wallet BFF rejects stale or missing actor expectation before financial dispatch", async t => {
+  const f = await owners(t);
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    const stale = await route(request(path, { "X-Customer-Context": "different-customer" }));
+    assert.equal(stale.status, 403);
+    assert.deepEqual(await stale.json(), { error: "FORBIDDEN" });
+    for (const context of ["", "%73ynthetic-customer", "synthetic-customer, other"]) {
+      assert.equal((await route(request(path, { "X-Customer-Context": context }))).status, 400);
+    }
+    const missing = request(path);
+    missing.headers.delete("X-Customer-Context");
+    assert.equal((await route(missing)).status, 400);
+  }
+  assert.equal(f.walletCalls.length, 0);
+});
+
+test("browser wallet sends the actor expectation on both paths when cookies change", async t => {
+  const f = await owners(t);
+  const fetch = globalThis.fetch;
+  const observed = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (typeof url !== "string" || !url.startsWith("/api/customer-auth/")) return fetch(url, init);
+    observed.push(new Headers(init.headers).get("X-Customer-Context"));
+    const incoming = request(url, Object.fromEntries(new Headers(init.headers)));
+    return url.startsWith(historyPath) ? historyRoute(incoming) : balanceRoute(incoming);
+  });
+  const previous = async () => ({ enabled: true, session: { ...session(), actorId: "previous-customer" } });
+  assert.deepEqual(await readVerifiedWallet(previous, signal()), { kind: "unavailable" });
+  assert.deepEqual(await readVerifiedWalletTransactions(previous, signal(), cursor), { kind: "unavailable" });
+  assert.deepEqual(observed, ["previous-customer", "previous-customer"]);
+  assert.equal(f.walletCalls.length, 0);
+});
 test("wallet routes preserve exact int64 and canonical cursor over real isolated HTTP", async t => {
   const f = await owners(t);
   const response = await balanceRoute(request());
@@ -98,7 +136,7 @@ test("wallet routes reject foreign requests, missing cookies and invalid query b
     { Authorization: "Bearer caller" }, { "X-Actor-Id": "other" }, { "X-Forwarded-Host": "foreign.invalid" },
   ]) assert.equal((await balanceRoute(request(balancePath, headers))).status, 403);
   assert.equal((await balanceRoute(request(balancePath, { Cookie: "" }))).status, 401);
-  assert.equal((await balanceRoute(request(balancePath, { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await balanceRoute(request(balancePath, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   for (const query of ["?cursor=x", "?other=x", "?cursor=" + cursor + "&cursor=" + cursor]) {
     assert.equal((await historyRoute(request(historyPath + query))).status, 400);
   }
@@ -140,8 +178,8 @@ test("browser reader verifies same actor before and after real synthetic owner e
       assert.equal(init.credentials, "same-origin");
       assert.equal(init.redirect, "error");
       assert.equal(init.cache, "no-store");
-      assert.equal(init.headers, undefined);
-      return url.startsWith(historyPath) ? historyRoute(request(url)) : balanceRoute(request(url));
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encodeURIComponent(actorId));
+      return url.startsWith(historyPath) ? historyRoute(request(url, Object.fromEntries(new Headers(init.headers)))) : balanceRoute(request(url, Object.fromEntries(new Headers(init.headers))));
     }
     return fetch(url, init);
   });
@@ -256,7 +294,7 @@ test("WLT denial does not establish Identity denial; retry the same verified cus
   const realFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (typeof url === "string" && url.startsWith("/api/customer-auth/")) {
-      return url.startsWith(historyPath) ? historyRoute(request(url)) : balanceRoute(request(url));
+      return url.startsWith(historyPath) ? historyRoute(request(url, Object.fromEntries(new Headers(init.headers)))) : balanceRoute(request(url, Object.fromEntries(new Headers(init.headers))));
     }
     return realFetch(url, init);
   });
@@ -295,5 +333,128 @@ test("owner failure still rechecks Identity and does not expose another customer
       assert.deepEqual(await read(async () => checks++ ? { enabled: true, session: null } : admit(), signal()), { kind: "signed-out" });
       assert.equal(checks, 2);
     }
+  }
+});
+
+test("wallet browser ingress refuses noncanonical bodyless requests without owner dispatch", async t => {
+  const f = await owners(t);
+  const badQueries = [
+    "?", "?&", "?cursor=" + cursor + "&", "?&cursor=" + cursor,
+    "?%63ursor=" + cursor,
+    "?cursor=%" + cursor.charCodeAt(0).toString(16).padStart(2, "0") + cursor.slice(1),
+  ];
+  const observed = [];
+  for (const query of badQueries) {
+    observed.push([query, (await historyRoute(request(historyPath + query))).status]);
+  }
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    for (const headers of [
+      { "Content-Type": "application/json" },
+      { "Content-Encoding": "identity" },
+      { "Content-Encoding": "gzip" },
+      { Trailer: "X-Result" },
+      { "Content-Length": "00" },
+      { "Transfer-Encoding": "chunked" },
+    ]) {
+      observed.push([path + " " + Object.keys(headers)[0] + "=" + Object.values(headers)[0],
+        (await route(request(path, headers))).status]);
+    }
+  }
+  assert.deepEqual(observed.filter(([, status]) => status !== 400), []);
+  assert.equal(f.identityCalls.length, 0);
+  assert.equal(f.walletCalls.length, 0);
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    assert.equal((await route(request(path, { "Content-Length": "0" }))).status, 200);
+  }
+  assert.equal((await historyRoute(request(historyPath + "?cursor=" + cursor))).status, 200);
+  assert.equal(f.identityCalls.length, 6);
+  assert.equal(f.walletCalls.length, 3);
+});
+
+test("wallet browser reads reject elapsed budget even before a queued timeout runs", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  let phase = "";
+  let calls = 0;
+  let dispatched = 0;
+  let requestSignal;
+  let value = balance;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    dispatched++;
+    requestSignal = init.signal;
+    if (phase === "headers") clock = 10000;
+    return Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  });
+  const failures = [];
+  for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+    value = read === readVerifiedWallet ? balance : history;
+    for (phase of ["before", "headers", "after"]) {
+      clock = calls = dispatched = 0;
+      requestSignal = undefined;
+      const outcome = await read(async () => {
+        calls++;
+        if ((phase === "before" && calls === 1) || (phase === "after" && calls === 2)) clock = 10000;
+        return admit();
+      }, new AbortController().signal);
+      if (outcome.kind !== "unavailable" || dispatched !== (phase === "before" ? 0 : 1) ||
+          calls !== (phase === "after" ? 2 : 1) || (requestSignal && !requestSignal.aborted)) {
+        failures.push([read.name, phase, outcome.kind, dispatched, calls, requestSignal?.aborted]);
+      }
+    }
+    phase = "normal";
+    clock = calls = dispatched = 0;
+    const recovered = await read(async () => { calls++; return admit(); }, new AbortController().signal);
+    assert.equal(recovered.kind, "ready");
+    assert.equal(calls, 2);
+    assert.equal(dispatched, 1);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("wallet browser timeout releases stalled work and rejects its late completion", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(yes => { resolve = yes; });
+    return { promise, resolve };
+  };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  let value = balance;
+  let stalled;
+  let captured;
+  let dispatches = 0;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    dispatches++;
+    captured = init.signal;
+    if (stalled) return stalled.promise;
+    return Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  });
+  for (const read of [readVerifiedWallet, readVerifiedWalletTransactions]) {
+    value = read === readVerifiedWallet ? balance : history;
+    stalled = deferred();
+    const previous = stalled;
+    const caller = new AbortController();
+    let admissions = 0;
+    const admission = async () => { admissions++; return admit(); };
+    const pending = read(admission, caller.signal);
+    await settle();
+    const oldSignal = captured;
+    assert.ok(oldSignal);
+    t.mock.timers.tick(10000);
+    assert.deepEqual(await pending, { kind: "unavailable" });
+    assert.equal(oldSignal.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+    const count = dispatches;
+    stalled = undefined;
+    assert.equal((await read(admission, caller.signal)).kind, "ready");
+    assert.equal(dispatches, count + 1);
+    let discarded = false;
+    const late = new Response(new ReadableStream({ cancel() { discarded = true; } }),
+      { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } });
+    previous.resolve(late);
+    await settle();
+    assert.equal(discarded, true);
+    assert.equal(admissions, 3);
+    assert.equal(captured.aborted, false);
   }
 });

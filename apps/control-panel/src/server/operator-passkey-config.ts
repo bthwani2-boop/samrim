@@ -1,6 +1,12 @@
 /** Isolated Operator trust boundary for browser and owner API origins, and session cookies. Identity owns credentials and grants. */
-export const OPERATOR_COOKIE = "bthwani_operator_session";
-export const OPERATOR_REFRESH_COOKIE = "bthwani_operator_refresh";
+import { isolatedIdentityCredentialKey } from "@bthwani/identity";
+
+export function operatorCredentialNames(config: OperatorPasskeyConfig) {
+  return {
+    access: isolatedIdentityCredentialKey(config.identityOrigin, "bthwani_operator_session"),
+    refresh: isolatedIdentityCredentialKey(config.identityOrigin, "bthwani_operator_refresh"),
+  };
+}
 
 export type OperatorPasskeyConfig = Readonly<{
   browserOrigin: string;

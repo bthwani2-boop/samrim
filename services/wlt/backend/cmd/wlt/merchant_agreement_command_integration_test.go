@@ -19,22 +19,25 @@ import (
 // The WLT CI stage supplies a second, fresh disposable owner database and the
 // actual DSH executable already built by the native owner integration runner.
 // No shared development databases, mock standing or alternate business writer.
-func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, merchant string) (*sql.DB, string) {
+func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, merchant, password string) (*sql.DB, string) {
 	t.Helper()
 	const schema = "dsh_test_wlt_agreement"
-	const role = "bthwani_wlt_dsh_fixture"
-	const database = "bthwani_refoundation"
-	db := openTestDB(t, "postgres://"+role+":synthetic-only@127.0.0.1:5432/"+database+"?sslmode=disable")
+	const role = "bthwani_dsh_regression_owner"
+	const database = "bthwani_dsh_regression_test"
+	db := openTestDB(t, walletFixtureDSN(role, database, password))
 	var admitted bool
 	if err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user
- AND EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)=current_user)
+ AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid=d.datdba
+    WHERE d.datname=current_database() AND r.rolname=current_user AND r.rolcanlogin
+    AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid))
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3)`, database, role, schema).Scan(&admitted); err != nil || !admitted {
 		t.Fatalf("fresh isolated DSH fixture admission denied: %v", err)
 	}
 	binary := filepath.Join(root, "bin", "dsh")
 	dir := filepath.Join(root, "services", "dsh")
 	env := []string{"BTHWANI_ISOLATED_TEST_MODE=true", "DSH_DB_HOST=127.0.0.1", "DSH_DB_SCHEMA=" + schema,
-		"REF_POSTGRES_DB=" + database, "REF_POSTGRES_USER=" + role, "REF_POSTGRES_PASSWORD=synthetic-only"}
+		"REF_POSTGRES_DB=" + database, "REF_POSTGRES_USER=" + role, "REF_POSTGRES_PASSWORD=" + password}
 	bootstrap := exec.CommandContext(ctx, binary, "-mode=bootstrap")
 	bootstrap.Dir = dir
 	bootstrap.Env = env
@@ -46,6 +49,8 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	for _, store := range []string{"command-store", "command-rollback", "command-grant", "command-relation", "command-concurrent", "command-decline", "finance-approve", "finance-reject", "finance-pending", "finance-revoked", "finance-relation", "finance-transfer", "proposal-owner", "proposal-lock"} {
 		executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES($1,'wallet-one','command-city','grocery','DIRECT','Synthetic',false)", store)
 	}
+	// WLT's existing readback fixtures must resolve actual DSH Store facts.
+	executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('store-a','wallet-one','command-city','grocery','MARKETPLACE','Synthetic',false),('store-b','wallet-one','command-city','grocery','DIRECT','Synthetic',false),('absent','wallet-one','command-city','grocery','DIRECT','Synthetic',false)")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +109,6 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	}
 	assert(executor, customer, decision("command-store"), "", wallet.ErrAgreementForbidden)
 	assert(executor, "invalid", decision("command-store"), "", wallet.ErrAgreementUnauthorized)
-	assert(reader, merchant, decision("command-store"), "", wallet.ErrAgreementUnconfirmed)
 	assert(owner, merchant, decision("command-store"), "", wallet.ErrAgreementUnconfirmed)
 	assert(executor, merchant, decision("command-store"), "RECORDED", nil)
 	assert(executor, merchant, decision("command-store"), "REPLAYED", nil)
@@ -125,12 +129,10 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		state string
 		err   error
 	}
-	result := make(chan outcome, 1)
-	go func() {
-		state, err := run(executor, merchant, decision("command-rollback"))
-		result <- outcome{state, err}
-	}()
-	waitForWalletQuery(t, ctx, executor, "pg_advisory_xact_lock")
+	result := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
+		state, err := wallet.RecordMerchantAgreementDecision(operationCtx, executor, origin, dshOrigin, merchant, decision("command-rollback"), false)
+		return outcome{state, err}
+	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-rollback'")
 	if err = lock.Commit(); err != nil {
 		t.Fatal(err)
@@ -146,9 +148,9 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	assert(executor, merchant, decision("command-rollback"), "", wallet.ErrAgreementForbidden)
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='command-relation'")
 	assert(executor, merchant, decision("command-relation"), "", wallet.ErrAgreementForbidden)
-	executeFixture(t, ctx, owner, "GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_command")
+	executeFixture(t, ctx, owner, "GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_runtime")
 	assert(executor, merchant, decision("command-grant"), "", wallet.ErrAgreementUnconfirmed)
-	executeFixture(t, ctx, owner, "REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_command")
+	executeFixture(t, ctx, owner, "REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_runtime")
 	var count int
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'command-%'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unauthorized durable writes %d %v", count, err)
@@ -199,7 +201,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 // replacement Identity/DSH servers or second financial fixture are introduced.
 func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, owner, reader, dsh *sql.DB, dshOrigin, identityOrigin, merchant, customer string) {
 	t.Helper()
-	handler, err := wallet.NewHandler(reader, identityOrigin, dshOrigin)
+	handler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +229,16 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 		}
 	}
 	assertReview()
+	t.Run("Merchant read rejects catalog drift", func(t *testing.T) {
+		remove := createFixtureOwnedObject(t, ctx, reader)
+		body := readWallet(t, ctx, server.URL, merchant, path, http.StatusServiceUnavailable)
+		var failure map[string]string
+		if json.Unmarshal(body, &failure) != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("unsafe catalog disclosed Merchant agreement: %s", body)
+		}
+		remove()
+		assertReview()
+	})
 	readWallet(t, ctx, server.URL, customer, path, http.StatusForbidden)
 	readWallet(t, ctx, server.URL, merchant, base+"absent-store/commercial-agreement", http.StatusForbidden)
 	readWallet(t, ctx, server.URL, merchant, base+"command-relation/commercial-agreement", http.StatusServiceUnavailable)
@@ -242,15 +254,13 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-	request.Header.Set("Authorization", "Bearer "+merchant)
-	pending := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
+	pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer "+merchant)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, request)
-		pending <- rec
-	}()
-	waitForWalletQuery(t, ctx, reader, "wlt.latest_commercial_agreement_reviews")
+		return rec
+	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-store'")
 	if err := lock.Rollback(); err != nil {
 		t.Fatal(err)

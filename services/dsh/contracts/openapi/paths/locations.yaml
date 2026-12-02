@@ -3,7 +3,10 @@ paths:
     get:
       operationId: listCurrentCustomerAddresses
       summary: List addresses belonging to the current verified Customer
-      description: Bounded live keyset read. No serviceability or delivery authorization is implied.
+      description: >-
+        Bounded live keyset read of up to 20 addresses. The UTF-8 JSON success
+        representation is bounded to 131072 bytes, including escaped Unicode.
+        No serviceability or delivery authorization is implied.
       security:
         - OpaqueSession: []
       parameters:
@@ -48,7 +51,7 @@ paths:
                 additionalProperties: false
                 required: [actorId, address]
                 properties:
-                  actorId: { type: string, minLength: 1, maxLength: 128 }
+                  actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   address: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
@@ -65,6 +68,8 @@ paths:
         a subsequent edit or changed payload conflicts. The city must be active
         for new writes. Coordinates do not establish delivery eligibility.
         Unknown outcomes are reconciled by retrying the identical resource/version or reading the owner.
+        The UTF-8 JSON request representation is limited to 8192 bytes, independently of
+        the decoded address text limits; valid escaped Unicode is admitted within that bound.
       security:
         - OpaqueSession: []
       parameters:

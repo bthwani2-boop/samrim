@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -91,10 +92,39 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.match(step("backend", "Verify isolated PostgreSQL owners and measure coverage"),
     /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
   assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes(postgresReports));
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes("coverage/owner-postgres/reports.sha256"));
   const sonarProperties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8");
   const goReportPaths = sonarProperties.match(/^sonar\.go\.coverage\.reportPaths=(.+)$/m);
   assert.ok(goReportPaths?.[1].split(",").includes(postgresReports));
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
+});
+
+test("CI runs the canonical fresh owner matrix and measured integrations exactly once, failing closed", () => {
+  const command = step("backend", "Verify isolated PostgreSQL owners and measure coverage");
+  const expected = [
+    "bash tests/infra/test-owner-postgres-output.sh",
+    "pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext default",
+    "bash tests/infra/verify-owner-postgres-ci.sh --coverage",
+  ];
+  assert.deepEqual(command.trim().split(/\r?\n/), expected);
+  const gate = workflow.jobs.backend.steps.find(item => item.name === "Verify isolated PostgreSQL owners and measure coverage");
+  assert.equal(gate.shell, "bash");
+  assert.equal(gate.if, undefined);
+  assert.equal(gate["continue-on-error"], undefined);
+  assert.match(gate.env.BTHWANI_CI_POSTGRES_IMAGE, /^postgis\/postgis:18-3\.7-alpine@sha256:[a-f0-9]{64}$/);
+  // Test orchestration failure propagation only, not PostgreSQL behavior.
+  const fixture = (fail = "") => run(
+    'bash() { printf "bash %s\\n" "$*"; [[ "$*" != "$FAIL_CALL" ]]; }\n' +
+    'pwsh() { printf "pwsh %s\\n" "$*"; [[ "$*" != "$FAIL_CALL" ]]; }',
+    command, { env: { ...process.env, FAIL_CALL: fail } });
+  const success = fixture();
+  assert.equal(success.status, 0);
+  assert.deepEqual(success.output.trim().split("\n"), expected);
+  for (let i = 0; i < expected.length; i++) {
+    const failure = fixture(expected[i].slice(expected[i].indexOf(" ") + 1));
+    assert.notEqual(failure.status, 0, expected[i]);
+    assert.deepEqual(failure.output.trim().split("\n"), expected.slice(0, i + 1));
+  }
 });
 
 test("hosted PostgreSQL owner integration does not build development images", () => {
@@ -108,14 +138,208 @@ test("hosted PostgreSQL owner integration does not build development images", ()
   }
 });
 
-test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", t => {
+test("disposable PostgreSQL stages receive only their native owner workspace", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const stages = [...runner.matchAll(/^start_stage (\S+) \S+ \S+ (\S+)$/gm)].map(match => [match[1], match[2]]);
+  assert.deepEqual(stages, [
+    ["bthwani-ci-identity-pg", "identity"],
+    ["bthwani-ci-discovery-pg", "discovery"],
+    ["bthwani-ci-dsh-orderability-pg", "orderability"],
+    ["bthwani-ci-dsh-captain-pg", "captain"],
+    ["bthwani-ci-identity-operator-pg", "identity"],
+    ["bthwani-ci-identity-webauthn-pg", "identity"],
+    ["bthwani-ci-dsh-merchant-pg", "merchant"],
+    ["bthwani-ci-wlt-pg", "wallet"],
+  ]);
+  const identity = "services/identity/database/schema";
+  const dsh = "services/dsh/database/schema";
+  const expected = {
+    identity: ["bin/identity-session.test", identity],
+    discovery: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+      "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
+    orderability: ["bin/identity", "bin/dsh-storeavailability.test", identity, dsh],
+    captain: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
+    merchant: ["bin/dsh-storeavailability.test", dsh],
+    wallet: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
+      "services/wlt/database/schema", "services/wlt/database/sandbox"],
+  };
+  // This isolates file-copy orchestration, not database/owner acceptance.
+  const fixture = (kind, fail = "") => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture; scratch=/scratch\n' +
+    'docker() { case "$1" in exec) [[ "$2" == fixture && "$3" == mkdir && "$4" == -p ]];; ' +
+    'cp) printf "%s\\n" "$3"; [[ "$3" != "$FAIL_DEST" ]];; *) return 90;; esac; }',
+    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_DEST: fail } });
+  for (const [kind, files] of Object.entries(expected)) {
+    const destinations = files.map(file => "fixture:/agent02/" + file);
+    const success = fixture(kind);
+    assert.equal(success.status, 0, kind);
+    assert.deepEqual(success.output.trim().split("\n"), destinations, kind);
+    for (const destination of destinations) {
+      const failure = fixture(kind, destination);
+      assert.notEqual(failure.status, 0, destination);
+      assert.deepEqual(failure.output.trim().split("\n"), destinations.slice(0, destinations.indexOf(destination) + 1));
+    }
+  }
+  assert.notEqual(fixture("unknown").status, 0);
+  assert.equal(fixture("unknown").output, "");
+});
+
+test("every disposable database is provisioned through a closed owner ACL", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  assert.equal([...runner.matchAll(/CREATE DATABASE /g)].length, 1,
+    "no database creation bypasses the owner provisioning function");
+  const fixture = (command, fail = "", observed = "t") => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture\n' +
+    'docker() { for arg in "$@"; do if [[ "$arg" == "SELECT "* ]]; then printf "%s\\n" "$OBSERVED_ACL"; return 0; fi; ' +
+    'if [[ "$arg" == "CREATE DATABASE "* || "$arg" == "REVOKE ALL ON DATABASE "* || "$arg" == "GRANT CONNECT ON DATABASE "* ]]; then printf "%s\\n" "$arg"; [[ "$arg" != "$FAIL_SQL" ]] || return 1; fi; done; }',
+    command, { env: { ...process.env, FAIL_SQL: fail, OBSERVED_ACL: observed } });
+  const owner = "CREATE DATABASE proof_db OWNER proof_owner TEMPLATE template0;";
+  const revoke = "REVOKE ALL ON DATABASE proof_db FROM PUBLIC;";
+  const grant = "GRANT CONNECT ON DATABASE proof_db TO proof_runtime,proof_sandbox;";
+  const command = "create_fixture_database proof_db proof_owner proof_runtime proof_sandbox";
+  const success = fixture(command);
+  assert.equal(success.status, 0, success.error);
+  assert.deepEqual(success.output.trim().split("\n"), [owner, revoke, grant]);
+  for (const sql of [owner, revoke, grant]) {
+    const failure = fixture(command, sql);
+    assert.notEqual(failure.status, 0, sql);
+    assert.deepEqual(failure.output.trim().split("\n"), [owner, revoke, grant].slice(0, [owner, revoke, grant].indexOf(sql) + 1));
+  }
+  assert.notEqual(fixture(command, "", "f").status, 0, "reject actual ACL drift");
+  assert.notEqual(fixture(command, "", "").status, 0, "reject missing catalog evidence");
+  const noConsumers = fixture("create_fixture_database proof_db proof_owner");
+  assert.equal(noConsumers.status, 0);
+  assert.deepEqual(noConsumers.output.trim().split("\n"), [owner, revoke]);
+  for (const bad of ["create_fixture_database proof_db 'invalid;role'", "create_fixture_database proof_db proof_owner PUBLIC",
+    "create_fixture_database proof_db proof_owner proof_owner", "create_fixture_database proof_db proof_owner proof_runtime proof_runtime"]) {
+    const rejected = fixture(bad);
+    assert.notEqual(rejected.status, 0, bad);
+    assert.equal(rejected.output, "");
+  }
+});
+
+test("all isolated PostgreSQL stages require SCRAM for TCP and socket connections", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
+  for (const source of [runner, fresh]) {
+    assert.doesNotMatch(source, /POSTGRES_HOST_AUTH_METHOD=trust/);
+    assert.match(source, /POSTGRES_HOST_AUTH_METHOD=scram-sha-256/);
+    assert.match(source, /--auth-local=scram-sha-256/);
+    assert.match(source, /--auth-host=scram-sha-256/);
+  }
+  // Test the runner's fail-closed decision only; PostgreSQL behavior is
+  // separately demonstrated by actual psql calls in each native stage.
+  const fixture = (mode) => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture\n' +
+    'docker() { if [[ " $* " == *"PGPASSWORD=incorrect-disposable-proof"* ]]; then ' +
+    'if [[ "$MODE" == wrong-admitted ]]; then printf "1\\n"; return 0; fi; ' +
+    'if [[ "$MODE" == unrelated-error ]]; then printf "network failed\\n"; return 1; fi; ' +
+    'printf "password authentication failed\\n"; return 2; fi; ' +
+    'if [[ "$MODE" == valid-rejected ]]; then return 2; fi; printf "1\\n"; }',
+    'assert_fixture_scram proof_owner proof_db', { env: { ...process.env, MODE: mode } });
+  assert.equal(fixture("correct").status, 0);
+  for (const failure of ["wrong-admitted", "unrelated-error", "valid-rejected"]) {
+    assert.notEqual(fixture(failure).status, 0, failure);
+  }
+});
+
+test("disposable container cleanup is single-owner, explicit and verified", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
+  for (const source of [runner, fresh]) assert.doesNotMatch(source, /--rm\b/);
+  assert.match(fresh, /\$container = Invoke-Docker @\('create'/);
+  assert.match(fresh, /Invoke-Docker @\('start',\$container\)/);
+  assert.match(fresh, /Invoke-Docker @\('rm','-f',\$container\)/);
+  const fixture = (mode, id = "a".repeat(64)) => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'GITHUB_RUN_ID=123; removed=no\n' +
+    'docker() { case "$1" in ' +
+    'ps) [[ "$MODE" != list-failure ]] || return 1; ' +
+    'if [[ "$removed" == no && "$MODE" != absent || "$MODE" == remains ]]; then printf "%s\\n" "$FIXTURE_ID"; fi;; ' +
+    'inspect) [[ "$MODE" != inspect-failure ]] || return 1; ' +
+    'if [[ "$MODE" == foreign ]]; then printf "%s 999\\n" "$FIXTURE_ID"; else printf "%s 123\\n" "$FIXTURE_ID"; fi;; ' +
+    'rm) [[ "$2" == -f && "$3" == "$FIXTURE_ID" ]] || return 98; ' +
+    'printf "remove %s\\n" "$3" >&2; [[ "$MODE" != remove-failure ]] || return 1; removed=yes;; ' +
+    '*) return 99;; esac; }',
+    'remove_owned_container "$FIXTURE_ID"', { env: { ...process.env, MODE: mode, FIXTURE_ID: id } });
+  assert.equal(fixture("valid").status, 0);
+  assert.match(fixture("valid").error, /remove /);
+  assert.equal(fixture("absent").status, 0);
+  for (const mode of ["foreign", "inspect-failure", "list-failure"]) {
+    const result = fixture(mode);
+    assert.notEqual(result.status, 0, mode);
+    assert.doesNotMatch(result.error, /remove /, mode);
+  }
+  for (const mode of ["remove-failure", "remains"]) assert.notEqual(fixture(mode).status, 0, mode);
+  const invalid = fixture("valid", "other-container");
+  assert.notEqual(invalid.status, 0);
+  assert.doesNotMatch(invalid.error, /remove /);
+});
+
+test("deferred Go cases require actual same-candidate owner execution", t => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-deferred-tests-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const revision = "a".repeat(40);
+  const files = ["deferred.tsv", "fresh.tsv", "measured.tsv"].map(name => join(root, name));
+  const receipt = (file, names, sha = revision) => writeFileSync(file, ["revision\t" + sha, ...names, ""].join("\n"));
+  const history = "owner/store\tTestCityPolicyHistoryRealPostgres";
+  const publication = "owner/store\tTestOperatorPublicationReviewRealPostgres";
+  const fresh = "owner/wlt\tTestFreshWalletRuntimeAdmission";
+  const sub = "owner/identity\tTestIdentity/child";
+  const verify = () => run('source tests/infra/verify-owner-postgres-ci.sh',
+    'verify_deferred_owner_tests "$DEFERRED" "$FRESH" "$MEASURED" "$REVISION"', {
+      env: { ...process.env, DEFERRED: files[0].replaceAll("\\", "/"), FRESH: files[1].replaceAll("\\", "/"),
+        MEASURED: files[2].replaceAll("\\", "/"), REVISION: revision },
+    });
+  receipt(files[0], [history, publication, fresh, sub]);
+  receipt(files[1], [fresh]);
+  receipt(files[2], [history, publication, sub, "owner/store\tTestAlreadyPassed"]);
+  assert.equal(verify().status, 0);
+  for (const invalid of [
+    [history, sub], [history, publication, "owner/identity\tTestIdentity"],
+    [history, publication, "owner/other\tTestIdentity/child"],
+  ]) {
+    receipt(files[2], invalid);
+    assert.notEqual(verify().status, 0);
+  }
+  receipt(files[2], [history, publication, sub], "b".repeat(40));
+  assert.notEqual(verify().status, 0);
+  receipt(files[2], [history, publication, sub, "malformed"]);
+  assert.notEqual(verify().status, 0);
+  receipt(files[2], [history, publication, sub]);
+  receipt(files[0], [history, publication, fresh, sub, sub]);
+  assert.notEqual(verify().status, 0);
+  receipt(files[0], [history, publication, fresh, sub]);
+  rmSync(files[1]);
+  assert.notEqual(verify().status, 0);
+});
+
+test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  mkdirSync(join(cwd, "coverage", "owner-postgres"), { recursive: true });
-  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out", "owner-postgres/dsh-storeavailability.test-1.out"]
+  const folder = join(cwd, "coverage", "owner-postgres");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(join(cwd, "tests", "infra"), { recursive: true });
+  writeFileSync(join(cwd, "tests", "infra", "verify-owner-postgres-ci.sh"),
+    readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url)));
+  const reports = ["lcov.info", "identity-go.out", "dsh-go.out", "wlt-go.out"]
     .map(name => join(cwd, "coverage", name));
+  const profile = "mode: atomic\nexample.invalid/fixture.go:1.1,1.2 1 1\n";
+  const names = ["identity.test-1.out", "dsh.test-2.out"];
+  const receipt = join(folder, "reports.sha256");
+  const manifest = [...names].sort().map(name => createHash("sha256").update(profile).digest("hex") + " *" + name).join("\n") + "\n";
   const check = () => run("", step("sonar", "Require every coverage report"), { cwd });
   for (const report of reports) writeFileSync(report, "fixture");
+  for (const name of names) writeFileSync(join(folder, name), profile);
+  const seal = () => run("", 'source tests/infra/verify-owner-postgres-ci.sh\ncd coverage/owner-postgres\n' +
+    'mapfile -t receipts < <(sha256sum --binary -- ' + names.join(" ") + ')\n' +
+    'seal_owner_profiles . ' + names.length + ' "${receipts[@]}"', { cwd });
+  assert.equal(seal().status, 0);
+  assert.equal(readFileSync(receipt, "utf8"), manifest);
+  assert.notEqual(seal().status, 0, "refuse replacement of producer receipt");
   assert.equal(check().status, 0);
   for (const report of reports) {
     rmSync(report);
@@ -124,4 +348,83 @@ test("Sonar requires nonempty JavaScript, Go and isolated PostgreSQL coverage", 
     assert.notEqual(check().status, 0);
     writeFileSync(report, "fixture");
   }
+  for (const path of [receipt, ...names.map(name => join(folder, name))]) {
+    const original = readFileSync(path);
+    rmSync(path);
+    assert.notEqual(check().status, 0, "missing " + path);
+    writeFileSync(path, "");
+    assert.notEqual(check().status, 0, "empty " + path);
+    writeFileSync(path, original);
+  }
+  writeFileSync(join(folder, names[0]), profile.replace("1 1", "1 2"));
+  assert.notEqual(check().status, 0, "altered report");
+  writeFileSync(join(folder, names[0]), profile);
+  const extra = join(folder, "extra.out");
+  writeFileSync(extra, profile);
+  assert.notEqual(check().status, 0, "unrecorded report");
+  rmSync(extra);
+  for (const invalid of [manifest + manifest, manifest.replace(names[0], "../" + names[0]), manifest + "invalid\n"]) {
+    writeFileSync(receipt, invalid);
+    assert.notEqual(check().status, 0, "invalid receipt");
+  }
+  writeFileSync(receipt, manifest);
+  assert.equal(check().status, 0);
+});
+
+test("CI admits one route for development PRs and main pushes", () => {
+  assert.deepEqual(workflow.on, {
+    push: { branches: ["main"] },
+    pull_request: { branches: ["main"] },
+  });
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref"));
+  assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  assert.equal(workflow.jobs.sonar.if,
+    expression("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"));
+});
+
+test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
+  const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
+  assert.deepEqual(codeql.on.push.branches, ["main"]);
+  assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
+  assert.ok(codeql.on.schedule.length);
+  assert.ok(Object.hasOwn(codeql.on, "workflow_dispatch"));
+  assert.deepEqual(codeql.permissions, { contents: "read" });
+  assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
+  const scan = codeql.jobs.analyze;
+  assert.deepEqual(scan.permissions, { contents: "read", "security-events": "write" });
+  assert.equal(scan.if, expression("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.equal(scan.strategy["fail-fast"], false);
+  assert.deepEqual(scan.strategy.matrix.include, [
+    { language: "actions", "build-mode": "none" },
+    { language: "go", "build-mode": "autobuild" },
+    { language: "javascript-typescript", "build-mode": "none" },
+    { language: "python", "build-mode": "none" },
+  ]);
+  assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
+  assert.equal(scan.steps[0].with["persist-credentials"], false);
+  const check = scan.steps.find(item => item.name === "Verify exact candidate").run;
+  const checkout = (head, status) => run(
+    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS";; *) return 99;; esac; }',
+    check, { env: { ...process.env, CODEQL_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: status } });
+  assert.equal(checkout("candidate", "").status, 0);
+  assert.notEqual(checkout("different", "").status, 0);
+  assert.notEqual(checkout("candidate", "dirty").status, 0);
+  const go = scan.steps.find(item => item.name === "Set up pinned Go");
+  assert.equal(go.if, expression("matrix.language == 'go'"));
+  assert.equal(go.with["go-version-file"], ".go-version");
+  const init = scan.steps.find(item => item.name === "Initialize CodeQL");
+  const analyze = scan.steps.find(item => item.name === "Perform CodeQL analysis");
+  assert.match(init.uses, /^github\/codeql-action\/init@[a-f0-9]{40}$/);
+  assert.equal(analyze.uses, init.uses.replace("/init@", "/analyze@"));
+  assert.deepEqual(init.with, {
+    languages: expression("matrix.language"), "build-mode": expression("matrix.build-mode"), queries: "security-extended",
+  });
+  assert.deepEqual(analyze.with, {
+    category: "/language:" + expression("matrix.language"),
+    ref: expression("github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref"),
+    sha: expression("env.CODEQL_SOURCE_SHA"), "wait-for-processing": true,
+  });
+  assert.equal(Object.hasOwn(scan, "continue-on-error"), false);
+  assert.ok(scan.steps.every(item => !Object.hasOwn(item, "continue-on-error")));
 });

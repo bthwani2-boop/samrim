@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
 
@@ -18,7 +19,7 @@ type PostgresInterestRepository struct {
 }
 
 func NewPostgresInterestRepository(db *sql.DB, schema string) (*PostgresInterestRepository, error) {
-	if db == nil || len(schema) > 63 || !isolatedSchema.MatchString(schema) {
+	if db == nil || !ownerschema.Isolated(schema) {
 		return nil, ErrInvalidChange
 	}
 	return &PostgresInterestRepository{db: db, schema: schema}, nil
@@ -45,6 +46,9 @@ func scanInterest(scanner interface{ Scan(...any) error }) (Interest, error) {
 		&plate, &row.PhoneType, &row.Experienced, &row.ExperienceDetails, &row.Contacted, &created)
 	if err != nil {
 		return Interest{}, err
+	}
+	if !validInterestID(row.ID) {
+		return Interest{}, ErrOwnerUnavailable
 	}
 	if plate.Valid {
 		row.PlateRegistered = &plate.Bool
@@ -91,7 +95,7 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	return page, nil
 }
 func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string) (Interest, error) {
-	if r == nil || r.db == nil || id < 1 || !identityaccess.ValidActorID(actorID) {
+	if r == nil || r.db == nil || !validInterestID(id) || !identityaccess.ValidActorID(actorID) {
 		return Interest{}, ErrInvalidChange
 	}
 	row, err := scanInterest(r.db.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest

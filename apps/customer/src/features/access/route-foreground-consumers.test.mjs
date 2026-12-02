@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+test("Customer admission, checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
+  const paths = [
+    "./identity-gate.tsx",
+    "../addresses/addresses-screen.tsx",
+    "../checkout/delivery-address-review.tsx",
+    "../checkout/checkout-review-form.tsx",
+    "../multi-store-checkout/multi-store-checkout-screen.tsx",
+    "../discovery/favorite-stores.tsx",
+    "../cart/use-cart-foreground.ts",
+    "../wallet/wallet-screen.tsx",
+    "../wallet/wallet-screen.web.tsx",
+    "../../../app/notifications/index.tsx",
+  ];
+  for (const path of paths) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /useFocusEffect\(useCallback\(\(\)\s*=>\s*\{?\s*(?:return\s+)?bindRouteForeground\(/, path);
+    assert.doesNotMatch(source, /AppState\.addEventListener|document\.addEventListener|window\.addEventListener|AppState\.currentState|document\.hasFocus/, path);
+  }
+  const sharing = readFileSync(new URL("../sharing/store-share-button.tsx", import.meta.url), "utf8");
+  assert.match(sharing, /useFocusEffect\(/);
+  assert.match(sharing, /bindRouteForeground\(/);
+  assert.doesNotMatch(sharing, /AppState\.addEventListener|window\.addEventListener|document\.addEventListener/);
+});

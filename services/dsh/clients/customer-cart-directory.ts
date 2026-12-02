@@ -1,4 +1,5 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -16,10 +17,9 @@ export type CustomerCartDirectory = Readonly<{
 }>;
 
 const pageLimit = 20;
-const bearerRule = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
-function storeId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
-}
+// Twenty 120-scalar Store names and 64-character IDs, including JSON
+// escapes, cursor, actor and envelope, fit within this owner wire ceiling.
+export const customerCartDirectoryMaxBytes = 64 * 1024;
 function positiveInteger(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
@@ -31,7 +31,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
   const value = ownerRecord(raw);
   if (!value || !exactOwnerKeys(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
   const { storeId: id, storeName, version, lineCount } = value;
-  if (!storeId(id) || id <= previous || typeof storeName !== "string" ||
+  if (!isPublicId(id) || id <= previous || typeof storeName !== "string" ||
       [...storeName].length > 120 || /\p{Cs}/u.test(storeName) ||
       !positiveInteger(version) || !positiveInteger(lineCount, pageLimit)) return invalid();
   return { storeId: id, storeName, version, lineCount };
@@ -39,7 +39,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
 
 export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
   const value = ownerRecord(raw);
-  if (!validOwnerActorId(actor) || (after !== "" && !storeId(after)) || !value) return invalid();
+  if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
   if (!exactOwnerKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
       value.actorId !== actor) return invalid();
@@ -60,15 +60,15 @@ export function parseCustomerCartDirectory(raw: unknown, actor: string, after = 
 export async function listCurrentCustomerCarts(
   origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal,
 ): Promise<CustomerCartDirectory> {
-  if (typeof bearer !== "string" || !bearerRule.test(bearer) || !validOwnerActorId(actor)) {
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(actor)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
-  if (after !== undefined && !storeId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
   const match = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
   if (!match || Number(match[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   const operation = dshOperations.listCurrentCustomerCarts;
   const path = after === undefined ? operation.path : `${operation.path}?after=${after}`;
-  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal);
+  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCartDirectoryMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCartDirectory(value, actor, after);
 }

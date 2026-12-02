@@ -1,10 +1,10 @@
 -- Fresh, disposable DSH schema. Owner: Captain standing, audit, applications.
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
 CREATE TABLE __SCHEMA__.captain_standing (
-    actor_id text PRIMARY KEY CHECK (char_length(actor_id) BETWEEN 1 AND 128),
+    actor_id text PRIMARY KEY CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     status text NOT NULL CHECK (status IN ('PENDING','APPROVED','SUSPENDED','REVOKED')),
-    version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
-    changed_by_actor text NOT NULL CHECK (char_length(trim(changed_by_actor)) BETWEEN 1 AND 128),
+    version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND CASE status WHEN 'REVOKED' THEN 9007199254740991 WHEN 'SUSPENDED' THEN 9007199254740990 ELSE 9007199254740989 END),
+    changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -12,17 +12,18 @@ CREATE TABLE __SCHEMA__.captain_standing_commands (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
-    resulting_version bigint NOT NULL CHECK (resulting_version >= 2),
+    resulting_version bigint NOT NULL CHECK (resulting_version BETWEEN 2 AND 9007199254740991),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (actor_id, operation_id)
 );
 CREATE TABLE __SCHEMA__.captain_standing_audit (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,
-    version bigint NOT NULL CHECK (version >= 2),
+    version bigint NOT NULL CHECK (version BETWEEN 2 AND 9007199254740991),
     operation_id text NOT NULL,
     previous_status text NOT NULL CHECK (previous_status IN ('PENDING','APPROVED','SUSPENDED','REVOKED')),
     new_status text NOT NULL CHECK (new_status IN ('APPROVED','SUSPENDED','REVOKED')),
-    acting_actor_id text NOT NULL CHECK (char_length(trim(acting_actor_id)) BETWEEN 1 AND 128),
+    CHECK (version <= CASE new_status WHEN 'REVOKED' THEN 9007199254740991 WHEN 'SUSPENDED' THEN 9007199254740990 ELSE 9007199254740989 END),
+    acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     changed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (actor_id, version),
@@ -43,7 +44,7 @@ BEFORE DELETE ON __SCHEMA__.captain_standing
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
 CREATE TABLE __SCHEMA__.captain_interest (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991 NO CYCLE) PRIMARY KEY CHECK (id BETWEEN 1 AND 9007199254740991),
   name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 4 AND 100),
   phone text NOT NULL UNIQUE CHECK (phone ~ '^7[0-9]{8}$'),
   city text NOT NULL CHECK (char_length(trim(city)) BETWEEN 2 AND 80),
@@ -54,7 +55,7 @@ CREATE TABLE __SCHEMA__.captain_interest (
   experienced boolean NOT NULL,
   experience_details text NOT NULL DEFAULT '' CHECK (char_length(experience_details) <= 200),
   contacted_at timestamptz,
-  contacted_by_actor text,
+  contacted_by_actor text CHECK (__SCHEMA__.valid_actor_id(contacted_by_actor)),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CHECK ((vehicle_type IN ('MOTORCYCLE','ELECTRIC')) = (plate_registered IS NOT NULL)),
   CHECK (experienced OR experience_details = ''),

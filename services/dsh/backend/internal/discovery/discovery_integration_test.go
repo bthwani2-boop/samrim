@@ -24,8 +24,8 @@ func newDiscoveryTestOwner(t *testing.T) *Owner {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 		t.Skip("requires explicitly isolated owner PostgreSQL")
 	}
-	if os.Getenv("REF_POSTGRES_DB") != "bthwani_refoundation" ||
-		os.Getenv("REF_POSTGRES_USER") != "bthwani_ci" ||
+	if os.Getenv("REF_POSTGRES_DB") != "bthwani_dsh_regression_test" ||
+		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" ||
 		os.Getenv("DSH_DB_HOST") != "127.0.0.1" ||
 		os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
 		t.Fatal("refusing noncanonical disposable health fixture")
@@ -38,11 +38,13 @@ func newDiscoveryTestOwner(t *testing.T) *Owner {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var isolated bool
-	if err := db.QueryRowContext(ctx, `SELECT current_database()='bthwani_refoundation'
-		AND current_user='bthwani_ci'
-		AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=pg_roles.oid)
-		FROM pg_catalog.pg_roles WHERE rolname=current_user`).Scan(&isolated); err != nil || !isolated {
+	if err := db.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_regression_test'
+		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
+		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND d.datdba=r.oid AND r.rolcanlogin
+		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+		WHERE r.rolname=current_user`).Scan(&isolated); err != nil || !isolated {
 		t.Fatalf("disposable fixture principal not proven: %v", err)
 	}
 	var nonce [16]byte
@@ -365,7 +367,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	owner, server := seededDiscoveryFixture(t)
 	ctx := t.Context()
 	table := owner.Schema + ".public_revision"
-	store := owner.Schema + ".stores"
+	offer := owner.Schema + ".offers"
 	setRevision := func(v int64) {
 		t.Helper()
 		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+table+" SET revision=$1 WHERE singleton", v); err != nil {
@@ -379,17 +381,17 @@ func testPublicRevisionDomain(t *testing.T) {
 			t.Fatalf("revision readback=%d, want=%d, error=%v", got, want, err)
 		}
 	}
-	setName := func(name string) {
+	setPrice := func(price int64) {
 		t.Helper()
-		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+store+" SET name=$1 WHERE id='market-sanaa'", name); err != nil {
+		if _, err := owner.DB.ExecContext(ctx, "UPDATE "+offer+" SET price_yer=$1 WHERE id='of-flour'", price); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readName := func(want string) {
+	readPrice := func(want int64) {
 		t.Helper()
-		var got string
-		if err := owner.DB.QueryRowContext(ctx, "SELECT name FROM "+store+" WHERE id='market-sanaa'").Scan(&got); err != nil || got != want {
-			t.Fatalf("Store readback=%q, want=%q, error=%v", got, want, err)
+		var got int64
+		if err := owner.DB.QueryRowContext(ctx, "SELECT price_yer FROM "+offer+" WHERE id='of-flour'").Scan(&got); err != nil || got != want {
+			t.Fatalf("Offer price readback=%d, want=%d, error=%v", got, want, err)
 		}
 	}
 	paths := []string{"/v1/public/cities?limit=1", "/v1/public/verticals?city_id=sanaa&limit=1", "/v1/public/stores?city_id=sanaa&limit=1", "/v1/public/stores/market-sanaa/offers?limit=1"}
@@ -440,13 +442,13 @@ func testPublicRevisionDomain(t *testing.T) {
 		}
 		readRevision(maxSafeRevision)
 	}
-	const sentinel = "Unchanged isolated revision sentinel"
-	setName(sentinel)
+	const sentinel int64 = 77777
+	setPrice(sentinel)
 	if err := owner.ImportSynthetic(ctx); err == nil {
 		t.Fatal("terminal revision silently advanced")
 	}
 	readRevision(maxSafeRevision)
-	readName(sentinel)
+	readPrice(sentinel)
 	// The disposable fixture alone models an older/corrupt schema to prove
 	// fail-closed reads. No retained schema or data is changed by this test.
 	if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+table+" DROP CONSTRAINT public_revision_revision_check"); err != nil {
@@ -459,7 +461,7 @@ func testPublicRevisionDomain(t *testing.T) {
 			t.Fatalf("invalid persisted revision %d admitted write", bad)
 		}
 		readRevision(bad)
-		readName(sentinel)
+		readPrice(sentinel)
 	}
 	if _, err := owner.DB.ExecContext(ctx, "DELETE FROM "+table+" WHERE singleton"); err != nil {
 		t.Fatal(err)
@@ -468,7 +470,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	if err := owner.ImportSynthetic(ctx); err == nil {
 		t.Fatal("missing revision row admitted owner mutation")
 	}
-	readName(sentinel)
+	readPrice(sentinel)
 }
 
 func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T) {
@@ -505,12 +507,23 @@ func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T
 }
 
 func TestRegressionFixtureDatabaseAdmission(t *testing.T) {
-	if !isRegressionFixtureDatabase("bthwani_refoundation") {
-		t.Fatal("disposable database denied")
-	}
-	for _, database := range []string{"bthwani_dsh_dev", "bthwani_dsh_boundary_fixture", "bthwani_identity_dev", "bthwani_wlt_dev", "postgres", ""} {
-		if isRegressionFixtureDatabase(database) {
-			t.Errorf("regression writes admitted to %q", database)
+	for _, tc := range []struct {
+		database, role string
+		want           bool
+	}{
+		{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", true},
+		{"bthwani_dsh_regression_test", "bthwani_ci", false},
+		{"bthwani_refoundation", "bthwani_ci", false},
+		{"bthwani_dsh_regression_test", "bthwani_wlt_dsh_fixture", false},
+		{"bthwani_dsh_dev", "bthwani_dsh_owner", false},
+		{"bthwani_dsh_boundary_fixture", "bthwani_dsh_regression_owner", false},
+		{"bthwani_identity_dev", "bthwani_dsh_regression_owner", false},
+		{"bthwani_wlt_dev", "bthwani_dsh_regression_owner", false},
+		{"postgres", "bthwani_dsh_regression_owner", false},
+		{"", "", false},
+	} {
+		if got := regressionFixturePrincipal(tc.database, tc.role); got != tc.want {
+			t.Errorf("regression admission %q/%q: got %t want %t", tc.database, tc.role, got, tc.want)
 		}
 	}
 }

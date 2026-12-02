@@ -108,3 +108,34 @@ test("notification pages and receipts admit exact data snapshots, never property
   incoming.items[0].read=true;
   assert.deepEqual(accepted,page);
 });
+
+test("complete first-page readback accounts for every unread notification; later pages are partial", () => {
+  const empty = { actorId: actor, items: [], unreadCount: 0 };
+  assert.deepEqual(parseNotificationPage(empty, actor), empty);
+  for (const bad of [
+    { ...empty, unreadCount: 1 },
+    { ...page, unreadCount: 3 },
+    { ...page, items: [{ ...first, read: true }, { ...last, read: true }] },
+  ]) assert.throws(() => parseNotificationPage(bad, actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  const complete = { ...page, items: [{ ...first, read: true }, last], unreadCount: 1 };
+  assert.deepEqual(parseNotificationPage(complete, actor), complete);
+  const entries = Array.from({ length: 20 }, (_, i) => item(29 - i));
+  assert.deepEqual(parseNotificationPage({ actorId: actor, items: entries, unreadCount: 20 }, actor).items, entries);
+  assert.throws(() => parseNotificationPage({ actorId: actor, items: entries, unreadCount: 21 }, actor), { status: 502 });
+  const partial = { actorId: actor, items: entries, unreadCount: 21, nextCursor: entries.at(-1).id };
+  assert.deepEqual(parseNotificationPage(partial, actor), partial);
+  const older = { actorId: actor, items: [], unreadCount: 21 };
+  assert.deepEqual(parseNotificationPage(older, actor, partial.nextCursor), older);
+});
+
+test("contradictory complete notification readback fails closed at the SDK transport", async t => {
+  const bad = { actorId: actor, items: [], unreadCount: 1 };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([String(url), init.method]);
+    return reply(bad);
+  });
+  await assert.rejects(listActorNotifications(origin, bearer, actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(await listActorNotifications(origin, bearer, actor, last.id), bad);
+  assert.deepEqual(calls, [[origin + path, "GET"], [origin + path + "?after=" + last.id, "GET"]]);
+});

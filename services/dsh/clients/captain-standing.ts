@@ -1,6 +1,8 @@
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH current standing is separate from the Identity Captain role. */
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
@@ -29,15 +31,24 @@ export class CaptainStandingError extends Error {
   }
 }
 
+// DSH owns the exact numeric domain and reserves the final safety revisions.
+export function captainStandingVersionValid(status: string, version: unknown): version is number {
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) return false;
+  switch (status) {
+    case "PENDING": case "APPROVED": return version <= Number.MAX_SAFE_INTEGER - 2;
+    case "SUSPENDED": return version <= Number.MAX_SAFE_INTEGER - 1;
+    case "REVOKED": return true;
+    default: return false;
+  }
+}
+
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
-  if (!validOwnerActorId(actorId) || !value || typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).length !== 3 ||
-    !["actorId", "status", "version"].every(key => Object.hasOwn(record, key))) throw invalid();
+  const record = ownerRecord(value);
+  if (!isIdentityActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
-    typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw invalid();
+    !captainStandingVersionValid(status, version)) throw invalid();
   return { actorId, status, version };
 }
 
@@ -51,8 +62,8 @@ async function currentStanding(
   origin: string, bearer: string, operation: CurrentOperation, actorId: string, signal?: AbortSignal,
 ): Promise<unknown> {
   // Actor context binds the reply, not authority. Only the owner authorizes the bearer.
-  if (!validOwnerActorId(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
-  if (typeof bearer !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(bearer)) {
+  if (!isIdentityActorId(actorId)) throw new CaptainStandingError(400, "INVALID_REQUEST");
+  if (!isIdentityCredential(bearer)) {
     throw new CaptainStandingError(401, "UNAUTHORIZED");
   }
 

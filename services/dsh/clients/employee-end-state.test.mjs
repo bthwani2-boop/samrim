@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { listCompanyEmployees, listMerchantEmployees, parseEmployeePage } from "./employees.ts";
 
 const id="00000000-0000-4000-8000-000000000001";
-const record={id,displayName:"Synthetic",department:"Ops",jobTitle:"Staff",startDate:"2026-01-01",endDate:null};
+const record={id,displayName:"Synthetic",department:"Ops",jobTitle:"Staff",startDate:"2026-01-01",endDate: null, version: 1};
 const ended={...record,endDate:"2027-01-01"};
 const owner="http://127.0.0.1:3202";
 const token=Buffer.alloc(32,7).toString("base64url");

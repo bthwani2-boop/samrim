@@ -104,27 +104,34 @@ test("app config must use the registered imported factory and exact SSR options"
     [replace("maps: true", "maps: true, maps: true"), /unadmitted app option/],
   ]) mutate(app + "app.config.ts", change, expected);
 });
-test("Metro must use the actual Expo CJS loader and default assignment", () => {
-  const valid = 'const { getDefaultConfig } = require("expo/metro-config");\nmodule.exports = getDefaultConfig(__dirname);';
+test("Metro preserves native defaults and watches only application dependencies", () => {
+  const valid = readFileSync(join(root, app, "metro.config.cjs"), "utf8");
   for (const invalid of [
     "", "module.exports = {};", valid.replace("module.exports =", "// module.exports ="),
     valid.replace("const ", "let "),
     valid.replace("{ getDefaultConfig }", "{ getDefaultConfig, other }"),
-    valid.replace("{ getDefaultConfig }", "getDefaultConfig"),
-    valid.replace("{ getDefaultConfig }", "{ other: getDefaultConfig }"),
     valid.replace('require("expo/metro-config")', 'load("expo/metro-config")'),
-    valid.replace('require("expo/metro-config")', 'require("other")'),
-    valid.replace('require("expo/metro-config")', 'require("expo/metro-config", other)'),
+    valid.replace('require("node:path")', 'require("other")'),
     valid.replace("module.exports =", "module.exports +="),
     valid.replace("module.exports", 'module["exports"]'),
-    valid.replace("module.exports", "other.exports"),
-    valid.replace("module.exports", "module.other"),
     valid.replace("getDefaultConfig(__dirname)", "other(__dirname)"),
     valid.replace("getDefaultConfig(__dirname)", "getDefaultConfig()"),
-    valid.replace("__dirname", "otherDir"),
     valid.replace("getDefaultConfig(__dirname)", 'getDefaultConfig("dir")'),
-    valid.replace('const { getDefaultConfig } = require("expo/metro-config");', 'const { getDefaultConfig } = require("expo/metro-config"), other = 1;'),
-  ]) mutate(app + "metro.config.cjs", () => invalid, /must use native Expo Metro defaults/);
+    valid.replace("watchFolders:", "other:"),
+    valid.replace("../../packages", "../../node_modules"),
+    valid.replace("../../services/dsh/clients", "../../services/dsh"),
+    valid.replace('    resolve(__dirname, "../../services/wlt/clients"),', ""),
+  ]) mutate(app + "metro.config.cjs", () => invalid, /must preserve native Expo Metro defaults and scoped watch roots/);
+});
+test("actual Metro configs keep shared source watch coverage without crawling the dependency store", () => {
+  for (const name of ["customer", "merchant", "captain"]) {
+    const base = join(root, "apps", name);
+    const config = createRequire(join(base, "package.json"))("./metro.config.cjs");
+    const expected = [join(root, "packages"), join(root, "services/dsh/clients"), join(root, "services/identity/clients")];
+    if (name !== "captain") expected.push(join(root, "services/wlt/clients"));
+    assert.deepEqual(config.watchFolders, expected);
+    assert.equal(config.projectRoot, base);
+  }
 });
 test("appearance requires the shared factory, persistent key and native storage", () => {
   for (const [change, expected] of [

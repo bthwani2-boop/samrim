@@ -1,4 +1,4 @@
-import { type CustomerCartDirectory, DshPublicError, isCustomerCartStoreId, listCurrentCustomerCarts } from "@bthwani/dsh";
+import { type CustomerCartDirectory, DshPublicError, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
@@ -67,7 +67,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string): Promise<DirectoryResult> {
     return withinRead(caller, async signal => {
-      if (after !== undefined && !isCustomerCartStoreId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+      if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
       const before = await verify(signal, actor);
       const result = await exchange(before.session, after, signal, verify);
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);

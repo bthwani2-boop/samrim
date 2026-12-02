@@ -26,9 +26,11 @@ func verifyAgreementDecisions(t *testing.T, ctx context.Context, owner, reader, 
 	call := func(operation, decision, actor string) (string, error) {
 		return run(executor, "store-a", 2, proposal, operation, decision, actor, reason)
 	}
-	_, err := run(reader, "store-a", 2, proposal, "decision-denied-001", "ACCEPTED", "merchant-a", reason)
-	assertSQLState(t, err, "42501")
-	_, err = run(executor, "store-a", 1, "proposal-op-0001", "decision-stale-001", "ACCEPTED", "merchant-a", reason)
+	withoutRuntimeExecute(t, ctx, owner, "wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)", func() {
+		_, err := run(reader, "store-a", 2, proposal, "decision-denied-001", "ACCEPTED", "merchant-a", reason)
+		assertSQLState(t, err, "42501")
+	})
+	_, err := run(executor, "store-a", 1, "proposal-op-0001", "decision-stale-001", "ACCEPTED", "merchant-a", reason)
 	assertSQLState(t, err, "40001")
 	_, err = run(executor, "store-a", 2, "wrong-proposal", "decision-invalid-001", "ACCEPTED", "merchant-a", reason)
 	assertSQLState(t, err, "23514")

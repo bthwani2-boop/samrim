@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
 // MerchandiseEstimate is an owner-derived read-only amount for one current
@@ -71,8 +74,7 @@ func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 }
 
 func validExpectedVersion(r *http.Request) (int64, bool) {
-	if !resourceRule.MatchString(r.PathValue("storeID")) || r.URL.ForceQuery ||
-		r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !publicid.Valid(r.PathValue("storeID")) {
 		return 0, false
 	}
 	// Reject malformed encoded selectors; URL.Query silently drops errors.
@@ -99,7 +101,7 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	token := tokenOf(r)
+	token, _ := identityaccess.Bearer(r.Header)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -119,12 +121,12 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cart.Version != expectedVersion {
-		fail(w, http.StatusConflict, "CART_VERSION_CONFLICT")
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	estimate, code := estimateFromSnapshot(cart)
 	if code != "" {
-		fail(w, http.StatusConflict, code)
+		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if err = tx.Commit(); err != nil {

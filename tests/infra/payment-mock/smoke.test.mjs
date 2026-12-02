@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { requestFunding, verifyProvider } from "./smoke.mjs";
+import { capturePaymentProof, requestFunding, verifyProvider } from "./smoke.mjs";
 
 async function localServer(t, handler) {
   const server = createServer(handler);
@@ -39,6 +42,65 @@ function serveFixtures(transform = response => response, missingHeaders = {}) {
     res.end(response.wireBody ?? JSON.stringify(response.jsonBody));
   };
 }
+
+test("native Git proof admits unrelated commits but rejects changed proof or image inputs", t => {
+  const repo = mkdtempSync(join(tmpdir(), "bthwani-payment-proof-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const owner = join(repo, "payment");
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args],
+    { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim();
+  const commit = message => {
+    git("add", "--", ".");
+    git("-c", "user.name=Payment Proof", "-c", "user.email=payment-proof@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "--quiet");
+  mkdirSync(owner);
+  cpSync(directory, join(owner, "mappings"), { recursive: true });
+  writeFileSync(join(owner, "Dockerfile"), "FROM scratch\n");
+  writeFileSync(join(owner, ".dockerignore"), "**\n!mappings/cash-in-*.json\n");
+  writeFileSync(join(owner, "smoke.mjs"), "// fixture proof\n");
+  writeFileSync(join(repo, ".gitignore"), "payment/mappings/ignored.json\n");
+  writeFileSync(join(repo, ".node-version"), process.versions.node + "\n");
+  const revision = commit("image inputs");
+  const proof = capturePaymentProof(owner, revision);
+  writeFileSync(join(repo, "unrelated.txt"), "peer work\n");
+  const peer = commit("unrelated work");
+  assert.notEqual(peer, revision);
+  assert.equal(proof.verifyCurrent(), peer);
+
+  const ignored = join(owner, "mappings", "ignored.json");
+  writeFileSync(ignored, "{}");
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_IGNORED_FIXTURE/);
+  rmSync(ignored);
+  const untracked = join(owner, "unexpected.mjs");
+  writeFileSync(untracked, "// untracked proof input\n");
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_DIRTY/);
+  rmSync(untracked);
+
+  const source = join(owner, "smoke.mjs");
+  writeFileSync(source, "// changed proof\n");
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_DIRTY/);
+  commit("changed proof");
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  const next = capturePaymentProof(owner, revision);
+  const accepted = join(owner, "mappings", "cash-in-accepted-01.json");
+  const mapping = JSON.parse(readFileSync(accepted, "utf8"));
+  mapping.response.jsonBody.amountYer = "999";
+  writeFileSync(accepted, JSON.stringify(mapping));
+  assert.throws(() => next.verifyCurrent(), /PAYMENT_PROOF_INPUTS_DIRTY/);
+  assert.equal(next.cases.get("cash-in-accepted-01").jsonBody.amountYer, "17");
+  commit("changed image input");
+  assert.throws(() => next.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  assert.throws(() => capturePaymentProof(owner, revision), /PAYMENT_BUILD_INPUTS_CHANGED/);
+  const updated = capturePaymentProof(owner, git("rev-parse", "HEAD"));
+  writeFileSync(join(repo, ".node-version"), "0.0.0\n");
+  assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_DIRTY/);
+  commit("changed toolchain");
+  assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  assert.throws(() => capturePaymentProof(owner, git("rev-parse", "HEAD")), /PAYMENT_NODE_VERSION/);
+});
 
 test("direct loopback client distinguishes connected deadline, refusal, reset and partial response", async t => {
   const port = await localServer(t, async (req, res) => {

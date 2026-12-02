@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -31,7 +32,7 @@ func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Han
 		return public, nil
 	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) {
+		!ownerschema.Isolated(schema) {
 		return nil, fmt.Errorf("protected Store operations require a dedicated dsh_test_* database schema")
 	}
 	listen := os.Getenv("DSH_LISTEN_ADDR")
@@ -93,7 +94,7 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 		return public, nil
 	}
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!isolatedDSHSchema.MatchString(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
+		!ownerschema.Isolated(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
 		return nil, fmt.Errorf("Customer Cart requires isolated DSH schema and loopback-only transport")
 	}
 	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
@@ -118,6 +119,16 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 // Compose's default stop grace is ten seconds; use a single shorter
 // deadline for both HTTP servers, leaving time for the owner DB to close.
 const servingDrainTimeout = 8 * time.Second
+
+func publicDSHServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		// Allow the full bounded read and the longest current owner operation
+		// (eight seconds), then bound response delivery on the native connection.
+		WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second,
+	}
+}
 
 type servingEndpoint struct {
 	server   *http.Server
@@ -213,7 +224,7 @@ func admitDSHServingAddress(schema string, getenv func(string) string) (string, 
 	case "true":
 		if address != "0.0.0.0:8080" ||
 			getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-			!isolatedDSHSchema.MatchString(schema) ||
+			!ownerschema.Isolated(schema) ||
 			getenv("REF_POSTGRES_DB") != storeavailability.DevelopmentDatabase ||
 			!isolatedAvailabilityTransport(address, getenv) {
 			return "", denied
@@ -345,9 +356,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		server := &http.Server{
-			Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
-		}
+		server := publicDSHServer(addr, handler)
 		endpoints, err := bindDSHServers(server, secureCaptain)
 		if err != nil {
 			return err

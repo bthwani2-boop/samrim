@@ -1,9 +1,13 @@
-import { DshPublicError, validOwnerActorId } from "./client-core.ts";
+import { isIdentityActorId } from "@bthwani/identity";
+import { DshPublicError, isPublicId } from "./client-core.ts";
 import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
-import { type CustomerCartMerchandiseEstimate, isCustomerCartStoreId, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
+import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+
+// Owner wire budget includes maximum escaped recipient and delivery text.
+export const customerCheckoutReviewMaxBytes = 8 * 1024;
 
 export type CheckoutSalesChannel = "DIRECT" | "MARKETPLACE";
 export type CheckoutRecipientPurpose = "SELF" | "OTHER";
@@ -171,14 +175,14 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
   input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   const submitted = submission(input);
-  if (!submitted || !isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId)) invalid();
+  if (!submitted || !isPublicId(storeId) || !isIdentityActorId(actorId)) invalid();
   return reviewFrom(raw, storeId, actorId, submitted);
 }
 
 export async function reviewCurrentCustomerCheckout(origin: string, bearer: string, actorId: string,
   storeId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutReview> {
   const submitted = submission(input);
-  if (!isCustomerCartStoreId(storeId) || !validOwnerActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.reviewCurrentCustomerCheckout;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");

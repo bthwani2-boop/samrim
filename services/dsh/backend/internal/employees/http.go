@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
@@ -22,8 +23,6 @@ type identitySessions interface {
 	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
 	RequireOperatorPermission(context.Context, string, string, string) error
 }
-
-var storeIDRule = regexp.MustCompile("^[a-z0-9-]{1,64}$")
 
 const registrationBodyLimit = 4096
 
@@ -75,25 +74,28 @@ func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool
 }
 
 func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identitySessions) (http.Handler, error) {
-	if db == nil || !isolatedSchema.MatchString(schema) || identity == nil {
+	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
 	var ready bool
-	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_database() IN ('bthwani_refoundation',$3)
-		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL`,
-		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase).Scan(&ready)
+	err := db.QueryRowContext(ctx, `SELECT ((pg_catalog.current_database()=$3 AND current_user=$5) OR
+		(pg_catalog.current_database()=$6 AND current_user=$7)) AND session_user=current_user
+		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL
+		AND pg_catalog.to_regclass($4) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+			WHERE attrelid=pg_catalog.to_regclass($1) AND attname='profile_version' AND NOT attisdropped)`,
+		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes",
+		storeavailability.DevelopmentRuntimeRole, storeavailability.RegressionDatabase, storeavailability.RegressionOwnerRole).Scan(&ready)
 	if err != nil || !ready {
 		return nil, errors.New("isolated employee directory migration unavailable")
 	}
 	mux := http.NewServeMux()
 	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			headers := r.Header.Values("Authorization")
-			if len(headers) != 1 || !strings.HasPrefix(headers[0], "Bearer ") {
+			token, ok := identityaccess.Bearer(r.Header)
+			if !ok {
 				failure(w, unauthenticated)
 				return
 			}
-			token := strings.TrimPrefix(headers[0], "Bearer ")
 			actor, err := identity.ResolveCurrentSession(r.Context(), token)
 			if err != nil {
 				identityFailure(w, err)
@@ -107,7 +109,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			scope := employerScope{kind: "COMPANY", id: "bthwani"}
 			if merchant {
 				storeID := r.PathValue("storeID")
-				if !storeIDRule.MatchString(storeID) {
+				if !publicid.Valid(storeID) {
 					failure(w, queryInvalid)
 					return
 				}
@@ -127,6 +129,8 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		mux.HandleFunc("GET "+route.root, authorize(route.merchant, employeeAccess.list))
 		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, employeeAccess.detail))
 		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, employeeAccess.audit))
+		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, employeeAccess.history))
+		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, employeeAccess.changeProfile))
 		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +312,9 @@ const (
 	registrationUnconfirmed failureCode = "EMPLOYEE_REGISTRATION_UNCONFIRMED"
 	ownerUnavailable        failureCode = "EMPLOYEE_OWNER_UNAVAILABLE"
 	identityUnavailable     failureCode = "IDENTITY_OWNER_UNAVAILABLE"
+	profileInvalid          failureCode = "EMPLOYEE_PROFILE_INVALID"
+	profileConflict         failureCode = "EMPLOYEE_PROFILE_CONFLICT"
+	profileUnconfirmed      failureCode = "EMPLOYEE_PROFILE_UNCONFIRMED"
 )
 
 // The owner chooses a stable error code, never an independent HTTP status.
@@ -318,13 +325,13 @@ func failure(w http.ResponseWriter, code failureCode) {
 		status = http.StatusUnauthorized
 	case scopeForbidden:
 		status = http.StatusForbidden
-	case queryInvalid, registrationInvalid:
+	case queryInvalid, registrationInvalid, profileInvalid:
 		status = http.StatusBadRequest
 	case employeeNotFound:
 		status = http.StatusNotFound
-	case operationReused:
+	case operationReused, profileConflict:
 		status = http.StatusConflict
-	case registrationUnconfirmed, ownerUnavailable, identityUnavailable:
+	case registrationUnconfirmed, profileUnconfirmed, ownerUnavailable, identityUnavailable:
 	default:
 		code = ownerUnavailable
 	}

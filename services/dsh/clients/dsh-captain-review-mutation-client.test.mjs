@@ -48,6 +48,9 @@ test("Captain review mutation refuses invalid actor, status, version, operation 
       [actorId, { ...change, status: "PENDING" }],
       [actorId, { ...change, expectedVersion: 0 }],
       [actorId, { ...change, expectedVersion: 1.5 }],
+      [actorId, { ...change, expectedVersion: Number.MAX_SAFE_INTEGER }],
+      [actorId, { ...change, expectedVersion: Number.MAX_SAFE_INTEGER - 2 }],
+      [actorId, { ...change, status: "SUSPENDED", expectedVersion: Number.MAX_SAFE_INTEGER - 1 }],
       [actorId, { ...change, operationId: 12345678 }],
       [actorId, { ...change, operationId: ["op-captain-12345"] }],
       [actorId, { ...change, operationId: { toString: "op-captain-12345" } }],
@@ -87,4 +90,48 @@ test("Captain review mutation surfaces owner conflict without mutating or retryi
   }, async () => rejects(() => sdk.changeOperatorCaptainStanding(base, actorId, bearer, change),
     409, "CAPTAIN_STANDING_VERSION_CONFLICT"));
   assert.equal(calls, 1);
+});
+
+test("Captain command snapshot rejects accessors before dispatch", async () => {
+  let reads = 0;
+  let calls = 0;
+  const payload = { ...change, get status() { return ++reads === 1 ? "APPROVED" : "REVOKED"; } };
+  await withFetch(async () => { calls++; return ownerJSON(standing); }, async () => {
+    await rejects(() => sdk.changeOperatorCaptainStanding(base, actorId, bearer, payload), 400, "INVALID_REQUEST");
+  });
+  assert.equal(reads, 0);
+  assert.equal(calls, 0);
+});
+
+test("Captain pre-aborted queue and detail selectors do not dispatch", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let calls = 0;
+  await withFetch(async () => { calls++; return ownerJSON(standing); }, async () => {
+    await rejects(() => sdk.listOperatorCaptainStandings(base, bearer, { signal: controller.signal }), 0, "OWNER_RESPONSE_STALE");
+    await rejects(() => sdk.getOperatorCaptainStanding(base, actorId, bearer, controller.signal), 0, "OWNER_RESPONSE_STALE");
+  });
+  assert.equal(calls, 0);
+});
+
+test("Captain page admission rejects invalid cursor and row status before returning data", () => {
+  const valid = { items: [standing] };
+  assert.equal(sdk.operatorCaptainStandingPageFrom(valid, "APPROVED", 1, "invalid"), undefined);
+  assert.equal(sdk.operatorCaptainStandingPageFrom({ ...valid, nextCursor: 123 }, "APPROVED", 1), undefined);
+  assert.equal(sdk.operatorCaptainStandingPageFrom({ items: [null] }, "APPROVED", 1), undefined);
+  assert.equal(sdk.operatorCaptainStandingFrom({ ...standing, version: "3" }), undefined);
+});
+
+test("Captain standing preserves the final exact suspension and revocation revisions", async () => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const suspended = { ...change, status: "SUSPENDED", expectedVersion: max - 2 };
+  const revoked = { ...change, status: "REVOKED", expectedVersion: max - 1 };
+  for (const payload of [suspended, revoked]) {
+    const result = { actorId, status: payload.status, version: payload.expectedVersion + 1 };
+    await withFetch(async () => ownerJSON(result), async () =>
+      assert.deepEqual(await sdk.changeOperatorCaptainStanding(base, actorId, bearer, payload), result));
+  }
+  assert.equal(sdk.operatorCaptainStandingFrom({ actorId, status: "APPROVED", version: max - 1 }), undefined);
+  assert.equal(sdk.operatorCaptainStandingFrom({ actorId, status: "SUSPENDED", version: max }), undefined);
+  assert.deepEqual(sdk.operatorCaptainStandingFrom({ actorId, status: "REVOKED", version: max }), { actorId, status: "REVOKED", version: max });
 });

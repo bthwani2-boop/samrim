@@ -1,3 +1,4 @@
+import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import {
   type CheckoutFulfillmentMode,
   type CheckoutSalesChannel,
@@ -12,8 +13,8 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
-import { bindCustomerForeground } from "../access/customer-foreground";
 import { verifyAddressSession } from "../addresses/address-transport";
+import { type CartDisplayScope, createCartDisplayLifetime } from "../cart/cart-session";
 import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
 import { readCheckoutReview } from "./checkout-review-transport";
 import DeliveryAddressReview from "./delivery-address-review";
@@ -73,7 +74,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
   const [address, setAddress] = useState<AddressSelection | null>(null);
   const [state, setState] = useState<ReviewState>({ kind: "idle" });
   const [admitted, setAdmitted] = useState(false);
-  const admission = useRef(false);
+  const admission = useRef<CartDisplayScope | null>(null);
   const active = useRef<AbortController | null>(null);
 
   const cancelReview = useCallback(() => {
@@ -83,7 +84,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     setState(previous => previous.kind === "conflict" ? previous : { kind: "idle" });
   }, []);
   const conceal = useCallback(() => {
-    admission.current = false;
+    admission.current = null;
     cancelReview();
     setState({ kind: "idle" });
     setAddress(null);
@@ -95,69 +96,51 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     onDraftChange?.(scope, null);
   }, [conceal, scope, onDraftChange]);
 
-  // Session admission is foreground-only and expires independently of the UI.
-  // No result or event from a hidden/obsolete session may reveal the draft.
-  useFocusEffect(useCallback(() => bindCustomerForeground(Platform.OS, AppState, foreground => {
-    let controller = new AbortController();
-    let expiry: ReturnType<typeof setTimeout> | undefined;
-    let checking: AbortSignal | null = null;
-    let visible = false;
-    function hide() {
-      visible = false;
-      controller.abort();
-      clearTimeout(expiry);
-      conceal();
-    }
-    async function verify() {
-      const signal = controller.signal;
-      if (!visible || !foreground() || signal.aborted || checking === signal) return;
-      checking = signal;
-      try {
-        const session = await verifyAddressSession(signal, actorId);
-        if (signal.aborted || !visible || !foreground()) return;
-        clearTimeout(expiry);
-        const remaining = Date.parse(session.sessionExpiresAt) - Date.now();
-        if (!Number.isFinite(remaining) || remaining <= 0) {
-          conceal();
-          return;
+  // Reuse the cart presentation lifetime: all private review evidence has
+  // one earliest deadline per foreground entry, including conflicts.
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, foreground => {
+    const lifetime = createCartDisplayLifetime(foreground, entry => {
+      const controller = new AbortController();
+      let checking = false;
+      async function verify() {
+        if (!entry.isCurrent() || controller.signal.aborted || checking) return;
+        checking = true;
+        try {
+          const session = await verifyAddressSession(controller.signal, actorId);
+          if (controller.signal.aborted || !entry.isCurrent()) return;
+          if (!entry.admitExpiry(Date.parse(session.sessionExpiresAt))) {
+            conceal();
+            return;
+          }
+          admission.current = entry;
+          setAdmitted(true);
+        } catch (failure) {
+          if (controller.signal.aborted || !entry.isCurrent()) return;
+          if (failure instanceof DshPublicError && [401, 403].includes(failure.status)) discard();
+          else conceal();
+        } finally {
+          checking = false;
         }
-        expiry = setTimeout(() => {
-          conceal();
-          void verify();
-        }, Math.min(2147483647, remaining));
-        admission.current = true;
-        setAdmitted(true);
-      } catch (failure) {
-        if (signal.aborted || !visible) return;
-        clearTimeout(expiry);
-        if (failure instanceof DshPublicError && [401, 403].includes(failure.status)) discard();
-        else conceal();
-      } finally {
-        if (checking === signal) checking = null;
       }
-    }
-    function sync() {
-      if (!foreground()) {
-        hide();
-        return;
-      }
-      controller.abort();
-      controller = new AbortController();
-      visible = true;
       void verify();
-    }
-    const timer = setInterval(() => void verify(), 15000);
-    return { sync, hide, stop: () => { hide(); clearInterval(timer); } };
+      const timer = setInterval(() => void verify(), 15000);
+      return () => {
+        controller.abort();
+        clearInterval(timer);
+        conceal();
+      };
+    });
+    return { sync: lifetime.sync, hide: lifetime.hide, stop: lifetime.dispose };
   }), [actorId, conceal, discard]));
 
   const selectAddress = useCallback((next: AddressSelection | null) => {
-    if (!admission.current) return;
+    if (!admission.current?.isCurrent()) return;
     cancelReview();
     setAddress(next ? { id: next.id, version: next.version } : null);
   }, [cancelReview]);
 
   function changeDraft(next: CheckoutInputDraft) {
-    if (!admission.current) return;
+    if (!admission.current?.isCurrent()) return;
     cancelReview();
     setDraft(next);
     onDraftChange?.(scope, next);
@@ -167,22 +150,28 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     changeDraft({ ...draft, salesChannel: channel });
   }
   function changeMode(mode: CheckoutFulfillmentMode) {
-    if (!admission.current) return;
+    if (!admission.current?.isCurrent()) return;
     changeDraft({ ...draft, mode });
     if (mode === "CUSTOMER_PICKUP") setAddress(null);
   }
 
   const input = reviewInput(draft, address, cartVersion);
-  const valid = admitted && state.kind !== "conflict" && input !== null && validCustomerCheckoutReviewInput(input);
+  const currentAdmission = admitted && admission.current?.isCurrent() === true;
+  const valid = currentAdmission && state.kind !== "conflict" && input !== null && validCustomerCheckoutReviewInput(input);
   const busy = state.kind === "pending";
   async function submitReview() {
-    if (!admission.current || !valid || !input || active.current) return;
+    const entry = admission.current;
+    if (!entry?.isCurrent() || !valid || !input || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setState({ kind: "pending" });
     try {
       const read = await readCheckoutReview(actorId, storeId, input, controller.signal);
-      if (!admission.current || controller.signal.aborted || active.current !== controller) return;
+      if (admission.current !== entry || !entry.isCurrent() || controller.signal.aborted || active.current !== controller) return;
+      if ((read.kind === "ready" || read.kind === "conflict") && !entry.admitExpiry(read.expiresAt)) {
+        conceal();
+        return;
+      }
       if (read.kind === "signed-out") {
         discard();
         setState({ kind: "failed", message: "انتهت جلسة العميل. أعد فتح المراجعة." });
@@ -194,7 +183,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         setState({ kind: "failed", message: "تعذّر التحقق من المراجعة لدى DSH. راجع السلة والعنوان وحاول مجددًا." });
       }
     } catch {
-      if (admission.current && !controller.signal.aborted && active.current === controller) {
+      if (admission.current === entry && entry.isCurrent() && !controller.signal.aborted && active.current === controller) {
         setState({ kind: "failed", message: "تعذّر التحقق من المراجعة. حاول مجددًا." });
       }
     } finally {
@@ -208,12 +197,12 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     ? new Date(`${result.storeSchedule.pausedUntil.slice(0, 19)}.000Z`).toLocaleString("ar-YE", {
       dateStyle: "medium", timeStyle: "medium",
     }) : undefined;
-  if (!admitted) return <Text style={{ color: theme.colorSecondary }}>{error || "جارٍ التحقق من جلسة العميل للمراجعة."}</Text>;
+  if (!currentAdmission) return <Text style={{ color: theme.colorSecondary }}>{error || "جارٍ التحقق من جلسة العميل للمراجعة."}</Text>;
 
   if (state.kind === "conflict") {
     const recovery = checkoutConflictRecovery[state.code];
     function recover() {
-      if (!admission.current) return;
+      if (!admission.current?.isCurrent()) return;
       if (recovery.target === "channel") changeDraft({ ...draft, salesChannel: null });
       setAddress(null);
       setState({ kind: "idle" });

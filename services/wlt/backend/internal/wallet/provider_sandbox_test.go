@@ -170,3 +170,33 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 		t.Fatal("provider admitted an unsupported content representation")
 	}
 }
+
+func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
+	const reference = "synthetic-reference"
+	for _, c := range []sandboxFundingCommand{
+		{}, {kind: sandboxSyntheticPost, reference: reference, amount: 0},
+		{kind: sandboxReverse, reference: reference, amount: 1},
+		{kind: sandboxReverse, reference: reference, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxProviderPost, reference: reference, amount: 1, providerOrigin: "http://example.invalid"},
+		{kind: sandboxSyntheticPost, reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+	} {
+		if c.valid() {
+			t.Errorf("invalid sandbox command admitted: %+v", c)
+		}
+	}
+	for _, c := range []sandboxFundingCommand{
+		{kind: sandboxSyntheticPost, reference: reference, amount: 1},
+		{kind: sandboxProviderPost, reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxReverse, reference: reference},
+	} {
+		if !c.valid() {
+			t.Fatalf("valid sandbox command denied: %+v", c)
+		}
+		for _, state := range []string{"POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "", "unexpected"} {
+			allowed := state == "REPLAYED" || (c.kind == sandboxReverse && state == "REVERSED") || (c.kind != sandboxReverse && state == "POSTED")
+			if (c.admitOutcome(state) == nil) != allowed {
+				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
+			}
+		}
+	}
+}

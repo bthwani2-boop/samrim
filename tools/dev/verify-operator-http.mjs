@@ -117,22 +117,22 @@ async function verifyResponse(response, route, expectedStatus, body, development
   return nonce;
 }
 
-export function operatorInvocation(args) {
+export function operatorInvocation(args, app = fileURLToPath(new URL("../../apps/control-panel/", import.meta.url))) {
   assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--dev"),
     "Use no arguments for the production build or --dev for the development host");
   const development = args[0] === "--dev";
+  const directory = path.resolve(app);
 
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  const app = path.join(root, "apps", "control-panel");
-  assertNoSsrEnvironmentFiles(app);
-  const nextCli = path.join(app, "node_modules", "next", "dist", "bin", "next");
+  assertNoSsrEnvironmentFiles(directory);
+  const nextCli = path.join(directory, "node_modules", "next", "dist", "bin", "next");
   assert.ok(existsSync(nextCli), "Install the existing frozen workspace dependencies first");
   if (!development) {
-    assert.ok(existsSync(path.join(app, ".next", "BUILD_ID")),
+    assert.ok(existsSync(path.join(directory, ".next", "BUILD_ID")),
       "Run pnpm --dir apps/control-panel build before the production HTTP smoke");
   }
 
-  return { development, app, nextCli, mode: development ? "dev" : "start",
+  const mode = development ? "dev" : "start";
+  return { development, app: directory, nextCli, mode,
     env: isolatedSsrEnvironment(process.env, development ? "development" : "production") };
 }
 

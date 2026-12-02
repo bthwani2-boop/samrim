@@ -1,7 +1,5 @@
-import {
-  type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation,
-  isCityFulfillmentPolicy, prepareCityFulfillmentPolicyChange, validOwnerActorId,
-} from "@bthwani/dsh";
+import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -10,8 +8,8 @@ type Outcome =
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
 function endpoint(city: string, relation: CityFulfillmentRelation, actor: string): string {
-  if (typeof city !== "string" || !/^[a-z0-9-]{1,64}$/u.test(city) ||
-      (relation !== "DIRECT" && relation !== "MARKETPLACE") || !validOwnerActorId(actor)) {
+  if (!isPublicId(city) ||
+      (relation !== "DIRECT" && relation !== "MARKETPLACE") || !isIdentityActorId(actor)) {
     throw new Error("INVALID_FULFILLMENT_POLICY_SCOPE");
   }
   return "/api/policies/cities/" + city + "?fulfillment=" + relation;

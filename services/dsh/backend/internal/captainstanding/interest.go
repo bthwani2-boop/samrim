@@ -4,13 +4,11 @@ package captainstanding
 // standing application and never creates an Identity actor, role or session.
 import (
 	"context"
-	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 const (
@@ -29,6 +27,14 @@ type InterestSubmission struct {
 	Experienced       bool   `json:"experienced"`
 	ExperienceDetails string `json:"experienceDetails,omitempty"`
 }
+
+// Interest IDs cross JSON number, decimal path and pagination boundaries.
+const maxInterestID int64 = 1<<53 - 1
+
+func validInterestID(id int64) bool {
+	return id >= 1 && id <= maxInterestID
+}
+
 type Interest struct {
 	ID int64 `json:"id"`
 	InterestSubmission
@@ -122,33 +128,15 @@ func (s *InterestService) Submit(ctx context.Context, candidate InterestSubmissi
 	}
 	return nil
 }
-func (s *InterestService) operator(ctx context.Context, bearer string) (Actor, error) {
-	if s == nil || s.identity == nil || s.repo == nil {
+func (s *InterestService) authorizeOperator(ctx context.Context, bearer string) (Actor, error) {
+	if s == nil || s.repo == nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	if bearer == "" || strings.TrimSpace(bearer) != bearer || strings.ContainsAny(bearer, "\r\n\t") {
-		return Actor{}, ErrUnauthorized
-	}
-	actor, err := s.identity.Resolve(ctx, bearer)
-	if errors.Is(err, ErrUnauthorized) {
-		return Actor{}, ErrUnauthorized
-	}
-	if err != nil {
-		return Actor{}, ErrOwnerUnavailable
-	}
-	if actor.Role != "operator" || !identityaccess.ValidActorID(actor.ID) {
-		return Actor{}, ErrForbidden
-	}
-	if err = s.identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
-		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
-			return Actor{}, err
-		}
-		return Actor{}, ErrOwnerUnavailable
-	}
-	return actor, nil
+	return authorizeActor(ctx, s.identity, bearer, "operator", "")
 }
+
 func (filter InterestFilter) valid() bool {
-	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 ||
+	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 || filter.BeforeID > maxInterestID ||
 		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) {
 		return false
 	}
@@ -164,18 +152,48 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 	if !filter.valid() {
 		return InterestPage{}, ErrInvalidChange
 	}
-	if _, err := s.operator(ctx, bearer); err != nil {
+	actor, err := s.authorizeOperator(ctx, bearer)
+	if err != nil {
 		return InterestPage{}, err
 	}
-	return s.repo.List(ctx, filter)
+	page, err := s.repo.List(ctx, filter)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+		return InterestPage{}, authorityErr
+	}
+	if err != nil {
+		return InterestPage{}, err
+	}
+	previous := filter.BeforeID
+	for _, row := range page.Items {
+		if !validInterestID(row.ID) || (previous != 0 && row.ID >= previous) {
+			return InterestPage{}, ErrOwnerUnavailable
+		}
+		previous = row.ID
+	}
+	if len(page.Items) > filter.Limit ||
+		(page.NextCursor != "" && (len(page.Items) != filter.Limit || page.NextCursor != strconv.FormatInt(previous, 10))) {
+		return InterestPage{}, ErrOwnerUnavailable
+	}
+	return page, nil
 }
+
 func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id int64) (Interest, error) {
-	if id < 1 {
+	if !validInterestID(id) {
 		return Interest{}, ErrInvalidChange
 	}
-	actor, err := s.operator(ctx, bearer)
+	actor, err := s.authorizeOperator(ctx, bearer)
 	if err != nil {
 		return Interest{}, err
 	}
-	return s.repo.MarkContacted(ctx, id, actor.ID)
+	row, err := s.repo.MarkContacted(ctx, id, actor.ID)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
+		return Interest{}, authorityErr
+	}
+	if err != nil {
+		return Interest{}, err
+	}
+	if row.ID != id || !row.Contacted {
+		return Interest{}, ErrUnknownResult
+	}
+	return row, nil
 }

@@ -5,13 +5,15 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
-	"net/url"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("dedicated isolated Captain PostgreSQL URL not configured")
 	}
 	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"),
-		os.Getenv("PGHOSTADDR")) {
+		os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
 		t.Fatal("refusing any database other than dedicated ephemeral session-02 PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -40,13 +42,6 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(8)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil || databaseName != "refoundation_captain_agent02" {
-		t.Fatal("dedicated disposable database identity not confirmed")
-	}
 	random := make([]byte, 5)
 	if _, err = rand.Read(random); err != nil {
 		t.Fatal(err)
@@ -174,6 +169,49 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatalf("revoked Captain could be reinstated: %v", err)
 	}
 
+	t.Run("exact revisions reserve safety transitions", func(t *testing.T) {
+		const max int64 = 9007199254740991
+		const subject = "captain-version-boundary"
+		if _, e := db.ExecContext(ctx, "INSERT INTO "+queryBase+"captain_standing(actor_id,status,version,changed_by_actor,change_reason) VALUES ($1,'APPROVED',$2,'operations-reviewer-s02','synthetic numeric boundary')", subject, max-2); e != nil {
+			t.Fatal(e)
+		}
+		for _, v := range []int64{max - 1, max, max + 1} {
+			if _, e := db.ExecContext(ctx, "UPDATE "+queryBase+"captain_standing SET version=$2 WHERE actor_id=$1", subject, v); e == nil {
+				t.Fatalf("SQL admitted unsafe active revision %d", v)
+			}
+		}
+		command := Change{ActorID: subject, Status: Suspended, ExpectedVersion: max - 2, OperationID: "boundary-suspend-01", Reason: "synthetic safety transition"}
+		got, e := svc.Change(ctx, "operator-opaque", command)
+		if e != nil || got.Version != max-1 || got.Status != Suspended {
+			t.Fatalf("final suspension: %+v %v", got, e)
+		}
+		command.Status = Approved
+		command.ExpectedVersion = max - 1
+		command.OperationID = "boundary-restore-01"
+		if _, e = svc.Change(ctx, "operator-opaque", command); !errors.Is(e, ErrInvalidChange) {
+			t.Fatalf("unsafe restoration admitted: %v", e)
+		}
+		command.Status = Revoked
+		command.OperationID = "boundary-revoke-01"
+		got, e = svc.Change(ctx, "operator-opaque", command)
+		if e != nil || got.Version != max || got.Status != Revoked {
+			t.Fatalf("final revocation: %+v %v", got, e)
+		}
+		replay, e := svc.Change(ctx, "operator-opaque", command)
+		if e != nil || replay != got {
+			t.Fatalf("last revision replay: %+v %v", replay, e)
+		}
+		stored, e := independentRepo.Read(ctx, subject)
+		if e != nil || stored != got {
+			t.Fatalf("durable final revision: %+v %v", stored, e)
+		}
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit"} {
+			var count int
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+table+" WHERE actor_id=$1", subject).Scan(&count); e != nil || count != 2 {
+				t.Fatalf("exactly two effects %s: %d %v", table, count, e)
+			}
+		}
+	})
 	inbox, err := notifications.NewRepository(independent, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -327,62 +365,96 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		}
 		cursor = page.NextCursor
 	}
+	t.Run("authority-loss-durable", func(t *testing.T) {
+		customer := Actor{ID: "authority-loss-s02", Role: "customer"}
+		operator := Actor{ID: "operations-reviewer-s02", Role: "operator"}
+		expectError := func(method, path, body string, authority *transitionAuthority, status int, code string) {
+			t.Helper()
+			res := interestCall(NewHTTPHandler(NewService(authority, repo)), method, path, body, "synthetic-authority")
+			if res.Code != status || strings.TrimSpace(res.Body.String()) != fmt.Sprintf("{\"error\":%q}", code) ||
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 {
+				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d", method, path, res.Code, res.Body, authority.resolves)
+			}
+		}
+		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		persisted, e := independentRepo.Read(ctx, customer.ID)
+		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Pending || persisted.Version != 1 {
+			t.Fatalf("unknown application result lost durable state: %+v %v", persisted, e)
+		}
+		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+		path := OperatorCaptainsPath + "/" + customer.ID + "/standing"
+		for _, readPath := range []string{OperatorCaptainsPath + "?status=PENDING", path} {
+			expectError(http.MethodGet, readPath, "", &transitionAuthority{initial: operator, next: operator, revokePermission: true},
+				http.StatusForbidden, "FORBIDDEN")
+		}
+		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-decision-001","reason":"synthetic authority transition"}`
+		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true},
+			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
+		persisted, e = independentRepo.Read(ctx, customer.ID)
+		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Approved || persisted.Version != 2 {
+			t.Fatalf("unknown decision result lost durable state: %+v %v", persisted, e)
+		}
+		stable := NewHTTPHandler(NewService(&fakeIdentity{actor: operator, allow: true}, repo))
+		res := interestCall(stable, http.MethodPatch, path, body, "synthetic-authority")
+		var recovered Standing
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &recovered) != nil || recovered != persisted {
+			t.Fatalf("idempotent recovery: %d %s", res.Code, res.Body)
+		}
+		for _, relation := range []string{"captain_standing_audit", "captain_standing_commands"} {
+			var count int
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.ID).Scan(&count); e != nil || count != 1 {
+				t.Fatalf("recovery duplicated %s: %d %v", relation, count, e)
+			}
+		}
+		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+		captain := Actor{ID: customer.ID, Role: "captain"}
+		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: ErrUnauthorized},
+			http.StatusUnauthorized, "UNAUTHORIZED")
+	})
 }
 
-// isolatedCaptainTestDSN validates the actual endpoint selected by lib/pq.
-// A URL's host alone is insufficient: lib/pq also accepts PGHOSTADDR and
-// hostaddr, which may override its network destination. Reject all ambient
-// address overrides and unexpected connection options before any SQL executes.
-func isolatedCaptainTestDSN(raw, testContainer, pgHostAddr string) bool {
-	if pgHostAddr != "" {
-		return false
-	}
-	uri, err := url.Parse(raw)
-	if err != nil || uri == nil || uri.Scheme != "postgres" ||
-		uri.User == nil || uri.User.Username() != "bt_cap_s02" ||
-		uri.Path != "/refoundation_captain_agent02" ||
-		uri.Fragment != "" || uri.Opaque != "" {
-		return false
-	}
-	password, hasPassword := uri.User.Password()
-	if !hasPassword || password == "" || uri.Host != "127.0.0.1:5432" ||
-		testContainer != "bthwani-session02-captain-pg" {
-		return false
-	}
-	params, err := url.ParseQuery(uri.RawQuery)
-	if err != nil {
-		return false
-	}
-	// Refuse hostaddr (including duplicate or encoded forms), service and
-	// options so a validated URI cannot secretly switch host or search path.
-	return len(params) == 1 && len(params["sslmode"]) == 1 &&
-		params.Get("sslmode") == "disable"
+// One strict DSN contract for all Captain database consumers. Fresh proves
+// loopback isolation and actual owner identity before any fixture SQL.
+func isolatedCaptainTestDSN(raw, testContainer, pgHostAddr, pgService string) bool {
+	return testContainer == testfixture.CaptainContainer &&
+		testfixture.AdmitOwnerDSN("dsh", testfixture.CaptainDatabase, testfixture.CaptainRole, raw, pgHostAddr, pgService)
 }
 
 func TestCaptainIsolatedPostgresRejectsRedirectedConnection(t *testing.T) {
-	base := "postgres://bt_cap_s02:synthetic-only@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
+	password := strings.Repeat("a", 64)
+	base := "postgres://" + testfixture.CaptainRole + ":" + password + "@127.0.0.1:5432/" + testfixture.CaptainDatabase + "?sslmode=disable"
+	if isolatedCaptainTestDSN(base, testfixture.CaptainContainer, "", "external") {
+		t.Fatal("ambient service override admitted")
+	}
 	for _, tc := range []struct {
 		name, dsn, container, hostaddr string
 		ok                             bool
 	}{
-		{"isolated loopback", base, "bthwani-session02-captain-pg", "", true},
-		{"ambient remote PGHOSTADDR", base, "bthwani-session02-captain-pg", "198.51.100.25", false},
-		{"ambient local PGHOSTADDR also refused", base, "bthwani-session02-captain-pg", "127.0.0.1", false},
-		{"DSN remote hostaddr", base + "&hostaddr=198.51.100.25", "bthwani-session02-captain-pg", "", false},
-		{"DSN encoded hostaddr", base + "&host%61ddr=198.51.100.25", "bthwani-session02-captain-pg", "", false},
-		{"DSN local hostaddr also refused", base + "&hostaddr=127.0.0.1", "bthwani-session02-captain-pg", "", false},
-		{"DSN service override", base + "&service=external", "bthwani-session02-captain-pg", "", false},
-		{"DSN unexpected options", base + "&options=-csearch_path%3Dpublic", "bthwani-session02-captain-pg", "", false},
-		{"host changed", "postgres://bt_cap_s02:synthetic-only@192.0.2.9:5432/refoundation_captain_agent02?sslmode=disable", "bthwani-session02-captain-pg", "", false},
+		{"isolated loopback", base, testfixture.CaptainContainer, "", true},
+		{"ambient remote PGHOSTADDR", base, testfixture.CaptainContainer, "198.51.100.25", false},
+		{"ambient local PGHOSTADDR also refused", base, testfixture.CaptainContainer, "127.0.0.1", false},
+		{"DSN remote hostaddr", base + "&hostaddr=198.51.100.25", testfixture.CaptainContainer, "", false},
+		{"DSN encoded hostaddr", base + "&host%61ddr=198.51.100.25", testfixture.CaptainContainer, "", false},
+		{"DSN local hostaddr also refused", base + "&hostaddr=127.0.0.1", testfixture.CaptainContainer, "", false},
+		{"DSN service override", base + "&service=external", testfixture.CaptainContainer, "", false},
+		{"DSN unexpected options", base + "&options=-csearch_path%3Dpublic", testfixture.CaptainContainer, "", false},
+		{"host changed", strings.Replace(base, "127.0.0.1", "192.0.2.9", 1), testfixture.CaptainContainer, "", false},
 		{"container identity wrong", base, "another-container", "", false},
-		{"bad parse", "%zz", "bthwani-session02-captain-pg", "", false},
-		{"duplicate sslmode", base + "&sslmode=disable", "bthwani-session02-captain-pg", "", false},
-		{"malformed query", base + "&%zz=x", "bthwani-session02-captain-pg", "", false},
-		{"missing password", "postgres://bt_cap_s02@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable", "bthwani-session02-captain-pg", "", false},
-		{"unadmitted host port", "postgres://bt_cap_s02:synthetic-only@127.0.0.1:35327/refoundation_captain_agent02?sslmode=disable", "", "", false},
+		{"bad parse", "%zz", testfixture.CaptainContainer, "", false},
+		{"duplicate sslmode", base + "&sslmode=disable", testfixture.CaptainContainer, "", false},
+		{"malformed query", base + "&%zz=x", testfixture.CaptainContainer, "", false},
+		{"missing password", strings.Replace(base, ":"+password, "", 1), testfixture.CaptainContainer, "", false},
+		{"fixed password", strings.Replace(base, password, "synthetic-only", 1), testfixture.CaptainContainer, "", false},
+		{"uppercase password", strings.Replace(base, password, strings.ToUpper(password), 1), testfixture.CaptainContainer, "", false},
+		{"retired pair", "postgres://bt_cap_s02:" + password + "@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable", testfixture.CaptainContainer, "", false},
+		{"retired container", base, "bthwani-session02-captain-pg", "", false},
+		{"unadmitted host port", strings.Replace(base, ":5432", ":35327", 1), "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isolatedCaptainTestDSN(tc.dsn, tc.container, tc.hostaddr); got != tc.ok {
+			if got := isolatedCaptainTestDSN(tc.dsn, tc.container, tc.hostaddr, ""); got != tc.ok {
 				t.Fatalf("safe isolated connection=%t; want %t", got, tc.ok)
 			}
 		})

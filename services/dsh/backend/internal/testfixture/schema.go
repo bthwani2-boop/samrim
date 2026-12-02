@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 var schemaName = regexp.MustCompile("^[a-z][a-z0-9_]{0,62}$")
@@ -123,6 +126,7 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireIsolatedFixture(t)
 	if db == nil {
 		t.Fatal("isolated fixture database required")
 	}
@@ -131,22 +135,18 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	// Verify the actual TCP session and role on the transaction that creates
-	// the namespace. Callers own the existing loopback endpoint admission
-	// (including Windows-forwarded fixture ports). The PostgreSQL server
-	// address can differ from the caller's loopback address through a forward.
-	// No retained development database or elevated identity is admitted.
+	// Prove the actual loopback session and restricted owner in the same
+	// transaction that creates the fresh namespace.
 	var database, user, sessionUser string
 	var localOwner bool
 	err = tx.QueryRowContext(ctx, `SELECT current_database(), current_user, session_user,
-   pg_catalog.inet_server_addr() IS NOT NULL
+   pg_catalog.inet_server_addr()='127.0.0.1'::inet
    AND d.datdba = r.oid AND r.rolcanlogin
    AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid)
    FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname = current_database()
    WHERE r.rolname = current_user`).Scan(&database, &user, &sessionUser, &localOwner)
-	allowed := map[string]string{"orderability_agent02": "bthwani_agent02", "merchant_agent01": "bthwani_session01", "refoundation_captain_agent02": "bt_cap_s02"}
-	if err != nil || !localOwner || user != sessionUser || allowed[database] == "" || allowed[database] != user {
+	if err != nil || !localOwner || user != sessionUser || !fixturePrincipalAllowed(owner, database, user) {
 		t.Fatal("fixture database and role not admitted")
 	}
 	var exists bool
@@ -161,4 +161,102 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+const (
+	joinedIdentityDatabase = "bthwani_identity_joined_test"
+	joinedIdentityRole     = "bthwani_identity_joined_owner"
+)
+
+// Fixture-only identities remain distinct for each owner and test purpose.
+const (
+	OrderabilityDatabase = ownerschema.OrderabilityDatabase
+	OrderabilityRole     = ownerschema.OrderabilityOwnerRole
+	MerchantDatabase     = "bthwani_dsh_merchant_test"
+	MerchantRole         = "bthwani_dsh_merchant_owner"
+	CaptainDatabase      = "bthwani_dsh_captain_test"
+	CaptainRole          = "bthwani_dsh_captain_owner"
+	CaptainContainer     = "bthwani-ci-dsh-captain-pg"
+)
+
+func fixturePrincipalAllowed(owner, database, role string) bool {
+	switch owner {
+	case "identity":
+		return database == joinedIdentityDatabase && role == joinedIdentityRole
+	case "dsh":
+		return (database == OrderabilityDatabase && role == OrderabilityRole) ||
+			(database == MerchantDatabase && role == MerchantRole) ||
+			(database == CaptainDatabase && role == CaptainRole)
+	default:
+		return false
+	}
+}
+
+// AdmitOwnerDSN admits only a canonical disposable principal and an exact
+// loopback URI with a 256-bit ephemeral hex credential. No driver overrides.
+func AdmitOwnerDSN(owner, database, role, raw, hostAddr, service string) bool {
+	if hostAddr != "" || service != "" || !fixturePrincipalAllowed(owner, database, role) {
+		return false
+	}
+	password, ok := strings.CutPrefix(raw, "postgres://"+role+":")
+	if !ok {
+		return false
+	}
+	password, ok = strings.CutSuffix(password, "@127.0.0.1:5432/"+database+"?sslmode=disable")
+	return ok && len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+func admittedJoinedIdentityDSN(raw string) bool {
+	return AdmitOwnerDSN("identity", joinedIdentityDatabase, joinedIdentityRole, raw, "", "")
+}
+
+func requireIsolatedFixture(t testing.TB) {
+	t.Helper()
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" {
+		t.Fatal("isolated fixture opt-in and unredirected endpoint required")
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatal("fixture requires disposable Docker")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal("fixture network unavailable")
+	}
+	loopback := false
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		if iface.Flags&net.FlagLoopback == 0 {
+			t.Fatal("fixture has an active external network")
+		}
+		loopback = true
+	}
+	if !loopback {
+		t.Fatal("fixture requires loopback")
+	}
+}
+
+// OpenJoinedIdentity provides the distinct Identity connection for a joined
+// test. Fresh independently proves its database ownership before any SQL write.
+func OpenJoinedIdentity(t testing.TB) (*sql.DB, string) {
+	t.Helper()
+	dsn := os.Getenv("BTHWANI_JOINED_IDENTITY_DATABASE_URL")
+	requireIsolatedFixture(t)
+	if !admittedJoinedIdentityDSN(dsn) {
+		t.Fatal("joined Identity requires its exact disposable owner connection")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal("joined Identity connection unavailable")
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error("joined Identity fixture close failed")
+		}
+	})
+	return db, dsn
 }

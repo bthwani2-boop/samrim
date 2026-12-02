@@ -1,12 +1,16 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: 7f7fa5843d0e995dac2e44c69c3956449b3ebf00e912f6ab761fd70796029dd2
+// Normalized OpenAPI SHA-256: a17b966bec3f4b45e9bab418588dbfee4e791576ad491dd7940d5ca7df7e80a0
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
+  changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
+  changeMerchantEmployeeProfile: { method: "PATCH", path: "/v1/stores/{storeID}/employees/{id}" },
   changeMerchantStoreProfile: { method: "PATCH", path: "/v1/stores/{storeID}/profile" },
+  changeOperatorCatalogCategory: { method: "PUT", path: "/v1/operators/verticals/{verticalID}/categories/{categoryID}" },
+  changeOperatorCatalogVertical: { method: "PUT", path: "/v1/operators/verticals/{verticalID}" },
   changeOperatorStoreRegistrationPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
   createCurrentMerchantCatalogDraft: { method: "POST", path: "/v1/stores/{storeID}/catalog" },
   dshHealth: { method: "GET", path: "/health" },
@@ -36,6 +40,7 @@ export const dshOperations = {
   getPublicStore: { method: "GET", path: "/v1/public/stores/{id}" },
   getStoreOperationalAvailability: { method: "GET", path: "/v1/stores/{storeID}/availability" },
   listCityStoreOperationalPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-availability-policy/history" },
+  listCompanyEmployeeProfileChanges: { method: "GET", path: "/v1/operators/employees/{id}/profile-changes" },
   listCompanyEmployees: { method: "GET", path: "/v1/operators/employees" },
   listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
@@ -43,9 +48,13 @@ export const dshOperations = {
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
   listCurrentMerchantStoreCatalog: { method: "GET", path: "/v1/stores/{storeID}/catalog" },
   listCurrentMerchantStores: { method: "GET", path: "/v1/stores/mine" },
+  listMarketplaceOffers: { method: "GET", path: "/v1/public/offers" },
+  listMerchantEmployeeProfileChanges: { method: "GET", path: "/v1/stores/{storeID}/employees/{id}/profile-changes" },
   listMerchantEmployees: { method: "GET", path: "/v1/stores/{storeID}/employees" },
   listOperatorCaptainInterest: { method: "GET", path: "/v1/operators/captain-interest" },
   listOperatorCaptainStandings: { method: "GET", path: "/v1/operators/captains" },
+  listOperatorCatalogCategories: { method: "GET", path: "/v1/operators/verticals/{verticalID}/categories" },
+  listOperatorCatalogVerticals: { method: "GET", path: "/v1/operators/verticals" },
   listOperatorStorePublicationReview: { method: "GET", path: "/v1/operators/cities/{cityID}/store-publication-review/{relation}" },
   listOperatorStoreRegistrationPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history" },
   listPublicCities: { method: "GET", path: "/v1/public/cities" },

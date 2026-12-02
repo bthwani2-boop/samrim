@@ -92,6 +92,64 @@ paths:
         '403': { $ref: '#/components/responses/EmployeeForbidden' }
         '404': { $ref: '#/components/responses/EmployeeNotFound' }
         '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
+    patch:
+      operationId: changeCompanyEmployeeProfile
+      summary: Correct Company employee profile at its expected version
+      description: Only the current employer authority can correct name, department and job title. Reason is required. Exact replay by the same actor returns the original event; incompatible replay, stale version or unchanged profile conflicts. No employment dates, Identity or grants are changed. JSON body at most 4096 bytes.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/EmployeeId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmployeeProfileChange' }
+      responses:
+        '200':
+          description: Durable profile event or exact replay
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeProfileEvent' }
+        '400': { $ref: '#/components/responses/EmployeeProfileInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '409': { $ref: '#/components/responses/EmployeeProfileConflict' }
+        '503': { $ref: '#/components/responses/EmployeeProfileUnavailable' }
+  /v1/operators/employees/{id}/profile-changes:
+    get:
+      operationId: listCompanyEmployeeProfileChanges
+      summary: Read immutable Company employee profile changes
+      description: Up to 30 events, newest version first. The optional cursor is exclusive. Current employer authority is required.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/EmployeeId' }
+        - name: beforeVersion
+          in: query
+          schema: { type: integer, minimum: 2, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: Private version history in descending order
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeProfileHistory' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/operators/employees/{id}/registration-audit:
     get:
       operationId: getCompanyEmployeeRegistrationAudit
@@ -117,7 +175,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
+                  registeredByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
         '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
@@ -135,7 +193,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: cursor
           in: query
           schema: { $ref: '#/components/schemas/EmployeeId' }
@@ -177,7 +235,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
       requestBody:
         required: true
         content:
@@ -212,7 +270,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
@@ -230,6 +288,72 @@ paths:
         '403': { $ref: '#/components/responses/EmployeeForbidden' }
         '404': { $ref: '#/components/responses/EmployeeNotFound' }
         '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
+    patch:
+      operationId: changeMerchantEmployeeProfile
+      summary: Correct Merchant employee profile at its expected version
+      description: Only the current employer authority can correct name, department and job title. Reason is required. Exact replay by the same actor returns the original event; incompatible replay, stale version or unchanged profile conflicts. No employment dates, Identity or grants are changed. JSON body at most 4096 bytes.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/EmployeeId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmployeeProfileChange' }
+      responses:
+        '200':
+          description: Durable profile event or exact replay
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeProfileEvent' }
+        '400': { $ref: '#/components/responses/EmployeeProfileInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '409': { $ref: '#/components/responses/EmployeeProfileConflict' }
+        '503': { $ref: '#/components/responses/EmployeeProfileUnavailable' }
+  /v1/stores/{storeID}/employees/{id}/profile-changes:
+    get:
+      operationId: listMerchantEmployeeProfileChanges
+      summary: Read immutable Merchant employee profile changes
+      description: Up to 30 events, newest version first. The optional cursor is exclusive. Current employer authority is required.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/EmployeeId' }
+        - name: beforeVersion
+          in: query
+          schema: { type: integer, minimum: 2, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: Private version history in descending order
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmployeeProfileHistory' }
+        '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
+        '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
+        '403': { $ref: '#/components/responses/EmployeeForbidden' }
+        '404': { $ref: '#/components/responses/EmployeeNotFound' }
+        '503': { $ref: '#/components/responses/EmployeeReadUnavailable' }
   /v1/stores/{storeID}/employees/{id}/registration-audit:
     get:
       operationId: getMerchantEmployeeRegistrationAudit
@@ -241,7 +365,7 @@ paths:
         - name: storeID
           in: path
           required: true
-          schema: { type: string, pattern: '^[a-z0-9-]{1,64}$' }
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
         - name: id
           in: path
           required: true
@@ -259,7 +383,7 @@ paths:
                 required: [employeeId, registeredByActorId, recordedAt]
                 properties:
                   employeeId: { $ref: '#/components/schemas/EmployeeId' }
-                  registeredByActorId: { type: string, minLength: 1, maxLength: 128, description: "Canonical Identity actor ID; maximum 128 UTF-8 bytes, without control characters or surrounding whitespace." }
+                  registeredByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   recordedAt: { type: string, format: date-time }
         '400': { $ref: '#/components/responses/EmployeeQueryInvalid' }
         '401': { $ref: '#/components/responses/EmployeeUnauthorized' }
@@ -286,7 +410,7 @@ components:
     Employee:
       type: object
       additionalProperties: false
-      required: [id, displayName, department, jobTitle, startDate, endDate]
+      required: [id, displayName, department, jobTitle, startDate, endDate, version]
       description: Employment text is returned in canonical owner form, without surrounding Unicode White_Space, control characters, or U+FFFD.
       properties:
         id: { $ref: '#/components/schemas/EmployeeId' }
@@ -297,6 +421,56 @@ components:
         endDate:
           type: [string, 'null']
           format: date
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    EmployeeProfile:
+      type: object
+      additionalProperties: false
+      required: [displayName, department, jobTitle]
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 120 }
+        department: { type: string, minLength: 1, maxLength: 80 }
+        jobTitle: { type: string, minLength: 1, maxLength: 80 }
+    EmployeeProfileChange:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, profile, reason]
+      properties:
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        profile:
+          type: object
+          additionalProperties: false
+          required: [displayName, department, jobTitle]
+          description: Trim Unicode White_Space; after trimming the scalar limits are 120, 80 and 80 respectively, without control characters or U+FFFD.
+          properties:
+            displayName: { type: string, minLength: 1, maxLength: 4096 }
+            department: { type: string, minLength: 1, maxLength: 4096 }
+            jobTitle: { type: string, minLength: 1, maxLength: 4096 }
+        reason: { type: string, minLength: 1, maxLength: 4096, description: 'After trimming, 1 to 240 Unicode scalar values without control characters or U+FFFD.' }
+    EmployeeProfileEvent:
+      type: object
+      additionalProperties: false
+      required: [employeeId, version, changedByActorId, recordedAt, reason, before, after]
+      properties:
+        employeeId: { $ref: '#/components/schemas/EmployeeId' }
+        version: { type: integer, minimum: 2, maximum: 9007199254740991 }
+        changedByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        recordedAt: { type: string, format: date-time }
+        reason: { type: string, minLength: 1, maxLength: 240 }
+        before: { $ref: '#/components/schemas/EmployeeProfile' }
+        after: { $ref: '#/components/schemas/EmployeeProfile' }
+    EmployeeProfileHistory:
+      type: object
+      additionalProperties: false
+      required: [items, nextBeforeVersion]
+      properties:
+        items:
+          type: array
+          maxItems: 30
+          items: { $ref: '#/components/schemas/EmployeeProfileEvent' }
+        nextBeforeVersion:
+          anyOf:
+            - { type: integer, minimum: 2, maximum: 9007199254740991 }
+            - { type: 'null' }
   responses:
     EmployeeQueryInvalid:
       description: Invalid read selector or Store path
@@ -416,3 +590,44 @@ components:
             required: [code]
             properties:
               code: { type: string, enum: [IDENTITY_OWNER_UNAVAILABLE, EMPLOYEE_REGISTRATION_UNCONFIRMED, EMPLOYEE_OWNER_UNAVAILABLE] }
+    EmployeeProfileInvalid:
+      description: Invalid correction or Store selector
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_PROFILE_INVALID, EMPLOYEE_QUERY_INVALID] }
+
+    EmployeeProfileConflict:
+      description: Incompatible version, replay or unchanged profile
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_PROFILE_CONFLICT] }
+
+    EmployeeProfileUnavailable:
+      description: Correction outcome unavailable or unconfirmed
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, enum: [EMPLOYEE_PROFILE_UNCONFIRMED, EMPLOYEE_OWNER_UNAVAILABLE, IDENTITY_OWNER_UNAVAILABLE] }

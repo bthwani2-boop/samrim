@@ -1,8 +1,9 @@
 import * as dsh from "@bthwani/dsh";
-import { readBoundedJSON } from "@bthwani/http-json";
+import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
-import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
+import { prepareMerchantAgreementDecision, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, WltDecisionError, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
+import { confirmMerchantPublicVisibility } from "../../src/features/stores/merchant-public-link-proof.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Config = Readonly<{ browser: string; identity: string; dsh: string | null; wlt: string | null }>;
@@ -11,9 +12,8 @@ type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
 type Session = identity.VerifiedIdentitySession;
 type Data = Record<string, unknown>;
 const path = "/api/admission";
-const accessCookie = "bthwani_merchant_admission";
-const refreshCookie = accessCookie + ".refresh";
-const opaque = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
+function accessCookieName(target: Config) { return identity.isolatedIdentityCredentialKey(target.identity, "bthwani_merchant_admission"); }
+function refreshCookieName(target: Config) { return accessCookieName(target) + ".refresh"; }
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
 const failure = (code: string, status: number) => json({ code }, status);
@@ -58,8 +58,7 @@ function trusted(request: Request, target: Config, method: Method): boolean {
 function decodeMerchantActor(encoded: string): string | null {
   try {
     const actor = decodeURIComponent(encoded);
-    if (!actor || [...actor].length > 128 || /^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(actor) ||
-        encodeURIComponent(actor) !== encoded) return null;
+    if (!identity.isIdentityActorId(actor) || encodeURIComponent(actor) !== encoded) return null;
     return actor;
   } catch {
     return null;
@@ -73,7 +72,7 @@ function decodeMerchantActor(encoded: string): string | null {
 function boundCredential(value: string, target: Config): { token: string; actorId: string } | null {
   const fields = value.split("|");
   const [token, encodedOrigin, encodedActor] = fields;
-  if (fields.length !== 3 || !token || !opaque.test(token) || !encodedOrigin || !encodedActor) return null;
+  if (fields.length !== 3 || !identity.isIdentityCredential(token) || !encodedOrigin || !encodedActor) return null;
   try {
     const origin = decodeURIComponent(encodedOrigin);
     const actorId = decodeMerchantActor(encodedActor);
@@ -82,6 +81,7 @@ function boundCredential(value: string, target: Config): { token: string; actorI
   } catch { return null; }
 }
 function cookies(request: Request, target: Config): Cookies | null {
+  const accessCookie = accessCookieName(target), refreshCookie = refreshCookieName(target);
   const raw = request.headers.get("Cookie") ?? "";
   if (raw.length > 8192) return null;
   const values = new Map<string, { token: string; actorId: string }>();
@@ -103,10 +103,10 @@ function seconds(expiry: string) {
 function cookie(name: string, value: string, lifetime: number) {
   return name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=" + lifetime;
 }
-function credentials(response: Response, target?: Config, session?: Session, bearer = "", grant?: Grant) {
+function credentials(response: Response, target: Config, session?: Session, bearer = "", grant?: Grant) {
   const binding = target && session ? "|" + encodeURIComponent(target.identity) + "|" + encodeURIComponent(session.actorId) : "";
-  response.headers.append("Set-Cookie", cookie(accessCookie, bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
-  response.headers.append("Set-Cookie", cookie(refreshCookie, grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(accessCookieName(target), bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(refreshCookieName(target), grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
   return response;
 }
 function sessionReceipt(target: Config, session: Session, bearer: string, grant: Grant, login: boolean) {
@@ -128,9 +128,18 @@ async function cleanup(target: Config, bearer: string, refresh?: string) {
 function ownerFailure(error: unknown, writing: boolean) {
   if (error instanceof identity.IdentityClientError || error instanceof dsh.DshPublicError || error instanceof dsh.MerchantStandingError) {
     if (error.code === "OPERATION_RESULT_UNKNOWN") return failure(error.code, 503);
-    if (error.status >= 400 && error.status < 500) return failure(error.code, error.status);
+    if (error.status >= 400 && error.status < 500) {
+      const response = failure(error.code, error.status);
+      if (error instanceof identity.IdentityClientError && error.retryAfterSeconds !== undefined) {
+        response.headers.set("Retry-After", String(error.retryAfterSeconds));
+      }
+      return response;
+    }
   }
   if (error instanceof WltReadError && [401, 403].includes(error.status)) return failure("STORE_ACCESS_DENIED", error.status);
+  if (error instanceof WltDecisionError && error.outcome !== "UNCONFIRMED" && error.status >= 400 && error.status < 500) {
+    return failure(error.status === 409 ? "AGREEMENT_DECISION_CONFLICT" : "AGREEMENT_DECISION_REJECTED", error.status);
+  }
   return failure(writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE", 503);
 }
 function record(value: unknown): Data | null {
@@ -139,8 +148,15 @@ function record(value: unknown): Data | null {
 function exact(value: Data, keys: readonly string[]) {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
-function noBody(request: Request) {
-  return request.body === null && [null, "0"].includes(request.headers.get("Content-Length")) && !request.headers.has("Transfer-Encoding");
+async function noBody(request: Request) {
+  // Expo can expose an empty Node request as a Fetch stream.
+  try {
+    return await readBoundedBody(request, {
+      mode: "empty", maxBytes: 0, timeoutMs: 2000, signal: request.signal, canonicalEmptyLength: true,
+    }, () => true);
+  } catch {
+    return false;
+  }
 }
 
 async function observe(target: Config, saved: Cookies, signal: AbortSignal) {
@@ -159,13 +175,13 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
     try { before = await current(target, saved.access, signal, saved.actorId); }
     catch (error) { if (!revoked(error)) throw error; }
   }
-  if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)));
+  if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)), target);
   if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
   signal.throwIfAborted();
   let rotated: identity.RotatedIdentitySession;
   try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
   catch (error) {
-    if (revoked(error)) return credentials(json(state(true, null)));
+    if (revoked(error)) return credentials(json(state(true, null)), target);
     throw error;
   }
   try {
@@ -174,24 +190,35 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
     return sessionReceipt(target, session, rotated.accessToken, rotated, false);
   } catch (error) {
     await cleanup(target, rotated.accessToken, rotated.refreshToken);
-    return credentials(ownerFailure(error, true));
+    return credentials(ownerFailure(error, true), target);
   }
 }
-async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal) {
+async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal, expectedActorId?: string | null) {
   // GET is observational only. Rotation and revocation are explicit mutations.
   if (method === "GET") {
-    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
+    if (!await noBody(request)) return failure("INVALID_REQUEST", 400);
     return observe(target, saved, signal);
   }
   if (method === "DELETE") {
-    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
-    if (saved.access) {
-      try { await current(target, saved.access, signal, saved.actorId); }
-      catch (error) { if (!revoked(error)) throw error; }
+    if (!await noBody(request) || expectedActorId === undefined) return failure("INVALID_REQUEST", 400);
+    const { access, refresh, actorId } = saved;
+    // A verified logout must be bound to the actual current Merchant. The
+    // separate installed-recovery action cannot revoke a live verified actor.
+    if (expectedActorId !== null && (!access || actorId !== expectedActorId)) {
+      return failure("MERCHANT_CONTEXT_CHANGED", 409);
     }
-    if (saved.refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, saved.refresh as string, signal));
-    if (saved.access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, saved.access as string, signal));
-    return credentials(new Response(null, { status: 204, headers }));
+    if (access) {
+      try {
+        const verified = await current(target, access, signal, actorId);
+        if (expectedActorId === null || verified.actorId !== expectedActorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
+      } catch (error) {
+        if (expectedActorId !== null || !revoked(error)) throw error;
+      }
+    }
+    signal.throwIfAborted();
+    if (refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
+    if (access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
+    return credentials(new Response(null, { status: 204, headers }), target);
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
   const input = record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 }));
@@ -218,7 +245,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
 
 type Operation = "standing" | "options" | "register" | "receipt" | "availability" | "profile" |
   "catalog" | "draft" | "edit" | "inventory" | "history" | "employees" | "employee" |
-  "hire" | "agreement" | "import";
+  "hire" | "employeeCorrection" | "employeeHistory" | "agreement" | "agreementDecision" | "import" | "storefront";
 function selection(q: URLSearchParams, method: Method): Operation | null {
   // Every admitted selector has an explicit shape. There is no arbitrary path,
   // external destination, method forwarding, or caller-supplied credential.
@@ -234,11 +261,16 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
     if (q.size === 1 && dsh.validMerchantRegistrationOperationID(q.get("registrationReceipt"))) return "receipt";
     if (single("inventory")) return "inventory";
     if (single("agreement")) return "agreement";
+    if (id("storefront") && only("storefront", "offer", "variant") &&
+        (q.size === 1 || (id("offer") && id("variant")))) return "storefront";
     const query = q.get("q"), status = q.get("status");
     if (id("catalog") && only("catalog", "cursor", "limit", "q", "status") && validLimit &&
       (cursor === null || dsh.isPublicId(cursor)) && (query === null || dsh.validMerchantCatalogSearch(query)) &&
       (status === null || dsh.validMerchantCatalogStatus(status))) return "catalog";
     if (id("draftHistory") && id("offer") && only("draftHistory", "offer", "limit", "beforeVersion") && validLimit) return "history";
+    const beforeVersion = q.get("beforeVersion");
+    if (id("employeeHistory") && dsh.isCompanyEmployeeId(q.get("employeeId")) && only("employeeHistory", "employeeId", "beforeVersion") &&
+        (beforeVersion === null || /^[1-9][0-9]{0,15}$/u.test(beforeVersion) && Number.isSafeInteger(Number(beforeVersion)) && Number(beforeVersion) >= 2)) return "employeeHistory";
     if (id("employees") && only("employees", "employeeId", "cursor", "endState")) {
       const employee = q.get("employeeId"), end = q.get("endState");
       if (employee !== null) return q.size === 2 && dsh.isCompanyEmployeeId(employee) ? "employee" : null;
@@ -248,8 +280,10 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
   if (method === "GET" || method === "PATCH") {
     if (single("profile")) return "profile";
     if (single("availability")) return "availability";
+    if (method === "PATCH" && q.size === 2 && id("employees") && dsh.isCompanyEmployeeId(q.get("employeeId"))) return "employeeCorrection";
   }
   if (method === "POST") {
+    if (single("agreement")) return "agreementDecision";
     if (q.size === 1 && q.get("registration") === "create") return "register";
     if (single("catalog")) return "draft";
     if (single("employees")) return "hire";
@@ -272,9 +306,26 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
     if (!target.wlt) throw new WltReadError(503);
     return ok({ agreement: { actorId: actor, review: await readOwnedMerchantCommercialAgreementReview(target.wlt, bearer, q.get("agreement")!, signal) } });
   }
+  if (op === "agreementDecision") {
+    if (!target.wlt) throw new WltDecisionError("NOT_SENT", 503);
+    const command = prepareMerchantAgreementDecision(body);
+    const receipt = await recordIsolatedMerchantAgreementDecision(target.wlt, bearer, q.get("agreement")!, command, signal);
+    return ok({ actorId: actor, receipt });
+  }
   if (!target.dsh) throw new dsh.DshPublicError(503, "OWNER_UNAVAILABLE");
   const origin = target.dsh;
   switch (op) {
+    case "storefront": {
+      const storeId = q.get("storefront");
+      if (!storeId) throw invalid();
+      const offerId = q.get("offer");
+      const variantId = q.get("variant");
+      await confirmMerchantPublicVisibility({
+        actorId: actor, storeId, dshOrigin: origin,
+        ...(offerId !== null && variantId !== null ? { offer: { id: offerId, variantId } } : {}),
+      }, (id, actorId, requestSignal) => dsh.getMerchantStoreProfile(origin, id, actorId, bearer, requestSignal), signal);
+      return ok({ actorId: actor, storeId, offerId, variantId });
+    }
     case "standing": {
       const standing = await dsh.readMerchantDSHStanding(origin, bearer, signal);
       if (standing.actorId !== actor) throw new dsh.MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
@@ -337,6 +388,16 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
       const audit = await dsh.getMerchantEmployeeRegistrationAudit(origin, bearer, storeId, id, signal);
       return ok({ employees: { actorId: actor, storeId, detail: { employee, audit } } });
     }
+    case "employeeCorrection": {
+      const storeId = q.get("employees")!, id = q.get("employeeId")!;
+      const event = await dsh.changeMerchantEmployeeProfile(origin, bearer, storeId, id, actor, dsh.normalizeEmployeeProfileChange(body), signal);
+      return ok({ employee: { actorId: actor, storeId, event } });
+    }
+    case "employeeHistory": {
+      const storeId = q.get("employeeHistory")!, id = q.get("employeeId")!;
+      const history = await dsh.listMerchantEmployeeProfileChanges(origin, bearer, storeId, id, q.has("beforeVersion") ? Number(q.get("beforeVersion")) : undefined, signal);
+      return ok({ employees: { actorId: actor, storeId, history } });
+    }
     case "hire": {
       if (!dsh.validEmployeeRegistration(body)) throw invalid();
       const storeId = q.get("employees")!;
@@ -359,10 +420,19 @@ async function serve(request: Request, method: Method): Promise<Response> {
   if (!trusted(request, target, method)) return failure("FORBIDDEN", 403);
   try { decodeURIComponent(url.search); } catch { return failure("INVALID_REQUEST", 400); }
   const saved = cookies(request, target);
-  if (!saved) return failure("INVALID_REQUEST", 400);
+  if (!saved) return failure(q.size === 0 || (method === "DELETE" && url.search === "?recovery=installed") ? "SESSION_BINDING_UNVERIFIED" : "INVALID_REQUEST", 400);
   const writing = method !== "GET";
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(writing ? 15000 : 10000)]);
   try {
+    if (method === "DELETE") {
+      const encoded = request.headers.get("X-Merchant-Context");
+      if (url.search === "?recovery=installed" && encoded === null) {
+        return await sessionRequest(request, method, target, saved, signal, null);
+      }
+      const actor = q.size === 0 && encoded !== null ? decodeMerchantActor(encoded) : null;
+      if (!actor) return failure("INVALID_REQUEST", 400);
+      return await sessionRequest(request, method, target, saved, signal, actor);
+    }
     if (q.size === 0) {
       if (request.headers.has("X-Merchant-Context")) return failure("INVALID_REQUEST", 400);
       return await sessionRequest(request, method, target, saved, signal);
@@ -375,15 +445,20 @@ async function serve(request: Request, method: Method): Promise<Response> {
     const actor = decodeMerchantActor(encodedActor);
     if (!actor) return failure("INVALID_REQUEST", 400);
     const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
-    if (withoutBody && !noBody(request)) return failure("INVALID_REQUEST", 400);
+    if (withoutBody && !await noBody(request)) return failure("INVALID_REQUEST", 400);
     const body = withoutBody ? null : record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: op === "import" ? 8 * 1024 * 1024 : 16 * 1024, timeoutMs: 2000 }));
     if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
     const session = await current(target, saved.access, signal, saved.actorId);
     if (session.actorId !== actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
-    const result = await ownerProjection(op, q, method, target, actor, saved.access, body, signal);
-    // No successful response survives a revoked session or a changed actor.
-    // A mutation may already have committed: never turn lost confirmation into
-    // a definitive command rejection that would authorize a replacement key.
+    // Both successful and rejected owner decisions belong to the same actor.
+    // Capture either outcome, then verify the authority before releasing it.
+    let outcome: { ok: true; value: Awaited<ReturnType<typeof ownerProjection>> } | { ok: false; error: unknown };
+    try {
+      outcome = { ok: true, value: await ownerProjection(op, q, method, target, actor, saved.access, body, signal) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    // Lost confirmation after dispatch cannot prove a mutation was rejected.
     try {
       const after = await current(target, saved.access, signal, saved.actorId);
       if (after.actorId !== actor) throw new identity.IdentityClientError(403, "FORBIDDEN");
@@ -391,7 +466,8 @@ async function serve(request: Request, method: Method): Promise<Response> {
       if (writing) return failure("OPERATION_RESULT_UNKNOWN", 503);
       throw error;
     }
-    return json(result.data, result.status);
+    if (!outcome.ok) throw outcome.error;
+    return json(outcome.value.data, outcome.value.status);
   } catch (error) { return ownerFailure(error, writing); }
 }
 export const GET = (request: Request) => serve(request, "GET");

@@ -1,14 +1,14 @@
-import type { CustomerFundingHistory, CustomerWalletBalance } from "@bthwani/wlt";
+import { type CustomerFundingHistory, type CustomerWalletBalance, mergeCustomerFundingHistory } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
 type History = { kind: "ready"; history: CustomerFundingHistory; expiresAt: number } | Denied;
-export type WalletView = {
+export type WalletView = Readonly<{
   balance: Balance | null;
   history: History | null;
   loadingMore: boolean;
   moreError: boolean;
-};
+}>;
 
 type Readers = {
   active: () => boolean;
@@ -16,16 +16,15 @@ type Readers = {
   readHistory: (signal: AbortSignal, cursor?: string, actor?: string) => Promise<History>;
 };
 type Timer = ReturnType<typeof setTimeout>;
-type Work = { controller: AbortController; timer?: Timer };
+type Work = { controller: AbortController; deadline: number; timer?: Timer };
 
-export const emptyWalletView: WalletView = {
+export const emptyWalletView: WalletView = Object.freeze({
   balance: null, history: null, loadingMore: false, moreError: false,
-};
+});
+const signedOutView: WalletView = Object.freeze({ ...emptyWalletView, balance: { kind: "signed-out" as const } });
 const readBudget = 12_000;
 const pollInterval = 30_000;
 
-// A continuation belongs to the exact first-page projection, not merely
-// the actor or cursor. Journal entries are immutable at WLT.
 function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
   return a.actorId === b.actorId && a.currency === b.currency &&
     a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
@@ -37,53 +36,47 @@ function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
     });
 }
 
-// One request-local display owner for both platforms. Only the owner readers
-// supply financial values. A deadline releases the display lease even when a
-// transport ignores cancellation; a detached result cannot publish anything.
+// One presentation owner for the balance and its confirmed history.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
   let view = emptyWalletView;
   let firstPage: CustomerFundingHistory | undefined;
   let stopped = false;
-  let refreshWork: Work | undefined;
-  let moreWork: Work | undefined;
+  let current: Work | undefined;
   let expiry: Timer | undefined;
   let expiryGeneration = 0;
 
   function update(next: WalletView) {
-    view = next;
-    publish(next);
-  }
-  function release(work: Work | undefined) {
-    if (work) clearTimeout(work.timer);
-  }
-  function cancel(work: Work | undefined) {
-    release(work);
-    work?.controller.abort();
+    view = Object.freeze(next);
+    publish(view);
   }
   function clearExpiry() {
     expiryGeneration++;
     clearTimeout(expiry);
     expiry = undefined;
   }
+  function retire(work: Work) {
+    if (current !== work) return false;
+    current = undefined;
+    clearTimeout(work.timer);
+    return true;
+  }
   function hide(kind?: Denied["kind"]) {
-    const previousRefresh = refreshWork;
-    const previousMore = moreWork;
-    refreshWork = moreWork = undefined;
+    const previous = current;
+    if (previous) retire(previous);
     firstPage = undefined;
     clearExpiry();
-    cancel(previousRefresh);
-    cancel(previousMore);
-    update(kind ? { ...emptyWalletView, balance: { kind } } : emptyWalletView);
+    // Remove authority and publish before abort callbacks can re-enter.
+    try { update(kind ? { ...emptyWalletView, balance: { kind } } : emptyWalletView); }
+    finally { previous?.controller.abort(); }
   }
   function scheduleExpiry(at: number) {
     clearExpiry();
     const generation = expiryGeneration;
     expiry = setTimeout(() => {
-      if (!stopped && generation === expiryGeneration) hide("signed-out");
+      if (stopped || generation !== expiryGeneration) return;
+      if (at > Date.now()) scheduleExpiry(at);
+      else hide("signed-out");
     }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
-  }
-  function isCurrent(work: Work, activeWork: Work | undefined) {
-    return !stopped && work === activeWork && !work.controller.signal.aborted && readers.active();
   }
   function verifiedUntil() {
     if (view.balance?.kind !== "ready") return 0;
@@ -93,40 +86,70 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   function validExpiry(at: number) {
     return Number.isFinite(at) && at > Date.now();
   }
+  function visible(expected: WalletView) {
+    if (stopped || !readers.active() || expected !== view) return emptyWalletView;
+    return view.balance?.kind === "ready" && !validExpiry(verifiedUntil()) ? signedOutView : view;
+  }
 
-  function refresh(silent = false) {
+  function reserve(timeout: (work: Work) => void) {
+    const previous = current;
+    if (previous) retire(previous);
+    const work: Work = { controller: new AbortController(), deadline: performance.now() + readBudget };
+    current = work;
+    work.timer = setTimeout(() => timeout(work), readBudget);
+    return { work, previous };
+  }
+  function isCurrent(work: Work) {
+    return !stopped && work === current && !work.controller.signal.aborted && readers.active();
+  }
+  function admit(work: Work, timeout: (work: Work) => void) {
+    if (!isCurrent(work)) return false;
+    if (performance.now() < work.deadline) return true;
+    timeout(work);
+    return false;
+  }
+
+  function refresh(silent: boolean, actor?: string) {
     if (stopped) return;
     if (!readers.active()) { hide(); return; }
-    if (silent && (refreshWork || moreWork)) return;
-    if (!silent) hide();
-    if (view.balance?.kind === "ready" && !validExpiry(verifiedUntil())) {
+    if (silent && current) return;
+    const retainPrevious = silent && view.balance?.kind === "ready";
+    if (retainPrevious && !validExpiry(verifiedUntil())) {
       hide("signed-out");
       return;
     }
-    const previousActor = view.balance?.kind === "ready" ? view.balance.balance.actorId : undefined;
-    const work: Work = { controller: new AbortController() };
-    refreshWork = work;
-    const current = () => isCurrent(work, refreshWork);
-    work.timer = setTimeout(() => {
-      if (current()) hide("unavailable");
-    }, readBudget);
+    function timeout(work: Work) {
+      if (isCurrent(work)) hide("unavailable");
+    }
+    const { work, previous } = reserve(timeout);
+    try {
+      if (!silent) {
+        clearExpiry();
+        firstPage = undefined;
+        update(emptyWalletView);
+      }
+    } finally {
+      previous?.controller.abort();
+    }
     void (async () => {
       try {
-        const balance = await readers.readBalance(work.controller.signal, previousActor);
-        if (!current()) return;
+        if (!admit(work, timeout)) return;
+        const balance = await readers.readBalance(work.controller.signal, actor);
+        if (!admit(work, timeout)) return;
         if (balance.kind !== "ready") { hide(balance.kind); return; }
-        if ((previousActor !== undefined && previousActor !== balance.balance.actorId) ||
+        if ((actor !== undefined && actor !== balance.balance.actorId) ||
             !validExpiry(balance.expiresAt) ||
-            (previousActor !== undefined && !validExpiry(verifiedUntil()))) {
+            (retainPrevious && !validExpiry(verifiedUntil()))) {
           hide("signed-out");
           return;
         }
-        if (!previousActor) {
-          update({ ...emptyWalletView, balance });
+        if (!retainPrevious) {
           scheduleExpiry(balance.expiresAt);
+          update({ ...emptyWalletView, balance });
         }
+        if (!admit(work, timeout)) return;
         const history = await readers.readHistory(work.controller.signal, undefined, balance.balance.actorId);
-        if (!current()) return;
+        if (!admit(work, timeout)) return;
         if (history.kind !== "ready") { hide(history.kind); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt);
         if (history.history.actorId !== balance.balance.actorId || !validExpiry(until) ||
@@ -134,30 +157,27 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           hide("signed-out");
           return;
         }
-        const previous = view.history;
-        const retain = silent && firstPage !== undefined && previous?.kind === "ready" &&
-          (previous.history.items.length > firstPage.items.length ||
-            previous.history.nextCursor !== firstPage.nextCursor) &&
+        const prior = view.history;
+        const retain = silent && firstPage !== undefined && prior?.kind === "ready" &&
+          (prior.history.items.length > firstPage.items.length ||
+            prior.history.nextCursor !== firstPage.nextCursor) &&
           sameFirstPage(firstPage, history.history);
         const confirmed = retain
-          ? { ...previous, expiresAt: Math.min(previous.expiresAt, history.expiresAt) }
+          ? { ...prior, expiresAt: Math.min(prior.expiresAt, history.expiresAt) }
           : history;
+        if (!admit(work, timeout)) return;
+        retire(work);
         firstPage = history.history;
-        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
         scheduleExpiry(Math.min(balance.expiresAt, confirmed.expiresAt));
+        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
       } catch {
-        if (current()) hide("unavailable");
-      } finally {
-        if (refreshWork === work) {
-          refreshWork = undefined;
-          release(work);
-        }
+        timeout(work);
       }
     })();
   }
 
-  function loadMore() {
-    if (stopped || !readers.active() || refreshWork || moreWork ||
+  function loadMore(expected: WalletView) {
+    if (stopped || !readers.active() || current || expected !== view ||
         view.balance?.kind !== "ready" || view.history?.kind !== "ready") return;
     const { balance, history } = view;
     const cursor = history.history.nextCursor;
@@ -167,57 +187,52 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       hide("signed-out");
       return;
     }
-    const work: Work = { controller: new AbortController() };
-    moreWork = work;
-    const current = () => isCurrent(work, moreWork);
-    function failed() {
-      if (!current()) return;
-      moreWork = undefined;
-      cancel(work);
-      update({ ...view, loadingMore: false, moreError: true });
+    function failed(work: Work) {
+      if (!isCurrent(work)) return;
+      if (!validExpiry(verifiedUntil())) { hide("signed-out"); return; }
+      retire(work);
+      try { update({ ...view, loadingMore: false, moreError: true }); }
+      finally { work.controller.abort(); }
     }
+    const { work } = reserve(failed);
     update({ ...view, loadingMore: true, moreError: false });
-    work.timer = setTimeout(failed, readBudget);
     void (async () => {
       try {
+        if (!admit(work, failed)) return;
         const next = await readers.readHistory(work.controller.signal, cursor, actor);
-        if (!current()) return;
+        if (!admit(work, failed)) return;
         if (next.kind === "signed-out") { hide("signed-out"); return; }
-        if (next.kind !== "ready") { failed(); return; }
+        if (next.kind !== "ready") { failed(work); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt, next.expiresAt);
         if (next.history.actorId !== actor || !validExpiry(until)) {
           hide("signed-out");
           return;
         }
-        const ids = new Set(history.history.items.map(item => item.fundingId));
-        if (next.history.nextCursor === cursor || next.history.items.some(item => ids.has(item.fundingId))) {
-          failed();
-          return;
-        }
+        const combined = mergeCustomerFundingHistory(history.history, next.history);
+        if (!admit(work, failed)) return;
+        retire(work);
+        scheduleExpiry(until);
         update({
           balance,
-          history: {
-            kind: "ready",
-            history: { ...next.history, items: [...history.history.items, ...next.history.items] },
-            expiresAt: Math.min(history.expiresAt, next.expiresAt),
-          },
+          history: { kind: "ready", history: combined, expiresAt: Math.min(history.expiresAt, next.expiresAt) },
           loadingMore: false, moreError: false,
         });
-        scheduleExpiry(until);
       } catch {
-        failed();
-      } finally {
-        if (moreWork === work) {
-          moreWork = undefined;
-          release(work);
-        }
+        failed(work);
       }
     })();
   }
 
-  const interval = setInterval(() => refresh(true), pollInterval);
+  const interval = setInterval(() => refresh(true, view.balance?.kind === "ready" ? view.balance.balance.actorId : undefined), pollInterval);
   return {
-    refresh, loadMore,
+    visible,
+    sync: () => refresh(false),
+    refresh(expected: WalletView) {
+      if (expected !== view || stopped || !readers.active()) return;
+      if (view.balance?.kind === "ready" && !validExpiry(verifiedUntil())) { hide("signed-out"); return; }
+      refresh(false, view.balance?.kind === "ready" ? view.balance.balance.actorId : undefined);
+    },
+    loadMore,
     hide: () => hide(),
     stop() {
       if (stopped) return;

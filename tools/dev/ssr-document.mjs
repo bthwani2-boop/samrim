@@ -1,8 +1,7 @@
 // Shared structural HTTP/SSR admission; this does not establish browser hydration.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
 import { parse as parseJavaScript } from "@babel/parser";
 import { parse } from "parse5";
 
@@ -81,23 +80,30 @@ function assertServerRendering(doc, route) {
 }
 
 export function assertHtmlDocument(html, { body, title, route }) {
-  const doc = child(parseDocument(html), "html");
-  assert.ok(doc?.sourceCodeLocation?.startTag && attr(doc, "lang")?.toLowerCase() === "ar",
+  const document = parseDocument(html);
+  const root = child(document, "html");
+  const rendered = root && child(root, "body");
+
+  // The Arabic root supplies the inherited document language and direction.
+  // Local mixed-direction content is valid; a second body-level owner is not.
+  assert.ok(root?.sourceCodeLocation?.startTag && attr(root, "lang")?.toLowerCase() === "ar",
     route + ": missing Arabic document");
-  assert.equal(attr(doc, "dir")?.toLowerCase(), "rtl", route + ": missing RTL document");
-  const head = child(doc, "head");
-  const rendered = child(doc, "body");
+  assert.equal(attr(root, "dir")?.toLowerCase(), "rtl", route + ": missing RTL document");
   assert.ok(rendered?.sourceCodeLocation?.startTag, route + ": missing rendered body");
-  assertServerRendering(doc, route);
+  assert.ok(attr(rendered, "dir") === undefined && attr(rendered, "lang") === undefined,
+    route + ": body must inherit document direction or language without overrides");
+
+  assertServerRendering(root, route);
   assert.ok(bodyText(rendered).includes(body), route + ": required product body text missing");
   if (title) {
+    const head = child(root, "head");
     const titleNode = head && child(head, "title");
     assert.equal(titleNode?.childNodes?.map(item => item.value ?? "").join(""), title,
       route + ": wrong document title");
   }
   assert.doesNotMatch(html, /Requiring unknown module|EXPO_UNKNOWN_MODULE/i,
     route + ": Metro module error in document");
-  return doc;
+  return root;
 }
 
 // The HTTP/SSR contract admits actual classic/module entry points, not fetch
@@ -252,23 +258,31 @@ export function assertIsolatedSsrEnvironment(source, mode = "production") {
   }
 }
 
+const ssrEnvironmentFiles = new Set([
+  ".env", ".env.local", ".env.production", ".env.production.local",
+  ".env.development", ".env.development.local", ".env.test", ".env.test.local",
+]);
+
 export function assertNoSsrEnvironmentFiles(app) {
-  for (const name of [".env", ".env.local", ".env.production", ".env.production.local",
-    ".env.development", ".env.development.local", ".env.test", ".env.test.local"]) {
-    assert.ok(!existsSync(join(app, name)), "Owner-connected environment file is not admitted to isolated SSR: " + name);
+  // Enumerate the directory once. Missing or unreadable directories fail
+  // closed; dangling links and nonregular entries cannot masquerade as absence.
+  for (const entry of readdirSync(app)) {
+    const name = process.platform === "win32" ? entry.toLowerCase() : entry;
+    assert.ok(!ssrEnvironmentFiles.has(name), "Owner-connected environment file is not admitted to isolated SSR: " + entry);
   }
 }
 
 const singletonFields = new Set([
-  "content-type", "location", "content-encoding", "content-security-policy",
-  "content-security-policy-report-only", "x-frame-options", "x-content-type-options",
-  "referrer-policy", "permissions-policy", "x-powered-by",
+  "content-type", "location", "content-encoding", "content-length", "transfer-encoding",
+  "content-security-policy", "content-security-policy-report-only", "x-frame-options",
+  "x-content-type-options", "referrer-policy", "permissions-policy", "x-powered-by",
 ]);
-const criticalTrailer = new Set([...singletonFields, "cache-control", "content-length", "transfer-encoding"]);
+const criticalTrailer = new Set([...singletonFields, "cache-control"]);
 const responseLimit = 64 * 1024 * 1024;
 
-// Native HTTP preserves field occurrences before Fetch/Headers can combine them.
-// The caller receives only a complete, bounded response from an explicit loopback.
+// Native HTTP owns parsing and chunk decoding; admit its complete response
+// before constructing Fetch's normalized representation. RFC 9110 §§8.6,
+// 9.3.2, 15.3.6 and RFC 9112 §§6.1, 6.3 distinguish metadata from content.
 export async function requestSsr(reference, {
   method = "GET", headers, signal = AbortSignal.timeout(15000), maxBytes = responseLimit,
 } = {}) {
@@ -283,6 +297,7 @@ export async function requestSsr(reference, {
     request.end();
   });
   try {
+    const status = message.statusCode;
     const distinct = message.headersDistinct;
     const normalized = new Headers();
     for (const [name, values] of Object.entries(distinct)) {
@@ -290,20 +305,40 @@ export async function requestSsr(reference, {
         "Multiple occurrences of HTTP singleton field: " + name);
       for (const value of values) normalized.append(name, value);
     }
-    assert.ok(!normalized.has("content-encoding") || normalized.get("content-encoding") === "identity",
+    const contentLength = normalized.get("content-length");
+    const transferEncoding = normalized.get("transfer-encoding");
+    const contentEncoding = normalized.get("content-encoding");
+    const metadataOnly = method.toUpperCase() === "HEAD" || status === 304;
+    const bodyless = metadataOnly || status === 204 || status === 205;
+
+    // HEAD and 304 may carry metadata for a hypothetical representation.
+    // 204 forbids both framing fields; 205 may frame only empty content.
+    assert.ok(status !== 204 || (contentLength === null && transferEncoding === null),
+      "Invalid SSR 204 response framing");
+    assert.ok(status !== 205 || contentLength === null || /^0+$/.test(contentLength),
+      "Invalid SSR 205 content length");
+    assert.ok(contentLength === null || transferEncoding === null,
+      "Conflicting SSR response framing");
+    assert.ok(transferEncoding === null || transferEncoding.toLowerCase() === "chunked",
+      "Unsupported SSR transfer coding");
+    assert.ok(contentEncoding === null || contentEncoding === "identity",
       "Unsupported SSR content coding");
+
     const chunks = [];
     let size = 0;
     for await (const chunk of message) {
+      assert.ok(!bodyless || chunk.length === 0, "Unexpected content in bodyless SSR response");
       size += chunk.length;
       assert.ok(size <= maxBytes, "SSR response exceeds admitted size");
       chunks.push(chunk);
     }
     assert.ok(message.complete, "Incomplete SSR HTTP response");
+    assert.ok(metadataOnly || contentLength === null || Number(contentLength) === size,
+      "Inconsistent SSR response framing");
     assert.ok(Object.keys(message.trailersDistinct).every(name => !criticalTrailer.has(name)),
       "Critical SSR response field in trailers");
-    const status = message.statusCode;
-    const body = method === "HEAD" || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks, size);
+
+    const body = bodyless ? null : Buffer.concat(chunks, size);
     const response = new Response(body, { status, headers: normalized });
     const media = admittedMedia(response);
     // Reject invalid bytes before any consumer can silently replace them.
