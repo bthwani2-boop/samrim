@@ -34,7 +34,7 @@ function Invoke-Docker([string[]]$Arguments) {
 }
 function Assert-WltRuntimeAdmission([string]$Expected) {
     $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
-        $container,'/tmp/wlt-runtime-proof','-test.v','-test.run','^TestFreshWalletRuntimeAdmission$')
+        $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
     if ($proof -cnotmatch '(?m)^--- PASS: TestFreshWalletRuntimeAdmission \(') { throw 'WLT runtime admission proof did not run' }
 }
 function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
@@ -114,10 +114,19 @@ function Assert-ConnectDenied([string]$Database,[string]$Role) {
         throw "Expected cross-owner connection denial: $Database / $Role"
     }
 }
-function Assert-WrongPassword([string]$Database,[string]$Role) {
-    $result = & docker --context $DockerContext exec -e PGPASSWORD=incorrect-disposable-proof $container psql -X -qAt -h 127.0.0.1 -U $Role -d $Database -c 'SELECT 1' 2>&1
-    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch 'password authentication failed') {
-        throw "Expected SCRAM authentication denial: $Database / $Role"
+function Assert-ScramAuthentication([string]$Database,[string]$Role) {
+    foreach ($transport in @('tcp','socket')) {
+        $endpoint = @()
+        if ($transport -eq 'tcp') { $endpoint = @('-h','127.0.0.1') }
+        $query = @('psql','-X','-w','-qAt') + $endpoint + @('-U',$Role,'-d',$Database,'-v','ON_ERROR_STOP=1','-c','SELECT 1')
+        if ((Invoke-Docker (@('exec',$container) + $query)) -cne '1') {
+            throw "Expected authenticated fixture connection: $Database / $Role / $transport"
+        }
+        $arguments = @('exec','-e','LC_ALL=C','-e','PGPASSWORD=incorrect-disposable-proof',$container) + $query
+        $result = & docker --context $DockerContext @arguments 2>&1
+        if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch 'password authentication failed') {
+            throw "Expected SCRAM authentication denial: $Database / $Role / $transport"
+        }
     }
 }
 function New-Database([string]$Database,[string]$Owner,[string[]]$ConnectRoles) {
@@ -257,7 +266,7 @@ try {
         $env:PGPASSWORD = $fixturePassword
         $container = Invoke-Docker @('run','--detach','--rm','--name',$name,'--network','none',
             '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
-            '--env','POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
+            '--env','POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
             '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
     } finally {
         $env:POSTGRES_PASSWORD = $previousPostgresPassword
@@ -279,9 +288,10 @@ try {
     if (!$ready) { throw 'Disposable PostgreSQL final TCP listener unavailable' }
     Assert-Pg 'postgres' $admin "SELECT current_setting('server_version_num')::int / 10000;" '18'
     Assert-Pg 'postgres' $admin "SELECT (EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%'))::text;" 'true'
-    Assert-Pg 'postgres' $admin "SELECT (count(*)>0 AND bool_and(auth_method='scram-sha-256' AND error IS NULL))::text FROM pg_hba_file_rules WHERE type LIKE 'host%';" 'true'
+    Assert-Pg 'postgres' $admin "SELECT (count(*)>0 AND bool_and(error IS NULL AND COALESCE(auth_method='scram-sha-256',false)))::text FROM pg_hba_file_rules;" 'true'
     Assert-Pg 'postgres' $admin "SELECT current_setting('password_encryption');" 'scram-sha-256'
-    Assert-WrongPassword 'postgres' $admin
+    Assert-ScramAuthentication 'postgres' $admin
+    Write-Output 'PG_FRESH_SCRAM_PASS tcp=yes socket=yes wrong_password_denied=yes'
 
     # Provision the three empty owner databases first so every subsequent
     # fresh ACL check sees the complete cluster boundary, not a partial fixture.
@@ -312,7 +322,7 @@ try {
     Assert-Denied $identityDb 'bthwani_identity_runtime' "DELETE FROM $identitySchema.auth_sessions WHERE false;"
     Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.operator_passkey_audit;"
     Assert-Pg $identityDb 'bthwani_identity_runtime' "SELECT has_function_privilege('$identitySchema.deny_operator_admin_audit_mutation()', 'EXECUTE')::text;" 'false'
-    Assert-WrongPassword $identityDb 'bthwani_identity_runtime'
+    Assert-ScramAuthentication $identityDb 'bthwani_identity_runtime'
     Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes canonical_runtime_acl=yes development_role_proof=complete scram=yes'
 
     # Fresh DSH, nonempty native dump, restore to dedicated runtime database.
@@ -332,8 +342,8 @@ GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_dsh_reader;
 "@
     Assert-DshReadback $sourceDb
-    Assert-WrongPassword $sourceDb 'bthwani_dsh_runtime'
-    Assert-WrongPassword $sourceDb 'bthwani_dsh_reader'
+    Assert-ScramAuthentication $sourceDb 'bthwani_dsh_runtime'
+    Assert-ScramAuthentication $sourceDb 'bthwani_dsh_reader'
     $original = Read-DshSnapshot $sourceDb
     if (!$original -or $original -notmatch 'preserved-city') { throw 'Native DSH backup missing nonempty data' }
     Assert-Pg $dshDb $admin "SELECT (to_regnamespace('$dshSchema') IS NULL)::text;" 'true'
@@ -360,7 +370,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_registration_terms SET body='unauthorized' WHERE false;"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_operational_audit SET reason='unauthorized' WHERE false;"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "TRUNCATE $dshSchema.stores;"
-    Assert-WrongPassword $dshDb 'bthwani_dsh_runtime'
+    Assert-ScramAuthentication $dshDb 'bthwani_dsh_runtime'
     $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
     # Run the role-admission proof against the restored disposable owner.
@@ -421,7 +431,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Pg $wltDb $admin "SELECT (has_function_privilege('bthwani_wlt_runtime','wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE') AND has_function_privilege('bthwani_wlt_runtime','wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE') AND NOT has_function_privilege('bthwani_wlt_runtime','wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE'))::text;" 'true'
     Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
-    Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
+    Assert-ScramAuthentication $wltDb 'bthwani_wlt_runtime'
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
     $null = Invoke-Docker @('cp',$dshServingBinary,"${container}:/tmp/dsh-serving-proof")
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof','/tmp/dsh-serving-proof')

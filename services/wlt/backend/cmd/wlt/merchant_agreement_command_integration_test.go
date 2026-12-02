@@ -19,12 +19,12 @@ import (
 // The WLT CI stage supplies a second, fresh disposable owner database and the
 // actual DSH executable already built by the native owner integration runner.
 // No shared development databases, mock standing or alternate business writer.
-func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, merchant string) (*sql.DB, string) {
+func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, merchant, password string) (*sql.DB, string) {
 	t.Helper()
 	const schema = "dsh_test_wlt_agreement"
 	const role = "bthwani_dsh_regression_owner"
 	const database = "bthwani_dsh_regression_test"
-	db := openTestDB(t, "postgres://"+role+":synthetic-only@127.0.0.1:5432/"+database+"?sslmode=disable")
+	db := openTestDB(t, walletFixtureDSN(role, database, password))
 	var admitted bool
 	if err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user
  AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid=d.datdba
@@ -37,7 +37,7 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	binary := filepath.Join(root, "bin", "dsh")
 	dir := filepath.Join(root, "services", "dsh")
 	env := []string{"BTHWANI_ISOLATED_TEST_MODE=true", "DSH_DB_HOST=127.0.0.1", "DSH_DB_SCHEMA=" + schema,
-		"REF_POSTGRES_DB=" + database, "REF_POSTGRES_USER=" + role, "REF_POSTGRES_PASSWORD=synthetic-only"}
+		"REF_POSTGRES_DB=" + database, "REF_POSTGRES_USER=" + role, "REF_POSTGRES_PASSWORD=" + password}
 	bootstrap := exec.CommandContext(ctx, binary, "-mode=bootstrap")
 	bootstrap.Dir = dir
 	bootstrap.Env = env

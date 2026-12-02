@@ -31,8 +31,8 @@ func TestFreshWalletRuntimeAdmission(t *testing.T) {
 	if want != "admit" && want != "deny" {
 		t.Fatal("invalid fresh runtime proof expectation")
 	}
-	const dsn = "postgres://bthwani_wlt_runtime@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
-	db := openTestDB(t, dsn)
+	password := requireWalletFixture(t)
+	db := openTestDB(t, walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password))
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
@@ -52,26 +52,20 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("WLT_OWNER_CI_TEST") != "true" {
 		t.Skip("NOT_RUN: requires the disposable WLT PostgreSQL owner stage")
 	}
-	port := os.Getenv("WLT_OWNER_TEST_POSTGRES_PORT")
-	if port == "" {
-		port = "5432"
-	}
-	if !validPort(port) {
-		t.Fatal("invalid disposable PostgreSQL port")
-	}
-	fixtureRoot := os.Getenv("WLT_OWNER_TEST_FIXTURE_DIR")
-	if fixtureRoot == "" {
-		fixtureRoot = "/agent02"
-	}
-	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
-	runtimeDSN := "postgres://bthwani_wlt_runtime:synthetic-only" + network
-	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only@127.0.0.1:" + port + "/bthwani_identity_dev?sslmode=disable"
-	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
+	password := requireWalletFixture(t)
+	const fixtureRoot = "/agent02"
+	runtimeDSN := walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password)
+	identityDSN := walletFixtureDSN("bthwani_identity_fixture", "bthwani_identity_dev", password)
+	sandboxDSN := walletFixtureDSN("bthwani_wlt_sandbox", "bthwani_wlt_dev", password)
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
-	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
+	owner := openTestDB(t, walletFixtureDSN("bthwani_wlt_owner", "bthwani_wlt_dev", password))
 	reader := openTestDB(t, runtimeDSN)
 	executor := openTestDB(t, runtimeDSN)
 	identity := openTestDB(t, identityDSN)
+	// Prove the actual non-elevated owner and role before baseline SQL.
+	assertWalletFixturePrincipal(t, owner, "bthwani_wlt_dev", "bthwani_wlt_owner", "bthwani_wlt_owner")
+	assertWalletFixturePrincipal(t, reader, "bthwani_wlt_dev", "bthwani_wlt_runtime", "bthwani_wlt_owner")
+	assertWalletFixturePrincipal(t, identity, "bthwani_identity_dev", "bthwani_identity_fixture", "bthwani_identity_fixture")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	apply := func(dir, name string) {
@@ -372,7 +366,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		t.Fatalf("journal count=%d unbalanced=%d err=%v", journalCount, unbalanced, err)
 	}
 	origin := startIdentity(t, ctx, filepath.Join(fixtureRoot, "bin", "identity"), identityDSN, identitySchema)
-	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant)
+	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant, password)
 	t.Run("Merchant agreement command authority", func(t *testing.T) {
 		verifyMerchantCommandAuthority(t, ctx, owner, reader, executor, dshDB, dshOrigin, origin, merchant, one)
 	})
@@ -917,6 +911,84 @@ func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sq
 			t.Fatal("wallet operation did not reach its actual fixture lock")
 		case <-tick.C:
 		}
+	}
+}
+
+func validWalletFixturePassword(password string) bool {
+	return len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+func TestWalletFixtureCredentialAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		password string
+		want     bool
+	}{
+		{strings.Repeat("a", 64), true},
+		{strings.Repeat("0", 64), true},
+		{"", false}, {"synthetic-only", false},
+		{strings.Repeat("a", 63), false},
+		{strings.Repeat("A", 64), false},
+		{strings.Repeat("a", 63) + "@", false},
+	} {
+		if validWalletFixturePassword(tc.password) != tc.want {
+			t.Fatal("incorrect disposable credential admission")
+		}
+	}
+}
+
+// Full owner tests and fresh admission probes share the native runner's
+// ephemeral secret and cannot run against an externally connected database.
+func requireWalletFixture(t *testing.T) string {
+	t.Helper()
+	password := os.Getenv("BTHWANI_CI_DISPOSABLE_PASSWORD")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" ||
+		!validWalletFixturePassword(password) {
+		t.Fatal("wallet fixture requires the isolated ephemeral credential")
+	}
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		t.Fatal("wallet fixture requires disposable Docker")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal("wallet fixture network unavailable")
+	}
+	loopback := false
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		if iface.Flags&net.FlagLoopback == 0 {
+			t.Fatal("wallet fixture has an active external network")
+		}
+		loopback = true
+	}
+	if !loopback {
+		t.Fatal("wallet fixture requires loopback")
+	}
+	return password
+}
+
+func walletFixtureDSN(role, database, password string) string {
+	return "postgres://" + role + ":" + password + "@127.0.0.1:5432/" + database + "?sslmode=disable"
+}
+
+func assertWalletFixturePrincipal(t *testing.T, db *sql.DB, database, role, owner string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var admitted bool
+	err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user
+	  AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND r.rolcanlogin
+	  AND d.datdba=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=$3)
+	  AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+	  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+	  FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+	  WHERE r.rolname=current_user`, database, role, owner).Scan(&admitted)
+	if err != nil || !admitted {
+		t.Fatal("wallet fixture owner identity not established")
 	}
 }
 

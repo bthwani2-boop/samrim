@@ -220,6 +220,32 @@ test("every disposable database is provisioned through a closed owner ACL", () =
   }
 });
 
+test("all isolated PostgreSQL stages require SCRAM for TCP and socket connections", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
+  for (const source of [runner, fresh]) {
+    assert.doesNotMatch(source, /POSTGRES_HOST_AUTH_METHOD=trust/);
+    assert.match(source, /POSTGRES_HOST_AUTH_METHOD=scram-sha-256/);
+    assert.match(source, /--auth-local=scram-sha-256/);
+    assert.match(source, /--auth-host=scram-sha-256/);
+  }
+  // Test the runner's fail-closed decision only; PostgreSQL behavior is
+  // separately demonstrated by actual psql calls in each native stage.
+  const fixture = (mode) => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture\n' +
+    'docker() { if [[ " $* " == *"PGPASSWORD=incorrect-disposable-proof"* ]]; then ' +
+    'if [[ "$MODE" == wrong-admitted ]]; then printf "1\\n"; return 0; fi; ' +
+    'if [[ "$MODE" == unrelated-error ]]; then printf "network failed\\n"; return 1; fi; ' +
+    'printf "password authentication failed\\n"; return 2; fi; ' +
+    'if [[ "$MODE" == valid-rejected ]]; then return 2; fi; printf "1\\n"; }',
+    'assert_fixture_scram proof_owner proof_db', { env: { ...process.env, MODE: mode } });
+  assert.equal(fixture("correct").status, 0);
+  for (const failure of ["wrong-admitted", "unrelated-error", "valid-rejected"]) {
+    assert.notEqual(fixture(failure).status, 0, failure);
+  }
+});
+
 test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

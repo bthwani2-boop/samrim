@@ -130,13 +130,38 @@ create_fixture_database() {
   [[ "$observed" == t ]] || { echo "Disposable database ACL differs: $database" >&2; return 1; }
 }
 
+# A successful query is not authentication proof. Require positive and
+# wrong-password outcomes over both the final TCP listener and Unix socket.
+assert_fixture_scram() {
+  local role="$1" db="$2" transport observed denied
+  local -a endpoint
+  for transport in tcp socket; do
+    endpoint=()
+    if [[ "$transport" == tcp ]]; then endpoint=(-h 127.0.0.1); fi
+    observed="$(docker exec "$current" psql -X -w -qAt "${endpoint[@]}" -U "$role" -d "$db" \
+      -v ON_ERROR_STOP=1 -c 'SELECT 1')" || return 1
+    [[ "$observed" == 1 ]] || return 1
+    if denied="$(docker exec -e LC_ALL=C -e PGPASSWORD=incorrect-disposable-proof "$current" \
+      psql -X -w -qAt "${endpoint[@]}" -U "$role" -d "$db" -v ON_ERROR_STOP=1 -c 'SELECT 1' 2>&1)"; then
+      echo "Wrong fixture password admitted: $role / $transport" >&2
+      return 1
+    fi
+    [[ "$denied" == *"password authentication failed"* ]] || return 1
+  done
+}
+
 start_stage() {
   local name="$1" role="$2" db="$3" kind="$4"
   [[ -z "$current" ]] || { echo "Previous disposable DB still active" >&2; exit 1; }
-  docker run --detach --rm --name "$name" --network none \
+  # Fresh entropy for each stage, never a checked-in or retained credential.
+  ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+  [[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
+  POSTGRES_PASSWORD="$ci_password" PGPASSWORD="$ci_password" \
+    docker run --detach --rm --name "$name" --network none \
     --tmpfs /var/lib/postgresql:rw,size=536870912 \
     --label "com.bthwani.ci-run=$GITHUB_RUN_ID" \
-    --env POSTGRES_HOST_AUTH_METHOD=trust \
+    --env 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' \
+    --env POSTGRES_HOST_AUTH_METHOD=scram-sha-256 --env POSTGRES_PASSWORD --env PGPASSWORD \
     --env POSTGRES_USER=postgres --env POSTGRES_DB=postgres "$image" >/dev/null
   current="$name"
   [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" == "none" ]] || exit 1
@@ -153,8 +178,13 @@ start_stage() {
     sleep 1
   done
   [[ "$ready" == yes ]] || { echo "Disposable PostgreSQL not ready" >&2; exit 1; }
+  [[ "$(docker exec "$current" psql -X -w -qAt -U postgres -d postgres -v ON_ERROR_STOP=1 \
+    -c "SELECT count(*)>0 AND bool_and(error IS NULL AND COALESCE(auth_method='scram-sha-256',false)) AND current_setting('password_encryption')='scram-sha-256' FROM pg_hba_file_rules;")" == t ]] || {
+    echo 'Disposable PostgreSQL SCRAM configuration not established' >&2; exit 1;
+  }
+  assert_fixture_scram postgres postgres || exit 1
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE ROLE $role LOGIN PASSWORD '$ci_password';"
+    -c "CREATE ROLE $role LOGIN NOINHERIT PASSWORD '$ci_password';"
   create_fixture_database "$db" "$role" || exit 1
   # The image's temporary init server accepts local Unix sockets before the
   # final TCP listener is ready. Prove the *target database and test role* over
@@ -171,6 +201,8 @@ start_stage() {
     sleep 1
   done
   [[ "$tcp_ready" == yes ]] || { echo "Final disposable PostgreSQL TCP database not ready" >&2; exit 1; }
+  assert_fixture_scram "$role" "$db" || exit 1
+  echo "ISOLATED_STAGE_SCRAM_PASS name=$name tcp=yes socket=yes wrong_password_denied=yes"
   stage_workspace "$kind" || exit 1
   echo "ISOLATED_STAGE_READY name=$name database=$db network=none volumes=none"
 }
@@ -198,6 +230,7 @@ finish_stage() {
   [[ -n "$current" ]] || exit 1
   docker rm -f "$current" >/dev/null
   current=""
+  ci_password=""
 }
 
 # The tracked WireMock mappings and the local Dockerfile's upstream pin
@@ -659,10 +692,8 @@ cleanup() {
 trap cleanup EXIT
 if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
 
-# An ephemeral credential prevents a checked-in reusable role password. Each
-# stage exists only inside this network-disabled, volume-free CI runner.
-ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
-[[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
+# The stage lifecycle creates and clears its own disposable credential.
+ci_password=""
 
 # Static Go test executables run inside each isolated PostgreSQL container;
 # no host DB connection or external test-network grant is necessary.
@@ -804,18 +835,19 @@ finish_stage
 
 start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev wallet
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE ROLE bthwani_dsh_regression_owner LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';"
+  -c "CREATE ROLE bthwani_dsh_regression_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
+  -c "CREATE ROLE bthwani_identity_fixture LOGIN NOINHERIT PASSWORD '$ci_password';"
 create_fixture_database bthwani_dsh_regression_test bthwani_dsh_regression_owner
 create_fixture_database bthwani_identity_dev bthwani_identity_fixture
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
   -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
-  -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
+  -c "CREATE ROLE bthwani_wlt_sandbox LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox;"
 start_wlt_provider
 run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \
   '^TestWalletOwnerPostgresAndIdentity$' 'TestWalletOwnerPostgresAndIdentity' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e WLT_OWNER_CI_TEST=true \
+  -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password" \
   -e WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080
 finish_wlt_provider
 verify_wlt_restoration
