@@ -62,6 +62,8 @@ export function isDefinitiveCustomerCartRejection(error: unknown): error is DshC
     (error.status === 404 && error.code === "STORE_OR_OFFER_NOT_AVAILABLE") ||
     (error.status === 409 && error.code === "CART_VERSION_OR_OPERATION_CONFLICT"));
 }
+// Owner wire budget includes all twenty escaped offer identifiers.
+export const customerCartCommandMaxBytes = 16 * 1024;
 const operationRule = /^[A-Za-z0-9._-]{8,128}$/;
 const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;

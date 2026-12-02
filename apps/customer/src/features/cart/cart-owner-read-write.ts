@@ -1,4 +1,4 @@
-import { type CustomerCartChange, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "@bthwani/dsh";
+import { type CustomerCartChange, customerCartCommandMaxBytes, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
@@ -35,7 +35,7 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   let command: CustomerCartChange | undefined;
   if (kind === "PUT") {
-    try { command = prepareCustomerCartChange(await readBoundedJSON(request, { direction: "request", signal, maxBytes: 8192, timeoutMs: 2000 })); }
+    try { command = prepareCustomerCartChange(await readBoundedJSON(request, { direction: "request", signal, maxBytes: customerCartCommandMaxBytes, timeoutMs: 2000 })); }
     catch { return reject(400); }
   }
   let dispatched = false;

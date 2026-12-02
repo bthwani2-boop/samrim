@@ -3,6 +3,7 @@ package customercart
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -330,5 +331,51 @@ func TestCustomerCartOwnerSchemaDomain(t *testing.T) {
 		if handler, err := NewHandler(&sql.DB{}, schema, commandAdmissionIdentity{}); err == nil || handler != nil {
 			t.Errorf("invalid isolated schema admitted: %q", schema)
 		}
+	}
+}
+
+func TestCustomerCommandFullWireDomains(t *testing.T) {
+	handler, err := NewHandler(&sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf(`{"offerId":"%s%02d","quantity":2147483647}`, strings.Repeat(`\u0061`, 62), i))
+	}
+	cart := `{"operationId":"` + strings.Repeat(`\u0061`, 128) + `","expectedVersion":9007199254740990,"lines":[` + strings.Join(lines, ",") + `]}`
+	checkout := `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"OTHER","fulfillmentMode":"PARTNER_CAPTAIN","addressId":"addr-00000000000000000000000000000001","expectedAddressVersion":2,"recipientName":"` + strings.Repeat(`\ud83d\ude00`, 100) + `","recipientPhone":"+967700000001","deliveryInstructions":"` + strings.Repeat(`\ud83d\ude00`, 300) + `"}`
+	for _, route := range []struct {
+		name, method, path, body string
+		oldLimit, limit          int
+	}{
+		{"cart", "PUT", "/v1/carts/store-a", cart, 8192, 16384},
+		{"checkout", "POST", "/v1/carts/store-a/checkout-review", checkout, 4096, 8192},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			if len(route.body) <= route.oldLimit || len(route.body) > route.limit {
+				t.Fatalf("invalid test size: %d", len(route.body))
+			}
+			for _, tc := range []struct {
+				name, body string
+				want       int
+			}{
+				{"full", route.body, 401},
+				{"exact ceiling", route.body + strings.Repeat(" ", route.limit-len(route.body)), 401},
+				{"over ceiling", route.body + strings.Repeat(" ", route.limit-len(route.body)+1), 400},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					req := httptest.NewRequest(route.method, route.path, strings.NewReader(tc.body))
+					req.Header.Set("Content-Type", "application/json")
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					// Valid representation must proceed to authentication, without
+					// touching an owner or admitting any unauthorized effect.
+					if w.Code != tc.want {
+						t.Fatalf("status=%d want=%d bytes=%d", w.Code, tc.want, len(tc.body))
+					}
+				})
+			}
+		})
 	}
 }

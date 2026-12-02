@@ -409,3 +409,24 @@ test("verified review outcomes shorten the shared presentation lifetime and cann
     }
   }
 });
+
+test("checkout review admits full escaped recipient text without owner admission for invalid commands", async t => {
+  const state = await owners(t);
+  state.setStatus(409);
+  state.setValue({ error: "CART_VERSION_CONFLICT" });
+  const command = { ...input, recipientPurpose: "OTHER", fulfillmentMode: "PARTNER_CAPTAIN",
+    addressId: "addr-" + "1".repeat(32), expectedAddressVersion: 2,
+    recipientName: "\u{1f600}".repeat(100), recipientPhone: "+967700000001",
+    deliveryInstructions: "\u{1f600}".repeat(300),
+  };
+  const raw = JSON.stringify(command).replaceAll("\u{1f600}", "\\ud83d\\ude00");
+  assert.ok(Buffer.byteLength(raw) > 4096);
+  const send = body => POST(new Request(request(), { body }));
+  assert.equal((await send(raw)).status, 409);
+  assert.deepEqual(state.calls[0], command);
+  assert.equal((await send(raw.padEnd(8192, " "))).status, 409);
+  for (const invalid of [raw.padEnd(8193, " "), raw.replace('"recipientName":"', '"recipientName":"a'), raw.replace("\\ud83d\\ude00", "\\ud800")]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
+  assert.equal(state.calls.length, 2);
+});

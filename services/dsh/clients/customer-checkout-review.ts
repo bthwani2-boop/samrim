@@ -6,6 +6,9 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
+// Owner wire budget includes maximum escaped recipient and delivery text.
+export const customerCheckoutReviewMaxBytes = 8 * 1024;
+
 export type CheckoutSalesChannel = "DIRECT" | "MARKETPLACE";
 export type CheckoutRecipientPurpose = "SELF" | "OTHER";
 export type CheckoutFulfillmentMode = "BTHWANI_CAPTAIN" | "PARTNER_CAPTAIN" | "CUSTOMER_PICKUP";

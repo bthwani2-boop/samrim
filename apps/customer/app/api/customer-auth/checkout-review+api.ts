@@ -1,4 +1,4 @@
-import { DshPublicError, isPublicId, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { customerCheckoutReviewMaxBytes, DshPublicError, isPublicId, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
@@ -31,7 +31,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
   try {
-    const input = await readBoundedJSON(request, { direction: "request", signal, maxBytes: 4096, timeoutMs: 2000 });
+    const input = await readBoundedJSON(request, { direction: "request", signal, maxBytes: customerCheckoutReviewMaxBytes, timeoutMs: 2000 });
     if (!validCustomerCheckoutReviewInput(input)) return reject(400);
     const before = await readCurrentCustomer(config, cookies.access, signal);
     if (before.actorId !== expected) return reject(403);

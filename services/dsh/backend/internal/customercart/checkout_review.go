@@ -63,7 +63,9 @@ type checkoutReviewResult struct {
 	CityFulfillment  storeavailability.CityFulfillmentEvidence  `json:"cityFulfillmentPolicy"`
 }
 
-const checkoutReviewMaxBody = 4096
+// The contracted recipient name and instructions admit 400 Unicode
+// scalars in total, at up to twelve JSON bytes per escaped scalar.
+const checkoutReviewMaxBody = 8 * 1024
 
 var checkoutRecipientPhone = regexp.MustCompile(`^\+[1-9][0-9]{7,14}$`)
 

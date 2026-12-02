@@ -57,6 +57,10 @@ type Handler struct {
 	identity Identity
 }
 
+// Twenty 64-character offer IDs and a 128-character operation ID can use
+// six JSON bytes per ASCII character, plus escaped keys and numeric fields.
+const cartCommandMaxBytes = 16 * 1024
+
 var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
@@ -268,7 +272,7 @@ func validChange(change Change) bool {
 func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	var change Change
-	if !publicid.Valid(store) || !decodeCustomerCommand(w, r, 8192, &change) || !validChange(change) {
+	if !publicid.Valid(store) || !decodeCustomerCommand(w, r, cartCommandMaxBytes, &change) || !validChange(change) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
