@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readVerifiedFile } from "../../../tools/security/verify-secrets.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -170,41 +171,27 @@ function docker(args, timeout = 30000) {
   return execFileSync("docker", args, { encoding: "utf8", windowsHide: true, timeout }).trim();
 }
 
-// The image inputs and executing proof have separate immutable identities.
-// Unrelated repository commits cannot invalidate this fixture's evidence.
-export function capturePaymentProof(directory, revision) {
-  assert.match(revision, /^[a-f0-9]{40}$/, "PAYMENT_IMAGE_REVISION");
-  const git = args => execFileSync("git", ["-C", directory, ...args],
-    { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim();
-  const head = git(["rev-parse", "--verify", "HEAD"]);
-  const prefix = git(["rev-parse", "--show-prefix"]);
-  assert.ok(prefix.endsWith("/"), "PAYMENT_PROOF_DIRECTORY");
-  const scope = [".", ":(top).node-version"];
-  const buildInputs = ["Dockerfile", ".dockerignore", "mappings"];
-  assert.equal(git(["diff", "--name-only", revision, head, "--", ...buildInputs]), "",
-    "PAYMENT_BUILD_INPUTS_CHANGED");
-  const tree = git(["rev-parse", "--verify", head + ":" + prefix.slice(0, -1)]);
-  assert.match(tree, /^[a-f0-9]{40}$/, "PAYMENT_PROOF_TREE");
-  assert.equal(git(["show", head + ":.node-version"]), process.versions.node, "PAYMENT_NODE_VERSION");
-  function verifyCurrent() {
-    const current = git(["rev-parse", "--verify", "HEAD"]);
-    assert.equal(git(["diff", "--name-only", head, current, "--", ...scope]), "",
-      "PAYMENT_PROOF_INPUTS_CHANGED");
-    assert.equal(git(["status", "--porcelain", "--untracked-files=all", "--", ...scope]), "",
-      "PAYMENT_PROOF_INPUTS_DIRTY");
-    assert.equal(git(["ls-files", "--others", "--ignored", "--exclude-standard", "--", "mappings"]), "",
-      "PAYMENT_IGNORED_FIXTURE");
-    return current;
-  }
-  verifyCurrent();
-  // Read the expected responses from the immutable admitted tree, not from
-  // mutable mappings that another writer could change during the requests.
-  const paths = git(["ls-tree", "-r", "-z", "--name-only", head, "--", "mappings"]).split("\0").filter(Boolean);
-  const mappings = paths.map(path => {
-    assert.match(path, /^mappings\/cash-in-[a-z0-9-]+\.json$/, "PAYMENT_FIXTURE_PATH");
-    return JSON.parse(git(["show", head + ":" + prefix + path]));
-  });
-  return { head, tree, cases: fixtureCases(mappings), verifyCurrent };
+// Bind the probe to actual local bytes, including uncommitted fixture edits.
+export function capturePaymentProof(directory, nodeVersion = join(directory, "../../../.node-version")) {
+  const snapshot = () => {
+    const names = readdirSync(join(directory, "mappings")).sort();
+    assert.ok(names.length === 9 && names.every(name => /^cash-in-[a-z0-9-]+\.json$/.test(name)),
+      "PAYMENT_FIXTURE_PATH");
+    const files = new Map(["Dockerfile", ".dockerignore", "smoke.mjs", ...names.map(name => "mappings/" + name)]
+      .map(path => [path, readVerifiedFile(join(directory, path), 4 * 1024 * 1024).bytes]));
+    const version = readVerifiedFile(nodeVersion, 128).bytes;
+    assert.equal(version.toString("utf8").trim(), process.versions.node, "PAYMENT_NODE_VERSION");
+    files.set(".node-version", version);
+    return files;
+  };
+  const files = snapshot();
+  const mappings = new Map([...files].filter(([path]) => path.startsWith("mappings/")));
+  const base = /^FROM (wiremock\/wiremock:[^\s@]+@sha256:[a-f0-9]{64})$/m.exec(files.get("Dockerfile").toString("utf8"))?.[1];
+  assert.ok(base, "PAYMENT_PINNED_BASE");
+  return {
+    base, mappings, cases: fixtureCases([...mappings.values()].map(bytes => JSON.parse(utf8.decode(bytes)))),
+    verifyCurrent() { assert.deepEqual(snapshot(), files, "PAYMENT_PROOF_INPUTS_CHANGED"); },
+  };
 }
 
 async function runDockerSmoke() {
@@ -212,17 +199,23 @@ async function runDockerSmoke() {
   assert.notEqual(process.env.GITHUB_ACTIONS, "true", "PAYMENT_LOCAL_ONLY");
   assert.equal(docker(["context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"]),
     "ssh://bthwani-docker", "PAYMENT_DOCKER_CONTEXT");
-  const [flag, image, ...extra] = process.argv.slice(2);
-  assert.ok(flag === "--image" && extra.length === 0 &&
-    /^bthwani\/payment-mock:[a-f0-9]{40}$/.test(image ?? ""), "PAYMENT_EXACT_IMAGE_REQUIRED");
-  const revision = image.split(":")[1];
-  const proof = capturePaymentProof(root, revision);
+  assert.equal(process.argv.length, 2, "PAYMENT_LOCAL_FIXTURE_ONLY");
+  const image = "bthwani/payment-mock:dev";
+  const proof = capturePaymentProof(root);
   const run = args => docker(["--context", context, ...args]);
   const imageId = run(["image", "inspect", "--format", "{{.Id}}", image]);
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/, "PAYMENT_IMAGE_ID");
-  const labels = JSON.parse(run(["image", "inspect", "--format", "{{json .Config.Labels}}", imageId]));
-  assert.equal(labels["org.opencontainers.image.revision"], revision, "PAYMENT_IMAGE_REVISION");
-  assert.equal(labels["com.bthwani.source-sha"], revision, "PAYMENT_IMAGE_SOURCE");
+  const actualImage = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", imageId]));
+  const base = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", proof.base]));
+  assert.equal(actualImage.Config.Labels["com.bthwani.source-mode"], "local-worktree", "PAYMENT_IMAGE_SOURCE");
+  assert.equal(actualImage.Config.Labels["com.bthwani.source-sha"], "", "PAYMENT_IMAGE_SOURCE_SHA");
+  assert.equal(actualImage.Config.Labels["org.opencontainers.image.revision"], "", "PAYMENT_IMAGE_REVISION");
+  assert.equal(actualImage.Os, base.Os, "PAYMENT_IMAGE_OS");
+  assert.equal(actualImage.Architecture, base.Architecture, "PAYMENT_IMAGE_ARCH");
+  assert.deepEqual(actualImage.RootFS.Layers.slice(0, -1), base.RootFS.Layers, "PAYMENT_IMAGE_BASE");
+  assert.equal(actualImage.Config.User, "1000:1000", "PAYMENT_IMAGE_USER");
+  assert.deepEqual(actualImage.Config.Entrypoint, base.Config.Entrypoint, "PAYMENT_IMAGE_ENTRYPOINT");
+  assert.deepEqual(actualImage.Config.Cmd, base.Config.Cmd, "PAYMENT_IMAGE_COMMAND");
   const token = randomUUID();
   const name = "bthwani-payment-proof-" + token;
   const label = "com.bthwani.smoke-run";
@@ -240,6 +233,14 @@ async function runDockerSmoke() {
     assert.equal(Object.keys(actual.HostConfig.PortBindings ?? {}).length, 0, "PAYMENT_PORTS");
     assert.equal(actual.Mounts.length, 0, "PAYMENT_MOUNTS");
     assert.equal(run(["exec", container, "id", "-u"]), "1000", "PAYMENT_CONTAINER_USER");
+    const names = run(["exec", container, "ls", "-1A", "/home/wiremock/mappings"]).split(/\r?\n/).sort();
+    assert.deepEqual(names, [...proof.mappings.keys()].map(path => path.slice("mappings/".length)).sort(),
+      "PAYMENT_IMAGE_MAPPING_NAMES");
+    for (const [path, bytes] of proof.mappings) {
+      const actualBytes = execFileSync("docker", ["--context", context, "exec", container, "cat", "/home/wiremock/" + path],
+        { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
+      assert.deepEqual(actualBytes, bytes, "PAYMENT_IMAGE_MAPPING_BYTES " + path);
+    }
     const curl = (args, timeout) => execute("docker", ["--context", context, "exec", container, "curl", ...args],
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
     await verifyRequests((reference, timeout) => requestWithCurl(curl, 8080, reference, timeout), proof.cases);
@@ -253,10 +254,10 @@ async function runDockerSmoke() {
     }
     assert.equal(containers(), "", "PAYMENT_CONTAINER_RETAINED");
   }
-  const observed = proof.verifyCurrent();
+  proof.verifyCurrent();
   assert.equal(run(["image", "inspect", "--format", "{{.Id}}", image]), imageId, "PAYMENT_IMAGE_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + imageId +
-    " proof_tree=" + proof.tree + " candidate=" + proof.head + " observed=" + observed +
+    " source=local-worktree mappings=verified base=" + proof.base +
     " network=none ports=none mounts=none cases=9 missing=404 connected_timeout=true recovery=true");
 }
 
