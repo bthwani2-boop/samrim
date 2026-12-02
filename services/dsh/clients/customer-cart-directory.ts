@@ -17,6 +17,9 @@ export type CustomerCartDirectory = Readonly<{
 }>;
 
 const pageLimit = 20;
+// Twenty 120-scalar Store names and 64-character IDs, including JSON
+// escapes, cursor, actor and envelope, fit within this owner wire ceiling.
+export const customerCartDirectoryMaxBytes = 64 * 1024;
 function positiveInteger(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max;
 }
@@ -65,7 +68,7 @@ export async function listCurrentCustomerCarts(
   if (!match || Number(match[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   const operation = dshOperations.listCurrentCustomerCarts;
   const path = after === undefined ? operation.path : `${operation.path}?after=${after}`;
-  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal);
+  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCartDirectoryMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCartDirectory(value, actor, after);
 }

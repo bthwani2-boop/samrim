@@ -175,7 +175,7 @@ test("browser denies invalid cursor, disabled or absent admission and malformed 
     new Response(null, { status: 401 }), new Response(null, { status: 503 }),
     Response.json(page), json({ ...page, actorId: "foreign" }),
     new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "text/plain" } }),
-    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "32769" } }),
+    new Response("{}", { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "65537" } }),
   ]) {
     reply = bad;
     await assert.rejects(readVerifiedCartDirectory(signal()));
@@ -475,4 +475,27 @@ test("directory rejects an Identity outage and a changed principal on owner read
   assert.equal(reply.status, 401);
   assert.deepEqual(await reply.json(), { error: "UNAUTHORIZED" });
   assert.equal(f.calls.length, 1);
+});
+
+test("browser reads a full bounded directory without widening its row domain", async t => {
+  const state = browserSession(t);
+  const carts = Array.from({ length: 20 }, (_, i) => ({
+    ...cart, storeId: "a".repeat(62) + String(i).padStart(2, "0"),
+    storeName: "\u{1f600}".repeat(120), version: Number.MAX_SAFE_INTEGER, lineCount: 20,
+  }));
+  const full = { actorId, carts, nextCursor: carts.at(-1).storeId };
+  const raw = JSON.stringify(full).replaceAll("\u{1f600}", "\\ud83d\\ude00")
+    .replaceAll(/"a{62}\d{2}"/g, text => text.replaceAll("a", "\\u0061"));
+  assert.ok(Buffer.byteLength(raw) > 32768);
+  let body = raw;
+  t.mock.method(globalThis, "fetch", async url => url === "/api/customer-auth" ? state.state() : new Response(body, {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  }));
+  assert.deepEqual((await readVerifiedCartDirectory(signal(), undefined, actorId)).value, full);
+  body = raw.padEnd(65536, " ");
+  assert.deepEqual((await readVerifiedCartDirectory(signal(), undefined, actorId)).value, full);
+  body += " ";
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
+  body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
 });
