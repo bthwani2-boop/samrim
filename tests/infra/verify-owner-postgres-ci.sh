@@ -93,6 +93,43 @@ stage_workspace() {
   done
 }
 
+# Every disposable application/restore database is created with a closed ACL.
+# Only its owner and explicitly named consumers may connect; never PUBLIC.
+create_fixture_database() {
+  local database="$1" owner="$2" role names="" allowed="" observed
+  shift 2
+  [[ "$database" =~ ^[a-z][a-z0-9_]{0,62}$ &&
+     "$owner" =~ ^[a-z][a-z0-9_]{0,62}$ && "$owner" != public ]] || return 1
+  local -A seen=()
+  seen["$owner"]=1
+  for role in "$@"; do
+    [[ "$role" =~ ^[a-z][a-z0-9_]{0,62}$ && "$role" != public ]] || return 1
+    [[ -z "${seen[$role]+present}" ]] || return 1
+    seen["$role"]=1
+    names+="${names:+,}$role"
+    allowed+="${allowed:+,}'$role'"
+  done
+  docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -c "CREATE DATABASE $database OWNER $owner TEMPLATE template0;" || return 1
+  docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -c "REVOKE ALL ON DATABASE $database FROM PUBLIC;" || return 1
+  if [[ -n "$names" ]]; then
+    docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+      -c "GRANT CONNECT ON DATABASE $database TO $names;" || return 1
+  fi
+  observed="$(docker exec "$current" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -c "SELECT d.datdba='$owner'::regrole
+      AND d.datacl IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM aclexplode(d.datacl) a
+        WHERE a.grantee<>d.datdba AND NOT (
+          a.grantee IN (SELECT oid FROM pg_roles WHERE rolname::text=ANY(ARRAY[$allowed]::text[]))
+          AND a.grantor=d.datdba AND a.privilege_type='CONNECT' AND NOT a.is_grantable))
+      AND (SELECT count(*) FROM aclexplode(d.datacl) a WHERE a.grantee<>d.datdba)=$#
+      FROM pg_database d WHERE d.datname='$database';")" || return 1
+  [[ "$observed" == t ]] || { echo "Disposable database ACL differs: $database" >&2; return 1; }
+}
+
 start_stage() {
   local name="$1" role="$2" db="$3" kind="$4"
   [[ -z "$current" ]] || { echo "Previous disposable DB still active" >&2; exit 1; }
@@ -118,8 +155,7 @@ start_stage() {
   [[ "$ready" == yes ]] || { echo "Disposable PostgreSQL not ready" >&2; exit 1; }
   docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c "CREATE ROLE $role LOGIN PASSWORD '$ci_password';"
-  docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE $db OWNER $role TEMPLATE template0;"
+  create_fixture_database "$db" "$role" || exit 1
   # The image's temporary init server accepts local Unix sockets before the
   # final TCP listener is ready. Prove the *target database and test role* over
   # the same loopback protocol that real owner binaries use; pg_isready alone
@@ -143,9 +179,8 @@ start_stage() {
 provision_joined_identity() {
   local dsh_database="$1" dsh_role="$2" denied pair
   docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE ROLE bthwani_identity_joined_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
-    -c "CREATE DATABASE bthwani_identity_joined_test OWNER bthwani_identity_joined_owner TEMPLATE template0;" \
-    -c "REVOKE ALL ON DATABASE $dsh_database, bthwani_identity_joined_test FROM PUBLIC;"
+    -c "CREATE ROLE bthwani_identity_joined_owner LOGIN NOINHERIT PASSWORD '$ci_password';"
+  create_fixture_database bthwani_identity_joined_test bthwani_identity_joined_owner || exit 1
   for pair in "$dsh_role:bthwani_identity_joined_test" "bthwani_identity_joined_owner:$dsh_database"; do
     if denied="$(docker exec -e LC_ALL=C "$current" psql -X -h 127.0.0.1 -qAt -v ON_ERROR_STOP=1 -U "${pair%%:*}" -d "${pair#*:}" -c 'SELECT 1' 2>&1)"; then
       echo 'Cross-owner fixture connection unexpectedly succeeded' >&2
@@ -469,8 +504,8 @@ verify_wlt_restoration() {
   local db
   local original="$scratch/wlt-before.jsonl" restored="$scratch/wlt-after.jsonl" unchanged="$scratch/wlt-source-after.jsonl"
   capture_wlt_snapshot bthwani_wlt_dev "$original"
-  docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-    -c "CREATE DATABASE bthwani_wlt_restore OWNER bthwani_wlt_owner TEMPLATE template0;"
+  # Restore readback needs the runtime and sandbox connections, not PUBLIC.
+  create_fixture_database bthwani_wlt_restore bthwani_wlt_owner bthwani_wlt_runtime bthwani_wlt_sandbox || return 1
   docker exec "$current" pg_dump --format=custom --no-owner \
     -U bthwani_wlt_owner -d bthwani_wlt_dev --file=/tmp/wlt-owner.dump
   docker exec "$current" pg_restore --no-owner --exit-on-error --single-transaction \
@@ -652,9 +687,7 @@ done
 # Identity persistence and restore share only the Identity fixture owner.
 # No DSH or WLT database is provisioned in this disposable stage.
 start_stage bthwani-ci-identity-pg bthwani_identity_test_owner bthwani_identity_test identity
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE DATABASE bthwani_identity_restore_test OWNER bthwani_identity_test_owner TEMPLATE template0;" \
-  -c "REVOKE ALL ON DATABASE bthwani_identity_test, bthwani_identity_restore_test FROM PUBLIC;"
+create_fixture_database bthwani_identity_restore_test bthwani_identity_test_owner
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestPostgresIdentitySessionReadback$' 'TestPostgresIdentitySessionReadback' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e IDENTITY_RESTORE_CI_TEST=true \
@@ -676,13 +709,11 @@ start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation discovery
 # disposable regression database, not an extension in an Identity/WLT owner DB.
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
   -c 'CREATE EXTENSION postgis;'
+create_fixture_database bthwani_dsh_boundary_fixture bthwani_ci
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE DATABASE bthwani_dsh_boundary_fixture OWNER bthwani_ci TEMPLATE template0;" \
   -c "CREATE ROLE bthwani_dsh_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
-  -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
-  -c "CREATE DATABASE bthwani_dsh_dev OWNER bthwani_dsh_owner TEMPLATE template0;" \
-  -c "REVOKE ALL ON DATABASE bthwani_dsh_dev FROM PUBLIC;" \
-  -c "GRANT CONNECT ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime;"
+  -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';"
+create_fixture_database bthwani_dsh_dev bthwani_dsh_owner bthwani_dsh_runtime
 # The persistent-registration boundary fixture consumes the real serving ACL.
 # Its dedicated owner can log in only in this disposable network-none stage;
 # the runtime is non-owning and never receives blanket table/function grants.
@@ -774,16 +805,12 @@ finish_stage
 start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev wallet
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture TEMPLATE template0;" \
-  -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE DATABASE bthwani_identity_dev OWNER bthwani_identity_fixture TEMPLATE template0;" \
-  -c 'REVOKE ALL ON DATABASE bthwani_identity_dev FROM PUBLIC;'
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
-  -c "REVOKE ALL ON DATABASE bthwani_refoundation FROM PUBLIC;"
+  -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';"
+create_fixture_database bthwani_refoundation bthwani_wlt_dsh_fixture
+create_fixture_database bthwani_identity_dev bthwani_identity_fixture
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
   -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
-  -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox;"
 start_wlt_provider
 run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \

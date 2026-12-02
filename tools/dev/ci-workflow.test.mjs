@@ -185,6 +185,41 @@ test("disposable PostgreSQL stages receive only their native owner workspace", (
   assert.equal(fixture("unknown").output, "");
 });
 
+test("every disposable database is provisioned through a closed owner ACL", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  assert.equal([...runner.matchAll(/CREATE DATABASE /g)].length, 1,
+    "no database creation bypasses the owner provisioning function");
+  const fixture = (command, fail = "", observed = "t") => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture\n' +
+    'docker() { for arg in "$@"; do if [[ "$arg" == "SELECT "* ]]; then printf "%s\\n" "$OBSERVED_ACL"; return 0; fi; ' +
+    'if [[ "$arg" == "CREATE DATABASE "* || "$arg" == "REVOKE ALL ON DATABASE "* || "$arg" == "GRANT CONNECT ON DATABASE "* ]]; then printf "%s\\n" "$arg"; [[ "$arg" != "$FAIL_SQL" ]] || return 1; fi; done; }',
+    command, { env: { ...process.env, FAIL_SQL: fail, OBSERVED_ACL: observed } });
+  const owner = "CREATE DATABASE proof_db OWNER proof_owner TEMPLATE template0;";
+  const revoke = "REVOKE ALL ON DATABASE proof_db FROM PUBLIC;";
+  const grant = "GRANT CONNECT ON DATABASE proof_db TO proof_runtime,proof_sandbox;";
+  const command = "create_fixture_database proof_db proof_owner proof_runtime proof_sandbox";
+  const success = fixture(command);
+  assert.equal(success.status, 0, success.error);
+  assert.deepEqual(success.output.trim().split("\n"), [owner, revoke, grant]);
+  for (const sql of [owner, revoke, grant]) {
+    const failure = fixture(command, sql);
+    assert.notEqual(failure.status, 0, sql);
+    assert.deepEqual(failure.output.trim().split("\n"), [owner, revoke, grant].slice(0, [owner, revoke, grant].indexOf(sql) + 1));
+  }
+  assert.notEqual(fixture(command, "", "f").status, 0, "reject actual ACL drift");
+  assert.notEqual(fixture(command, "", "").status, 0, "reject missing catalog evidence");
+  const noConsumers = fixture("create_fixture_database proof_db proof_owner");
+  assert.equal(noConsumers.status, 0);
+  assert.deepEqual(noConsumers.output.trim().split("\n"), [owner, revoke]);
+  for (const bad of ["create_fixture_database proof_db 'invalid;role'", "create_fixture_database proof_db proof_owner PUBLIC",
+    "create_fixture_database proof_db proof_owner proof_owner", "create_fixture_database proof_db proof_owner proof_runtime proof_runtime"]) {
+    const rejected = fixture(bad);
+    assert.notEqual(rejected.status, 0, bad);
+    assert.equal(rejected.output, "");
+  }
+});
+
 test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
