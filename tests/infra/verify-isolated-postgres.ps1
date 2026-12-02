@@ -24,6 +24,7 @@ $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGen
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 $cartBinary = "$binary-cart"
 $identityBinary = "$binary-identity"
+$dshServingBinary = "$binary-dsh-serving"
 $wltBinary = "$binary-wlt"
 
 function Invoke-Docker([string[]]$Arguments) {
@@ -35,6 +36,35 @@ function Assert-WltRuntimeAdmission([string]$Expected) {
     $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
         $container,'/tmp/wlt-runtime-proof','-test.v','-test.run','^TestFreshWalletRuntimeAdmission$')
     if ($proof -cnotmatch '(?m)^--- PASS: TestFreshWalletRuntimeAdmission \(') { throw 'WLT runtime admission proof did not run' }
+}
+function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
+    if ($Owner -eq 'wlt') {
+        Assert-WltRuntimeAdmission $Expected
+        return
+    }
+    $argsForOwner = switch ($Owner) {
+        'identity' {
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"IDENTITY_DB_SCHEMA=$identitySchema",$container,
+                'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
+        }
+        'dsh' {
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+                'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
+        }
+        default { throw "Unknown owner: $Owner" }
+    }
+    $result = & docker --context $DockerContext @argsForOwner 2>&1
+    $exitCode = $LASTEXITCODE
+    $output = ($result -join [Environment]::NewLine).Trim()
+    if ($Expected -eq 'admit') {
+        if ($exitCode -ne 0 -or $output -cne ($Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS')) {
+            throw "Owner runtime did not admit: $Owner"
+        }
+    } elseif ($Expected -eq 'deny') {
+        if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {
+            throw "Owner runtime did not reject invalid privileges: $Owner"
+        }
+    } else { throw "Unknown admission expectation: $Expected" }
 }
 function Invoke-Pg([string]$Database,[string]$Role,[string]$Sql) {
     $result = $Sql | & docker --context $DockerContext exec -i $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -U $Role -d $Database --single-transaction -f -
@@ -171,6 +201,8 @@ try {
         } finally { Pop-Location }
         Push-Location services/dsh/backend
         try {
+            & $goExecutable build -mod=readonly -o $dshServingBinary ./cmd/dsh
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dshServingBinary -PathType Leaf)) { throw 'DSH serving proof compilation failed' }
             & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
             & $goExecutable test -mod=readonly -c -o $cartBinary ./internal/customercart
@@ -288,7 +320,6 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.store_operational_audit SET reason='unauthorized' WHERE false;"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "TRUNCATE $dshSchema.stores;"
     Assert-WrongPassword $dshDb 'bthwani_dsh_runtime'
-    Assert-ConnectDenied $identityDb 'bthwani_dsh_runtime'
     $null = Invoke-Docker @('cp',$binary,($container + ':/tmp/dsh-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-db-proof')
     # Run the role-admission proof against the restored disposable owner.
@@ -346,13 +377,41 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Pg $wltDb $admin "SELECT (has_function_privilege('bthwani_wlt_runtime','wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE') AND has_function_privilege('bthwani_wlt_runtime','wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE') AND NOT has_function_privilege('bthwani_wlt_runtime','wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE'))::text;" 'true'
     Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
-    Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
-    Assert-ConnectDenied $identityDb 'bthwani_wlt_runtime'
-    Assert-ConnectDenied $dshDb 'bthwani_wlt_runtime'
     Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
-    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof')
-    Assert-WltRuntimeAdmission 'admit'
+    $null = Invoke-Docker @('cp',$dshServingBinary,"${container}:/tmp/dsh-serving-proof")
+    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof','/tmp/dsh-serving-proof')
+
+    # Real connection matrix and native readiness rejection for every directed
+    # cross-owner grant. This is the isolated fixture, never retained ACLs.
+    $owners = @('identity','dsh','wlt')
+    foreach ($source in $owners) {
+        Assert-Pg "bthwani_${source}_dev" "bthwani_${source}_runtime" 'SELECT current_database()' "bthwani_${source}_dev"
+        Assert-OwnerRuntimeAdmission $source 'admit'
+        foreach ($target in $owners) {
+            if ($source -eq $target) { continue }
+            Assert-ConnectDenied "bthwani_${target}_dev" "bthwani_${source}_runtime"
+        }
+    }
+    foreach ($source in $owners) {
+        foreach ($target in $owners) {
+            if ($source -eq $target) { continue }
+            $targetDb = "bthwani_${target}_dev"
+            $sourceRole = "bthwani_${source}_runtime"
+            $null = Invoke-Pg 'postgres' $admin "GRANT CONNECT ON DATABASE $targetDb TO $sourceRole;"
+            try {
+                Assert-Pg $targetDb $sourceRole 'SELECT current_database()' $targetDb
+                Assert-OwnerRuntimeAdmission $source 'deny'
+                Assert-OwnerRuntimeAdmission $target 'deny'
+            } finally {
+                $null = Invoke-Pg 'postgres' $admin "REVOKE CONNECT ON DATABASE $targetDb FROM $sourceRole;"
+            }
+            Assert-ConnectDenied $targetDb $sourceRole
+            Assert-OwnerRuntimeAdmission $source 'admit'
+            Assert-OwnerRuntimeAdmission $target 'admit'
+        }
+    }
+    Write-Output 'PG_OWNER_CONNECTION_MATRIX_PASS own=3 cross_denied=6 fault_cases=6 recovered=6'
     $decision = 'wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)'
     $null = Invoke-Pg $wltDb $admin "SET ROLE bthwani_wlt_owner; GRANT EXECUTE ON FUNCTION $decision TO PUBLIC; REVOKE EXECUTE ON FUNCTION $decision FROM bthwani_wlt_runtime;"
     Assert-WltRuntimeAdmission 'deny'
@@ -378,6 +437,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
         if ([IO.File]::Exists($identityBinary)) { [IO.File]::Delete($identityBinary) }
+        if ([IO.File]::Exists($dshServingBinary)) { [IO.File]::Delete($dshServingBinary) }
         if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }
