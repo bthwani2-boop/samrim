@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: da379b5b2d97750645cb9943571fdb8fa7a2d4938eca96970acc13609b067450
+// Normalized OpenAPI SHA-256: 62ca831543548edaaf55a5c813be864a843747772fc748f4154f9c96b75949dd
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },

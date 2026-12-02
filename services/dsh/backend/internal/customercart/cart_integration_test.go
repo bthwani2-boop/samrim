@@ -523,17 +523,51 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 			t.Fatalf("expected two unavailable lines: %+v", snapshot)
 		}
 		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", change("cleanup-single-01", 1, "offer-b", "cleanup-o2"))
+		assertCartStatus(t, status, 200, b)
+		var single ChangeResult
+		if e := json.Unmarshal(b, &single); e != nil || single.Cart.Version != 2 || len(single.Cart.Lines) != 2 ||
+			single.Cart.Lines[0].OfferID != "cleanup-o2" || single.Cart.Lines[0].PreviewAvailable {
+			t.Fatalf("single removal did not retain the other unavailable line: %s %v", b, e)
+		}
+		reduce := map[string]any{"operationId": "cleanup-reduce-01", "expectedVersion": 2, "lines": []map[string]any{
+			{"offerId": "offer-b", "quantity": 3},
+			{"offerId": "cleanup-o2", "quantity": 2},
+		}}
+		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", reduce)
+		assertCartStatus(t, status, 200, b)
+		var reduced ChangeResult
+		if e := json.Unmarshal(b, &reduced); e != nil || reduced.Cart.Version != 3 ||
+			len(reduced.Cart.Lines) != 2 || reduced.Cart.Lines[0].Quantity != 2 || reduced.Cart.Lines[0].PreviewAvailable {
+			t.Fatalf("reduction did not preserve unavailable state: %s %v", b, e)
+		}
+		status, b = runEstimate(t, handler, "store-b", "customer-a", 3)
+		assertCartStatus(t, status, 409, b)
+		if _, e := db.ExecContext(ctx, "UPDATE "+schema+".offers SET stock_units=2 WHERE id='cleanup-o2'"); e != nil {
+			t.Fatal(e)
+		}
+		status, b = runEstimate(t, handler, "store-b", "customer-a", 3)
+		assertCartStatus(t, status, 200, b)
+		if _, e := db.ExecContext(ctx, "UPDATE "+schema+".offers SET stock_units=0 WHERE id='cleanup-o2'"); e != nil {
+			t.Fatal(e)
+		}
+		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", change("cleanup-increase-01", 3, "offer-b", "cleanup-o2"))
 		assertCartStatus(t, status, 404, b)
-		operation := change("cleanup-bulk-01", 1, "offer-b")
+		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", change("cleanup-readd-01", 3, "offer-b", "cleanup-o1"))
+		assertCartStatus(t, status, 404, b)
+		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", change("cleanup-foreign-01", 3, "offer-a"))
+		assertCartStatus(t, status, 404, b)
+		status, b = runCart(t, handler, "PUT", "store-b", "customer-b", change("cleanup-other-actor-01", 0, "cleanup-o2"))
+		assertCartStatus(t, status, 404, b)
+		operation := change("cleanup-bulk-01", 3, "offer-b")
 		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", operation)
 		assertCartStatus(t, status, 200, b)
 		var applied ChangeResult
-		if e := json.Unmarshal(b, &applied); e != nil || applied.Replay || applied.Cart.Version != 2 || len(applied.Cart.Lines) != 1 || applied.Cart.Lines[0].OfferID != "offer-b" || applied.Cart.Lines[0].Quantity != 3 {
+		if e := json.Unmarshal(b, &applied); e != nil || applied.Replay || applied.Cart.Version != 4 || len(applied.Cart.Lines) != 1 || applied.Cart.Lines[0].OfferID != "offer-b" || applied.Cart.Lines[0].Quantity != 3 {
 			t.Fatalf("cleanup failed %s %v", b, e)
 		}
 		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", operation)
 		assertCartStatus(t, status, 200, b)
-		if e := json.Unmarshal(b, &applied); e != nil || !applied.Replay || applied.Cart.Version != 2 {
+		if e := json.Unmarshal(b, &applied); e != nil || !applied.Replay || applied.Cart.Version != 4 {
 			t.Fatalf("cleanup replay failed %s %v", b, e)
 		}
 		status, b = runCart(t, handler, "PUT", "store-b", "customer-a", change("cleanup-stale-01", 1))
@@ -541,13 +575,13 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		var v, c, n int
 		var offer string
 		var qty int
-		if e := db.QueryRowContext(ctx, "SELECT version,(SELECT count(*) FROM "+schema+".customer_cart_commands WHERE actor_id='customer-a' AND store_id='store-b'),(SELECT count(*) FROM "+schema+".customer_cart_lines WHERE actor_id='customer-a' AND store_id='store-b') FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-b'").Scan(&v, &c, &n); e != nil || v != 2 || c != 2 || n != 1 {
+		if e := db.QueryRowContext(ctx, "SELECT version,(SELECT count(*) FROM "+schema+".customer_cart_commands WHERE actor_id='customer-a' AND store_id='store-b'),(SELECT count(*) FROM "+schema+".customer_cart_lines WHERE actor_id='customer-a' AND store_id='store-b') FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-b'").Scan(&v, &c, &n); e != nil || v != 4 || c != 4 || n != 1 {
 			t.Fatalf("durable cleanup mismatch %d/%d/%d %v", v, c, n, e)
 		}
 		if e := db.QueryRowContext(ctx, "SELECT offer_id,quantity FROM "+schema+".customer_cart_lines WHERE actor_id='customer-a' AND store_id='store-b'").Scan(&offer, &qty); e != nil || offer != "offer-b" || qty != 3 {
 			t.Fatalf("eligible line changed %s/%d %v", offer, qty, e)
 		}
-		t.Log("BULK_CLEANUP_OWNER_PASS retained=offer-b quantity=3 version=2 commands=2 single_rejected=true stale_rejected=true replay=true")
+		t.Log("BULK_CLEANUP_OWNER_PASS retained=offer-b quantity=3 version=4 commands=4 removed_one=true decreased=true increase_rejected=true stale_rejected=true replay=true")
 	})
 	t.Run("ExactRevisionDomain", func(t *testing.T) {
 		const maximum int64 = 9007199254740991

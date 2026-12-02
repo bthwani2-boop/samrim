@@ -221,7 +221,7 @@ export default function CartScreen() {
                   مجموع الصنف التقديري: {formatExactYer(previewLineSubtotalYer(line))} ريال يمني
                 </Text>
                 {!line.previewAvailable ? <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>
-                  المنتج غير متاح الآن، ولا يمكن تأكيد الطلب.
+                  الكمية الحالية غير متاحة. يمكنك تقليلها أو إزالة المنتج.
                 </Text> : null}
                 <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   <Pressable accessibilityRole="button" accessibilityLabel="تقليل الكمية"

@@ -360,33 +360,37 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, http.StatusConflict
 	}
 	nextVersion := current + 1
-	// Replays of an already committed draft must be possible after a Store
-	// closes, loses publication, or runs out of stock. Only a *new* mutation
-	// checks current eligibility; the original operation remains readbackable.
+	// Only a new mutation checks eligibility. Existing draft quantities may
+	// be retained or reduced after stock or Offer availability changes.
+	// The locked actor/Store cart is the only source of previous quantities.
 	if len(change.Lines) > 0 {
-		var allowed bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-            SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
-            JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
-            WHERE s.id=$1 AND s.published AND c.active AND v.active)`, store).Scan(&allowed)
-		if err != nil {
-			return ChangeResult{}, 503
+		offerIDs := make([]string, 0, len(change.Lines))
+		quantities := make([]int64, 0, len(change.Lines))
+		for _, line := range change.Lines {
+			offerIDs = append(offerIDs, line.OfferID)
+			quantities = append(quantities, line.Quantity)
 		}
-		if !allowed {
-			return ChangeResult{}, 404
-		}
-	}
-	// The current DSH Offer/Store is consulted for every line; neither a
-	// browser estimate nor a cart draft reserves any stock or price.
-	for _, line := range change.Lines {
 		var allowed bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
-            SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.offers o JOIN `+pq.QuoteIdentifier(h.schema)+`.products p ON p.id=o.product_id
-            JOIN `+pq.QuoteIdentifier(h.schema)+`.variants v ON v.id=o.variant_id
-            WHERE o.id=$1 AND o.store_id=$2 AND o.published AND o.available
-                AND o.price_yer>0 AND o.stock_units >= $3
-                AND p.active AND v.sellable AND v.required_attributes_valid)`,
-			line.OfferID, store, line.Quantity).Scan(&allowed)
+		err = tx.QueryRowContext(ctx, `
+SELECT EXISTS (
+    SELECT 1 FROM `+schema+`.stores s
+    JOIN `+schema+`.service_cities c ON c.id=s.city_id
+    JOIN `+schema+`.verticals v ON v.id=s.vertical_id
+    WHERE s.id=$2 AND s.published AND c.active AND v.active
+) AND NOT EXISTS (
+    SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
+    LEFT JOIN `+schema+`.customer_cart_lines previous
+      ON previous.actor_id=$1 AND previous.store_id=$2 AND previous.offer_id=desired.offer_id
+    WHERE desired.quantity > COALESCE(previous.quantity, 0)
+      AND NOT EXISTS (
+        SELECT 1 FROM `+schema+`.offers o
+        JOIN `+schema+`.products p ON p.id=o.product_id
+        JOIN `+schema+`.variants v ON v.id=o.variant_id
+        WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.published AND o.available
+          AND o.price_yer>0 AND o.stock_units>=desired.quantity
+          AND p.active AND v.sellable AND v.required_attributes_valid
+      )
+)`, actor, store, pq.Array(offerIDs), pq.Array(quantities)).Scan(&allowed)
 		if err != nil {
 			return ChangeResult{}, 503
 		}
