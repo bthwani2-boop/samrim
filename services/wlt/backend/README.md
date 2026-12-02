@@ -40,10 +40,13 @@ image provenance and fresh provisioning. Compose publishes WLT only on
 Lenovo loopback port 3213. The current definition does not establish an
 accepted retained environment or automatic reconciliation workflow.
 
-The serving startup gate in [main.go](cmd/wlt/main.go) checks the effective
-read/write principal and owner database/schema, required tables, projections,
-functions, journal triggers and reversal constraint. It rejects excessive
-database, schema, object and command privileges and role memberships.
+The serving startup gate in [main.go](cmd/wlt/main.go) verifies the runtime
+principal and owner database, schema, tables, projections, routines and
+financial protections. It checks effective permissions alongside exact direct
+schema, relation and routine ACLs, including each grantor and recipient. It
+rejects unexpected grants to PUBLIC or other roles, column grants, changes to
+owner default grants, role memberships and access to the Identity or DSH owner
+database. Financial routines execute under the owner with a fixed search path.
 It is not a complete fresh-provisioning, schema-content or retained-data
 acceptance check. It can admit existing isolated journal rows. Sandbox
 functions are optional for serving; required core journal integrity is not.

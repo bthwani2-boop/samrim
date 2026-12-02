@@ -9,6 +9,9 @@ $isolation$;
 
 CREATE SCHEMA wlt;
 REVOKE ALL ON SCHEMA wlt FROM PUBLIC;
+-- PostgreSQL adds PUBLIC EXECUTE to new routines by default. This revoke
+-- must be global for the dedicated owner for its schema grants to stay explicit.
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 -- Identity owns the actor reference; WLT persists the same nonempty UTF-8
 -- byte domain without trimming, normalization or locale-dependent classes.

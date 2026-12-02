@@ -336,6 +336,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
     Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
+    Assert-ConnectDenied $identityDb 'bthwani_wlt_runtime'
+    Assert-ConnectDenied $dshDb 'bthwani_wlt_runtime'
     Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
     if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }

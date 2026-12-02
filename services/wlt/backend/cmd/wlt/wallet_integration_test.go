@@ -40,7 +40,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	network := "@127.0.0.1:" + port + "/bthwani_wlt_dev?sslmode=disable"
 	runtimeDSN := "postgres://bthwani_wlt_runtime:synthetic-only" + network
-	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only" + network
+	identityDSN := "postgres://bthwani_identity_fixture:synthetic-only@127.0.0.1:" + port + "/bthwani_identity_dev?sslmode=disable"
 	sandboxDSN := "postgres://bthwani_wlt_sandbox:synthetic-only" + network
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
 	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
@@ -144,6 +144,27 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		{"sandbox reversal execution",
 			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_runtime",
 			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_runtime"},
+		{"public projection grant",
+			"GRANT SELECT ON wlt.customer_wallet_balances TO PUBLIC",
+			"REVOKE SELECT ON wlt.customer_wallet_balances FROM PUBLIC"},
+		{"redundant projection column grant",
+			"GRANT SELECT (actor_id) ON wlt.customer_wallet_balances TO bthwani_wlt_runtime",
+			"REVOKE SELECT (actor_id) ON wlt.customer_wallet_balances FROM bthwani_wlt_runtime"},
+		{"public schema grant",
+			"GRANT USAGE ON SCHEMA wlt TO PUBLIC",
+			"REVOKE USAGE ON SCHEMA wlt FROM PUBLIC"},
+		{"public database grant",
+			"GRANT CONNECT ON DATABASE bthwani_wlt_dev TO PUBLIC",
+			"REVOKE CONNECT ON DATABASE bthwani_wlt_dev FROM PUBLIC"},
+		{"extra database grant",
+			"GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture",
+			"REVOKE CONNECT ON DATABASE bthwani_wlt_dev FROM bthwani_identity_fixture"},
+		{"public default routine grant",
+			"ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC",
+			"ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC"},
+		{"extra schema default grant",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA wlt GRANT SELECT ON TABLES TO bthwani_identity_fixture",
+			"ALTER DEFAULT PRIVILEGES IN SCHEMA wlt REVOKE SELECT ON TABLES FROM bthwani_identity_fixture"},
 	} {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
@@ -168,6 +189,22 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				t.Fatal("restored command grant rejected", err)
 			}
 		})
+		for _, recipient := range []string{"PUBLIC", "bthwani_identity_fixture"} {
+			t.Run("unexpected execute recipient "+recipient+" "+signature, func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO "+recipient)
+				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM "+recipient)
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Error("runtime admitted a routine grant to an unauthorized recipient")
+				}
+				if recipient == "PUBLIC" {
+					withoutRuntimeExecute(t, ctx, owner, signature, func() {
+						if err := checkDatabase(ctx, reader); err == nil {
+							t.Error("runtime admitted a routine without its direct grant")
+						}
+					})
+				}
+			})
+		}
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal(err)

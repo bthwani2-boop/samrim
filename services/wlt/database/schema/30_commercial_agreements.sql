@@ -78,7 +78,7 @@ CREATE FUNCTION wlt.append_commercial_agreement_proposal(
     p_subscription_period_days integer, p_fulfillment_modes text[],
     p_effective_at timestamptz, p_actor text, p_reason text
 ) RETURNS TABLE(version bigint, replay boolean)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $append$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $append$
 DECLARE
     prior wlt.store_commercial_agreement_proposals%ROWTYPE;
     current_version bigint;
@@ -160,7 +160,7 @@ FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_commercial_proposal_rewrite();
 CREATE FUNCTION wlt.record_commercial_agreement_decision(
     p_store text,p_version bigint,p_proposal_operation text,p_operation text,
     p_decision text,p_actor text,p_reason text
-) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $decision$
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog, pg_temp AS $decision$
 DECLARE
     proposal wlt.store_commercial_agreement_proposals%ROWTYPE;
     prior wlt.store_commercial_agreement_decisions%ROWTYPE;

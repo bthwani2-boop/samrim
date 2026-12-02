@@ -6,10 +6,10 @@ package wallet
 const RuntimeAdmissionSQL = `
 WITH
   owner_schema AS (
-    SELECT oid, nspowner FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
+    SELECT oid, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
   ),
   owner_objects AS (
-    SELECT c.oid, c.relname, c.relkind::text AS kind, c.relowner
+    SELECT c.oid, c.relname, c.relkind::text AS kind, c.relowner, c.relacl
     FROM pg_catalog.pg_class c JOIN owner_schema s ON s.oid = c.relnamespace
     WHERE c.relkind IN ('r','p','v','m','f','S')
   ),
@@ -37,6 +37,62 @@ WITH
       ('wlt.available_order_wallet_yer(text)',false),
       ('wlt.valid_actor_id(text)',false),
       ('wlt.valid_agreement_reason(text)',false)
+  ),
+  principals AS (
+    SELECT owner.oid AS owner_id, runtime.oid AS runtime_id, sandbox.oid AS sandbox_id
+    FROM pg_catalog.pg_roles owner
+    JOIN pg_catalog.pg_roles runtime ON runtime.rolname = 'bthwani_wlt_runtime'
+    JOIN pg_catalog.pg_roles sandbox ON sandbox.rolname = 'bthwani_wlt_sandbox'
+    WHERE owner.rolname = 'bthwani_wlt_owner'
+  ),
+  owner_routines AS (
+    SELECT p.oid, p.proowner, p.proacl, p.prosecdef, p.proconfig
+    FROM pg_catalog.pg_proc p JOIN owner_schema s ON s.oid = p.pronamespace
+  ),
+  sandbox_commands AS (
+    SELECT p.oid FROM owner_routines p WHERE p.oid IN (
+      to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint)'),
+      to_regprocedure('wlt.reverse_sandbox_customer_funding(text,text)')
+    )
+  ),
+  -- Compare ACL rows independently of effective checks. Only the owner can
+  -- grant these rights, and an additional recipient or column grant is drift.
+  expected_acl(kind, object_id, grantee, privilege_type, grantor, is_grantable) AS (
+    SELECT 'schema', s.oid, a.runtime_id, 'USAGE', a.owner_id, false
+    FROM owner_schema s CROSS JOIN principals a
+    UNION ALL
+    SELECT 'schema', s.oid, a.sandbox_id, 'USAGE', a.owner_id, false
+    FROM owner_schema s CROSS JOIN principals a WHERE EXISTS (SELECT 1 FROM sandbox_commands)
+    UNION ALL
+    SELECT 'relation', o.oid, a.runtime_id, 'SELECT', a.owner_id, false
+    FROM required_relations r JOIN owner_objects o ON o.relname = r.name AND o.kind = r.kind
+    CROSS JOIN principals a WHERE r.readable
+    UNION ALL
+    SELECT 'routine', p.oid, a.runtime_id, 'EXECUTE', a.owner_id, false
+    FROM required_commands r JOIN owner_routines p ON p.oid = to_regprocedure(r.signature)
+    CROSS JOIN principals a WHERE r.executable
+    UNION ALL
+    SELECT 'routine', s.oid, a.sandbox_id, 'EXECUTE', a.owner_id, false
+    FROM sandbox_commands s CROSS JOIN principals a
+  ),
+  actual_acl(kind, object_id, grantee, privilege_type, grantor, is_grantable) AS (
+    SELECT 'schema', s.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
+    FROM owner_schema s CROSS JOIN LATERAL aclexplode(COALESCE(s.nspacl, acldefault('n', s.nspowner))) x
+    WHERE x.grantee <> s.nspowner
+    UNION ALL
+    SELECT 'relation', o.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
+    FROM owner_objects o CROSS JOIN LATERAL aclexplode(COALESCE(o.relacl,
+      acldefault(CASE WHEN o.kind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, o.relowner))) x
+    WHERE x.grantee <> o.relowner
+    UNION ALL
+    SELECT 'routine', p.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
+    FROM owner_routines p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+    WHERE x.grantee <> p.proowner
+  ),
+  acl_drift AS (
+    (SELECT * FROM actual_acl EXCEPT SELECT * FROM expected_acl)
+    UNION ALL
+    (SELECT * FROM expected_acl EXCEPT SELECT * FROM actual_acl)
   ),
   -- Every immutable financial history and reversal guard belongs to the
   -- baseline, not just the funding journal. PostgreSQL deparses both row
@@ -66,16 +122,54 @@ WITH
 SELECT
   current_database() = 'bthwani_wlt_dev'
   AND session_user = current_user
+  AND current_setting('session_replication_role') = 'origin'
+  AND NOT has_parameter_privilege('session_replication_role', 'SET')
+  AND NOT pg_is_in_recovery()
   AND runtime_role.rolcanlogin
   AND NOT (runtime_role.rolsuper OR runtime_role.rolcreaterole OR runtime_role.rolcreatedb OR runtime_role.rolreplication OR runtime_role.rolbypassrls OR runtime_role.rolinherit)
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = runtime_role.oid OR roleid = runtime_role.oid)
-  AND EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)='bthwani_wlt_owner')
+  AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_database d
+    WHERE d.datname = current_database() AND d.datdba = a.owner_id
+      AND EXISTS (
+        SELECT 1 FROM aclexplode(d.datacl) x
+        WHERE x.grantee = a.runtime_id AND x.grantor = a.owner_id
+          AND x.privilege_type = 'CONNECT' AND NOT x.is_grantable
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) x
+        WHERE x.grantee <> a.owner_id AND NOT (
+          x.grantee IN (a.runtime_id, a.sandbox_id) AND x.grantor = a.owner_id
+          AND x.privilege_type = 'CONNECT' AND NOT x.is_grantable
+        )
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_database d
+    WHERE d.datname IN ('bthwani_identity_dev', 'bthwani_dsh_dev') AND has_database_privilege(d.oid, 'CONNECT')
+  )
   AND has_database_privilege(current_database(), 'CONNECT')
   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
   AND EXISTS (SELECT 1 FROM owner_schema WHERE pg_get_userbyid(nspowner)='bthwani_wlt_owner')
   AND has_schema_privilege('wlt', 'USAGE')
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE has_schema_privilege(oid,'CREATE'))
   AND NOT has_schema_privilege('wlt','USAGE WITH GRANT OPTION')
+  AND NOT EXISTS (SELECT 1 FROM acl_drift)
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute col JOIN owner_objects o ON o.oid = col.attrelid
+    CROSS JOIN LATERAL aclexplode(col.attacl) x
+    WHERE col.attnum > 0 AND NOT col.attisdropped AND x.grantee <> a.owner_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_default_acl d
+    CROSS JOIN LATERAL aclexplode(d.defaclacl) x
+    WHERE d.defaclrole = a.owner_id AND (d.defaclnamespace = 0 OR d.defaclnamespace = (SELECT oid FROM owner_schema))
+      AND x.grantee <> a.owner_id
+  )
+  AND EXISTS (
+    SELECT 1 FROM pg_catalog.pg_default_acl d
+    WHERE d.defaclrole = a.owner_id AND d.defaclnamespace = 0 AND d.defaclobjtype = 'f'
+  )
   AND NOT EXISTS (
     SELECT 1 FROM required_relations r LEFT JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
     WHERE o.oid IS NULL OR (r.readable AND NOT has_table_privilege(o.oid,'SELECT'))
@@ -83,7 +177,7 @@ SELECT
   AND NOT EXISTS (
     SELECT 1 FROM required_commands r LEFT JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(r.signature)
     WHERE p.oid IS NULL OR (r.executable AND (
-      NOT p.prosecdef OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog']
+      NOT p.prosecdef OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
       OR NOT has_function_privilege(p.oid,'EXECUTE')
     ))
   )
@@ -109,6 +203,10 @@ SELECT
     )
   )
   AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid = c.conrelid
+    WHERE NOT c.conenforced OR NOT c.convalidated
+  )
+  AND NOT EXISTS (
     SELECT 1 FROM owner_objects o LEFT JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
     WHERE pg_get_userbyid(o.relowner)<>'bthwani_wlt_owner'
        OR CASE WHEN o.kind='S' THEN has_sequence_privilege(o.oid,'USAGE,SELECT,UPDATE')
@@ -118,13 +216,19 @@ SELECT
          END
   )
   AND NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_proc p JOIN owner_schema s ON s.oid=p.pronamespace
-    WHERE pg_get_userbyid(p.proowner)<>'bthwani_wlt_owner'
+    SELECT 1 FROM owner_routines p
+    WHERE p.proowner <> a.owner_id
+       OR (p.prosecdef AND (
+         p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+         OR NOT (EXISTS (SELECT 1 FROM required_commands r WHERE r.executable AND to_regprocedure(r.signature)=p.oid)
+           OR EXISTS (SELECT 1 FROM sandbox_commands s WHERE s.oid=p.oid))
+       ))
        OR has_function_privilege(p.oid,'EXECUTE WITH GRANT OPTION')
        OR (has_function_privilege(p.oid,'EXECUTE') AND NOT EXISTS (
          SELECT 1 FROM required_commands r WHERE r.executable AND to_regprocedure(r.signature)=p.oid
        ))
   )
 FROM pg_catalog.pg_roles runtime_role
+CROSS JOIN principals a
 WHERE runtime_role.rolname=current_user AND runtime_role.rolname='bthwani_wlt_runtime'
 `
