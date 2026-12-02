@@ -50,7 +50,10 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     identityCalls.push([req.method, req.url, req.headers.authorization]);
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
-    if (revoked || req.headers.authorization !== "Bearer " + token) return json(res, 401, { error: "UNAUTHORIZED" });
+    if (revoked || req.headers.authorization !== "Bearer " + token) {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return json(res, 401, { error: "UNAUTHORIZED" });
+    }
     return json(res, 200, identity);
   });
   const walletOrigin = await listen(t, (req, res) => {

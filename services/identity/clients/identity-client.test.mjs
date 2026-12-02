@@ -43,6 +43,7 @@ const response = (value, status = 200, headers = {}) =>
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+      ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="identity"' } : {}),
       ...headers,
     },
   });
@@ -601,7 +602,7 @@ test("late Identity denial must not sign out a replacement account or confirm a 
   const current = new AbortController();
   const denied = new Response(new ReadableStream({ pull(stream) { current.abort(); stream.enqueue(new TextEncoder().encode(JSON.stringify({ error: "UNAUTHORIZED" }))); stream.close(); } }, { highWaterMark: 0 }), {
     status: 401,
-    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "WWW-Authenticate": 'Bearer realm="identity"' },
   });
   await withFetch(async () => denied,
     () => rejectsAs(() => readVerifiedIdentitySession(origin, bearer, current.signal),
@@ -752,7 +753,7 @@ for (const status of [200, 401]) {
   test(`non-cooperative Identity body cancellation: ${status}`, async () => {
     const controller = new AbortController(), stalled = Promise.withResolvers(), started = Promise.withResolvers();
     let cancelled = false;
-    const res = new Response(new ReadableStream({ pull() { started.resolve(); return stalled.promise; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    const res = new Response(new ReadableStream({ pull() { started.resolve(); return stalled.promise; }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}) } });
     await withFetch(async () => res, () => expectPromptCancellation(
       () => readVerifiedIdentitySession(origin, bearer, controller.signal), started.promise, controller,
       "OWNER_RESPONSE_STALE", () => stalled.reject(new Error("late bridge failure"))));
@@ -1100,6 +1101,7 @@ test("Identity aborts oversized success and denial streams before buffering the 
     }, { highWaterMark: 0 });
     const res = new Response(stream, {status, headers: {
       "Content-Type": "application/json", "Cache-Control": "no-store",
+      ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}),
     }});
     await withFetch(async () => res, () => status === 201 ?
       rejectsAs(() => admitCurrentCustomerAsMerchant(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN") :
@@ -1133,6 +1135,7 @@ test("Identity stops stalled bodies on an absolute deadline and releases the rea
       cancel() { cancelled = true; },
     }, { highWaterMark: 0 }), { status, headers: {
       "Content-Type": "application/json", "Cache-Control": "no-store",
+      ...(status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {}),
     } });
     await withFetch(async () => res, async () => {
       const pending = status === 201 ?
@@ -1701,7 +1704,7 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   let calls = 0;
   const server = createServer((req, res) => {
     calls++;
-    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store"});
+    res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store",...(reply.status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {})});
     res.end(reply.body);
   });
   await new Promise((resolve, reject) => {
@@ -1713,6 +1716,10 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   const write = () => admitCurrentCustomerAsMerchant(base,bearer);
   try {
     for (const [status,body,headers] of [
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store"}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":'Bearer realm="wlt"'}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":'Basic realm="identity"'}],
+      [401,'{"error":"UNAUTHORIZED"}',{"Content-Type":"application/json","Cache-Control":"no-store","WWW-Authenticate":['Bearer realm="identity"','Bearer realm="identity"']}],
       [401,'{"error":"FORBIDDEN"}'],
       [401,'{"error":"UNAUTHORIZED","extra":true}'],
       [401,'{"error":"FORBIDDEN","error":"UNAUTHORIZED"}'],
@@ -2016,4 +2023,20 @@ test("direct phone receipts distinguish confirmed origin denial from uncertain m
   }
   await withFetch(async () => response({error:"FORBIDDEN"},403),
     () => rejectsAs(() => readVerifiedIdentitySession(origin,bearer),502,"OWNER_RESPONSE_INVALID"));
+});
+
+test("Identity bearer refusal requires the exact contracted challenge", async () => {
+  const read = () => readVerifiedIdentitySession(origin, bearer);
+  const mutate = () => establishPersistentIdentitySession(origin, bearer);
+  for (const [call, invalid] of [[read,"OWNER_RESPONSE_INVALID"],[mutate,"OPERATION_RESULT_UNKNOWN"]]) {
+    for (const challenge of [null,'Bearer realm="wlt"','Basic realm="identity"','Bearer realm="identity", Bearer realm="identity"']) {
+      const headers = challenge === null ? {} : {"WWW-Authenticate":challenge};
+      await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store",...headers}}),
+        () => rejectsAs(call,502,invalid));
+    }
+    await withFetch(async () => response({error:"UNAUTHORIZED"},401,{"WWW-Authenticate":'Bearer realm="identity"'}),
+      () => rejectsAs(call,401,"UNAUTHORIZED"));
+  }
+  await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
+    () => rejectsAs(() => verifyCustomerPhoneChallenge(origin,"a".repeat(48),"123456"),401,"UNAUTHORIZED"));
 });

@@ -56,7 +56,7 @@ async function fixture(t, activeActor = actor) {
     for await (const _ of req) { /* drain the actual request */ }
     const bearer = req.headers.authorization?.slice(7);
     calls.push({ path: req.url, method: req.method, bearer });
-    const denied = () => json(res, 401, { error: "UNAUTHORIZED" });
+    const denied = () => { res.setHeader("WWW-Authenticate", 'Bearer realm="identity"'); return json(res, 401, { error: "UNAUTHORIZED" }); };
     switch (req.url) {
       case ids.issueCustomerPhoneChallenge.path: return json(res, 201, { ticket });
       case ids.verifyCustomerPhoneChallenge.path:

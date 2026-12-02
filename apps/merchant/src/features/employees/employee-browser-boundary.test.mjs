@@ -31,7 +31,7 @@ async function listen(t, handler) {
         let body = "";
         for await (const chunk of req) body += chunk;
         const reply = await handler(req, body);
-        res.writeHead(reply.status ?? 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.writeHead(reply.status ?? 200, { "Content-Type": "application/json", "Cache-Control": "no-store", ...reply.headers });
         res.end(JSON.stringify(reply.body));
       } catch (error) {
         errors.push(error);
@@ -66,7 +66,7 @@ async function fixture(t) {
     assert.equal(req.method, "GET");
     assert.equal(req.headers.authorization, "Bearer " + token);
     return active ? { body: { actorId: sessionActor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 600_000).toISOString() } }
-      : { status: 401, body: { error: "UNAUTHORIZED" } };
+      : { status: 401, body: { error: "UNAUTHORIZED" }, headers: {"WWW-Authenticate": 'Bearer realm="identity"'} };
   });
   const dsh = await listen(t, (req, body) => {
     const url = new URL(req.url, "http://localhost");

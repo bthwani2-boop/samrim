@@ -48,6 +48,7 @@ async function owners(t, activeActor = actorId) {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     identityReads++;
+    if (identityFailure?.status === 401 || revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     if (revoked) return json(res, 401, { error: "UNAUTHORIZED" });
     return json(res, 200, identity);

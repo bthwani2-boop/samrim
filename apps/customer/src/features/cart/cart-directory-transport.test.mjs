@@ -49,6 +49,7 @@ async function owners(t, activeActor = actorId) {
     identityCalls.push(req.url);
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (revoked || identityStatus === 401) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, identityStatus, identityStatus === 200 ? current : { error: "OWNER_UNAVAILABLE" });
   });
   const owner = await listen(t, (req, res) => {

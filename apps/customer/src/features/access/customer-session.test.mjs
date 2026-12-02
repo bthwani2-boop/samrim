@@ -51,7 +51,7 @@ async function fixture(t) {
       res.end(JSON.stringify(value));
     };
     const empty = () => { res.writeHead(204, { "Cache-Control": "no-store" }); res.end(); };
-    const denied = () => json(401, { error: "UNAUTHORIZED" });
+    const denied = () => { res.setHeader("WWW-Authenticate", 'Bearer realm="identity"'); return json(401, { error: "UNAUTHORIZED" }); };
     if (outage) return json(503, { error: "OWNER_UNAVAILABLE" });
     switch (req.url) {
       case ops.issueCustomerPhoneChallenge.path:

@@ -43,6 +43,7 @@ async function owners(t) {
   const identity = await listen(t, (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     assert.equal(req.url, "/v1/sessions/current");
+    if (revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, current);
   });
   const dsh = await listen(t, (req, res) => {

@@ -50,6 +50,7 @@ async function owners(t) {
   const identityOrigin = await listen(t, (req, res) => {
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
+    if (identityFailure?.status === 401 || revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     if (identityFailure) return json(res, identityFailure.status, { error: identityFailure.code });
     return revoked ? json(res, 401, { error: "UNAUTHORIZED" }) : json(res, 200, identity);
   });

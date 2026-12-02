@@ -213,12 +213,22 @@ function assertCurrent(scope: RequestScope): void {
   if (!current(scope)) throw interrupted(scope);
 }
 
-async function receive(reply: Response, representation: Representation, scope: RequestScope): Promise<unknown> {
+async function receive(
+  reply: Response, representation: Representation, scope: RequestScope,
+  bearerRefusal: boolean,
+): Promise<unknown> {
   return readBoundedBody(reply, {
     mode: representation, maxBytes: representation === "empty" ? 0 : responseByteLimit,
     timeoutMs: responseBodyBudget, expiresAt: scope.expires, signal: scope.signal,
     allowEncoded: true, boundEncoded: true, canonicalEmptyLength: true, allowEmptyChunks: true,
-    admitHeaders(headers) { if (headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw new Error("Invalid owner representation"); },
+    admitHeaders(headers) {
+      // The original contract defines an exact challenge on authenticated
+      // 401 replies. Anonymous proof verification has its own error contract.
+      if (headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
+          (bearerRefusal && headers.get("WWW-Authenticate") !== 'Bearer realm="identity"')) {
+        throw new Error("Invalid owner representation");
+      }
+    },
   }, bytes => representation === "empty" ? undefined : parseJSONDocument(decodeHTTPText(bytes), "integer"));
 }
 
@@ -259,7 +269,7 @@ async function dispatch(
   }
 }
 
-async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method): Promise<unknown> {
+async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method, authenticated: boolean): Promise<unknown> {
   if (!current(scope)) {
     discardResponse(reply);
     throw interrupted(scope);
@@ -267,7 +277,7 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
   const status = reply.status;
   if (status === expectedStatus) {
     try {
-      const data = await receive(reply, expectedStatus === 204 ? "empty" : "json", scope);
+      const data = await receive(reply, expectedStatus === 204 ? "empty" : "json", scope, false);
       assertCurrent(scope);
       return data;
     } catch {
@@ -281,7 +291,7 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
   }
   let code: string | undefined;
   try {
-    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope));
+    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope, authenticated && status === 401));
   } catch { /* An unavailable representation cannot establish a refusal. */ }
   assertCurrent(scope);
   // A failed owner command may already have committed. No error payload can
@@ -316,7 +326,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method, bearer !== null);
     assertCurrent(scope);
     return value;
   } finally {

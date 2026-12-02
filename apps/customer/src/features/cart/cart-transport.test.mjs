@@ -41,6 +41,7 @@ async function owners(t) {
   const identity = await listen(t, (req, res) => {
     identityReads++;
     assert.equal(req.url, identityOperations.getVerifiedIdentitySession.path);
+    if (revoked) res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
     return revoked ? send(res, 401, { error: "UNAUTHORIZED" }) : send(res, 200, session());
   });
   const owner = await listen(t, async (req, res) => {
