@@ -11,6 +11,9 @@ type Command =
   | { kind: "save"; id: string; change: CustomerAddressChange };
 type Method = "GET" | "PUT" | "SERVICEABILITY";
 
+// Match DSH's bounded address command: full escaped Unicode fits,
+// independently of the decoded label/details limits enforced by the SDK.
+const addressCommandMaxBytes = 8192;
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const reject = (status: number, error: string) => Response.json({ error }, { status, headers });
 const unavailable = () => reject(503, "OWNER_UNAVAILABLE");
@@ -28,7 +31,7 @@ async function admit(request: Request, method: Method): Promise<Command | null> 
   }
   if (method === "PUT") {
     if (query.size !== 1 || !id || !isCustomerAddressId(id)) return null;
-    const change = normalizeCustomerAddressChange(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 4096, timeoutMs: 2000 }));
+    const change = normalizeCustomerAddressChange(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: addressCommandMaxBytes, timeoutMs: 2000 }));
     return change ? { kind: "save", id, change } : null;
   }
   if (id !== null) return query.size === 1 && isCustomerAddressId(id) ? { kind: "read", id } : null;

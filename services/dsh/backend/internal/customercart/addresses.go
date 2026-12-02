@@ -54,7 +54,13 @@ type addressRead struct {
 
 var addressIDRule = regexp.MustCompile("^addr-[a-f0-9]{32}$")
 
-const addressPageLimit = 20
+const (
+	addressPageLimit = 20
+	// The owner contract bounds decoded text at 80+300 Unicode scalars.
+	// Supplementary scalars can take 12 JSON bytes each; allow escaped
+	// member names, city ID and envelope while retaining a fixed ceiling.
+	addressCommandMaxBytes = 8192
+)
 
 func validAddressText(s string, max int) bool {
 	n := utf8.RuneCountInString(s)
@@ -72,7 +78,7 @@ func validAddressChange(v *AddressChange) bool {
 // rejects ambiguous names and malformed Unicode before domain validation.
 func decodeAddressChange(w http.ResponseWriter, r *http.Request) (AddressChange, bool) {
 	var v AddressChange
-	if !decodeCustomerCommand(w, r, 4096, &v) || !validAddressChange(&v) {
+	if !decodeCustomerCommand(w, r, addressCommandMaxBytes, &v) || !validAddressChange(&v) {
 		return AddressChange{}, false
 	}
 	return v, true

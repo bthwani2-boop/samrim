@@ -457,3 +457,20 @@ test("Web address admission preserves only verified operation-specific receipts"
   await assert.rejects(verifyAddressSession(signal()), { code: "UNAUTHORIZED" });
   assert.equal(calls, 9);
 });
+
+test("address Web boundary accepts full contracted escaped Unicode without owner field loss", async t => {
+  const f = await owners(t);
+  const value = { ...change, label: "\u{1f600}".repeat(80), details: "\u{1f600}".repeat(300) };
+  const raw = JSON.stringify(value).replaceAll("\u{1f600}", "\\ud83d\\ude00");
+  assert.ok(Buffer.byteLength(raw) > 4096);
+  const send = body => PUT(new Request(request(path, "?addressId=" + id, "PUT", change), { body }));
+  const response = await send(raw);
+  assert.equal(response.status, 200);
+  assert.equal(f.row().label, value.label);
+  assert.equal(f.row().details, value.details);
+  assert.equal((await send(raw.padEnd(8192, " "))).status, 200);
+  for (const invalid of [raw.padEnd(8193, " "), raw.replace('"label":"', '"label":"a'), raw.replace("\\ud83d\\ude00", "\\ud800")]) {
+    assert.equal((await send(invalid)).status, 400);
+  }
+  assert.equal(f.calls.length, 2);
+});

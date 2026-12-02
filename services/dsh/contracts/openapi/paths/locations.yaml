@@ -65,6 +65,8 @@ paths:
         a subsequent edit or changed payload conflicts. The city must be active
         for new writes. Coordinates do not establish delivery eligibility.
         Unknown outcomes are reconciled by retrying the identical resource/version or reading the owner.
+        The UTF-8 JSON request representation is limited to 8192 bytes, independently of
+        the decoded address text limits; valid escaped Unicode is admitted within that bound.
       security:
         - OpaqueSession: []
       parameters:
