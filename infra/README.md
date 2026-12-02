@@ -31,9 +31,13 @@ when removing containers. The retained `bthwani` volumes are
 `bthwani-dev_postgres-data`, `bthwani-dev_identity-trust`,
 `bthwani-dev_dsh-trust`, and `bthwani-dev_mailpit-trust` volumes.
 Owner containers run non-root, read-only, without Linux capabilities, with no-new-privileges.
-The current restart policy is `no`; do not claim unattended recovery.
-Compose health and dependency conditions establish ordering, not complete
-business readiness.
+All six services use Docker's native `restart: unless-stopped` policy.
+On Lenovo, Docker Desktop starts at Windows sign-in. Existing containers
+resume when the engine returns unless intentionally stopped; optional profiles
+remain opt-in for initial creation. Compose health and dependency conditions
+order explicit Compose startup, not daemon-managed restoration. Health and
+owner readback establish actual recovery; neither policy nor sign-in alone
+proves pre-login startup or complete business readiness.
 
 ### Unified database and geographic capability
 
@@ -300,6 +304,19 @@ docker @compose config --hash '*'
 docker @compose ps --all
 ```
 
+For an already admitted development project, start existing containers directly
+from Surface using the private `infra/.env`; no launcher or source mirror is needed.
+
+```powershell
+docker --context bthwani-lenovo compose -f infra/compose.yaml --env-file infra/.env start --wait
+```
+
+Start applications independently with `pnpm dev` from the repository root.
+For updates, reconcile only the affected owner using the native `up` command
+below. Existing optional profiles can be started explicitly with
+`--profile phone --profile payment-test` before `start`; keep initial creation opt-in.
+
+
 For the explicitly authorized, verified fresh PostgreSQL startup, after
 image admission, project/volume identity verification and configuration
 preparation:
@@ -445,7 +462,7 @@ PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
-This verifies the resolved model, refusal of missing storage, authentication,
+This verifies the resolved model, automatic container recovery, refusal of missing storage, authentication,
 no host DB port, data survival across recreation, volume retention after
 Compose teardown and cleanup by the disposable volume's owner.
 For isolated fresh baselines, DSH restore and restricted fixture roles:

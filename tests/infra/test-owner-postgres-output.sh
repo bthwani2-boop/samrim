@@ -32,7 +32,7 @@ validate_compose_model() {
         "args":{"BTHWANI_BUILD_SHA":$sha}} and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
-      .restart == "no" and (.networks | exact_keys(["api","database"])) and
+      (.networks | exact_keys(["api","database"])) and
       (.profiles // [] | length) == 0 and .entrypoint == null and .command == null and
       .environment.BTHWANI_ISOLATED_TEST_MODE == "true" and
       .environment.BTHWANI_ISOLATED_CONTAINER_MODE == "true" and
@@ -42,6 +42,7 @@ validate_compose_model() {
     ($sha | test("^[a-f0-9]{40}$")) and
     (.services | exact_keys(["postgres","identity","dsh","wlt","mailpit","payment-mock"])) and
     all(.services[];
+      .restart == "unless-stopped" and
       .privileged != true and .network_mode == null and .pid == null and .ipc == null and
       .devices == null and .device_cgroup_rules == null and .cap_add == null and
       .volumes_from == null and .container_name == null and .extra_hosts == null and
@@ -60,7 +61,7 @@ validate_compose_model() {
       (.image | test("^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$")) and
       .build == null and (.profiles // [] | length) == 0 and
       (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
-      .command == null and .entrypoint == null and .restart == "no" and
+      .command == null and .entrypoint == null and
       .environment == {"POSTGRES_USER":"postgres","POSTGRES_DB":"postgres",
         "POSTGRES_PASSWORD_FILE":"/run/secrets/postgres_admin","POSTGRES_INITDB_ARGS":"--auth-local=peer --auth-host=scram-sha-256"} and
       .secrets == [{"source":"postgres_admin","target":"/run/secrets/postgres_admin"}] and
@@ -197,6 +198,26 @@ verify_compose_postgres() (
     -U postgres -d postgres -c "SELECT count(*) FILTER (WHERE type='local') > 0 AND count(*) FILTER (WHERE type LIKE 'host%') > 0 AND bool_and(error IS NULL AND auth_method = CASE WHEN type='local' THEN 'peer' ELSE 'scram-sha-256' END) FROM pg_hba_file_rules")" == t ]]
   "${compose[@]}" exec -T --user postgres postgres psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c 'CREATE TABLE public.compose_proof(id integer PRIMARY KEY); INSERT INTO public.compose_proof VALUES (1);'
+  # Exercise Docker's native restart manager on the disposable database.
+  # The restart policy becomes active after a successful ten-second run.
+  sleep 10
+  [[ "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$first")" == unless-stopped ]]
+  local before after deadline
+  before="$(docker inspect --format '{{.RestartCount}}' "$first")"
+  docker exec --user postgres "$first" sh -ec 'pg_ctl -D "$PGDATA" -m fast -W stop'
+  deadline=$((SECONDS + 180))
+  while :; do
+    after="$(docker inspect --format '{{.RestartCount}} {{.State.Status}} {{.State.Health.Status}}' "$first")"
+    if [[ "$after" == "$((before + 1)) running healthy" ]]; then break; fi
+    if (( SECONDS >= deadline )); then
+      echo "COMPOSE_POSTGRES automatic recovery failed: $after" >&2; exit 1
+    fi
+    sleep 2
+  done
+  [[ "$("${compose[@]}" ps -q postgres)" == "$first" ]]
+  [[ "$("${compose[@]}" exec -T -e "PGPASSWORD=$password" postgres psql -X -qAt \
+     -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d postgres -c 'SELECT id FROM public.compose_proof')" == 1 ]]
+  echo 'COMPOSE_POSTGRES_AUTOMATIC_RECOVERY_PASS same_container=1 retained_data=1'
   "${compose[@]}" up -d --no-build --no-deps --pull never --force-recreate --wait --wait-timeout 180 postgres
   second="$("${compose[@]}" ps -q postgres)"
   [[ "$second" =~ ^[a-f0-9]{64}$ && "$second" != "$first" ]]
@@ -254,6 +275,12 @@ if [[ $# -eq 1 && "$1" == --development-compose ]]; then
     echo 'COMPOSE_POLICY rejected the canonical native model' >&2; exit 1;
   }
   mutations=(
+    '.services.postgres.restart = "no"'
+    '.services.identity.restart = "no"'
+    '.services.dsh.restart = "on-failure"'
+    '.services.wlt.restart = "always"'
+    '.services.mailpit.restart = "no"'
+    '.services["payment-mock"].restart = "no"'
     '.services.extra = .services.postgres'
     'del(.services.wlt)'
     '.services.postgres.image = "postgis/postgis:18-3.7"'

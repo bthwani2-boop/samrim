@@ -9,7 +9,7 @@ x-logging: &logging
     max-file: "3"
 
 x-owner: &owner
-  restart: "no"
+  restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -24,7 +24,7 @@ x-owner-build: &owner-build
 services:
   postgres:
     image: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
-    restart: "no"
+    restart: unless-stopped
     logging: *logging
     networks: [database]
     environment:
@@ -173,7 +173,7 @@ services:
   mailpit:
     profiles: [phone]
     image: axllent/mailpit:v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
-    restart: "no"
+    restart: unless-stopped
     logging: *logging
     networks: [api]
     command:
@@ -197,7 +197,7 @@ services:
       context: ../tests/infra/payment-mock
       args:
         BTHWANI_BUILD_SHA: ${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
-    restart: "no"
+    restart: unless-stopped
     pull_policy: never
     logging: *logging
     networks: [payment-test]
