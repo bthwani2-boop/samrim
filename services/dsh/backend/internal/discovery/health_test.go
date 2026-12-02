@@ -4,9 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
@@ -62,6 +66,74 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The native CI boundary stage creates this dedicated empty owner database.
+// Install the same serving ACL used by the actual isolated owner. Never run
+// privilege-drift cases against retained development or production data.
+func TestOwnerBackedDedicatedRuntimeHealth(t *testing.T) {
+	requireDiscoveryBoundaryFixture(t)
+	const schema = "dsh_test_seed_boundary"
+	t.Setenv("REF_POSTGRES_DB", storeavailability.DevelopmentDatabase)
+	t.Setenv("REF_POSTGRES_USER", "bthwani_dsh_owner")
+	ownerDB, err := OpenFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownerDB.Close()
+	proveBoundaryFixturePrincipal(t, ownerDB, storeavailability.DevelopmentDatabase, "bthwani_dsh_owner")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	acl, err := os.ReadFile(filepath.Join(filepath.Dir(discoveryBaselineDirectory()), "access", "00_runtime.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ownerDB.ExecContext(ctx, strings.ReplaceAll(string(acl), "__SCHEMA__", schema)); err != nil {
+		t.Fatal("canonical serving ACL:", err)
+	}
+	owner, err := New(ownerDB, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("REF_POSTGRES_USER", storeavailability.DevelopmentRuntimeRole)
+	runtimeDB, err := OpenFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtimeDB.Close()
+	runtimeOwner, err := New(runtimeDB, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{Owner: runtimeOwner, StoreAvailabilityEnabled: true}
+	assertHealth := func(t *testing.T, handler http.Handler, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if w.Code != want {
+			t.Fatalf("dedicated health=%d want=%d: %s", w.Code, want, w.Body.String())
+		}
+		if want == http.StatusServiceUnavailable && w.Body.String() != "{\"error\":\"OWNER_UNAVAILABLE\"}\n" {
+			t.Fatalf("invalid refusal envelope: %s", w.Body.String())
+		}
+	}
+	assertHealth(t, server, http.StatusOK)
+	assertHealth(t, &Server{Owner: owner}, http.StatusServiceUnavailable)
+	t.Run("privilege-drift", func(t *testing.T) {
+		if _, err := ownerDB.ExecContext(ctx, "GRANT TEMP ON DATABASE bthwani_dsh_dev TO bthwani_dsh_runtime"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := ownerDB.ExecContext(restore, "REVOKE TEMP ON DATABASE bthwani_dsh_dev FROM bthwani_dsh_runtime"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		assertHealth(t, server, http.StatusServiceUnavailable)
+	})
+	assertHealth(t, server, http.StatusOK)
 }
 
 func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {

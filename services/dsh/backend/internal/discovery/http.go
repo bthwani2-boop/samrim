@@ -278,16 +278,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Readiness covers the same configured public projections that handle requests.
-// Zero-row reads validate their SQL and access without scanning business data or
-// requiring a nonempty catalog. The revision and projections share one snapshot.
+// Readiness rechecks the dedicated runtime's actual database and principal
+// before reading the configured owner projections. An earlier startup check
+// cannot authorize a role after its effective privileges have changed.
 func (s *Server) verifyPublicReadiness(ctx context.Context) error {
-	tx, err := s.Owner.viewTx(ctx)
+	owner := s.Owner
+	if owner == nil || owner.DB == nil {
+		return errors.New("DSH owner unavailable")
+	}
+	var database string
+	if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
+		return err
+	}
+	if database == storeavailability.DevelopmentDatabase {
+		if err := storeavailability.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
+			return err
+		}
+	}
+
+	// The revision and zero-row projection reads share one snapshot. They
+	// validate actual SQL access without requiring nonempty business data.
+	tx, err := owner.viewTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := s.Owner.revision(ctx, tx); err != nil {
+	if _, err := owner.revision(ctx, tx); err != nil {
 		return err
 	}
 	stores, err := s.queryPublicStores(ctx, tx.QueryContext, publicStoreSelection{limit: 0})
