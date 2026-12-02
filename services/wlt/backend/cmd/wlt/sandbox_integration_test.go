@@ -96,6 +96,94 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	_, err = sandbox.ExecContext(ctx, "UPDATE wlt.customer_funding_journal SET amount_yer = 9")
 	assertSQLState(t, err, "42501")
 
+	// A valid Customer session cannot excuse an invalid owner catalog.
+	assertDeniedWithoutPosting := func(t *testing.T, reference string) {
+		t.Helper()
+		if err := run(customer, reference, "9", io.Discard); err == nil ||
+			!strings.Contains(err.Error(), "database role is not admitted") {
+			t.Fatalf("command accepted catalog drift or failed for another reason: %v", err)
+		}
+		var count int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("denied sandbox command changed the journal: count=%d err=%v", count, err)
+		}
+	}
+	t.Run("sandbox ownership outside WLT schema", func(t *testing.T) {
+		remove := createFixtureOwnedObject(t, ctx, sandbox)
+		if err := checkDatabase(ctx, reader); err == nil {
+			t.Error("serving admitted an unsafe synthetic role")
+		}
+		assertDeniedWithoutPosting(t, "sandbox-owned-object")
+		remove()
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored catalog refused", err)
+		}
+	})
+	t.Run("sandbox requires immutable journal", func(t *testing.T) {
+		executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DISABLE TRIGGER customer_funding_immutable")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ENABLE TRIGGER customer_funding_immutable")
+		assertDeniedWithoutPosting(t, "sandbox-disabled-guard")
+	})
+
+	t.Run("catalog drift during final authority check rolls back", func(t *testing.T) {
+		commandCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		observing := make(chan struct{})
+		resume := make(chan struct{}, 1)
+		defer close(resume)
+		peer, reads := sandboxFaultIdentity(t, customer, func(call int32) (string, time.Time, int) {
+			if call == 2 {
+				close(observing)
+				select {
+				case <-resume:
+				case <-commandCtx.Done():
+					return "", time.Time{}, http.StatusServiceUnavailable
+				}
+			}
+			return "wallet-two", time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), http.StatusOK
+		})
+		defer func() {
+			cancel()
+			peer.Close()
+		}()
+		const reference = "sandbox-inflight-catalog"
+		var out strings.Builder
+		finished := make(chan error, 1)
+		go func() {
+			finished <- runSandboxFunding(commandCtx, "post-sandbox-funding", []string{reference, "9"}, strings.NewReader(customer+"\n"), &out, func(key string) string {
+				if key == "WLT_IDENTITY_ORIGIN" {
+					return peer.URL
+				}
+				return env[key]
+			})
+		}()
+		select {
+		case <-observing:
+		case err := <-finished:
+			t.Fatalf("command did not reach final authority observation: %v", err)
+		case <-commandCtx.Done():
+			t.Fatal("final authority observation unavailable")
+		}
+		remove := createFixtureOwnedObject(t, commandCtx, sandbox)
+		resume <- struct{}{}
+		select {
+		case err := <-finished:
+			if err == nil || !strings.Contains(err.Error(), "database role is not admitted") || out.Len() != 0 || reads.Load() != 2 {
+				t.Fatalf("in-flight catalog drift not rejected: %v; receipt=%q; reads=%d", err, out.String(), reads.Load())
+			}
+		case <-commandCtx.Done():
+			t.Fatal("catalog-drift transaction did not resolve")
+		}
+		remove()
+		var count int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("in-flight catalog drift changed the journal: count=%d err=%v", count, err)
+		}
+		if err := checkDatabase(ctx, reader); err != nil {
+			t.Fatal("restored owner catalog refused", err)
+		}
+	})
+
 	// The command must refuse excess authority even when the synthetic
 	// session and DSN are valid. Only the disposable fixture owner changes ACLs.
 	for _, tc := range []struct{ name, grant, revoke string }{
@@ -112,14 +200,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Run(tc.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, tc.grant)
 			defer executeFixture(t, ctx, owner, tc.revoke)
-			if err := run(customer, "excess-authority-credit", "9", io.Discard); err == nil ||
-				!strings.Contains(err.Error(), "database role is not admitted") {
-				t.Fatalf("command accepted excess sandbox privilege or failed for another reason: %v", err)
-			}
-			var count int
-			if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference='excess-authority-credit'").Scan(&count); err != nil || count != 0 {
-				t.Fatalf("denied sandbox command changed the journal: count=%d err=%v", count, err)
-			}
+			assertDeniedWithoutPosting(t, "excess-authority-credit")
 		})
 	}
 

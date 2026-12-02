@@ -1,9 +1,9 @@
 package wallet
 
-// Core schema and effective privileges are independent admission invariants.
-// Only admitted agreement commands are executable; sandbox privileges are never
-// exempt from the catalog scan. Journal integrity is required without sandbox.
-const RuntimeAdmissionSQL = `
+// The serving and synthetic command principals share one owner catalog
+// contract. Their identities and admitted command sets remain distinct.
+// The serving role does not depend on installation of sandbox routines.
+const ownerAdmissionSQL = `
 WITH
   owner_schema AS (
     SELECT oid, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
@@ -125,9 +125,19 @@ SELECT
   AND current_setting('session_replication_role') = 'origin'
   AND NOT has_parameter_privilege('session_replication_role', 'SET')
   AND NOT pg_is_in_recovery()
-  AND runtime_role.rolcanlogin
-  AND NOT (runtime_role.rolsuper OR runtime_role.rolcreaterole OR runtime_role.rolcreatedb OR runtime_role.rolreplication OR runtime_role.rolbypassrls OR runtime_role.rolinherit)
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = runtime_role.oid OR roleid = runtime_role.oid)
+  AND principal.rolcanlogin
+  AND NOT (principal.rolsuper OR principal.rolcreaterole OR principal.rolcreatedb OR principal.rolreplication OR principal.rolbypassrls)
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_auth_members m
+    WHERE m.member IN (a.runtime_id, a.sandbox_id) OR m.roleid IN (a.runtime_id, a.sandbox_id)
+  )
+  -- CREATE revocation cannot revoke ownership of objects already created.
+  -- pg_shdepend is cluster-wide and includes objects outside the WLT schema.
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_shdepend d
+    WHERE d.refclassid = pg_catalog.to_regclass('pg_catalog.pg_authid')
+      AND d.refobjid IN (a.runtime_id, a.sandbox_id) AND d.deptype = 'o'
+  )
   AND EXISTS (
     SELECT 1 FROM pg_catalog.pg_database d
     WHERE d.datname = current_database() AND d.datdba = a.owner_id
@@ -146,7 +156,8 @@ SELECT
   )
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_database d
-    WHERE d.datname IN ('bthwani_identity_dev', 'bthwani_dsh_dev') AND has_database_privilege(d.oid, 'CONNECT')
+    WHERE d.datname IN ('bthwani_identity_dev', 'bthwani_dsh_dev')
+      AND (has_database_privilege(a.runtime_id, d.oid, 'CONNECT') OR has_database_privilege(a.sandbox_id, d.oid, 'CONNECT'))
   )
   AND has_database_privilege(current_database(), 'CONNECT')
   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
@@ -172,13 +183,13 @@ SELECT
   )
   AND NOT EXISTS (
     SELECT 1 FROM required_relations r LEFT JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
-    WHERE o.oid IS NULL OR (r.readable AND NOT has_table_privilege(o.oid,'SELECT'))
+    WHERE o.oid IS NULL OR (r.readable AND NOT has_table_privilege(a.runtime_id,o.oid,'SELECT'))
   )
   AND NOT EXISTS (
     SELECT 1 FROM required_commands r LEFT JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(r.signature)
     WHERE p.oid IS NULL OR (r.executable AND (
       NOT p.prosecdef OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
-      OR NOT has_function_privilege(p.oid,'EXECUTE')
+      OR NOT has_function_privilege(a.runtime_id,p.oid,'EXECUTE')
     ))
   )
   AND NOT EXISTS (
@@ -209,10 +220,14 @@ SELECT
   AND NOT EXISTS (
     SELECT 1 FROM owner_objects o LEFT JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
     WHERE pg_get_userbyid(o.relowner)<>'bthwani_wlt_owner'
-       OR CASE WHEN o.kind='S' THEN has_sequence_privilege(o.oid,'USAGE,SELECT,UPDATE')
-         ELSE has_table_privilege(o.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
-           OR has_any_column_privilege(o.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
-           OR (NOT COALESCE(r.readable,false) AND has_any_column_privilege(o.oid,'SELECT'))
+       OR CASE WHEN o.kind='S' THEN
+           has_sequence_privilege(a.runtime_id,o.oid,'USAGE,SELECT,UPDATE')
+           OR has_sequence_privilege(a.sandbox_id,o.oid,'USAGE,SELECT,UPDATE')
+         ELSE has_table_privilege(a.runtime_id,o.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
+           OR has_any_column_privilege(a.runtime_id,o.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
+           OR (NOT COALESCE(r.readable,false) AND has_any_column_privilege(a.runtime_id,o.oid,'SELECT'))
+           OR has_table_privilege(a.sandbox_id,o.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+           OR has_any_column_privilege(a.sandbox_id,o.oid,'SELECT,INSERT,UPDATE,REFERENCES')
          END
   )
   AND NOT EXISTS (
@@ -223,12 +238,34 @@ SELECT
          OR NOT (EXISTS (SELECT 1 FROM required_commands r WHERE r.executable AND to_regprocedure(r.signature)=p.oid)
            OR EXISTS (SELECT 1 FROM sandbox_commands s WHERE s.oid=p.oid))
        ))
-       OR has_function_privilege(p.oid,'EXECUTE WITH GRANT OPTION')
-       OR (has_function_privilege(p.oid,'EXECUTE') AND NOT EXISTS (
+       OR has_function_privilege(a.runtime_id,p.oid,'EXECUTE WITH GRANT OPTION')
+       OR (has_function_privilege(a.runtime_id,p.oid,'EXECUTE') AND NOT EXISTS (
          SELECT 1 FROM required_commands r WHERE r.executable AND to_regprocedure(r.signature)=p.oid
        ))
+       OR has_function_privilege(a.sandbox_id,p.oid,'EXECUTE WITH GRANT OPTION')
+       OR (has_function_privilege(a.sandbox_id,p.oid,'EXECUTE') AND NOT EXISTS (
+         SELECT 1 FROM sandbox_commands s WHERE s.oid=p.oid
+       ))
   )
-FROM pg_catalog.pg_roles runtime_role
+  AND NOT EXISTS (
+    SELECT 1 FROM sandbox_commands s JOIN owner_routines p ON p.oid=s.oid
+    WHERE NOT p.prosecdef OR p.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, pg_temp']
+      OR NOT has_function_privilege(a.sandbox_id,p.oid,'EXECUTE')
+  )
+FROM pg_catalog.pg_roles principal
 CROSS JOIN principals a
-WHERE runtime_role.rolname=current_user AND runtime_role.rolname='bthwani_wlt_runtime'
+WHERE principal.rolname=current_user
+`
+
+// RuntimeAdmissionSQL is used at serving startup, readiness and financial
+// agreement transaction boundaries. The role cannot inherit or own objects.
+const RuntimeAdmissionSQL = ownerAdmissionSQL + `
+  AND principal.rolname='bthwani_wlt_runtime' AND NOT principal.rolinherit
+`
+
+// Sandbox admission uses the same immutable journal and exact ACL inventory.
+// Both synthetic functions must exist; the serving role never executes them.
+const sandboxAdmissionSQL = ownerAdmissionSQL + `
+  AND principal.rolname='bthwani_wlt_sandbox'
+  AND (SELECT count(*) FROM sandbox_commands)=2
 `

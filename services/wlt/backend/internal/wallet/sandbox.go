@@ -84,37 +84,11 @@ func confirmSandboxPrincipal(ctx context.Context, identity identityReader, auth 
 	return current, nil
 }
 
-// Verify the actual transaction principal, not just the connection URL. This
-// does not grant privileges or authorize any new financial operation.
+// Synthetic writes use the same exact owner catalog as serving operations,
+// but must connect as the separate sandbox principal with both commands.
 func checkSandboxDatabase(ctx context.Context, tx *sql.Tx) error {
 	var safe bool
-	err := tx.QueryRowContext(ctx, `SELECT current_database() = 'bthwani_wlt_dev'
-		AND current_user = 'bthwani_wlt_sandbox' AND session_user = current_user
-		AND rolcanlogin AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member = sandbox.oid)
-		AND NOT has_database_privilege(current_database(), 'CREATE')
-		AND has_schema_privilege('wlt', 'USAGE')
-		AND NOT has_schema_privilege('wlt', 'CREATE,USAGE WITH GRANT OPTION')
-		AND has_function_privilege('wlt.post_sandbox_customer_funding(text,text,bigint)'::regprocedure, 'EXECUTE')
-		AND has_function_privilege('wlt.reverse_sandbox_customer_funding(text,text)'::regprocedure, 'EXECUTE')
-		AND NOT EXISTS (
-			SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-			WHERE n.nspname='wlt'
-			AND (p.proowner=sandbox.oid OR has_function_privilege(p.oid,'EXECUTE WITH GRANT OPTION')
-				OR (p.prorettype NOT IN ('pg_catalog.trigger'::regtype,'pg_catalog.event_trigger'::regtype)
-					AND p.oid NOT IN ('wlt.post_sandbox_customer_funding(text,text,bigint)'::regprocedure,
-					'wlt.reverse_sandbox_customer_funding(text,text)'::regprocedure)
-					AND has_function_privilege(p.oid,'EXECUTE')))
-		)
-		AND NOT EXISTS (
-			SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-			WHERE n.nspname='wlt' AND c.relkind IN ('r','p','v','m','f')
-			AND (c.relowner=sandbox.oid
-				OR has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-				OR has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))
-		)
-		FROM pg_roles sandbox WHERE rolname=current_user`).Scan(&safe)
-	if err != nil || !safe {
+	if err := tx.QueryRowContext(ctx, sandboxAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
 		return errors.New("sandbox funding database role is not admitted")
 	}
 	return nil
@@ -214,6 +188,11 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		return "", err
 	}
 	if err := command.admitOutcome(state); err != nil {
+		return "", err
+	}
+	// Identity verification can outlive the initial ACL observation. Recheck
+	// the actual owner catalog before any durable synthetic financial effect.
+	if err := checkSandboxDatabase(ctx, tx); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {

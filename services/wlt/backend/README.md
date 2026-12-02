@@ -45,11 +45,15 @@ principal and owner database, schema, tables, projections, routines and
 financial protections. It checks effective permissions alongside exact direct
 schema, relation and routine ACLs, including each grantor and recipient. It
 rejects unexpected grants to PUBLIC or other roles, column grants, changes to
-owner default grants, role memberships and access to the Identity or DSH owner
+owner default grants, memberships or object ownership by either non-owning
+principal anywhere in the cluster, and access to the Identity or DSH owner
 database. Financial routines execute under the owner with a fixed search path.
-It is not a complete fresh-provisioning, schema-content or retained-data
-acceptance check. It can admit existing isolated journal rows. Sandbox
-functions are optional for serving; required core journal integrity is not.
+Serving and sandbox commands use the same owner catalog admission; their
+identities and allowed functions remain distinct. Sandbox checks it before
+execution and again before commit. The serving role does not require the
+optional sandbox functions. This is not a complete fresh-provisioning,
+schema-content or retained-data acceptance check. Existing isolated journal
+rows may be present.
 
 Development health rechecks scoped read/write database admission and both
 Identity and DSH bounded uncached readiness responses in both modes. It is not session, grant,

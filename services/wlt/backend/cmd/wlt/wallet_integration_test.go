@@ -41,6 +41,11 @@ func TestFreshWalletRuntimeAdmission(t *testing.T) {
 	if err := checkDatabase(ctx, db); (err == nil) != (want == "admit") {
 		t.Fatalf("runtime admission: want %s, got %v", want, err)
 	}
+	if want == "admit" {
+		t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
+			verifyRuntimeOwnershipDrift(t, ctx, db)
+		})
+	}
 }
 
 func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
@@ -116,6 +121,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if err := checkDatabase(ctx, owner); err == nil {
 		t.Fatal("runtime accepted the migration identity")
 	}
+	t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
+		verifyRuntimeOwnershipDrift(t, ctx, reader)
+	})
 	for _, privilege := range []struct {
 		name, grant, revoke string
 	}{
@@ -832,6 +840,47 @@ func executeFixture(t *testing.T, ctx context.Context, db *sql.DB, statement str
 	t.Helper()
 	if _, err := db.ExecContext(ctx, statement, args...); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A PostgreSQL large object has an owner but no schema. It is a native
+// disposable proof that revoking schema CREATE alone cannot exclude ownership.
+// The exact object created by the test is removed by its actual owner.
+func createFixtureOwnedObject(t *testing.T, ctx context.Context, db *sql.DB) func() {
+	t.Helper()
+	var oid int64
+	if err := db.QueryRowContext(ctx, "SELECT pg_catalog.lo_create(0)::bigint").Scan(&oid); err != nil || oid <= 0 {
+		t.Fatalf("disposable object creation failed: %v", err)
+	}
+	remove := func() {
+		t.Helper()
+		if oid == 0 {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var removed int
+		if err := db.QueryRowContext(cleanup, "SELECT pg_catalog.lo_unlink($1::oid)", oid).Scan(&removed); err != nil || removed != 1 {
+			t.Fatalf("disposable object cleanup failed: %v", err)
+		}
+		oid = 0
+	}
+	t.Cleanup(remove)
+	return remove
+}
+
+func verifyRuntimeOwnershipDrift(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	if err := checkDatabase(ctx, db); err != nil {
+		t.Fatal("valid initial runtime rejected", err)
+	}
+	remove := createFixtureOwnedObject(t, ctx, db)
+	if err := checkDatabase(ctx, db); err == nil {
+		t.Error("runtime admitted while owning an object outside its schema")
+	}
+	remove()
+	if err := checkDatabase(ctx, db); err != nil {
+		t.Fatal("runtime did not recover after removing its disposable object", err)
 	}
 }
 
