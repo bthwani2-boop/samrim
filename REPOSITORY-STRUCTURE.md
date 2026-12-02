@@ -34,7 +34,7 @@ This file owns repository placement, not business policy, execution permission o
 | patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph, including current Ant Design CSP and Picomatch security patches |
 | tests/ | Cross-owner or infrastructure integration proof; focused tests remain with their implementation owners |
 
-Keep official Spec Kit managed assets at their original paths and update only through authorized official releases. The project constitution and specifications do not become another policy root. Engine methodology belongs to the published Engineering Core, not a duplicate local skill hierarchy. See [execution entry](AGENTS.md) for mandatory native Spec Kit, need-based local Graphify invocation and official update boundaries.
+Keep official Spec Kit managed assets at their original paths and update only through authorized official releases. The project constitution and specifications do not become another policy root. Reusable methodology may use the published Engineering Core when useful; the live engineering obligations and native tools remain sufficient without it. Do not create a duplicate local skill hierarchy. See [execution entry](AGENTS.md) for mandatory native Spec Kit, need-based local Graphify invocation and official update boundaries.
 
 Generated graph/index artifacts, build outputs, dependencies, coverage, credentials and disposable evidence follow their existing tool/ignore rules. They are not separately authored business facts. Do not add parallel indexes, registries, runners, governance roots or synchronization paths. Archived donor source is read-only, not an active implementation.
 

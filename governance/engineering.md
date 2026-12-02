@@ -5,7 +5,7 @@ SEMANTIC_OWNER: governance/engineering.md
 STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
-This owner defines engineering obligations and acceptance, not business rules, tool implementation, Git command procedures or runtime status. The [governance index](README.md) owns authority routing, progressive development admission and historical policy cutover. [Architecture](architecture.md) owns mutable facts, policy semantics and cross-owner boundaries; [safety](safety.md) owns protected effects and risk assurance; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement. [AGENTS.md](../AGENTS.md) routes execution and delivery to those owners. The published Engineering Core owns reusable procedures. Use the [canonical engineering reference catalog](../docs/reference/engineering-references.md) and relevant original, version-appropriate publications; distinguish external standards, guidance, project policy and actual implementation evidence.
+This owner defines engineering obligations and acceptance, not business rules, tool implementation, Git command procedures or runtime status. The [governance index](README.md) owns authority routing, progressive development admission and historical policy cutover. [Architecture](architecture.md) owns mutable facts, policy semantics and cross-owner boundaries; [safety](safety.md) owns protected effects and risk assurance; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement. [AGENTS.md](../AGENTS.md) routes execution and delivery to those owners. The published Engineering Core may assist with reusable procedures; the obligations here do not depend on its installation or release. Use the [canonical engineering reference catalog](../docs/reference/engineering-references.md) and relevant original, version-appropriate publications; distinguish external standards, guidance, project policy and actual implementation evidence.
 
 ## Staged work and authority
 
@@ -108,7 +108,15 @@ Resolve required app-specific Maps key and Firebase files from its actual EAS pr
 
 ## Testability, observability and release proof
 
-Select actual applicable native owner checks for each risk and affected consumer, not tool counts or checklists for their own sake. Keep source coverage, root cause, affected consumers, recurrence, final runtime proof, scope reconciliation and remaining work in existing owner evidence. Engineering Core runs its actual applicable pre-edit, next-batch and closure consistency checks; consistency is not truth, completeness, permissions or acceptance. No fabricated PASS. Use original specialist tooling and reference sources at applicable versions. Read-only analysis and independent scope remain available when a protected action is blocked.
+Select actual applicable native owner checks for each risk and affected consumer, not tool counts or checklists for their own sake. Keep source coverage, root cause, affected consumers, recurrence, final runtime proof, scope reconciliation and remaining work in existing owner evidence. Use original specialist tooling and reference sources at applicable versions.
+
+Verify the applicable evidence lifecycle at the actual owner, without an additional packet, registry, plugin-installation prerequisite or administrative gate:
+
+- Pre-edit: establish authority, current candidate, affected foundations and consumers, and applicable original-tool and source prerequisites before corrective writing. Do not require future test, delivery or runtime evidence before it can exist.
+- Next-batch: verify the coherent owned increment, actual required native checks, disposition and immutable delivered paths/content where delivery applies. Preserve verified historical delivery after an unrelated successor; do not use it as proof of that successor. Keep affected failed, missing or invalidated criteria open; continue independent authorized work.
+- Closure: reconcile the complete authorized scope and all applicable criteria on the actual final candidate and owner state, including required runtime, delivery and CI evidence. No closure from a checker, build, Commit, Push or partial scope alone.
+
+The Engineering Core read-only consistency helper is optional when it adds value to existing evidence. Its output cannot authenticate external evidence, discover omitted scope, grant permissions or certify acceptance. Use native proof whether or not the helper is installed; never fabricate PASS or treat its unavailability as a product or development blocker. Read-only analysis and independent scope remain available when a protected action is blocked.
 
 ### Source integrity and prevention of recurrence
 
