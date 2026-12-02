@@ -29,7 +29,7 @@ This is the single active durable governance root. Each decision has one semanti
 | [engineering.md](engineering.md) | Engineering law, refoundation, work lifecycle and acceptance |
 | [journeys.md](journeys.md) | Cross-owner integration outcomes, handoffs and recovery proof |
 
-[AGENTS.md](../AGENTS.md) is the execution entry, [repository structure](../REPOSITORY-STRUCTURE.md) owns placement, and [engineering references](../docs/reference/engineering-references.md) owns the external reference catalogue. Engineering Core provides optional reusable methodology; mandatory evidence and acceptance remain with the live owners. Spec Kit and owner contracts define implementation; CI verifies evidence. None is an alternative Product authority. No separate capability/journey census or status register.
+[AGENTS.md](../AGENTS.md) is the execution entry, [repository structure](../REPOSITORY-STRUCTURE.md) owns placement, and [engineering references](../docs/reference/engineering-references.md) owns the external reference catalogue. Engineering Core owns reusable agent methodology under the execution entry; mandatory evidence and acceptance remain with the live owners. Spec Kit and owner contracts define implementation; CI verifies evidence. None is an alternative Product authority. No separate capability/journey census or status register.
 
 ## Authority and conflict protocol
 

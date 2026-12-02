@@ -4,16 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 script="tests/infra/verify-owner-postgres-ci.sh"
 resolve_compose_model() {
-  local revision="$1"
-  [[ "$revision" =~ ^[a-f0-9]{40}$ ]] || return 2
-  BTHWANI_BUILD_SHA="$revision" command docker compose \
+  command docker compose \
     --project-name bthwani-dev-model --env-file infra/.env.example \
     -f infra/compose.yaml --profile '*' config --no-path-resolution --format json
 }
 
 validate_compose_model() {
-  local revision="$1"
-  jq -e --arg sha "$revision" '
+  jq -e '
     def exact_keys($names): keys == ($names | sort);
     def loopback_port($host; $target):
       (.ports | length) == 1 and
@@ -27,9 +24,7 @@ validate_compose_model() {
       (.depends_on | exact_keys($names)) and
       all(.depends_on[]; .condition == "service_healthy" and .required == true);
     def owner($name; $port; $published; $dependencies):
-      .image == ("bthwani/"+$name+":"+$sha) and .pull_policy == "never" and
-      .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile",
-        "args":{"BTHWANI_BUILD_SHA":$sha}} and
+      .image == ("bthwani/"+$name+":dev") and .pull_policy == "never" and .build == null and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
       (.networks | exact_keys(["api","database"])) and
@@ -39,10 +34,9 @@ validate_compose_model() {
       ready($dependencies) and loopback_port($published;$port) and
       .healthcheck.test == ["CMD","wget","-q","-O","/dev/null",("http://127.0.0.1:"+($port|tostring)+"/health")];
     . as $model |
-    ($sha | test("^[a-f0-9]{40}$")) and
     (.services | exact_keys(["postgres","identity","dsh","wlt","mailpit","payment-mock"])) and
     all(.services[];
-      .restart == "unless-stopped" and
+      .restart == "unless-stopped" and .build == null and
       .privileged != true and .network_mode == null and .pid == null and .ipc == null and
       .devices == null and .device_cgroup_rules == null and .cap_add == null and
       .volumes_from == null and .container_name == null and .extra_hosts == null and
@@ -91,28 +85,65 @@ validate_compose_model() {
       loopback_port("3226";8025) and .command == ["--smtp-require-tls",
         "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
     (.services["payment-mock"] |
-      .profiles == ["payment-test"] and .image == ("bthwani/payment-mock:"+$sha) and
+      .profiles == ["payment-test"] and .image == "bthwani/payment-mock:dev" and
       .pull_policy == "never" and
-      .build == {"context":"../tests/infra/payment-mock","dockerfile":"Dockerfile",
-        "args":{"BTHWANI_BUILD_SHA":$sha}} and
       (.networks | exact_keys(["payment-test"])) and
       (.ports // [] | length) == 0 and (.volumes // [] | length) == 0)
   ' >/dev/null
 }
 
 
+# The live delta may change only native build/watch, local image selection,
+# loopback API ports and isolated project resource identities.
+validate_live_model() {
+  jq -e --argjson base "$1" '
+    . as $live |
+    .name == "bthwani-live" and
+    (.services | keys) == ($base.services | keys) and
+    all(["identity","dsh","wlt"][];
+      . as $owner |
+      $live.services[$owner].image == ("bthwani/"+$owner+":live") and
+      $live.services[$owner].build.context == ("../services/"+$owner) and
+      $live.services[$owner].build.dockerfile == "backend/Dockerfile" and
+      $live.services[$owner].build.target == "live" and
+      ($live.services[$owner].develop.watch | length) == 1 and
+      $live.services[$owner].develop.watch[0].action == "rebuild" and
+      $live.services[$owner].develop.watch[0].path == ("../services/"+$owner) and
+      ($live.services[$owner] | del(.image,.build,.develop,.ports)) ==
+        ($base.services[$owner] | del(.image,.build,.develop,.ports))) and
+    all(["identity","dsh","wlt","mailpit"][];
+      . as $owner |
+      ($live.services[$owner].ports | length) == 1 and
+      $live.services[$owner].ports[0].host_ip == "127.0.0.1" and
+      $live.services[$owner].ports[0].target == $base.services[$owner].ports[0].target and
+      ($live.services[$owner].ports[0].published | tonumber) ==
+        (($base.services[$owner].ports[0].published | tonumber)+10)) and
+    (.services.mailpit | del(.ports)) == ($base.services.mailpit | del(.ports)) and
+    .services.postgres == $base.services.postgres and
+    .services["payment-mock"] == $base.services["payment-mock"] and
+    (.volumes | keys) == ($base.volumes | keys) and
+    all(.volumes | to_entries[]; .value.external == true and
+      .value.name == ("bthwani-live_"+.key)) and
+    (.networks | keys) == ($base.networks | keys) and
+    all(.networks | to_entries[]; .key as $key |
+      .value.name == ("bthwani-live_"+$key) and
+      (.value | del(.name)) == ($base.networks[$key] | del(.name))) and
+    (.secrets | keys) == ($base.secrets | keys) and
+    .secrets.postgres_admin.environment == $base.secrets.postgres_admin.environment
+  ' >/dev/null
+}
 # Prove the actual canonical Compose database lifecycle on a disposable project.
 # This is a test, never a retained-environment provisioner or runtime launcher.
 verify_compose_postgres() (
   set -euo pipefail
-  local revision="$1" password="$2" nonce project label volume first second bad inventory
-  [[ "$revision" =~ ^[a-f0-9]{40}$ && "$password" =~ ^[a-f0-9]{64}$ ]] || exit 2
+  local password="$1" nonce project label volume first second bad inventory
+  [[ "$password" =~ ^[a-f0-9]{64}$ ]] || exit 2
   nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d '[:space:]')"
   [[ "$nonce" =~ ^[a-f0-9]{32}$ ]] || exit 2
   project="bthwani-compose-proof-$nonce"
   label="com.docker.compose.project=$project"
   volume="${project}_postgres-data"
-  export BTHWANI_BUILD_SHA="$revision" POSTGRES_ADMIN_PASSWORD="$password"
+  export POSTGRES_ADMIN_PASSWORD="$password"
   local -a compose=(docker compose --project-name "$project" --env-file infra/.env.example -f infra/compose.yaml)
 
   project_inventory() {
@@ -228,50 +259,22 @@ verify_compose_postgres() (
   [[ "$(docker volume inspect --format '{{.Name}}' "$volume")" == "$volume" ]]
 )
 
-if [[ $# -eq 1 && "$1" == --development-compose ]]; then
+if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model ) ]]; then
   if [[ "$(docker context show)" != bthwani-lenovo ||
         "$(docker context inspect bthwani-lenovo --format '{{.Endpoints.docker.Host}}')" != ssh://bthwani-docker ]]; then
     echo 'Local Compose proof requires the approved Lenovo Docker context' >&2
     exit 2
   fi
   # Exercise the native local Compose model and its security boundaries.
-  revision="$(git rev-parse --verify HEAD)"
-  model="$(resolve_compose_model "$revision")"
-  # A scoped image revision must never change another service's resolved model.
-  # The full-candidate proof input remains a deliberate common default.
-  alternate="$(printf '%040d' 1)"
-  [[ "$alternate" != "$revision" ]]
-  for service in identity dsh wlt payment-mock; do
-    variable="BTHWANI_$(tr '[:lower:]-' '[:upper:]_' <<< "$service")_BUILD_SHA"
-    scoped="$(env "$variable=$alternate" BTHWANI_BUILD_SHA="$revision" docker compose \
-      --project-name bthwani-dev-model --env-file infra/.env.example \
-      -f infra/compose.yaml --profile '*' config --no-path-resolution --format json)"
-    printf '%s\n' "$model" "$scoped" | jq -es --arg service "$service" --arg sha "$alternate" '
-        .[1].services[$service].image == ("bthwani/"+$service+":"+$sha) and
-        .[1].services[$service].build.args.BTHWANI_BUILD_SHA == $sha and
-        (map(del(.services[$service].image,.services[$service].build.args.BTHWANI_BUILD_SHA)) |
-         .[0] == .[1])
-      ' >/dev/null || {
-        echo "COMPOSE_SCOPED_REVISION failed: $service" >&2; exit 1;
-      }
-  done
-  # Local selective builds require no common candidate default, but every
-  # service must have an explicitly supplied revision.
-  local_model="$(env BTHWANI_BUILD_SHA= BTHWANI_IDENTITY_BUILD_SHA="$revision" \
-    BTHWANI_DSH_BUILD_SHA="$revision" BTHWANI_WLT_BUILD_SHA="$alternate" \
-    BTHWANI_PAYMENT_MOCK_BUILD_SHA="$revision" docker compose \
-    --project-name bthwani-dev-model --env-file infra/.env.example \
-    -f infra/compose.yaml --profile '*' config --no-path-resolution --format json)"
-  jq -e --arg sha "$alternate" '.services.wlt.image == ("bthwani/wlt:"+$sha)' <<< "$local_model" >/dev/null
-  if env BTHWANI_BUILD_SHA= BTHWANI_IDENTITY_BUILD_SHA="$revision" \
-      BTHWANI_DSH_BUILD_SHA="$revision" BTHWANI_WLT_BUILD_SHA= \
-      BTHWANI_PAYMENT_MOCK_BUILD_SHA="$revision" docker compose \
-      --project-name bthwani-dev-model --env-file infra/.env.example \
-      -f infra/compose.yaml --profile '*' config --quiet >/dev/null 2>&1; then
-    echo 'COMPOSE_SCOPED_REVISION accepted missing WLT revision' >&2; exit 1
-  fi
-  echo 'COMPOSE_SCOPED_REVISION_PASS services=4 explicit_local=1 missing_revision_denied=1'
-  validate_compose_model "$revision" <<< "$model" || {
+  model="$(resolve_compose_model)"
+  # Retired environment revision inputs cannot alter the serving model.
+  alternate="$(env BTHWANI_BUILD_SHA=invalid BTHWANI_IDENTITY_BUILD_SHA=invalid \
+    BTHWANI_DSH_BUILD_SHA=invalid BTHWANI_WLT_BUILD_SHA=invalid \
+    BTHWANI_PAYMENT_MOCK_BUILD_SHA=invalid bash -c \
+    'docker compose --project-name bthwani-dev-model --env-file infra/.env.example -f infra/compose.yaml --profile "*" config --no-path-resolution --format json')"
+  printf '%s\n' "$model" "$alternate" | jq -es '.[0] == .[1]' >/dev/null
+  echo 'COMPOSE_NO_REVISION_ENV_PASS'
+  validate_compose_model <<< "$model" || {
     echo 'COMPOSE_POLICY rejected the canonical native model' >&2; exit 1;
   }
   mutations=(
@@ -292,11 +295,11 @@ if [[ $# -eq 1 && "$1" == --development-compose ]]; then
     '.services.dsh.privileged = true'
     '.services.identity.network_mode = "host"'
     '.services.dsh.cap_add = ["SYS_ADMIN"]'
-    '.services.dsh.build.context = "../../other"'
+    '.services.dsh.build = {"context":"../../other"}'
     '.services.wlt.image = "bthwani/wlt:latest"'
-    '.services.wlt.build.args.BTHWANI_BUILD_SHA = "latest"'
-    'del(.services["payment-mock"].build.args)'
-    '.services["payment-mock"].build.args.BTHWANI_BUILD_SHA = "latest"'
+    '.services.wlt.image = "bthwani/identity:dev"'
+    '.services["payment-mock"].build = {"context":"."}'
+    '.services["payment-mock"].image = "bthwani/payment-mock:latest"'
     '.services.dsh.volumes[0].read_only = false'
     '.services.identity.volumes += [{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]'
     'del(.volumes["postgres-data"].external)'
@@ -314,19 +317,42 @@ if [[ $# -eq 1 && "$1" == --development-compose ]]; then
   )
   for mutation in "${mutations[@]}"; do
     modified="$(jq -c "$mutation" <<< "$model")"
-    if validate_compose_model "$revision" <<< "$modified"; then
+    if validate_compose_model <<< "$modified"; then
       echo "COMPOSE_POLICY admitted prohibited mutation: $mutation" >&2
       exit 1
     fi
   done
   echo "COMPOSE_POLICY_PASS positive=1 negative=${#mutations[@]}"
+  live="$(docker compose --project-name bthwani-live --env-file infra/.env.example -f infra/compose.yaml -f infra/compose.live.yaml --profile "*" config --no-path-resolution --format json)"
+  validate_live_model "$model" <<< "$live"
+  live_mutations=(
+    '.name = "bthwani-dev"'
+    '.volumes["postgres-data"].name = "bthwani-dev_postgres-data"'
+    '.networks.database.name = "bthwani-dev_database"'
+    '.services.identity.image = "bthwani/identity:dev"'
+    '.services.dsh.build.target = "committed"'
+    '.services.wlt.develop.watch[0].path = "../services/dsh"'
+    '.services.identity.ports[0].published = "3201"'
+    '.services.dsh.environment.DSH_DB_HOST = "retained"'
+    '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
+  )
+  for mutation in "${live_mutations[@]}"; do
+    modified="$(jq -c "$mutation" <<< "$live")"
+    if validate_live_model "$model" <<< "$modified"; then
+      echo "LIVE_MODEL admitted prohibited mutation: $mutation" >&2
+      exit 1
+    fi
+  done
+  echo "LIVE_MODEL_PASS positive=1 negative=${#live_mutations[@]}"
+  unset live live_mutations
+  if [[ "$1" == --development-model ]]; then exit 0; fi
   unset model modified mutation mutations
   local_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
-  verify_compose_postgres "$revision" "$local_password"
+  verify_compose_postgres "$local_password"
   exit
 fi
 if [[ $# -ne 0 ]]; then
-  echo "Usage: test-owner-postgres-output.sh [--development-compose]" >&2
+  echo "Usage: test-owner-postgres-output.sh [--development-compose|--development-model]" >&2
   exit 2
 fi
 

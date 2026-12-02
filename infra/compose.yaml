@@ -18,9 +18,6 @@ x-owner: &owner
   networks: [database, api]
   pull_policy: never
 
-x-owner-build: &owner-build
-  dockerfile: backend/Dockerfile
-
 services:
   postgres:
     image: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
@@ -45,12 +42,7 @@ services:
 
   identity:
     <<: *owner
-    image: bthwani/identity:${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
-    build:
-      <<: *owner-build
-      context: ../services/identity
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_IDENTITY_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified identity source SHA required}}
+    image: bthwani/identity:dev
     depends_on:
       postgres:
         condition: service_healthy
@@ -94,12 +86,7 @@ services:
 
   dsh:
     <<: *owner
-    image: bthwani/dsh:${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
-    build:
-      <<: *owner-build
-      context: ../services/dsh
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_DSH_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified dsh source SHA required}}
+    image: bthwani/dsh:dev
     depends_on:
       postgres:
         condition: service_healthy
@@ -142,12 +129,7 @@ services:
 
   wlt:
     <<: *owner
-    image: bthwani/wlt:${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
-    build:
-      <<: *owner-build
-      context: ../services/wlt
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_WLT_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified wlt source SHA required}}
+    image: bthwani/wlt:dev
     depends_on:
       postgres:
         condition: service_healthy
@@ -192,11 +174,7 @@ services:
 
   payment-mock:
     profiles: [payment-test]
-    image: bthwani/payment-mock:${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
-    build:
-      context: ../tests/infra/payment-mock
-      args:
-        BTHWANI_BUILD_SHA: ${BTHWANI_PAYMENT_MOCK_BUILD_SHA:-${BTHWANI_BUILD_SHA:?verified payment-mock source SHA required}}
+    image: bthwani/payment-mock:dev
     restart: unless-stopped
     pull_policy: never
     logging: *logging

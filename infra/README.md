@@ -6,7 +6,7 @@ second architecture, policy, migration engine or acceptance registry.
 and the individual service owners govern changes and protected effects.
 [Compose](compose.yaml) is the sole executable environment definition;
 [.env.example](.env.example) is its non-secret configuration shape.
-Actual acceptance and remaining work belong to private issue #9.
+Actual acceptance and remaining work belong to [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9).
 
 ## Runtime model
 
@@ -271,141 +271,135 @@ No five permanent bootstrap containers or new custom launcher is required.
 The complete persistent provisioning and grant transition remains open
 until the actual owner procedure and serving proof succeed.
 
-## Native commands
+## Daily operation
 
-Use the approved private **fresh-project** file as `$runtimeEnvFile` (not
-the blank example or the retained project's configuration). Supply verified
-owner-specific image source SHAs through that file or the effective shell
-environment. Compose interpolates the whole model before selecting services,
-including the disabled payment profile.
-
-The commands below target the canonical fresh `bthwani-dev` project only.
-The explicit project-name flag takes precedence over the file's top-level
-`name` and `COMPOSE_PROJECT_NAME`; never substitute `bthwani`, which resolves
-to the retained data and trust volumes. See [Compose project naming](https://docs.docker.com/compose/how-tos/project-name/).
-Before any change, resolve the model with all profiles for inspection only
-(including optional trust volumes), and verify the project and volume names.
-Do not print the resolved configuration or credentials. Do not enable the
-optional profiles for normal startup.
+Run from the Surface repository root with PowerShell 7. The private
+infra/.env contains runtime settings, not build revisions. Compose selects
+one local development image per owner through the native dev tag.
+The tag is a selection pointer, never evidence of image identity or admission.
+Only an explicitly admitted image ID may be selected. The immutable source
+SHA tag and both source labels remain available for verification and rollback.
 
 ```powershell
-$compose = @('--context', 'bthwani-lenovo', 'compose', '--project-name', 'bthwani-dev',
-             '--env-file', $runtimeEnvFile, '-f', 'infra/compose.yaml')
-$model = docker @compose --profile '*' config --format json | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'Compose configuration failed' }
-$expected = @('bthwani-dev_dsh-trust', 'bthwani-dev_identity-trust',
-              'bthwani-dev_mailpit-trust', 'bthwani-dev_postgres-data')
-$actual = @($model.volumes.PSObject.Properties.Value.name | Sort-Object)
-if ($model.name -cne 'bthwani-dev' -or ($actual -join ',') -cne ($expected -join ',')) {
-    throw 'Unexpected project or volume identity; stop before mutation'
-}
-docker @compose config --quiet
-docker @compose config --hash '*'
-docker @compose ps --all
+$compose = @('--context','bthwani-lenovo','compose','--project-name','bthwani-dev',
+    '--env-file','infra/.env','-f','infra/compose.yaml')
+docker @compose start --wait
+pwsh -NoProfile -File infra/source-image.ps1 Status
+docker @compose logs --tail 100 dsh
 ```
 
-For an already admitted development project, start existing containers directly
-from Surface using the private `infra/.env`; no launcher or source mirror is needed.
+Start resumes existing containers only. Initial provisioning is separate.
+Optional profiles are opt-in (phone and payment-test). Start native apps
+independently with pnpm dev. No AI process, graph or watcher is needed for serving.
+Use the exact project name; never substitute the retained bthwani project.
 
-```powershell
-docker --context bthwani-lenovo compose -f infra/compose.yaml --env-file infra/.env start --wait
-```
-
-Start applications independently with `pnpm dev` from the repository root.
-For updates, reconcile only the affected owner using the native `up` command
-below. Existing optional profiles can be started explicitly with
-`--profile phone --profile payment-test` before `start`; keep initial creation opt-in.
-
-
-For the explicitly authorized, verified fresh PostgreSQL startup, after
-image admission, project/volume identity verification and configuration
-preparation:
+For a verified empty project only, after explicit storage provisioning and
+image admission, resolve all profiles in memory and verify the project and
+external volume names; do not print credentials. Then preview and start
+PostgreSQL alone:
 
 ```powershell
 docker @compose --dry-run up -d --no-build --no-deps --pull never postgres
 docker @compose up -d --no-build --no-deps --pull never --wait postgres
 ```
 
-These commands do not provision three owner databases, privileges or TLS.
-Fresh clusters use PostgreSQL peer authentication on the local socket and
-SCRAM-SHA-256 on TCP. For authorized local administration, use the matching
-operating-system user with `docker @compose exec -T --user postgres postgres psql -X -U postgres`.
-Initialization flags apply only to a fresh cluster. The retained cluster's
-authentication rules require their own authorized transition and readback.
-Complete the lifecycle above before starting owners. For each ready owner,
-use the same scoped preview and `up` form with the individual service name,
-in order Identity, DSH, WLT. Check dependency readiness independently when
-using `--no-deps`; it deliberately prevents implicit peer updates. A missing
-local image must be admitted and made available first. A failed or unknown
-operation requires actual readback before retry, not a broader restart.
+These commands do not provision owner databases or TLS. Follow the fresh
+lifecycle above. Use native peer-authenticated administration as OS user
+postgres; SCRAM-SHA-256 protects TCP. Apply the same scoped start form to
+each ready owner after selecting its admitted image. Never change storage
+or replay a baseline to recover an existing service.
+
+## Live development from saved source
+
+Use the base Compose model with its small [live environment delta](compose.live.yaml).
+The project is bthwani-live, not bthwani-dev. Provision its own fresh synthetic
+databases, restricted roles, trust volumes and unique credentials using the
+same explicit owner lifecycle above. Never copy or mount retained data,
+trust material or the serving environment file. Use a private ACL-restricted
+infra/.env.live created from the non-secret .env.example shape. Keep it out of Git.
+Do not use production/provider credentials. The owner database names are the
+same inside a different PostgreSQL server; the native network and volume
+identities are distinct. Live API ports are 3211, 3212 and 3213 on Lenovo loopback
+(Mailpit 3236). Forward these with native SSH and configure only the intended
+local application session to use the forwarded live endpoints.
+
+After fresh provisioning, verify the live model and start admitted services
+explicitly. From Surface:
+
+```powershell
+$live = @('--context','bthwani-lenovo','compose','--project-name','bthwani-live',
+    '--env-file','infra/.env.live','-f','infra/compose.yaml','-f','infra/compose.live.yaml')
+docker @live ps
+docker @live watch --no-up --prune=false identity dsh wlt
+```
+
+Watch requires the already provisioned isolated live services to be running.
+Never pass the serving project or serving environment to this command.
+Compose watches each native build context, honoring its .dockerignore; no
+manual revision, Git delivery or application source mirror is needed. The
+explicit Dockerfile live target marks local-worktree source and cannot be
+admitted as a committed image. Default Dockerfile builds still require a
+verified commit. The PostgreSQL server and provider fixtures are not watched.
+The DSH image packages baseline SQL but serving never automatically installs
+or migrates it. Stop watch for incompatible schema/config changes and follow
+the owner procedure; a successful build followed by failed startup is not
+an automatic rollback guarantee. Check owner logs and health, correct the
+source or explicitly restore the verified previous image in the isolated
+project. Use native Compose ps and logs; stopping the foreground watch does
+not stop the serving containers. This path remains separate from committed
+source-image admission and from the production release process.
 
 ## Selective updates
 
-Do not synchronize backend source on every edit, use a custom watcher,
-or make a new commit SHA trigger a full stack rebuild. Docker Compose
-reconciles configuration/image changes when invoked; BuildKit reuses
-unchanged build layers. Neither rewrites a running Go binary on source edit.
-
 | Change | Native action |
 | --- | --- |
-| Effective Identity/DSH/WLT build inputs | Build and reconcile only affected owner images |
-| Effective container configuration only | Reuse verified image; reconcile affected service with `--no-build` |
-| App UI, SDK, tests or documentation outside image inputs | No Docker change; run affected native checks |
-| SQL or grants | Owner-specific verified SQL-01 transition; build only if image consumes changed SQL |
-| Shared dependency/base image/platform | Determine actual consumers, rebuild only affected images |
-| PostgreSQL image | Separate database compatibility, security, restore and scoped replacement |
+| Effective service build inputs | Build and admit only that service |
+| Container settings only | Reuse admitted image; reconcile affected service only |
+| UI, SDK, tests or docs outside image inputs | No Docker build or restart |
+| SQL or grants | Separate owner SQL-01 transition; build only if image inputs changed |
+| Base image or shared inputs | Rebuild only actual consumers |
+| PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-Compare each image's actual verified source commit to the desired committed
-candidate using `git diff --name-status <image-source> <candidate> -- <service-context>`.
-Check the Dockerfile, effective ignore rules, resolved build settings,
-platform, build arguments and pinned external inputs. Go images consume
-Dockerfile, ignore rules, Go manifests and non-test Go sources; DSH also
-packages its baseline SQL. Payment Mock consumes its Dockerfile, ignore
-rules and admitted mappings. Verify owner contracts and SQL independently.
-A source label or ancestor SHA alone is not proof of build equivalence.
-Build from the reviewed committed inputs or isolated native Git archive;
-do not include concurrent unreviewed edits.
-
-Leave `BTHWANI_BUILD_SHA` empty for routine updates; set each of the four
-`BTHWANI_*_BUILD_SHA` references to the actual verified image source. Keep
-the old SHA for an equivalent reusable image. Use the common default only
-for an explicitly scoped full-candidate check/build when needed.
-
-For a DSH-only change, after the affected owner checks and exact inputs
-are established, update only its image reference. Preview the build target
-with `docker @compose build --print dsh` if needed. Run:
+For example, to build a DSH candidate from the current committed source:
 
 ```powershell
-docker @compose build --check dsh
-docker @compose build dsh
+pwsh -NoProfile -File infra/source-image.ps1 Status dsh
+pwsh -NoProfile -File infra/source-image.ps1 Build dsh
 ```
 
-For a security refresh of the official Alpine runtime packages, use the
-same pinned base and the native package upgrade in each owner Dockerfile.
-Refresh the affected owner builds with `docker @compose build --no-cache`
-and the affected service names; ordinary source builds retain BuildKit caching.
-The upstream package repositories can advance without changing a base digest.
-Verify the installed package versions and scan each resulting image before
-admission. Do not pin a vulnerable patch version or treat an old cached
-upgrade layer as a fresh security update.
+The source-image command bridges Git and native Docker. It resolves HEAD
+itself, archives the exact committed owner context, runs the native build
+check, and builds the SHA-tagged image. It does not read runtime credentials,
+mirror source to Lenovo, change the dev tag, or restart containers. Existing
+exact candidates are returned without rebuilding; status compares the
+committed owner context conservatively and reports local edits separately.
+Inspect the changed paths and effective Dockerfile/ignore rules: not every
+context change affects an image. A source label alone is not admission.
+Go compilation uses native BuildKit cache mounts; a security refresh must
+explicitly refresh upstream packages and scan the resulting exact image.
+Do not overwrite an existing SHA-tagged candidate during routine builds.
 
-Skip both build commands for configuration-only changes. Verify new image
-ID, source label, actual binary Go version and image security admission.
-Record previous admitted image/configuration, dependency readiness and
-rollback boundary; confirm scoped restart authority. Then:
+After applicable owner tests, exact-image security admission, storage/grant
+compatibility, dependency readiness, restart authority and rollback proof:
 
 ```powershell
-docker @compose --dry-run up -d --no-build --no-deps --pull never dsh
-docker @compose up -d --no-build --no-deps --pull never --wait dsh
+pwsh -NoProfile -File infra/source-image.ps1 Update dsh -ImageId sha256:<admitted-image-id>
 ```
 
-Read back the exact image, effective configuration (without secrets),
-health, owner behavior and durable data. Compare unaffected container IDs
-and start times, including PostgreSQL. Preserve prior admitted image and
-configuration until rollback/retention obligations are resolved. Repeat only
-for another genuinely affected service, in dependency order. An authorized
-Go preview uses its separately bounded uncommitted-source procedure under
-engineering policy, never committed-candidate acceptance.
+The command selects the admitted exact image using Docker's native tag and
+reconciles only that owner with Compose --no-build --no-deps --pull never.
+It refuses changed database inputs and ambiguous existing selection. It
+does not grant authorization or replace actual owner behavior/readback
+proof. Retain the prior image and rollback evidence; never blindly retry an
+unknown outcome. Check actual health, effective configuration and durable
+owner behavior; preserve unrelated container IDs/start times and all volumes.
+For settings-only changes, use the same scoped native Compose up after
+verifying the admitted selection and effective configuration. For existing
+containers migrating from revision-based Compose, initialize each dev tag
+from the independently verified current image ID without restarting;
+then remove obsolete revision variables from the private file while keeping
+its credentials and ACL unchanged. Missing or conflicting selections stop
+the transition.
 
 ## Retained data, interruption and recovery
 
@@ -416,7 +410,7 @@ a separately authorized, reviewed ordered migration/restore transition,
 verified restricted restorable backup, owner readback and rollback proof.
 Never replay the baseline into an existing owner schema, run a general
 reset, prune resources, use `down -v`, or replace credentials or volumes
-merely to recover startup. No blind retries, automatic source-triggered
+merely to recover startup. No blind retries, shared source-triggered
 restart or hidden fallback environment. Use the same canonical owner for
 recovery; verify health, grants, persisted data and affected journeys after
 interruption. Do not confuse a VHDX or a backup file with a tested restore.
@@ -519,7 +513,7 @@ scoped.
 
 Do not infer any claim from a document, scan, build, passing source CI,
 healthy container or isolated fixture alone. Record actual acceptance,
-remaining work, and evidence in private issue #9, not this guide or a second
+remaining work, and evidence in [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9), not this guide or a second
 tracker. A missing necessary implementation is an open defect, not a reason
 to reinstate obsolete components. The goal is a continuously usable
 development environment, with service-scoped updates and no unnecessary

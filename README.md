@@ -90,7 +90,7 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-Graphify is optional and local-only; follow the [authoritative lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, one command creates, updates or repairs the index, including safe local changes:
+Graphify is local-only; apply the human task scope under the [authoritative lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, one command creates, updates or repairs the index, including safe local changes:
 
     node tools/dev/graphify-local.mjs
 

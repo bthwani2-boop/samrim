@@ -1,5 +1,7 @@
 **
+!.dockerignore
 !backend/
+!backend/Dockerfile
 !backend/go.mod
 !backend/go.sum
 !backend/cmd/

@@ -144,13 +144,9 @@ try {
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
     $image = $env:BTHWANI_CI_POSTGRES_IMAGE
     if ($DockerContext -ne 'default') {
-        $oldRevision = $env:BTHWANI_BUILD_SHA
-        try {
-            $env:BTHWANI_BUILD_SHA = $revision
-            $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
-                '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
-            $image = $model.services.postgres.image
-        } finally { $env:BTHWANI_BUILD_SHA = $oldRevision }
+        $model = (Invoke-Docker @('compose','--project-name','bthwani-fresh-model','--env-file','infra/.env.example',
+            '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
+        $image = $model.services.postgres.image
     }
     if ($image -cnotmatch '^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL / PostGIS image is not pinned' }
     if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
