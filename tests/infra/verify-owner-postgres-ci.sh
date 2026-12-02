@@ -156,23 +156,24 @@ start_stage() {
   # Fresh entropy for each stage, never a checked-in or retained credential.
   ci_password="$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
   [[ "$ci_password" =~ ^[a-f0-9]{64}$ ]] || { echo "Missing secure CI entropy" >&2; exit 2; }
-  POSTGRES_PASSWORD="$ci_password" PGPASSWORD="$ci_password" \
-    docker run --detach --rm --name "$name" --network none \
+  current="$(POSTGRES_PASSWORD="$ci_password" PGPASSWORD="$ci_password" \
+    docker create --name "$name" --network none \
     --tmpfs /var/lib/postgresql:rw,size=536870912 \
     --label "com.bthwani.ci-run=$GITHUB_RUN_ID" \
     --env 'POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256' \
     --env POSTGRES_HOST_AUTH_METHOD=scram-sha-256 --env POSTGRES_PASSWORD --env PGPASSWORD \
-    --env POSTGRES_USER=postgres --env POSTGRES_DB=postgres "$image" >/dev/null
-  current="$name"
-  [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$name")" == "none" ]] || exit 1
-  [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$name")" == "0" ]] || exit 1
-  if docker inspect --format '{{json .Mounts}}' "$name" | grep -q '"Type":"volume"'; then
+    --env POSTGRES_USER=postgres --env POSTGRES_DB=postgres "$image")"
+  [[ "$current" =~ ^[a-f0-9]{64}$ ]] || exit 1
+  docker start "$current" >/dev/null
+  [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$current")" == "none" ]] || exit 1
+  [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$current")" == "0" ]] || exit 1
+  if docker inspect --format '{{json .Mounts}}' "$current" | grep -q '"Type":"volume"'; then
     echo "Refusing persistent or anonymous Docker volume" >&2
     exit 1
   fi
   local ready=no
   for attempt in $(seq 1 45); do
-    if [[ "$(docker exec "$name" psql -X -qAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT extversion FROM pg_extension WHERE extname='postgis'" 2>/dev/null || true)" =~ ^3[.]7[.] ]]; then
+    if [[ "$(docker exec "$current" psql -X -qAt -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT extversion FROM pg_extension WHERE extname='postgis'" 2>/dev/null || true)" =~ ^3[.]7[.] ]]; then
       ready=yes; break
     fi
     sleep 1
@@ -183,7 +184,7 @@ start_stage() {
     echo 'Disposable PostgreSQL SCRAM configuration not established' >&2; exit 1;
   }
   assert_fixture_scram postgres postgres || exit 1
-  docker exec "$name" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
     -c "CREATE ROLE $role LOGIN NOINHERIT PASSWORD '$ci_password';"
   create_fixture_database "$db" "$role" || exit 1
   # The image's temporary init server accepts local Unix sockets before the
@@ -192,7 +193,7 @@ start_stage() {
   # can report a bootstrap process that is about to restart.
   local tcp_ready=no
   for attempt in $(seq 1 45); do
-    if [[ "$(docker exec -e PGPASSWORD="$ci_password" "$name" psql -X -A -t \
+    if [[ "$(docker exec -e PGPASSWORD="$ci_password" "$current" psql -X -A -t \
       -h 127.0.0.1 -p 5432 -U "$role" -d "$db" -v ON_ERROR_STOP=1 \
       -c 'SELECT 1' 2>/dev/null || true)" == "1" ]]; then
       tcp_ready=yes
@@ -226,9 +227,24 @@ provision_joined_identity() {
   echo 'JOINED_OWNER_FIXTURE_CONNECTIONS_PASS own=2 cross_denied=2'
 }
 
+# Explicit removal has one lifecycle owner. Docker's automatic removal may
+# still be in progress when stop returns; never race it with another remover.
+remove_owned_container() {
+  local id="$1" present ownership
+  [[ "$id" =~ ^[a-f0-9]{64}$ && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]] || return 1
+  present="$(docker ps -aq --no-trunc --filter "id=$id")" || return 1
+  [[ -n "$present" ]] || return 0
+  [[ "$present" == "$id" ]] || return 1
+  ownership="$(docker inspect --format '{{.Id}} {{index .Config.Labels "com.bthwani.ci-run"}}' "$id")" || return 1
+  [[ "$ownership" == "$id $GITHUB_RUN_ID" ]] || return 1
+  docker rm -f "$id" >/dev/null || return 1
+  present="$(docker ps -aq --no-trunc --filter "id=$id")" || return 1
+  [[ -z "$present" ]]
+}
+
 finish_stage() {
-  [[ -n "$current" ]] || exit 1
-  docker rm -f "$current" >/dev/null
+  [[ -n "$current" && -z "$provider" ]] || exit 1
+  remove_owned_container "$current" || exit 1
   current=""
   ci_password=""
 }
@@ -263,13 +279,13 @@ start_wlt_provider() {
   [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
   name="bthwani-ci-wlt-provider-$GITHUB_RUN_ID"
   [[ -z "$(docker ps -aq --filter "name=^/$name$")" ]] || exit 1
-  provider="$name"
   # Copy the admitted synthetic fixtures into the disposable container layer
   # before startup. No build, host mount, published port or external network.
-  docker create --rm --pull never --name "$provider" --network "container:$namespace" \
+  provider="$(docker create --pull never --name "$name" --network "container:$namespace" \
     --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
     --label "com.bthwani.ci-run=$GITHUB_RUN_ID" \
-    --label "com.bthwani.fixture-source-sha=$revision" "$image_id" >/dev/null
+    --label "com.bthwani.fixture-source-sha=$revision" "$image_id")"
+  [[ "$provider" =~ ^[a-f0-9]{64}$ ]] || exit 1
   [[ "$(docker inspect --format '{{.Image}}' "$provider")" == "$image_id" ]] || exit 1
   [[ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$provider")" == "container:$namespace" ]] || exit 1
   [[ "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$provider")" == 0 ]] || exit 1
@@ -293,8 +309,7 @@ start_wlt_provider() {
 
 finish_wlt_provider() {
   [[ -n "$provider" ]] || exit 1
-  [[ "$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$provider")" == "$GITHUB_RUN_ID" ]] || exit 1
-  docker rm -f "$provider" >/dev/null
+  remove_owned_container "$provider" || exit 1
   provider=""
 }
 # Admit the complete native Go verbose test lifecycle, not isolated PASS lines.
@@ -675,21 +690,22 @@ scratch="$(mktemp -d)"
 current=""
 provider=""
 cleanup() {
-  if [[ -n "$provider" ]]; then
-    label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$provider" 2>/dev/null || true)"
-    if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
-      docker rm -f "$provider" >/dev/null 2>&1 || true
-    fi
+  local status=$? cleanup_failed=no remaining
+  trap - EXIT
+  if [[ -n "$provider" ]] && ! remove_owned_container "$provider"; then cleanup_failed=yes; fi
+  if [[ -n "$current" ]] && ! remove_owned_container "$current"; then cleanup_failed=yes; fi
+  if ! remaining="$(docker ps -aq --no-trunc --filter "label=com.bthwani.ci-run=$GITHUB_RUN_ID")" ||
+     [[ -n "$remaining" ]]; then cleanup_failed=yes; fi
+  rm -rf -- "$scratch" || cleanup_failed=yes
+  if [[ "$cleanup_failed" == yes ]]; then
+    echo 'Disposable owner cleanup not verified' >&2
+    exit 1
   fi
-  if [[ -n "$current" ]]; then
-    label="$(docker inspect --format '{{index .Config.Labels "com.bthwani.ci-run"}}' "$current" 2>/dev/null || true)"
-    if [[ "$label" == "$GITHUB_RUN_ID" ]]; then
-      docker rm -f "$current" >/dev/null 2>&1 || true
-    fi
-  fi
-  rm -rf -- "$scratch"
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ "$coverage_enabled" == yes ]]; then mkdir "$scratch/profiles"; fi
 
 # The stage lifecycle creates and clears its own disposable credential.

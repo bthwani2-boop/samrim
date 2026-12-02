@@ -18,6 +18,7 @@ $nonce = [guid]::NewGuid().ToString('N')
 $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"
 $container = $null
+$creationAttempted = $false
 # One ephemeral credential for the existing disposable development role fixture's
 # principals. No retained credential or application connection is used.
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
@@ -264,7 +265,8 @@ try {
     try {
         $env:POSTGRES_PASSWORD = $fixturePassword
         $env:PGPASSWORD = $fixturePassword
-        $container = Invoke-Docker @('run','--detach','--rm','--name',$name,'--network','none',
+        $creationAttempted = $true
+        $container = Invoke-Docker @('create','--name',$name,'--network','none',
             '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
             '--env','POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
             '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
@@ -273,6 +275,7 @@ try {
         $env:PGPASSWORD = $previousPgPassword
     }
     if ($container -cnotmatch '^[a-f0-9]{64}$') { throw 'Unknown disposable container identity' }
+    $null = Invoke-Docker @('start',$container)
     $details = (Invoke-Docker @('inspect',$container)) | ConvertFrom-Json
     if ($details.Id -cne $container -or $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
         $details.HostConfig.NetworkMode -ne 'none' -or @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
@@ -481,12 +484,20 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
 } finally {
     try {
         if ($container -cmatch '^[a-f0-9]{64}$') {
-            if ((Invoke-Docker @('inspect',$container,'--format','{{index .Config.Labels "com.bthwani.fresh-proof"}}')) -cne $nonce) {
-                throw 'Disposable ownership not proven; no cleanup attempted'
+            $present = Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")
+            if ($present) {
+                if ($present -cne $container -or
+                    (Invoke-Docker @('inspect',$container,'--format','{{.Id}} {{index .Config.Labels "com.bthwani.fresh-proof"}}')) -cne "$container $nonce") {
+                    throw 'Disposable ownership not proven; no cleanup attempted'
+                }
+                # Explicit removal is synchronous; no automatic-removal race.
+                $null = Invoke-Docker @('rm','-f',$container)
+                if (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")) { throw "Disposable cleanup incomplete: $container" }
             }
-            $null = Invoke-Docker @('stop','--time','10',$container)
         }
-        if ($container -and (Invoke-Docker @('ps','-aq','--filter',"label=$label"))) { throw "Disposable cleanup incomplete: $name" }
+        if ($creationAttempted -and (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"label=$label"))) {
+            throw "Disposable cleanup incomplete: $name"
+        }
     } finally {
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }

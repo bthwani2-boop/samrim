@@ -246,6 +246,39 @@ test("all isolated PostgreSQL stages require SCRAM for TCP and socket connection
   }
 });
 
+test("disposable container cleanup is single-owner, explicit and verified", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
+  for (const source of [runner, fresh]) assert.doesNotMatch(source, /--rm\b/);
+  assert.match(fresh, /\$container = Invoke-Docker @\('create'/);
+  assert.match(fresh, /Invoke-Docker @\('start',\$container\)/);
+  assert.match(fresh, /Invoke-Docker @\('rm','-f',\$container\)/);
+  const fixture = (mode, id = "a".repeat(64)) => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'GITHUB_RUN_ID=123; removed=no\n' +
+    'docker() { case "$1" in ' +
+    'ps) [[ "$MODE" != list-failure ]] || return 1; ' +
+    'if [[ "$removed" == no && "$MODE" != absent || "$MODE" == remains ]]; then printf "%s\\n" "$FIXTURE_ID"; fi;; ' +
+    'inspect) [[ "$MODE" != inspect-failure ]] || return 1; ' +
+    'if [[ "$MODE" == foreign ]]; then printf "%s 999\\n" "$FIXTURE_ID"; else printf "%s 123\\n" "$FIXTURE_ID"; fi;; ' +
+    'rm) [[ "$2" == -f && "$3" == "$FIXTURE_ID" ]] || return 98; ' +
+    'printf "remove %s\\n" "$3" >&2; [[ "$MODE" != remove-failure ]] || return 1; removed=yes;; ' +
+    '*) return 99;; esac; }',
+    'remove_owned_container "$FIXTURE_ID"', { env: { ...process.env, MODE: mode, FIXTURE_ID: id } });
+  assert.equal(fixture("valid").status, 0);
+  assert.match(fixture("valid").error, /remove /);
+  assert.equal(fixture("absent").status, 0);
+  for (const mode of ["foreign", "inspect-failure", "list-failure"]) {
+    const result = fixture(mode);
+    assert.notEqual(result.status, 0, mode);
+    assert.doesNotMatch(result.error, /remove /, mode);
+  }
+  for (const mode of ["remove-failure", "remains"]) assert.notEqual(fixture(mode).status, 0, mode);
+  const invalid = fixture("valid", "other-container");
+  assert.notEqual(invalid.status, 0);
+  assert.doesNotMatch(invalid.error, /remove /);
+});
+
 test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
