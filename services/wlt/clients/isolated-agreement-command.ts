@@ -106,7 +106,7 @@ export function prepareMerchantAgreementDecision(input: unknown): AgreementDecis
   return admitDecision(input, ["ACCEPTED", "DECLINED"]);
 }
 
-function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
+export function prepareFinanceAgreementProposal(input: unknown): AgreementProposalInput {
   try {
     const {
       expectedVersion, operationId, feeModel, collector, fulfillmentModes, proposedEffectiveAt, reason,
@@ -211,7 +211,7 @@ export async function recordIsolatedFinanceAgreementProposal(
   origin: string, bearer: string, storeId: string, input: AgreementProposalInput, signal: AbortSignal,
 ): Promise<AgreementProposalReceipt> {
   admitConnection(origin, bearer, storeId, WltProposalError);
-  const command = admitProposal(input);
+  const command = prepareFinanceAgreementProposal(input);
   return submit(wltOperations.recordIsolatedFinanceAgreementProposal, origin, bearer, {
     storeId,
     version: command.expectedVersion + 1,
@@ -231,4 +231,8 @@ export function recordIsolatedFinanceAgreementDecision(
 ): Promise<AgreementDecisionReceipt> {
   return recordDecision(wltOperations.recordIsolatedFinanceAgreementDecision, ["FINANCE_APPROVED", "FINANCE_REJECTED"],
     origin, bearer, storeId, input, signal);
+}
+
+export function prepareFinanceAgreementDecision(input: unknown): AgreementDecisionInput<"FINANCE_APPROVED" | "FINANCE_REJECTED"> {
+  return admitDecision(input, ["FINANCE_APPROVED", "FINANCE_REJECTED"]);
 }

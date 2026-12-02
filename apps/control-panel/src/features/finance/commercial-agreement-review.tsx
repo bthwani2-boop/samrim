@@ -5,6 +5,7 @@ import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
+import CommercialAgreementCommandForm from "./commercial-agreement-command-form";
 
 const states = {
   AWAITING_MERCHANT_CONSENT: "بانتظار موافقة التاجر",
@@ -57,9 +58,7 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
           : "unavailable" };
       }
     }
-    // An independent WLT historical read remains meaningful when current Store
-    // facts are absent/unavailable, but never after a denial or scope mismatch.
-    if (standing.status !== "denied" && standing.status !== "invalid") {
+    if (standing.status === "ready") {
       if (!wltOrigin?.startsWith("http://127.0.0.1:") || !bearer) {
         message = "اتصال WLT المعزول غير مهيأ؛ لا يمكن إثبات حالة الاتفاقية.";
       } else {
@@ -94,8 +93,6 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
           : <p role={standing.status === "absent" ? "status" : "alert"}>{standingMessages[standing.status]}</p>}
         {proposal && standing.status === "ready" && standing.relation !== proposal.storeRelation &&
           <p role="alert" data-standing-mismatch="true">طريقة العمل الحالية تختلف عن المسجلة في المقترح. لا يُعد المقترح إثباتًا لأهلية المتجر الحالية.</p>}
-        {proposal && standing.status !== "ready" &&
-          <p>المقترح التالي سجل مالي مستقل، وليس تأكيدًا لوضع المتجر الحالي.</p>}
       </section>}
       {result && !proposal ? <p role="status" data-owner-readback="absent">لا يوجد مقترح اتفاقية مسجل لهذا المعرّف لدى WLT.</p> : null}
       {proposal && <section data-owner-readback="ready" aria-labelledby="agreement-review-heading">
@@ -111,6 +108,13 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
         </dl>
         <p>هذه شروط مقترحة وليست اتفاقية مفعّلة؛ لا توجد عملية خصم أو إصدار فاتورة من هذه الصفحة.</p>
       </section>}
+      {result && standing?.status === "ready" && (!proposal || standing.relation === proposal.storeRelation) && <>
+        {proposal?.reviewState === "AWAITING_FINANCE_REVIEW" &&
+          <CommercialAgreementCommandForm key={JSON.stringify([access.actorId, storeId, "decision", proposal.operationId])}
+            actorId={access.actorId} storeId={storeId} kind="decisions" version={proposal.version} proposalOperationId={proposal.operationId} />}
+        <CommercialAgreementCommandForm key={JSON.stringify([access.actorId, storeId, "proposal", proposal?.version ?? 0])}
+          actorId={access.actorId} storeId={storeId} kind="proposals" version={proposal?.version ?? 0} />
+      </>}
     </main>
   );
 }
