@@ -20,6 +20,7 @@ const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+const unverifiedBinding = () => new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
 type Pending = "issuing" | "refreshing" | "sign-out" | "owner-denied";
 
 export function isolatedMerchantNativeOrigin(raw: string | undefined): string | null {
@@ -65,10 +66,10 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     // not automatic migration, deletion, or transmission to a new owner.
     if ((access !== null || refresh !== null) && (!binding ||
       (access !== null && !isIdentityCredential(access)) || (refresh !== null && !isIdentityCredential(refresh)))) {
-      throw signOutRequired();
+      throw unverifiedBinding();
     }
-    if (raw !== null && !binding) throw signOutRequired();
-    if (pending !== null && !["issuing", "in-flight", "refreshing", "sign-out", "owner-denied"].includes(pending)) throw signOutRequired();
+    if (raw !== null && !binding) throw unverifiedBinding();
+    if (pending !== null && !["issuing", "in-flight", "refreshing", "sign-out", "owner-denied"].includes(pending)) throw unverifiedBinding();
     return { access, refresh, pending, binding };
   }
   async function mark(marker: Pending) {

@@ -13,7 +13,7 @@ import {
   signOutOfAdmission,
   submitAdmissionCode,
 } from "./admission-transport";
-import { createMerchantEntryAccess, merchantWorkspaceAdmitted } from "./entry-access";
+import { createMerchantEntryAccess, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
 
 function errorMessage(error: unknown) {
   if (error instanceof IdentityClientError) {
@@ -21,7 +21,8 @@ function errorMessage(error: unknown) {
     if (error.code === "PHONE_CHALLENGE_LIMIT") return "انتظر قليلًا قبل طلب رمز آخر.";
     if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا.";
     if (error.code === "MERCHANT_NOT_ACTIVE") return "دخول التاجر غير متاح لهذا الحساب. تواصل مع الدعم.";
-    if (error.code === "SIGN_OUT_REQUIRED") return "توجد جلسة مفتوحة. سجّل الخروج قبل تبديل الحساب.";
+    if (error.code === "SESSION_BINDING_UNVERIFIED") return "تعذّر إثبات ارتباط الجلسة المحفوظة بخدمة الهوية الحالية.";
+    if (error.code === "SIGN_OUT_REQUIRED") return "توجد جلسة سابقة غير مكتملة. استردّها قبل بدء دخول جديد.";
     if (error.code === "MERCHANT_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق من الجلسة قبل إغلاقها.";
     if (error.code === "INVALID_REQUEST") return "رفضت خدمة الهوية رقم الاختبار أو رمز التحقق.";
     if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة. أعد فتح الدخول أو اطلب رمزًا جديدًا.";
@@ -37,9 +38,10 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
   }));
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, owner.open), [owner]));
-  const { foreground, enabled, session, standing, busy, entryUncertain, error, standingError, phone, ticket, code } = view;
+  const { foreground, enabled, session, standing, busy, entryState, error, standingError, phone, ticket, code } = view;
   const message = error ? errorMessage(error) : "";
   const workspaceVisible = merchantWorkspaceAdmitted(view);
+  const recoveryAvailable = merchantInstalledRecoveryAvailable(view);
   const refresh = () => owner.refresh(view);
 
   const fieldStyle = {
@@ -67,7 +69,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
           </Text>
           {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text> : null}
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
-          {enabled === null && !busy ? button("إعادة المحاولة", refresh) : null}
+          {enabled === null && !busy && entryState !== "unbound" && !recoveryAvailable ? button("إعادة المحاولة", refresh) : null}
           {enabled === false ? (
             <>
               <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تهيئة الاتصال بخدمة الهوية في هذه البيئة.</Text>
@@ -86,7 +88,15 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
               {button("تسجيل الخروج", () => owner.signOut(view))}
             </>
           ) : null}
-          {enabled && !session && entryUncertain ? (
+          {!session && entryState === "unbound" ? (
+            <>
+              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+                استعد بيئة الهوية الأصلية أو اطلب استرداد الجلسة من مسؤول الهوية. لا تُرسل الاعتمادات غير الموثقة إلى مالك آخر.
+              </Text>
+              {button("إعادة التحقق من الجلسة", refresh)}
+            </>
+          ) : null}
+          {recoveryAvailable ? (
             <>
               <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
                 تعذّر تأكيد حالة الجلسة الحالية. لن يبدأ دخول جديد قبل إعادة التحقق أو إغلاق الجلسة.
@@ -95,7 +105,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
               {button("استرداد وإغلاق الجلسة غير المؤكدة", () => owner.signOut(view))}
             </>
           ) : null}
-          {enabled && !session && !entryUncertain && !ticket ? (
+          {enabled && !session && entryState === "confirmed" && !ticket ? (
             <>
               <Text style={{ color: theme.colorSecondary }}>
                 {mode === "join"
@@ -125,7 +135,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
               )}
             </>
           ) : null}
-          {enabled && !session && !entryUncertain && ticket ? (
+          {enabled && !session && entryState === "confirmed" && ticket ? (
             <>
               <Text style={{ color: theme.color }}>أدخل الرمز المكوّن من ستة أرقام.</Text>
               <TextInput accessibilityLabel="رمز التحقق" value={code} onChangeText={value => owner.setCode(view, value)}

@@ -136,7 +136,7 @@ test("same-actor silent poll may be interrupted by verified logout, never by a s
   h.leaves[0].reject(new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED"));
   await settle();
   assert.equal(h.state().session, null);
-  assert.equal(h.state().entryUncertain, true);
+  assert.equal(h.state().entryState !== "confirmed", true);
   assert.equal(h.state().error.code, "MERCHANT_CONTEXT_CHANGED");
   assert.equal(h.standings.length, 1);
   h.owner.signOut(shown);
@@ -245,14 +245,14 @@ test("current installed recovery is explicit; ordinary guest never revokes a cre
   h.owner.verify(h.state());
   h.verifies[0].reject(new IdentityClientError(409, "SIGN_OUT_REQUIRED"));
   await settle();
-  assert.equal(h.state().entryUncertain, true);
+  assert.equal(h.state().entryState !== "confirmed", true);
   assert.equal(h.state().ticket, "");
   h.owner.signOut(h.state());
   assert.deepEqual(h.leaves[0].args, [null]);
   h.leaves[0].resolve();
   await settle();
   await h.answer(guest);
-  assert.equal(h.state().entryUncertain, false);
+  assert.equal(h.state().entryState !== "confirmed", false);
 });
 
 test("merchant owner denial discards private standing; temporary DSH failure only conceals it", async t => {
@@ -282,7 +282,7 @@ test("invalid issued role consumes the phone proof; a delayed deadline cannot ad
   await settle();
   assert.equal(h.state().ticket, "");
   assert.equal(h.state().error.code, "PHONE_CHALLENGE_CONSUMED");
-  assert.equal(h.state().entryUncertain, true);
+  assert.equal(h.state().entryState !== "confirmed", true);
   let clock = 0;
   t.mock.method(performance, "now", () => clock);
   h.owner.refresh(h.state());
@@ -376,4 +376,42 @@ test("retiring the route during concealment cannot dispatch logout in the replac
   assert.equal(h.leaves.length, 0);
   await h.admit("merchant-b");
   assert.ok(visible(h.state()));
+});
+
+test("cold-start recoverable admission can explicitly reconcile without prior enabled receipt", async t => {
+  const h = harness(t);
+  h.reads[0].reject(new IdentityClientError(409, "SIGN_OUT_REQUIRED"));
+  await settle();
+  assert.equal(h.state().enabled, null);
+  assert.equal(h.state().entryState !== "confirmed", true);
+  h.owner.requestCode(h.state());
+  assert.equal(h.codes.length, 0);
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 1);
+  assert.deepEqual(h.leaves[0].args, [null]);
+  h.leaves[0].resolve();
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().entryState !== "confirmed", false);
+});
+
+test("unverified installed binding never dispatches logout or new admission", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  h.owner.refresh(h.state());
+  h.reads.at(-1).reject(new IdentityClientError(400, "SESSION_BINDING_UNVERIFIED"));
+  await settle();
+  const blocked = h.state();
+  h.owner.signOut(blocked);
+  h.owner.requestCode(blocked);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.codes.length, 0);
+  assert.equal(blocked.entryState, "unbound");
+  assert.equal(blocked.session, null);
+  t.mock.timers.tick(30_000);
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 0);
+  h.reads.at(-1).reject(new IdentityClientError(503, "OWNER_UNAVAILABLE"));
+  await settle();
+  assert.equal(h.state().entryState, "unbound");
 });

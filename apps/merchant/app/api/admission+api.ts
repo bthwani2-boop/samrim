@@ -396,7 +396,7 @@ async function serve(request: Request, method: Method): Promise<Response> {
   if (!trusted(request, target, method)) return failure("FORBIDDEN", 403);
   try { decodeURIComponent(url.search); } catch { return failure("INVALID_REQUEST", 400); }
   const saved = cookies(request, target);
-  if (!saved) return failure("INVALID_REQUEST", 400);
+  if (!saved) return failure(q.size === 0 || (method === "DELETE" && url.search === "?recovery=installed") ? "SESSION_BINDING_UNVERIFIED" : "INVALID_REQUEST", 400);
   const writing = method !== "GET";
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(writing ? 15000 : 10000)]);
   try {

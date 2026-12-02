@@ -12,13 +12,13 @@ type Port = Readonly<{
 type Standing = Readonly<{ session: VerifiedIdentitySession; value: MerchantDSHStanding }>;
 export type Entry = Readonly<{
   foreground: boolean; visit: object; enabled: boolean | null; session: VerifiedIdentitySession | null;
-  standing: Standing | null; busy: boolean; entryUncertain: boolean;
+  standing: Standing | null; busy: boolean; entryState: "confirmed" | "unknown" | "recoverable" | "unbound";
   error: unknown; standingError: boolean; phone: string; ticket: string; code: string;
 }>;
 const emptyProof = { phone: "", ticket: "", code: "" };
 const initial: Entry = Object.freeze({
   foreground: false, visit: {}, enabled: null, session: null, standing: null, busy: false,
-  entryUncertain: false, error: null, standingError: false, ...emptyProof,
+  entryState: "confirmed", error: null, standingError: false, ...emptyProof,
 });
 const deadlineMs = 20_000;
 type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; silent: boolean };
@@ -43,10 +43,21 @@ function denied(error: unknown) {
 }
 function uncertain(error: unknown) {
   return error instanceof IdentityClientError &&
-    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED"].includes(error.code);
+    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED", "SESSION_BINDING_UNVERIFIED"].includes(error.code);
+}
+export function merchantInstalledRecoveryAvailable(view: Entry) {
+  return !view.session && view.enabled !== false &&
+    (view.entryState === "recoverable" || (view.entryState === "unknown" && view.enabled === true));
+}
+function failedEntryState(view: Entry, error: unknown): Entry["entryState"] {
+  if (error instanceof IdentityClientError) {
+    if (error.code === "SESSION_BINDING_UNVERIFIED") return "unbound";
+    if (error.code === "SIGN_OUT_REQUIRED") return "recoverable";
+  }
+  return view.entryState === "unbound" ? "unbound" : "unknown";
 }
 function guest(view: Entry) {
-  return view.foreground && view.enabled === true && !view.session && !view.entryUncertain;
+  return view.foreground && view.enabled === true && !view.session && view.entryState === "confirmed";
 }
 
 // Own only route presentation and ephemeral proof. The existing admission
@@ -73,9 +84,9 @@ export function createMerchantEntryAccess(port: Port) {
     return true;
   }
   function clearExpiry() { clearTimeout(expiryTimer); expiryTimer = undefined; }
-  function conceal(discard = false) {
+  function conceal(discard = false, entryState: Entry["entryState"] = view.entryState === "unbound" ? "unbound" : "unknown") {
     clearExpiry();
-    publish({ session: null, ...(discard ? { standing: null } : {}), entryUncertain: true, standingError: false, ...emptyProof });
+    publish({ session: null, ...(discard ? { standing: null } : {}), entryState, standingError: false, ...emptyProof });
   }
   function suspend() {
     if (current) retire(current, true);
@@ -84,7 +95,7 @@ export function createMerchantEntryAccess(port: Port) {
     periodic = undefined;
     // Same-actor pending owner work can remain mounted but is never visible
     // until a fresh Identity and DSH admission. Do not lose its recovery ID.
-    publish({ ...initial, visit: {}, enabled: view.enabled, standing: view.standing, entryUncertain: true });
+    publish({ ...initial, visit: {}, enabled: view.enabled, standing: view.standing, entryState: view.entryState === "unbound" ? "unbound" : "unknown" });
   }
   function timeout(request: Request, kind: string) {
     if (!retire(request, true)) return;
@@ -119,7 +130,7 @@ export function createMerchantEntryAccess(port: Port) {
       if (performance.now() >= request.deadline) { timeout(request, kind); return; }
       if (!retire(request)) return;
       if (kind === "read" || kind === "leave" || uncertain(error)) {
-        conceal(kind === "leave" || denied(error) || uncertain(error));
+        conceal(kind === "leave" || denied(error) || uncertain(error), failedEntryState(view, error));
       }
       if (currentVisit(visit)) publish({ error, busy: false });
     }
@@ -146,7 +157,7 @@ export function createMerchantEntryAccess(port: Port) {
       }
       if (!session) {
         clearExpiry();
-        return { enabled: result.enabled, session: null, standing: null, entryUncertain: false, standingError: false,
+        return { enabled: result.enabled, session: null, standing: null, entryState: "confirmed", standingError: false,
           ...(result.enabled ? {} : emptyProof) };
       }
       // Withdraw old evidence as soon as Identity proves a changed actor,
@@ -162,14 +173,14 @@ export function createMerchantEntryAccess(port: Port) {
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
         if (expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
         arm(session);
-        return { enabled: true, session, standing: { session, value: standing }, entryUncertain: false, standingError: false, ...emptyProof };
+        return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
         check();
         if (denied(error)) throw error;
         arm(session);
         // DSH denial withdraws Store facts, not Identity's current role decision.
         const scopeDenied = error instanceof MerchantStandingError && (error.status === 401 || error.status === 403);
-        return { enabled: true, session, entryUncertain: false, standingError: true,
+        return { enabled: true, session, entryState: "confirmed", standingError: true,
           ...(scopeDenied ? { standing: null } : {}), ...emptyProof };
       }
     }, silent);
@@ -194,10 +205,10 @@ export function createMerchantEntryAccess(port: Port) {
             publish({ foreground: true, visit: {} });
             if (scope !== token || !active()) return;
             periodic = setInterval(() => {
-              if (view.session || view.entryUncertain) void read(true);
+              if (view.session || view.entryState !== "confirmed") void read(true);
             }, 30_000);
             void read();
-          } else if (view.session || view.entryUncertain) void read(true);
+          } else if (view.session || view.entryState !== "confirmed") void read(true);
         },
         hide() { if (scope === token) suspend(); },
         stop() { if (scope === token) { scope = undefined; suspend(); } },
@@ -231,13 +242,13 @@ export function createMerchantEntryAccess(port: Port) {
         check();
         try { actor = verified(received).actorId; }
         catch { throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED"); }
-        return { session: null, standing: null, entryUncertain: true, ...emptyProof };
+        return { session: null, standing: null, entryState: "unknown", ...emptyProof };
       }, false, () => actor);
     },
     signOut(expected: Entry) {
-      if (!active() || expected !== view || !view.enabled) return;
+      if (!active() || expected !== view) return;
       const actor = view.session?.actorId ?? null;
-      if (actor === null && !view.entryUncertain) return;
+      if (actor === null ? !merchantInstalledRecoveryAvailable(view) : view.enabled !== true) return;
       if (view.session && expiry(view.session) <= Date.now()) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
       if (current && !current.silent) return;
       if (current) retire(current, true);
@@ -245,7 +256,7 @@ export function createMerchantEntryAccess(port: Port) {
       if (!currentVisit(expected.visit)) return;
       void run("leave", async signal => {
         await port.leave(signal, actor);
-        return { session: null, standing: null, entryUncertain: true, ...emptyProof };
+        return { session: null, standing: null, entryState: "unknown", ...emptyProof };
       }, false, () => undefined);
     },
   };

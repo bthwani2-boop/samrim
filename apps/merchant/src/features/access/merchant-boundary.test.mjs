@@ -169,7 +169,14 @@ test("browser boundary rejects foreign authority, unbound or ambiguous credentia
   }
   for (const c of [name + "=" + access, saved + "; " + name + "=" + cookie(f.origin, access),
     pair("http://127.0.0.1:18103"), name + "=" + cookie(f.origin, access) + "; " + name + ".refresh=" + cookie(f.origin, refresh, other)]) {
-    assert.equal((await GET(request("GET", "", undefined, c))).status, 400);
+    const rejected = await GET(request("GET", "", undefined, c));
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(await rejected.json(), { code: "SESSION_BINDING_UNVERIFIED" });
+    assert.equal(rejected.headers.getSetCookie().length, 0);
+    const recovery = await DELETE(request("DELETE", "recovery=installed", undefined, c));
+    assert.equal(recovery.status, 400);
+    assert.deepEqual(await recovery.json(), { code: "SESSION_BINDING_UNVERIFIED" });
+    assert.equal(recovery.headers.getSetCookie().length, 0);
   }
   for (const q of ["catalog=store-a&catalog=store-b", "catalog=store-a&limit=51", "url=https://foreign.invalid"]) {
     assert.equal((await GET(request("GET", q, undefined, saved, actor))).status, 400);
@@ -234,7 +241,8 @@ test("native device binding preserves legacy credentials without sending them", 
   const f = await fixture(t);
   const saved = storage([[key, access], [key + ".refresh.v1", refresh]]);
   const native = createMerchantNativeSession(saved, f.origin, f.dsh);
-  await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+  await assert.rejects(native.read(signal()), { code: "SESSION_BINDING_UNVERIFIED" });
+  await assert.rejects(native.signOut(signal(), null), { code: "SESSION_BINDING_UNVERIFIED" });
   assert.equal(saved.values.get(key), access);
   assert.equal(f.calls.length, 0);
   for (const origin of ["https://localhost:1234", "http://foreign.invalid:1234", "http://localhost", "http://localhost:1234/"]) {
@@ -370,20 +378,21 @@ test("native isolated boundary admits only configured origins and starts signed 
 test("native storage rejects malformed, foreign and incomplete snapshots without modifying them", async t => {
   const f = await fixture(t);
   const binding = JSON.stringify({ origin: f.origin, actorId: actor });
-  for (const entries of [
-    [[key + ".binding.v1", "{"], [key, access]],
-    [[key + ".binding.v1", "null"]],
-    [[key + ".binding.v1", JSON.stringify({ origin: f.dsh, actorId: actor })], [key, access]],
-    [[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]],
-    [[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]],
-    [[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]],
-    [[key + ".binding.v1", binding], [key, access]],
-    [[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]],
-    [[key + ".pending.v1", "unrecognized"]],
+  for (const [entries, code] of [
+    [[[key + ".binding.v1", "{"], [key, access]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", "null"]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", JSON.stringify({ origin: f.dsh, actorId: actor })], [key, access]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]], "SESSION_BINDING_UNVERIFIED"],
+    [[[key + ".binding.v1", binding], [key, access]], "SIGN_OUT_REQUIRED"],
+    [[[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]], "SIGN_OUT_REQUIRED"],
+    [[[key + ".pending.v1", "unrecognized"]], "SESSION_BINDING_UNVERIFIED"],
   ]) {
     const saved = storage(entries);
     const native = createMerchantNativeSession(saved, f.origin, f.dsh);
-    await assert.rejects(native.read(signal()), { code: "SIGN_OUT_REQUIRED" });
+    await assert.rejects(native.read(signal()), { code });
+    if (code === "SESSION_BINDING_UNVERIFIED") await assert.rejects(native.signOut(signal(), null), { code });
     assert.deepEqual([...saved.values], entries);
   }
   assert.equal(f.calls.length, 0);
@@ -597,7 +606,7 @@ test("Merchant native binding rejects malformed actors without clearing or forwa
   for (const invalid of ["a".repeat(129), "\u0634".repeat(65), "\u{1f600}".repeat(33), "a\u0000b", "\u0085a", "a ", "\ud800"]) {
     const entries = [[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({origin:f.origin, actorId:invalid})]];
     const stored = storage(entries);
-    await assert.rejects(createMerchantNativeSession(stored, f.origin, f.dsh).withSession(signal(), () => assert.fail("unexpected dispatch"), actor), {code:"SIGN_OUT_REQUIRED"});
+    await assert.rejects(createMerchantNativeSession(stored, f.origin, f.dsh).withSession(signal(), () => assert.fail("unexpected dispatch"), actor), {code:"SESSION_BINDING_UNVERIFIED"});
     assert.deepEqual([...stored.values], entries);
   }
   assert.equal(f.calls.length, 0);
