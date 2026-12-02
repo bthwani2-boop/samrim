@@ -224,3 +224,39 @@ test("authority withdrawn before dispatch suppresses the read without needing a 
   assert.equal(f.reads.length, 0);
   assert.equal(f.view().state, "hidden");
 });
+
+test("a loading subscriber cannot dispatch after the elapsed request deadline", async t => {
+  const f = fixture(t);
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const unsubscribe = f.owner.subscribe(() => {
+    if (f.view().state === "loading") now = 8000;
+  });
+  t.after(unsubscribe);
+  f.publish(f.admitted);
+  assert.equal(f.reads.length, 0);
+  assert.equal(f.view().state, "error");
+  unsubscribe();
+  f.owner.refresh(f.view());
+  assert.equal(f.reads.length, 1);
+  await f.answer();
+  assert.equal(f.view().state, "ready");
+});
+
+test("a rendered snapshot cannot expose a revoked Store or expired session before parent notification", async t => {
+  const f = fixture(t);
+  await f.open(proposal);
+  const ready = f.view();
+  assert.equal(f.view(), ready);
+  f.setParent({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [] } } });
+  assert.equal(f.view(), f.owner.getServerSnapshot());
+  f.owner.refresh(ready);
+  assert.equal(f.reads.length, 1);
+  f.publish({ ...f.admitted, foreground: false });
+  f.publish(f.admitted);
+  await f.answer(proposal);
+  t.mock.timers.setTime(Date.parse(f.admitted.session.sessionExpiresAt));
+  assert.equal(f.view(), f.owner.getServerSnapshot());
+  f.owner.refresh(ready);
+  assert.equal(f.reads.length, 2);
+});

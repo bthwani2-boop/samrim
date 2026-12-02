@@ -12,6 +12,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: Request | null = null;
   const listeners = new Set<() => void>();
+
   function publish(next: View) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
@@ -22,8 +23,11 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
       !!parent.standing?.value.stores.some(store => store.id === storeId);
   }
-  // Callers own the current request before retiring it; no callback is
-  // dispatched until the active reference and timer are both withdrawn.
+  // The same parent authority governs both dispatch and snapshot observation.
+  // Reading a snapshot is side-effect free, including when expiry precedes a notification.
+  function getSnapshot() {
+    return view === hidden || !admitted() ? hidden : view;
+  }
   function retire(request: Request) {
     active = null;
     clearTimeout(request.timer);
@@ -31,8 +35,11 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   function conceal() {
     const request = active;
     if (request) retire(request);
-    try { if (view !== hidden) publish(hidden); }
-    finally { request?.controller.abort(); }
+    try {
+      if (view !== hidden) publish(hidden);
+    } finally {
+      request?.controller.abort();
+    }
   }
   function expired(request: Request) {
     if (active !== request) return;
@@ -40,11 +47,27 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     const previous = view;
     retire(request);
     request.controller.abort();
+    // Abort listeners may synchronously replace the binding or request.
     if (binding === owned && view === previous && !active) {
-      if (admitted()) publish({ state: "error" });
-      else publish(hidden);
+      publish(admitted() ? { state: "error" } : hidden);
     }
   }
+
+  // An operation must retain its actual generation, authority and elapsed
+  // budget at every admission boundary, not only when its timer fires.
+  function admit(request: Request) {
+    if (active !== request) return false;
+    if (!admitted()) {
+      conceal();
+      return false;
+    }
+    if (performance.now() >= request.deadline) {
+      expired(request);
+      return false;
+    }
+    return true;
+  }
+
   async function load() {
     if (!admitted() || active) return;
     const controller = new AbortController();
@@ -53,29 +76,26 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       timer: setTimeout(() => expired(request), timeoutMs),
     };
     active = request;
-    publish({ state: "loading" });
     try {
-      if (active !== request) return;
-      if (!admitted()) { conceal(); return; }
+      publish({ state: "loading" });
+      if (!admit(request)) return;
       const value = await read(actorId, storeId, controller.signal);
-      if (active !== request) return;
-      if (!admitted()) { conceal(); return; }
-      if (performance.now() >= request.deadline) { expired(request); return; }
+      if (!admit(request)) return;
       const review = parseCommercialAgreementReview(value, storeId);
       if (review.proposal) {
         Object.freeze(review.proposal.fulfillmentModes);
         Object.freeze(review.proposal);
       }
+      if (!admit(request)) return;
       retire(request);
       publish({ state: "ready", review: Object.freeze(review) });
     } catch {
-      if (active !== request) return;
-      if (!admitted()) { conceal(); return; }
-      if (performance.now() >= request.deadline) { expired(request); return; }
+      if (!admit(request)) return;
       retire(request);
       publish({ state: "error" });
     }
   }
+
   function bindWorkspace(source: MerchantWorkspaceAccess) {
     if (binding) throw Error("Agreement already mounted");
     const owned = { source };
@@ -101,11 +121,11 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     }
   }
   function refresh(expected: View) {
-    if (expected !== view || active || !admitted() || view.state === "hidden") return;
+    if (expected !== getSnapshot() || expected === hidden || active) return;
     void load();
   }
   return {
-    getSnapshot: () => view,
+    getSnapshot,
     getServerSnapshot: () => hidden,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace, refresh,
