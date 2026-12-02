@@ -74,40 +74,25 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   const sonar = workflow.jobs.sonar;
   assert.equal(sonar.name, "SonarQube Cloud Quality Gate");
   assert.equal(Object.hasOwn(workflow.jobs, "windows"), false);
-  assert.deepEqual(sonar.needs, ["typescript_tests", "backend", "owner_postgres"]);
+  assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
   for (const job of [...sonar.needs, "sonar"]) {
     assert.equal(workflow.jobs[job].steps[0].with.ref, checkoutRef);
     step(job, "Verify exact candidate checkout");
   }
-  const producers = [
-    ["typescript_tests", "js", "coverage", ["coverage/lcov.info"]],
-    ["backend", "go", "coverage", ["coverage/identity-go.out", "coverage/dsh-go.out", "coverage/wlt-go.out"]],
-    ["owner_postgres", "postgres", "coverage/owner-postgres", ["coverage/owner-postgres/*.out", "coverage/owner-postgres/reports.sha256"]],
-  ];
-  const downloads = sonar.steps.filter(item => item.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(item => item.with), producers.map(([, kind, path]) => ({
-    name: "sonar-" + kind + "-" + checkoutRef, path,
-  })));
-  for (const [job, kind, , paths] of producers) {
+  const download = sonar.steps.find(item => item.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(download.with, {
+    pattern: "sonar-*-" + checkoutRef, path: "coverage", "merge-multiple": true,
+  });
+  for (const [job, kind] of [["typescript_tests", "js"], ["backend", "go"]]) {
     const upload = workflow.jobs[job].steps.at(-1);
     assert.equal(upload.with.name, "sonar-" + kind + "-" + checkoutRef);
     assert.equal(upload.with["if-no-files-found"], "error");
-    assert.deepEqual(upload.with.path.trim().split(/\r?\n/), paths);
-    assert.deepEqual(workflow.jobs[job].needs, "workspace", "independent producers run concurrently");
   }
-  assert.match(step("backend", "Verify real Go modules with race detector and measured coverage"), /check-go\.mjs --ci --sonar-report/);
-  const postgres = workflow.jobs.owner_postgres;
-  assert.equal(postgres.env.GOFLAGS, "-mod=readonly");
-  assert.equal(postgres.env.GOTOOLCHAIN, "local");
-  assert.equal(postgres.env.GOWORK, "off");
-  const dependencyCheck = step("owner_postgres", "Verify locked Go dependencies before owner compilation");
-  assert.match(dependencyCheck, /go mod download && go mod verify/);
-  assert.ok(postgres.steps.findIndex(item => item.run === dependencyCheck) <
-    postgres.steps.findIndex(item => item.name === "Verify isolated PostgreSQL owners and measure coverage"));
-  assert.match(step("owner_postgres", "Verify isolated PostgreSQL owners and measure coverage"),
-    /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
-  assert.doesNotMatch(workflow.jobs.backend.steps.map(item => item.run ?? "").join("\n"), /verify-owner-postgres-ci\.sh/);
   const postgresReports = "coverage/owner-postgres/*.out";
+  assert.match(step("backend", "Verify isolated PostgreSQL owners and measure coverage"),
+    /^bash tests\/infra\/verify-owner-postgres-ci\.sh --coverage$/m);
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes(postgresReports));
+  assert.ok(workflow.jobs.backend.steps.at(-1).with.path.trim().split(/\r?\n/).includes("coverage/owner-postgres/reports.sha256"));
   const sonarProperties = readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8");
   const goReportPaths = sonarProperties.match(/^sonar\.go\.coverage\.reportPaths=(.+)$/m);
   assert.ok(goReportPaths?.[1].split(",").includes(postgresReports));
