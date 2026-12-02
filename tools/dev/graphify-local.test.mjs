@@ -10,7 +10,7 @@ const current = {
   engineVersion: "0.9.123",
 };
 const indexed = {
-  version: 2,
+  version: 3,
   ...current,
   graphSha256: "indexed-graph",
 };
@@ -24,7 +24,7 @@ test("a verified graph is queryable when repository, branch, HEAD, edits and dig
 });
 
 test("missing or incompatible index provenance blocks a query", () => {
-  for (const value of [null, { ...indexed, version: 0 }, { ...indexed, version: 1 }, { ...indexed, engineVersion: undefined }]) {
+  for (const value of [null, { ...indexed, version: 0 }, { ...indexed, version: 1 }, { ...indexed, version: 2 }, { ...indexed, engineVersion: undefined }]) {
     const result = evaluateIndex(value, current, "indexed-graph");
     assert.equal(result.queryable, false);
     assert.equal(result.status, "BLOCKED");
@@ -207,7 +207,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
   skip: process.env.BTHWANI_GRAPHIFY_INTEGRATION !== "1",
   timeout: 600000,
 }, async () => {
-  const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } = await import("node:fs");
+  const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, openSync, closeSync, fstatSync, futimesSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const { spawnSync } = await import("node:child_process");
@@ -254,6 +254,7 @@ test("Git events never write the local index; the sole sync path reconciles chan
     cli([]);
     const first = proof();
     const initialStamp = readFileSync(stamp, "utf8");
+    assert.equal(JSON.parse(initialStamp).version, 3);
     assert.match(JSON.parse(initialStamp).nativeStateSha256, /^[a-f0-9]{64}$/);
     cli(["sync"]);
     assert.equal(readFileSync(stamp, "utf8"), initialStamp, "an exact current graph is reused without a build");
@@ -334,19 +335,59 @@ test("Git events never write the local index; the sole sync path reconciles chan
     cli(["sync"]);
     mkdirSync(join(dir, "apps"));
     const added = join(dir, "apps", "new.ts");
-    writeFileSync(added, "export function newGraphFixture() { return 1; }\n");
+    // Exercise both the native manifest gate and the native content cache.
+    // Graphify 0.9.123 deliberately bypasses AST cache for JS/TS; Go provides
+    // a cacheable changed source and an independently unchanged cache hit.
+    const fixtureTime = new Date("2026-01-01T00:00:00Z");
+    const fixtures = [
+      [added, "export function newGraphFixture() { return 1; }\n", "export function oldGraphFixture() { return 1; }\n"],
+      [join(dir, "apps", "mutable.go"), "package fixture\nfunc NewCacheFixture() int { return 1 }\n", "package fixture\nfunc OldCacheFixture() int { return 1 }\n"],
+    ];
+    writeFileSync(join(dir, "apps", "stable.go"), "package fixture\nfunc StableCacheFixture() int { return 1 }\n", { flag: "wx" });
+    for (const [path, original] of fixtures) {
+      const descriptor = openSync(path, "wx");
+      try {
+        writeFileSync(descriptor, original);
+        futimesSync(descriptor, fixtureTime, fixtureTime);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
     cli(["sync"]);
-    assert.ok(JSON.parse(readFileSync(join(dir,"graphify-out","graph.json"),"utf8")).nodes.some(n=>String(n.label).includes("newGraphFixture")));
-    assert.equal(JSON.parse(cli(["coverage", "apps/new.ts"])).coverage, "PASS");
-    const times = statSync(added);
-    writeFileSync(added, "export function oldGraphFixture() { return 1; }\n");
-    utimesSync(added, times.atime, times.mtime);
+    const initialNodes = JSON.parse(readFileSync(publishedGraph, "utf8")).nodes;
+    for (const label of ["newGraphFixture", "NewCacheFixture", "StableCacheFixture"]) {
+      assert.ok(initialNodes.some(n => String(n.label).includes(label)), label);
+    }
+    assert.equal(JSON.parse(cli(["coverage", "apps/new.ts", "apps/mutable.go", "apps/stable.go"])).coverage, "PASS");
+    for (const [path, , changed] of fixtures) {
+      // Preserve size, identity and settled mtime on the same opened file.
+      const descriptor = openSync(path, "r+");
+      try {
+        const before = fstatSync(descriptor);
+        assert.equal(Buffer.byteLength(changed), before.size);
+        assert.equal(before.mtimeMs, fixtureTime.getTime());
+        writeFileSync(descriptor, changed);
+        futimesSync(descriptor, before.atime, before.mtime);
+        const after = fstatSync(descriptor);
+        assert.equal(after.size, before.size);
+        assert.equal(after.mtimeMs, before.mtimeMs);
+        assert.equal(after.ino, before.ino);
+        assert.equal(after.dev, before.dev);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
     assert.equal(JSON.parse(cli(["status"])).status, "INVALIDATED");
     const warm = cli(["sync"]);
-    assert.match(warm, /Incremental: re-extracting|AST cache: [1-9]/);
+    assert.match(warm, /AST cache: [1-9][0-9]*\//, "the unchanged cacheable Go source must be reused");
     const warmNodes = JSON.parse(readFileSync(publishedGraph, "utf8")).nodes;
-    assert.ok(warmNodes.some(n => String(n.label).includes("oldGraphFixture")));
-    assert.ok(!warmNodes.some(n => String(n.label).includes("newGraphFixture")));
+    for (const label of ["oldGraphFixture", "OldCacheFixture", "StableCacheFixture"]) {
+      assert.ok(warmNodes.some(n => String(n.label).includes(label)), label);
+    }
+    for (const label of ["newGraphFixture", "NewCacheFixture"]) {
+      assert.ok(!warmNodes.some(n => String(n.label).includes(label)), label);
+    }
+    proof();
     writeFileSync(added, "export function changedNewGraphFixture() { return 2; }\n");
     assert.equal(JSON.parse(cli(["status"])).status,"INVALIDATED");
     assert.equal(JSON.parse(cli(["coverage", "apps/new.ts"], 2)).coverage, "INVALIDATED");

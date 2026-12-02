@@ -1,5 +1,5 @@
 // Graphify is a local analysis index, never a source of business truth.
-// Sync reuses verified native incremental state; explicit refresh rebuilds it. Readers never write.
+// Sync reconciles source bytes through native extraction and verified content cache; readers never write.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -19,7 +19,8 @@ const candidateGraph = join(candidate, "graph.json");
 const graphifyExe = process.platform === "win32" ? "graphify.exe" : "graphify";
 const graphLimit = 512 * 1024 * 1024; // Native graph format limit.
 const busyCode = "GRAPHIFY_REFRESH_LOCK_EXISTS";
-const stampVersion = 2;
+// Version 2 permitted the native mtime-only manifest gate to certify stale bytes.
+const stampVersion = 3;
 const engineVersionPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
 function execute(program, args, timeout = 0, env = process.env, live = false) {
@@ -112,10 +113,17 @@ function prepareCandidate(stored, current, graphDigest, force) {
     mkdirSync(candidate);
     assertRealDirectory(candidate);
   } else {
-    // Keep native content-keyed extraction; re-read working bytes instead of
-    // trusting persisted file timestamps across distinct source snapshots.
-    const statIndex = join(candidate, "cache", "stat-index.json");
-    if (existsSync(statIndex)) unlinkSync(statIndex);
+    // Our verified source fingerprint disagrees with the prior publication.
+    // The native update manifest has a timestamp-only fast path (including
+    // settled, deliberately preserved timestamps). Drop only generated
+    // admission metadata: an absent manifest requests a full native corpus
+    // reconciliation, while the AST cache still reuses content-keyed results.
+    // Clear its separate stat index too so cache keys come from actual bytes.
+    // Do not use --force: it also bypasses the native shrink protection.
+    for (const metadata of [join(candidate, "manifest.json"), join(candidate, "cache", "stat-index.json")]) {
+      try { unlinkSync(metadata); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
   }
   return reuse;
 }

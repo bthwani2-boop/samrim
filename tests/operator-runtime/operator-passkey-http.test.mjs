@@ -50,8 +50,17 @@ test("Passkey BFF preserves authoritative Identity rejection, never sets cookies
     const expected = [];
     for (const [route, body, upstream, success, unauthorized] of cases) {
       if (body) {
-        const first = Object.keys(body)[0];
-        const raw = JSON.stringify(body).replace("{", '{"' + first + '":"forged",');
+        // Construct an intentionally invalid wire document from explicit
+        // serialized members. A duplicate is not a string-escaping operation.
+        const members = Object.entries(body);
+        const first = members[0][0];
+        const duplicate = [[first, "forged"], ...members];
+        const raw = "{" + duplicate.map(([key, value]) =>
+          JSON.stringify(key) + ":" + JSON.stringify(value)).join(",") + "}";
+        // The fixture must really carry the conflicting member and must
+        // otherwise decode to the original command under permissive JSON.
+        assert.equal(duplicate.filter(([key]) => key === first).length, 2);
+        assert.deepEqual(JSON.parse(raw), body);
         const before = calls.length;
         const reply = await fetch(origin + "/api/auth/passkey/" + route, {
           method: "POST", headers: { origin, "Content-Type": "application/json" },
