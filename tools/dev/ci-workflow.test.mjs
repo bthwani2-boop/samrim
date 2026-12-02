@@ -371,29 +371,33 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
   assert.equal(check().status, 0);
 });
 
-test("CI admits one route for development PRs and main pushes", () => {
+test("CI admits development and main pushes, manual dispatch and integration PRs", () => {
   assert.deepEqual(workflow.on, {
-    push: { branches: ["main"] },
+    push: { branches: ["main", "codex/**"] },
+    workflow_dispatch: null,
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  assert.equal(workflow.jobs.workspace.if, expression("(github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
-    expression("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"));
+    expression("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"));
 });
 
 test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
   const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
-  assert.deepEqual(codeql.on.push.branches, ["main"]);
+  assert.deepEqual(codeql.on.push.branches, ["main", "codex/**"]);
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
-  assert.ok(Object.hasOwn(codeql.on, "workflow_dispatch"));
+  assert.equal(codeql.on.workflow_dispatch, null);
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref"));
+  assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
   const scan = codeql.jobs.analyze;
   assert.deepEqual(scan.permissions, { contents: "read", "security-events": "write" });
-  assert.equal(scan.if, expression("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.equal(scan.if, expression("(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/'))"));
   assert.equal(scan.strategy["fail-fast"], false);
   assert.deepEqual(scan.strategy.matrix.include, [
     { language: "actions", "build-mode": "none" },

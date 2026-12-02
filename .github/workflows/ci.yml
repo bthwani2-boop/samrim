@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
+  workflow_dispatch:
   pull_request:
     branches: [main]
 
@@ -19,7 +20,7 @@ concurrency:
 jobs:
   workspace:
     name: Validation
-    if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'archive/') }}
+    if: ${{ (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
@@ -194,11 +195,11 @@ jobs:
     # Retain the exact required GitHub Actions check name.
     name: SonarQube Cloud Quality Gate
     needs: [typescript_tests, backend]
-    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Checkout exact PR source and base history
+      - name: Checkout exact source and history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
