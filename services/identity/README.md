@@ -26,7 +26,7 @@ The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_te
 
 | Capability | Source gate |
 | --- | --- |
-| Synthetic phone | IDENTITY_SYNTHETIC_PHONE_AUTH; separate HMAC key, approved synthetic Yemen phone allowlist and isolated Mailpit SMTP |
+| Synthetic phone | IDENTITY_SYNTHETIC_PHONE_AUTH; separate HMAC key, approved synthetic Yemen phone allowlist and isolated Mailpit SMTP. IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS is an explicit, default-empty comma-separated list of exact isolated HTTP loopback origins for anonymous direct challenge requests only; no credentialed CORS, no browser verification or protected session operation is enabled by it. |
 | Captain | IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION; verified DSH standing endpoint and container TLS trust |
 | Operator permissions | IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN; current original-Operator authority |
 | Operator Passkey | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH; matching RP ID and permitted origins |

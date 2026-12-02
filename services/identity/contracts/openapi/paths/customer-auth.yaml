@@ -2,7 +2,7 @@ paths:
   /v1/customer-auth/phone-challenges:
     post:
       operationId: issueCustomerPhoneChallenge
-      description: Optional isolated development operation. Sends the verification code through Mailpit for an allowlisted Yemeni test phone and returns only the opaque ticket.
+      description: Optional isolated development operation. Sends the verification code through Mailpit for an allowlisted Yemeni test phone and returns only the opaque ticket. Native or server requests do not carry Origin. Direct anonymous browser POST is admitted only from an exact configured isolated origin, without cookies or Authorization. Standard OPTIONS preflight is limited to POST with Content-Type and Cache-Control; no credentialed CORS. Retry-After is exposed to admitted browser origins.
       security: []
       requestBody:
         required: true
@@ -32,6 +32,11 @@ paths:
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser origin or anonymous browser transport not admitted; no owner action.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '429':
           description: Send cooldown or per-phone limit reached.
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
@@ -56,7 +61,7 @@ paths:
   /v1/customer-auth/phone-verification:
     post:
       operationId: verifyCustomerPhoneChallenge
-      description: Optional isolated development operation. Consumes the active proof once and returns a new Customer credential bound to the actor identified by that phone. Other account roles are never issued by this operation.
+      description: Optional isolated development operation. Consumes the active proof once and returns a new Customer credential bound to the actor identified by that phone. Other account roles are never issued by this operation. Native or server transport only; browser Origin is refused and no cross-origin credential receipt is exposed.
       security: []
       requestBody:
         required: true
@@ -77,6 +82,11 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '400':
           description: Invalid payload.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser Origin is not admitted to the credential-issuing operation.
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}

@@ -128,7 +128,8 @@ func runIdentity(verifyOnly bool) error {
 		}
 		phone, err := session.NewCustomerPhoneHandler(reader,
 			os.Getenv("IDENTITY_SYNTHETIC_PHONE_HMAC_KEY"), os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP"),
-			os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true", os.Getenv("IDENTITY_SYNTHETIC_YEMEN_PHONES"), ca)
+			os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true", os.Getenv("IDENTITY_SYNTHETIC_YEMEN_PHONES"), ca,
+			os.Getenv("IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS"))
 		if err != nil {
 			return errors.New("Identity synthetic phone verification misconfigured")
 		}
