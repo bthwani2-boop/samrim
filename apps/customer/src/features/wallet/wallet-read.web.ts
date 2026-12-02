@@ -12,8 +12,8 @@ function expiry(session: VerifiedIdentitySession | null, actor?: string) {
     ? Date.parse(session.sessionExpiresAt) : 0;
 }
 
-// Only Identity establishes session loss. One monotonic budget covers both
-// Identity observations, dispatch, response admission and the final receipt.
+// One verified actor and one monotonic budget own the entire read, including
+// the same-origin request. Identity, not financial refusal, establishes loss.
 async function verifiedRead<T extends { actorId: string }>(
   admission: Admission, caller: AbortSignal, actor: string | undefined,
   path: string, limit: number, parse: (value: unknown) => T,
@@ -42,16 +42,17 @@ async function verifiedRead<T extends { actorId: string }>(
     const initial = expiry(session, actor);
     if (!session || !(initial > Date.now())) return { kind: "signed-out" };
 
+    const expected = session.actorId;
     let value: T | null = null;
     try {
       check();
       const reply = await fetch(path, {
         method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
+        headers: { "X-Customer-Context": encodeURIComponent(expected) },
       });
       try {
         check();
         if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          check();
           const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: limit, timeoutMs: 2000 });
           check();
           value = parse(body);
@@ -60,14 +61,16 @@ async function verifiedRead<T extends { actorId: string }>(
     } catch {
       value = null;
     }
+
     check();
     const after = await admission(signal);
     check();
     if (!after.enabled) return { kind: "unavailable" };
-    const expiresAt = Math.min(initial, expiry(after.session, session.actorId));
+    const expiresAt = Math.min(initial, expiry(after.session, expected));
     if (!(expiresAt > Date.now())) return { kind: "signed-out" };
-    return value?.actorId === session.actorId ? { kind: "ready", value, expiresAt } : { kind: "unavailable" };
+    return value?.actorId === expected ? { kind: "ready", value, expiresAt } : { kind: "unavailable" };
   }
+
   try {
     const result = await Promise.race([read(), stopped]);
     check();

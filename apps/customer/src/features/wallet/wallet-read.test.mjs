@@ -21,10 +21,12 @@ const signal = () => AbortSignal.timeout(3000);
 const admit = async () => ({ enabled: true, session: session() });
 
 function request(path = balancePath, overrides = {}) {
-  return new Request(browser + path, { headers: {
+  const headers = new Headers({
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, ...overrides,
-  } });
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actorId),
+  });
+  for (const [name, value] of Object.entries(overrides)) headers.set(name, value);
+  return new Request(browser + path, { headers });
 }
 async function listen(t, handler) {
   const server = createServer(handler);
@@ -75,6 +77,38 @@ async function owners(t) {
   };
 }
 
+test("wallet BFF rejects stale or missing actor expectation before financial dispatch", async t => {
+  const f = await owners(t);
+  for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {
+    const stale = await route(request(path, { "X-Customer-Context": "different-customer" }));
+    assert.equal(stale.status, 403);
+    assert.deepEqual(await stale.json(), { error: "FORBIDDEN" });
+    for (const context of ["", "%73ynthetic-customer", "synthetic-customer, other"]) {
+      assert.equal((await route(request(path, { "X-Customer-Context": context }))).status, 400);
+    }
+    const missing = request(path);
+    missing.headers.delete("X-Customer-Context");
+    assert.equal((await route(missing)).status, 400);
+  }
+  assert.equal(f.walletCalls.length, 0);
+});
+
+test("browser wallet sends the actor expectation on both paths when cookies change", async t => {
+  const f = await owners(t);
+  const fetch = globalThis.fetch;
+  const observed = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (typeof url !== "string" || !url.startsWith("/api/customer-auth/")) return fetch(url, init);
+    observed.push(new Headers(init.headers).get("X-Customer-Context"));
+    const incoming = request(url, Object.fromEntries(new Headers(init.headers)));
+    return url.startsWith(historyPath) ? historyRoute(incoming) : balanceRoute(incoming);
+  });
+  const previous = async () => ({ enabled: true, session: { ...session(), actorId: "previous-customer" } });
+  assert.deepEqual(await readVerifiedWallet(previous, signal()), { kind: "unavailable" });
+  assert.deepEqual(await readVerifiedWalletTransactions(previous, signal(), cursor), { kind: "unavailable" });
+  assert.deepEqual(observed, ["previous-customer", "previous-customer"]);
+  assert.equal(f.walletCalls.length, 0);
+});
 test("wallet routes preserve exact int64 and canonical cursor over real isolated HTTP", async t => {
   const f = await owners(t);
   const response = await balanceRoute(request());
@@ -141,8 +175,8 @@ test("browser reader verifies same actor before and after real synthetic owner e
       assert.equal(init.credentials, "same-origin");
       assert.equal(init.redirect, "error");
       assert.equal(init.cache, "no-store");
-      assert.equal(init.headers, undefined);
-      return url.startsWith(historyPath) ? historyRoute(request(url)) : balanceRoute(request(url));
+      assert.equal(new Headers(init.headers).get("X-Customer-Context"), encodeURIComponent(actorId));
+      return url.startsWith(historyPath) ? historyRoute(request(url, Object.fromEntries(new Headers(init.headers)))) : balanceRoute(request(url, Object.fromEntries(new Headers(init.headers))));
     }
     return fetch(url, init);
   });
@@ -257,7 +291,7 @@ test("WLT denial does not establish Identity denial; retry the same verified cus
   const realFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (typeof url === "string" && url.startsWith("/api/customer-auth/")) {
-      return url.startsWith(historyPath) ? historyRoute(request(url)) : balanceRoute(request(url));
+      return url.startsWith(historyPath) ? historyRoute(request(url, Object.fromEntries(new Headers(init.headers)))) : balanceRoute(request(url, Object.fromEntries(new Headers(init.headers))));
     }
     return realFetch(url, init);
   });
