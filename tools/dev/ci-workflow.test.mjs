@@ -144,11 +144,11 @@ test("disposable PostgreSQL stages receive only their native owner workspace", (
   assert.deepEqual(stages, [
     ["bthwani-ci-identity-pg", "identity"],
     ["bthwani-ci-discovery-pg", "discovery"],
-    ["bthwani-session02-orderability-pg", "orderability"],
-    ["bthwani-session02-captain-pg", "captain"],
-    ["bthwani-session02-operator-pg", "identity"],
-    ["bthwani-session02-webauthn-pg", "identity"],
-    ["bthwani-session01-merchant-pg", "merchant"],
+    ["bthwani-ci-dsh-orderability-pg", "orderability"],
+    ["bthwani-ci-dsh-captain-pg", "captain"],
+    ["bthwani-ci-identity-operator-pg", "identity"],
+    ["bthwani-ci-identity-webauthn-pg", "identity"],
+    ["bthwani-ci-dsh-merchant-pg", "merchant"],
     ["bthwani-ci-wlt-pg", "wallet"],
   ]);
   const identity = "services/identity/database/schema";

@@ -747,59 +747,59 @@ run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
 finish_stage
 
-start_stage bthwani-session02-orderability-pg bthwani_agent02 orderability_agent02 orderability
-provision_joined_identity orderability_agent02 bthwani_agent02
+start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwani_dsh_orderability_test orderability
+provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability_owner
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
   '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-session02-orderability-pg \
-  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_agent02:${ci_password}@127.0.0.1:5432/orderability_agent02?sslmode=disable" \
+  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
+  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
   -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 finish_stage
 
-start_stage bthwani-session02-captain-pg bt_cap_s02 refoundation_captain_agent02 captain
-provision_joined_identity refoundation_captain_agent02 bt_cap_s02
+start_stage bthwani-ci-dsh-captain-pg bthwani_dsh_captain_owner bthwani_dsh_captain_test captain
+provision_joined_identity bthwani_dsh_captain_test bthwani_dsh_captain_owner
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestCaptainIdentityVerifiedAdmissionRealPostgres$' 'TestCaptainIdentityVerifiedAdmissionRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-session02-captain-pg \
+  -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable"
 run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
   /agent02/bin/dsh-captainstanding.test \
   '^(TestCaptainStandingRealPostgresOwnerLifecycle|TestCaptainJoinedRealHTTPAndPostgres|TestCaptainInterestIsolatedPostgresDurability)$' 'TestCaptainStandingRealPostgresOwnerLifecycle,TestCaptainJoinedRealHTTPAndPostgres,TestCaptainInterestIsolatedPostgresDurability' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_CAPTAIN_JOINED_HTTP_TEST=true \
-  -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-session02-captain-pg \
+  -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
-  -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bt_cap_s02:${ci_password}@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
+  -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session02-operator-pg bt_op_s02 refoundation_operator_agent02 identity
+start_stage bthwani-ci-identity-operator-pg bthwani_identity_operator_owner bthwani_identity_operator_test identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestOperatorPermissionManagementRealPostgresAndHTTP$' 'TestOperatorPermissionManagementRealPostgresAndHTTP' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_OPERATOR_ADMIN_TEST=true \
-  -e BTHWANI_OPERATOR_TEST_CONTAINER=bthwani-session02-operator-pg \
-  -e BTHWANI_OPERATOR_TEST_DATABASE_URL="postgres://bt_op_s02:${ci_password}@127.0.0.1:5432/refoundation_operator_agent02?sslmode=disable"
+  -e BTHWANI_OPERATOR_TEST_CONTAINER=bthwani-ci-identity-operator-pg \
+  -e BTHWANI_OPERATOR_TEST_DATABASE_URL="postgres://bthwani_identity_operator_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_operator_test?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session02-webauthn-pg bthwani_fido_s02 refoundation_webauthn_s02 identity
+start_stage bthwani-ci-identity-webauthn-pg bthwani_identity_webauthn_owner bthwani_identity_webauthn_test identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test \
   '^(TestOperatorPasskeyRealWebAuthnSignatureSQL|TestInitialOperatorBootstrapRealPostgresAndWebAuthn)$' \
   'TestOperatorPasskeyRealWebAuthnSignatureSQL,TestInitialOperatorBootstrapRealPostgresAndWebAuthn' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_OPERATOR_PASSKEY_INTEGRATION=true \
-  -e BTHWANI_OPERATOR_PASSKEY_CONTAINER=bthwani-session02-webauthn-pg \
-  -e BTHWANI_OPERATOR_PASSKEY_DATABASE_URL="postgres://bthwani_fido_s02:${ci_password}@127.0.0.1:5432/refoundation_webauthn_s02?sslmode=disable"
+  -e BTHWANI_OPERATOR_PASSKEY_CONTAINER=bthwani-ci-identity-webauthn-pg \
+  -e BTHWANI_OPERATOR_PASSKEY_DATABASE_URL="postgres://bthwani_identity_webauthn_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_webauthn_test?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session01-merchant-pg bthwani_session01 merchant_agent01 merchant
+start_stage bthwani-ci-dsh-merchant-pg bthwani_dsh_merchant_owner bthwani_dsh_merchant_test merchant
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-session01-merchant-pg \
-  -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_session01:${ci_password}@127.0.0.1:5432/merchant_agent01?sslmode=disable"
+  -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
+  -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"
 finish_stage
 
 start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev wallet

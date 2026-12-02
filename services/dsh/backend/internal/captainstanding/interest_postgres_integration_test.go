@@ -30,7 +30,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("dedicated synthetic PostgreSQL URL absent")
 	}
-	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR")) {
+	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
 		t.Fatal("refusing any non-dedicated Captain PostgreSQL destination")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
@@ -40,14 +40,6 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil ||
-		databaseName != "refoundation_captain_agent02" {
-		t.Fatal("disposable DB identity mismatch")
-	}
 	suffix := make([]byte, 6)
 	if _, err = rand.Read(suffix); err != nil {
 		t.Fatal(err)

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -54,33 +53,16 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if os.Getenv("BTHWANI_CAPTAIN_JOINED_HTTP_TEST") != "true" {
 		t.Skip("NOT_RUN: opt in to isolated joined Captain owner test")
 	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER") != "bthwani-session02-captain-pg" {
-		t.Fatal("refusing joined test without named disposable test namespace")
-	}
-	if _, err := os.Stat("/.dockerenv"); err != nil {
-		t.Fatal("joined test requires isolated Docker")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 {
-			t.Fatal("joined test requires network-none container")
-		}
-	}
 	dsn := os.Getenv("BTHWANI_CAPTAIN_TEST_DATABASE_URL")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		!isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
+		t.Fatal("joined Captain test requires its exact disposable owner connection")
+	}
 	u, err := url.Parse(dsn)
-	if err != nil || !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"), os.Getenv("PGHOSTADDR")) || u.Scheme != "postgres" || u.Host != "127.0.0.1:5432" ||
-		u.Path != "/refoundation_captain_agent02" || u.User == nil ||
-		u.User.Username() != "bt_cap_s02" || u.Query().Get("sslmode") != "disable" {
-		t.Fatal("joined Captain test must not access any retained or networked database")
+	if err != nil {
+		t.Fatal("admitted connection cannot be parsed")
 	}
-	password, hasPassword := u.User.Password()
-	if !hasPassword || password == "" {
-		t.Fatal("disposable postgres password missing")
-	}
+	password, _ := u.User.Password()
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	t.Cleanup(cancel)
 	db, err := sql.Open("postgres", dsn)
@@ -91,14 +73,6 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	db.SetMaxOpenConns(8)
 	identityDB, identityDSN := testfixture.OpenJoinedIdentity(t)
 	identityDB.SetMaxOpenConns(8)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil ||
-		databaseName != "refoundation_captain_agent02" {
-		t.Fatal("database provenance mismatch")
-	}
 	nonce := make([]byte, 5)
 	if _, err = rand.Read(nonce); err != nil {
 		t.Fatal(err)
@@ -193,9 +167,9 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	start("/agent02/bin/dsh",
 		"BTHWANI_ISOLATED_TEST_MODE=true",
 		"DSH_DB_SCHEMA="+dshSchema,
-		"REF_POSTGRES_USER=bt_cap_s02",
+		"REF_POSTGRES_USER="+testfixture.CaptainRole,
 		"REF_POSTGRES_PASSWORD="+password,
-		"REF_POSTGRES_DB=refoundation_captain_agent02",
+		"REF_POSTGRES_DB="+testfixture.CaptainDatabase,
 		"DSH_DB_HOST=127.0.0.1",
 		"DSH_LISTEN_ADDR=127.0.0.1:33422",
 		"DSH_IDENTITY_VERIFIER_URL="+identityURL,

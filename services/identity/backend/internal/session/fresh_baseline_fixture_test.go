@@ -44,13 +44,13 @@ func identityProfile(target identityFixtureTarget) (identityFixtureProfile, bool
 	case identityRefreshFixture:
 		return identityFixtureProfile{identityReadbackDatabase, identityReadbackRole, "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
 	case identityCaptainFixture:
-		return identityFixtureProfile{"bthwani_identity_joined_test", "bthwani_identity_joined_owner", "BTHWANI_JOINED_IDENTITY_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
+		return identityFixtureProfile{"bthwani_identity_joined_test", "bthwani_identity_joined_owner", "BTHWANI_JOINED_IDENTITY_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-ci-dsh-captain-pg"}, true
 	case identityOperatorAdminFixture:
-		return identityFixtureProfile{"refoundation_operator_agent02", "bt_op_s02", "BTHWANI_OPERATOR_TEST_DATABASE_URL", "identity_test_operator_admin_", "BTHWANI_OPERATOR_TEST_CONTAINER", "bthwani-session02-operator-pg"}, true
+		return identityFixtureProfile{"bthwani_identity_operator_test", "bthwani_identity_operator_owner", "BTHWANI_OPERATOR_TEST_DATABASE_URL", "identity_test_operator_admin_", "BTHWANI_OPERATOR_TEST_CONTAINER", "bthwani-ci-identity-operator-pg"}, true
 	case identityWebAuthnFixture:
-		return identityFixtureProfile{"refoundation_webauthn_s02", "bthwani_fido_s02", "BTHWANI_OPERATOR_PASSKEY_DATABASE_URL", "identity_test_webauthn_s02_", "BTHWANI_OPERATOR_PASSKEY_CONTAINER", "bthwani-session02-webauthn-pg"}, true
+		return identityFixtureProfile{"bthwani_identity_webauthn_test", "bthwani_identity_webauthn_owner", "BTHWANI_OPERATOR_PASSKEY_DATABASE_URL", "identity_test_webauthn_s02_", "BTHWANI_OPERATOR_PASSKEY_CONTAINER", "bthwani-ci-identity-webauthn-pg"}, true
 	case identityInitialRootFixture:
-		return identityFixtureProfile{"refoundation_webauthn_s02", "bthwani_fido_s02", "BTHWANI_OPERATOR_PASSKEY_DATABASE_URL", "identity_test_root_s02_", "BTHWANI_OPERATOR_PASSKEY_CONTAINER", "bthwani-session02-webauthn-pg"}, true
+		return identityFixtureProfile{"bthwani_identity_webauthn_test", "bthwani_identity_webauthn_owner", "BTHWANI_OPERATOR_PASSKEY_DATABASE_URL", "identity_test_root_s02_", "BTHWANI_OPERATOR_PASSKEY_CONTAINER", "bthwani-ci-identity-webauthn-pg"}, true
 	default:
 		return identityFixtureProfile{}, false
 	}
@@ -78,6 +78,23 @@ func TestDedicatedIdentityReadbackFixture(t *testing.T) {
 		p, ok := identityProfile(target)
 		if !ok || p.database != "bthwani_identity_test" || p.role != "bthwani_identity_test_owner" {
 			t.Fatal("Identity readback must use its dedicated database and fixture owner")
+		}
+	}
+}
+
+func TestRetiredIdentityFixturePrincipalsDenied(t *testing.T) {
+	password := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		target         identityFixtureTarget
+		database, role string
+	}{
+		{identityOperatorAdminFixture, "refoundation_operator_agent02", "bt_op_s02"},
+		{identityWebAuthnFixture, "refoundation_webauthn_s02", "bthwani_fido_s02"},
+		{identityInitialRootFixture, "refoundation_webauthn_s02", "bthwani_fido_s02"},
+	} {
+		raw := "postgres://" + tc.role + ":" + password + "@127.0.0.1:5432/" + tc.database + "?sslmode=disable"
+		if disposableIdentityURL(raw, tc.target) {
+			t.Fatal("retired Identity principal admitted")
 		}
 	}
 }
@@ -143,7 +160,7 @@ func freshIdentityFixture(t *testing.T, target identityFixtureTarget) (*sql.DB, 
 		t.Fatal("fixture loopback unavailable")
 	}
 	raw := os.Getenv(p.urlEnv)
-	if !disposableIdentityURL(raw, target) || (p.containerEnv != "" && os.Getenv(p.containerEnv) != p.containerName) {
+	if os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" || !disposableIdentityURL(raw, target) || (p.containerEnv != "" && os.Getenv(p.containerEnv) != p.containerName) {
 		t.Fatal("disposable Identity stage not admitted")
 	}
 	db, err := sql.Open("postgres", raw)
@@ -177,7 +194,7 @@ func freshIdentityFixture(t *testing.T, target identityFixtureTarget) (*sql.DB, 
 	}
 	defer tx.Rollback()
 	var admitted bool
-	err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid) AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3) FROM pg_catalog.pg_roles r WHERE r.rolname=current_user", p.database, p.role, schema).Scan(&admitted)
+	err = tx.QueryRowContext(ctx, "SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND r.rolcanlogin AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid) AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND d.datdba=r.oid) AND NOT r.rolsuper AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication AND NOT r.rolbypassrls AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3) FROM pg_catalog.pg_roles r WHERE r.rolname=current_user", p.database, p.role, schema).Scan(&admitted)
 	if err != nil || !admitted {
 		t.Fatal("fixture requires exact unprivileged principal and new schema")
 	}

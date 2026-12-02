@@ -11,7 +11,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +31,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("dedicated isolated Captain PostgreSQL URL not configured")
 	}
 	if !isolatedCaptainTestDSN(dsn, os.Getenv("BTHWANI_CAPTAIN_TEST_CONTAINER"),
-		os.Getenv("PGHOSTADDR")) {
+		os.Getenv("PGHOSTADDR"), os.Getenv("PGSERVICE")) {
 		t.Fatal("refusing any database other than dedicated ephemeral session-02 PostgreSQL")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -43,13 +42,6 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(8)
-	if err = db.PingContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var databaseName string
-	if err = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&databaseName); err != nil || databaseName != "refoundation_captain_agent02" {
-		t.Fatal("dedicated disposable database identity not confirmed")
-	}
 	random := make([]byte, 5)
 	if _, err = rand.Read(random); err != nil {
 		t.Fatal(err)
@@ -424,60 +416,45 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	})
 }
 
-// isolatedCaptainTestDSN validates the actual endpoint selected by lib/pq.
-// A URL's host alone is insufficient: lib/pq also accepts PGHOSTADDR and
-// hostaddr, which may override its network destination. Reject all ambient
-// address overrides and unexpected connection options before any SQL executes.
-func isolatedCaptainTestDSN(raw, testContainer, pgHostAddr string) bool {
-	if pgHostAddr != "" {
-		return false
-	}
-	uri, err := url.Parse(raw)
-	if err != nil || uri == nil || uri.Scheme != "postgres" ||
-		uri.User == nil || uri.User.Username() != "bt_cap_s02" ||
-		uri.Path != "/refoundation_captain_agent02" ||
-		uri.Fragment != "" || uri.Opaque != "" {
-		return false
-	}
-	password, hasPassword := uri.User.Password()
-	if !hasPassword || password == "" || uri.Host != "127.0.0.1:5432" ||
-		testContainer != "bthwani-session02-captain-pg" {
-		return false
-	}
-	params, err := url.ParseQuery(uri.RawQuery)
-	if err != nil {
-		return false
-	}
-	// Refuse hostaddr (including duplicate or encoded forms), service and
-	// options so a validated URI cannot secretly switch host or search path.
-	return len(params) == 1 && len(params["sslmode"]) == 1 &&
-		params.Get("sslmode") == "disable"
+// One strict DSN contract for all Captain database consumers. Fresh proves
+// loopback isolation and actual owner identity before any fixture SQL.
+func isolatedCaptainTestDSN(raw, testContainer, pgHostAddr, pgService string) bool {
+	return testContainer == testfixture.CaptainContainer &&
+		testfixture.AdmitOwnerDSN("dsh", testfixture.CaptainDatabase, testfixture.CaptainRole, raw, pgHostAddr, pgService)
 }
 
 func TestCaptainIsolatedPostgresRejectsRedirectedConnection(t *testing.T) {
-	base := "postgres://bt_cap_s02:synthetic-only@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
+	password := strings.Repeat("a", 64)
+	base := "postgres://" + testfixture.CaptainRole + ":" + password + "@127.0.0.1:5432/" + testfixture.CaptainDatabase + "?sslmode=disable"
+	if isolatedCaptainTestDSN(base, testfixture.CaptainContainer, "", "external") {
+		t.Fatal("ambient service override admitted")
+	}
 	for _, tc := range []struct {
 		name, dsn, container, hostaddr string
 		ok                             bool
 	}{
-		{"isolated loopback", base, "bthwani-session02-captain-pg", "", true},
-		{"ambient remote PGHOSTADDR", base, "bthwani-session02-captain-pg", "198.51.100.25", false},
-		{"ambient local PGHOSTADDR also refused", base, "bthwani-session02-captain-pg", "127.0.0.1", false},
-		{"DSN remote hostaddr", base + "&hostaddr=198.51.100.25", "bthwani-session02-captain-pg", "", false},
-		{"DSN encoded hostaddr", base + "&host%61ddr=198.51.100.25", "bthwani-session02-captain-pg", "", false},
-		{"DSN local hostaddr also refused", base + "&hostaddr=127.0.0.1", "bthwani-session02-captain-pg", "", false},
-		{"DSN service override", base + "&service=external", "bthwani-session02-captain-pg", "", false},
-		{"DSN unexpected options", base + "&options=-csearch_path%3Dpublic", "bthwani-session02-captain-pg", "", false},
-		{"host changed", "postgres://bt_cap_s02:synthetic-only@192.0.2.9:5432/refoundation_captain_agent02?sslmode=disable", "bthwani-session02-captain-pg", "", false},
+		{"isolated loopback", base, testfixture.CaptainContainer, "", true},
+		{"ambient remote PGHOSTADDR", base, testfixture.CaptainContainer, "198.51.100.25", false},
+		{"ambient local PGHOSTADDR also refused", base, testfixture.CaptainContainer, "127.0.0.1", false},
+		{"DSN remote hostaddr", base + "&hostaddr=198.51.100.25", testfixture.CaptainContainer, "", false},
+		{"DSN encoded hostaddr", base + "&host%61ddr=198.51.100.25", testfixture.CaptainContainer, "", false},
+		{"DSN local hostaddr also refused", base + "&hostaddr=127.0.0.1", testfixture.CaptainContainer, "", false},
+		{"DSN service override", base + "&service=external", testfixture.CaptainContainer, "", false},
+		{"DSN unexpected options", base + "&options=-csearch_path%3Dpublic", testfixture.CaptainContainer, "", false},
+		{"host changed", strings.Replace(base, "127.0.0.1", "192.0.2.9", 1), testfixture.CaptainContainer, "", false},
 		{"container identity wrong", base, "another-container", "", false},
-		{"bad parse", "%zz", "bthwani-session02-captain-pg", "", false},
-		{"duplicate sslmode", base + "&sslmode=disable", "bthwani-session02-captain-pg", "", false},
-		{"malformed query", base + "&%zz=x", "bthwani-session02-captain-pg", "", false},
-		{"missing password", "postgres://bt_cap_s02@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable", "bthwani-session02-captain-pg", "", false},
-		{"unadmitted host port", "postgres://bt_cap_s02:synthetic-only@127.0.0.1:35327/refoundation_captain_agent02?sslmode=disable", "", "", false},
+		{"bad parse", "%zz", testfixture.CaptainContainer, "", false},
+		{"duplicate sslmode", base + "&sslmode=disable", testfixture.CaptainContainer, "", false},
+		{"malformed query", base + "&%zz=x", testfixture.CaptainContainer, "", false},
+		{"missing password", strings.Replace(base, ":"+password, "", 1), testfixture.CaptainContainer, "", false},
+		{"fixed password", strings.Replace(base, password, "synthetic-only", 1), testfixture.CaptainContainer, "", false},
+		{"uppercase password", strings.Replace(base, password, strings.ToUpper(password), 1), testfixture.CaptainContainer, "", false},
+		{"retired pair", "postgres://bt_cap_s02:" + password + "@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable", testfixture.CaptainContainer, "", false},
+		{"retired container", base, "bthwani-session02-captain-pg", "", false},
+		{"unadmitted host port", strings.Replace(base, ":5432", ":35327", 1), "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isolatedCaptainTestDSN(tc.dsn, tc.container, tc.hostaddr); got != tc.ok {
+			if got := isolatedCaptainTestDSN(tc.dsn, tc.container, tc.hostaddr, ""); got != tc.ok {
 				t.Fatalf("safe isolated connection=%t; want %t", got, tc.ok)
 			}
 		})

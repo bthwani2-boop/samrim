@@ -322,5 +322,5 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 func IsolatedCheckoutPrincipal(database, role string) bool {
 	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
 		(database == RegressionDatabase && role == RegressionOwnerRole) ||
-		(database == "orderability_agent02" && role == "bthwani_agent02")
+		(database == ownerschema.OrderabilityDatabase && role == ownerschema.OrderabilityOwnerRole)
 }

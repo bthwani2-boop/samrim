@@ -19,3 +19,10 @@ func Isolated(name string) bool {
 func Valid(name string) bool {
 	return name == "dsh" || Isolated(name)
 }
+
+// Orderability fixtures exercise the same native checkout owner boundary.
+// This pair has no serving or retained-database authority.
+const (
+	OrderabilityDatabase  = "bthwani_dsh_orderability_test"
+	OrderabilityOwnerRole = "bthwani_dsh_orderability_owner"
+)
