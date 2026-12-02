@@ -101,6 +101,27 @@ start_stage() {
   docker exec "$name" cp /agent02/bin/dsh /agent02/services/dsh/backend/internal/captainstanding/dsh-server
   echo "ISOLATED_STAGE_READY name=$name database=$db network=none volumes=none"
 }
+# Joined owner tests must communicate over actual HTTP, never a shared database
+# principal. Both databases are owned independently within this isolated stage.
+provision_joined_identity() {
+  local dsh_database="$1" dsh_role="$2" denied pair
+  docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -c "CREATE ROLE bthwani_identity_joined_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
+    -c "CREATE DATABASE bthwani_identity_joined_test OWNER bthwani_identity_joined_owner TEMPLATE template0;" \
+    -c "REVOKE ALL ON DATABASE $dsh_database, bthwani_identity_joined_test FROM PUBLIC;"
+  for pair in "$dsh_role:bthwani_identity_joined_test" "bthwani_identity_joined_owner:$dsh_database"; do
+    if denied="$(docker exec -e LC_ALL=C "$current" psql -X -h 127.0.0.1 -qAt -v ON_ERROR_STOP=1 -U "${pair%%:*}" -d "${pair#*:}" -c 'SELECT 1' 2>&1)"; then
+      echo 'Cross-owner fixture connection unexpectedly succeeded' >&2
+      exit 1
+    fi
+    [[ "$denied" == *"permission denied for database"* ]] || { echo 'Cross-owner fixture denial not established' >&2; exit 1; }
+  done
+  for pair in "$dsh_role:$dsh_database" "bthwani_identity_joined_owner:bthwani_identity_joined_test"; do
+    [[ "$(docker exec "$current" psql -X -h 127.0.0.1 -qAt -v ON_ERROR_STOP=1 -U "${pair%%:*}" -d "${pair#*:}" -c 'SELECT 1')" == '1' ]] || exit 1
+  done
+  echo 'JOINED_OWNER_FIXTURE_CONNECTIONS_PASS own=2 cross_denied=2'
+}
+
 finish_stage() {
   [[ -n "$current" ]] || exit 1
   docker rm -f "$current" >/dev/null
@@ -660,27 +681,31 @@ run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
 finish_stage
 
 start_stage bthwani-session02-orderability-pg bthwani_agent02 orderability_agent02
+provision_joined_identity orderability_agent02 bthwani_agent02
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
   '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-session02-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_agent02:${ci_password}@127.0.0.1:5432/orderability_agent02?sslmode=disable" \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
   -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 finish_stage
 
 start_stage bthwani-session02-captain-pg bt_cap_s02 refoundation_captain_agent02
+provision_joined_identity refoundation_captain_agent02 bt_cap_s02
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestCaptainIdentityVerifiedAdmissionRealPostgres$' 'TestCaptainIdentityVerifiedAdmissionRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-session02-captain-pg \
-  -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bt_cap_s02:${ci_password}@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable"
 run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
   /agent02/bin/dsh-captainstanding.test \
   '^(TestCaptainStandingRealPostgresOwnerLifecycle|TestCaptainJoinedRealHTTPAndPostgres|TestCaptainInterestIsolatedPostgresDurability)$' 'TestCaptainStandingRealPostgresOwnerLifecycle,TestCaptainJoinedRealHTTPAndPostgres,TestCaptainInterestIsolatedPostgresDurability' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_CAPTAIN_JOINED_HTTP_TEST=true \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-session02-captain-pg \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
   -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bt_cap_s02:${ci_password}@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
 finish_stage
 

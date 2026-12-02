@@ -147,3 +147,45 @@ func TestPrepareFixtureRejectsOverlayAndLaterNamespaceCreation(t *testing.T) {
 		})
 	}
 }
+
+func TestFixturePrincipalFollowsOwner(t *testing.T) {
+	for _, tc := range []struct {
+		owner, database, role string
+		allow                 bool
+	}{
+		{"identity", "orderability_agent02", "bthwani_agent02", false},
+		{"identity", "refoundation_captain_agent02", "bt_cap_s02", false},
+		{"identity", "merchant_agent01", "bthwani_session01", false},
+		{"dsh", "orderability_agent02", "bthwani_agent02", true},
+		{"dsh", "refoundation_captain_agent02", "bt_cap_s02", true},
+		{"dsh", "merchant_agent01", "bthwani_session01", true},
+		{"identity", "bthwani_identity_joined_test", "bthwani_identity_joined_owner", true},
+		{"dsh", "bthwani_identity_joined_test", "bthwani_identity_joined_owner", false},
+		{"identity", "bthwani_identity_joined_test", "bthwani_agent02", false},
+		{"identity", "bthwani_identity_dev", "bthwani_identity_runtime", false},
+		{"wlt", "bthwani_identity_joined_test", "bthwani_identity_joined_owner", false},
+	} {
+		if got := fixturePrincipalAllowed(tc.owner, tc.database, tc.role); got != tc.allow {
+			t.Errorf("%s/%s/%s: got %t want %t", tc.owner, tc.database, tc.role, got, tc.allow)
+		}
+	}
+}
+
+func TestJoinedIdentityDSNAdmission(t *testing.T) {
+	password := strings.Repeat("a", 64)
+	valid := "postgres://bthwani_identity_joined_owner:" + password + "@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable"
+	if !admittedJoinedIdentityDSN(valid) {
+		t.Fatal("canonical joined Identity connection denied")
+	}
+	for _, invalid := range []string{
+		"", strings.Replace(valid, "bthwani_identity_joined_owner", "bthwani_agent02", 1),
+		strings.Replace(valid, "/bthwani_identity_joined_test?", "/orderability_agent02?", 1),
+		strings.Replace(valid, "127.0.0.1", "192.0.2.1", 1),
+		strings.Replace(valid, password, "short", 1),
+		valid + "&host=external", valid + "#fragment", valid + "&sslmode=disable",
+	} {
+		if admittedJoinedIdentityDSN(invalid) {
+			t.Fatal("foreign or malformed joined Identity connection admitted")
+		}
+	}
+}

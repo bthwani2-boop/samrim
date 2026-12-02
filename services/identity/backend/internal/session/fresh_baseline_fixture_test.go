@@ -44,7 +44,7 @@ func identityProfile(target identityFixtureTarget) (identityFixtureProfile, bool
 	case identityRefreshFixture:
 		return identityFixtureProfile{identityReadbackDatabase, identityReadbackRole, "IDENTITY_TEST_DATABASE_URL", "identity_test_refresh_", "", ""}, true
 	case identityCaptainFixture:
-		return identityFixtureProfile{"refoundation_captain_agent02", "bt_cap_s02", "BTHWANI_CAPTAIN_TEST_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
+		return identityFixtureProfile{"bthwani_identity_joined_test", "bthwani_identity_joined_owner", "BTHWANI_JOINED_IDENTITY_DATABASE_URL", "identity_test_captain_s02_", "BTHWANI_CAPTAIN_TEST_CONTAINER", "bthwani-session02-captain-pg"}, true
 	case identityOperatorAdminFixture:
 		return identityFixtureProfile{"refoundation_operator_agent02", "bt_op_s02", "BTHWANI_OPERATOR_TEST_DATABASE_URL", "identity_test_operator_admin_", "BTHWANI_OPERATOR_TEST_CONTAINER", "bthwani-session02-operator-pg"}, true
 	case identityWebAuthnFixture:

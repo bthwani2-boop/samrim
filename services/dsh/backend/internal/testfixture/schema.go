@@ -142,11 +142,10 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
    pg_catalog.inet_server_addr() IS NOT NULL
    AND d.datdba = r.oid AND r.rolcanlogin
    AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid)
    FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname = current_database()
    WHERE r.rolname = current_user`).Scan(&database, &user, &sessionUser, &localOwner)
-	allowed := map[string]string{"orderability_agent02": "bthwani_agent02", "merchant_agent01": "bthwani_session01", "refoundation_captain_agent02": "bt_cap_s02"}
-	if err != nil || !localOwner || user != sessionUser || allowed[database] == "" || allowed[database] != user {
+	if err != nil || !localOwner || user != sessionUser || !fixturePrincipalAllowed(owner, database, user) {
 		t.Fatal("fixture database and role not admitted")
 	}
 	var exists bool
@@ -161,4 +160,54 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+const (
+	joinedIdentityDatabase = "bthwani_identity_joined_test"
+	joinedIdentityRole     = "bthwani_identity_joined_owner"
+)
+
+func fixturePrincipalAllowed(owner, database, role string) bool {
+	switch owner {
+	case "identity":
+		return database == joinedIdentityDatabase && role == joinedIdentityRole
+	case "dsh":
+		return (database == "orderability_agent02" && role == "bthwani_agent02") ||
+			(database == "merchant_agent01" && role == "bthwani_session01") ||
+			(database == "refoundation_captain_agent02" && role == "bt_cap_s02")
+	default:
+		return false
+	}
+}
+
+func admittedJoinedIdentityDSN(raw string) bool {
+	password, ok := strings.CutPrefix(raw, "postgres://"+joinedIdentityRole+":")
+	if !ok {
+		return false
+	}
+	password, ok = strings.CutSuffix(password, "@127.0.0.1:5432/"+joinedIdentityDatabase+"?sslmode=disable")
+	return ok && len(password) == 64 && strings.IndexFunc(password, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) == -1
+}
+
+// OpenJoinedIdentity provides the distinct Identity connection for a joined
+// test. Fresh independently proves its database ownership before any SQL write.
+func OpenJoinedIdentity(t testing.TB) (*sql.DB, string) {
+	t.Helper()
+	dsn := os.Getenv("BTHWANI_JOINED_IDENTITY_DATABASE_URL")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
+		os.Getenv("PGHOSTADDR") != "" || os.Getenv("PGSERVICE") != "" || !admittedJoinedIdentityDSN(dsn) {
+		t.Fatal("joined Identity requires its exact disposable owner connection")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal("joined Identity connection unavailable")
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error("joined Identity fixture close failed")
+		}
+	})
+	return db, dsn
 }
