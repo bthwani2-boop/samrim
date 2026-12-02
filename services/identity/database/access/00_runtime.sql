@@ -1,5 +1,6 @@
--- Apply transactionally as the database owner after the fresh Identity baseline.
--- This does not create roles, activate a login or install credentials.
+-- Fresh Identity serving ACL. Apply transactionally as the database owner.
+-- Check effective cluster privileges before granting any owner object access.
+-- Login activation and credentials remain separate operator responsibilities.
 DO $scope$
 BEGIN
     IF current_database() <> 'bthwani_identity_dev'
@@ -13,11 +14,21 @@ BEGIN
             WHERE r.rolname = 'bthwani_identity_runtime'
                 AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
                     OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
-                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                    WHERE m.member = r.oid OR m.roleid = r.oid)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d
+                    WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass
+                        AND d.refobjid = r.oid AND d.deptype = 'o')
                 AND pg_catalog.has_database_privilege(r.oid, current_database(), 'CONNECT')
                 AND NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database d
+                    WHERE d.datname IN ('bthwani_dsh_dev', 'bthwani_wlt_dev')
+                        AND pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT'))
                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
                     WHERE pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')))
+        OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles peer
+            WHERE peer.rolname IN ('bthwani_dsh_runtime', 'bthwani_wlt_runtime')
+                AND pg_catalog.has_database_privilege(peer.oid, current_database(), 'CONNECT'))
     THEN
         RAISE EXCEPTION 'Identity runtime access requires a fresh dedicated owner and restricted principal';
     END IF;

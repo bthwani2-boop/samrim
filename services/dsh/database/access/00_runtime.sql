@@ -1,38 +1,47 @@
--- Dedicated DSH development serving ACL. Apply explicitly as the owner after
--- fresh baseline creation and PostGIS installation. Never activates a login.
+-- Fresh DSH serving ACL. Apply transactionally as the database owner after
+-- the baseline and PostGIS installation. Login activation remains separate.
 DO $scope$
 BEGIN
     IF current_database() <> 'bthwani_dsh_dev'
         OR current_user <> 'bthwani_dsh_owner'
         OR '__SCHEMA__' !~ '^dsh_test_[a-z0-9_]{1,54}$'
+        OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database
+            WHERE datname = current_database() AND datdba = current_user::regrole)
         OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
-            WHERE nspname='__SCHEMA__' AND nspowner=current_user::regrole)
+            WHERE nspname = '__SCHEMA__' AND nspowner = current_user::regrole)
         OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension
-            WHERE extname='postgis' AND extnamespace='public'::regnamespace)
+            WHERE extname = 'postgis' AND extnamespace = 'public'::regnamespace)
         OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
-            WHERE r.rolname='bthwani_dsh_runtime'
+            WHERE r.rolname = 'bthwani_dsh_runtime'
                 AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
                     OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
-                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m
+                    WHERE m.member = r.oid OR m.roleid = r.oid)
                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend d
-                    WHERE d.refclassid='pg_catalog.pg_authid'::regclass
-                        AND d.refobjid=r.oid AND d.deptype='o')
-                AND pg_catalog.has_database_privilege(r.oid,current_database(),'CONNECT')
-                AND NOT pg_catalog.has_database_privilege(r.oid,current_database(),'CREATE,TEMP,CONNECT WITH GRANT OPTION'))
-        OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
-            WHERE pg_catalog.has_schema_privilege('bthwani_dsh_runtime',n.oid,'CREATE'))
+                    WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass
+                        AND d.refobjid = r.oid AND d.deptype = 'o')
+                AND pg_catalog.has_database_privilege(r.oid, current_database(), 'CONNECT')
+                AND NOT pg_catalog.has_database_privilege(r.oid, current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database d
+                    WHERE d.datname IN ('bthwani_identity_dev', 'bthwani_wlt_dev')
+                        AND pg_catalog.has_database_privilege(r.oid, d.oid, 'CONNECT'))
+                AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n
+                    WHERE pg_catalog.has_schema_privilege(r.oid, n.oid, 'CREATE')))
+        OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles peer
+            WHERE peer.rolname IN ('bthwani_identity_runtime', 'bthwani_wlt_runtime')
+                AND pg_catalog.has_database_privilege(peer.oid, current_database(), 'CONNECT'))
         OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind IN ('r','S')
-                AND (c.relowner<>current_user::regrole OR
-                    CASE WHEN c.relkind='S'
-                        THEN pg_catalog.has_sequence_privilege('bthwani_dsh_runtime',c.oid,'USAGE,SELECT,UPDATE')
-                        ELSE pg_catalog.has_table_privilege('bthwani_dsh_runtime',c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
-                        OR pg_catalog.has_any_column_privilege('bthwani_dsh_runtime',c.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'S')
+                AND (c.relowner <> current_user::regrole OR
+                    CASE WHEN c.relkind = 'S'
+                        THEN pg_catalog.has_sequence_privilege('bthwani_dsh_runtime', c.oid, 'USAGE,SELECT,UPDATE')
+                        ELSE pg_catalog.has_table_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                        OR pg_catalog.has_any_column_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
                     END))
         OR (SELECT count(*) FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='__SCHEMA__' AND c.relkind='r') <> 42
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = '__SCHEMA__' AND c.relkind = 'r') <> 42
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;

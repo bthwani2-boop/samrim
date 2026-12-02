@@ -80,6 +80,34 @@ function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
         throw "Expected insufficient privilege (42501): $Database / $Role / $Sql / observed exit=$LASTEXITCODE; $($result | Out-String)"
     }
 }
+function Assert-FreshAccessRejectsCrossOwnerGrant([string]$Owner,[string]$Acl) {
+    $database = "bthwani_${Owner}_dev"
+    $runtime = "bthwani_${Owner}_runtime"
+    $principal = "bthwani_${Owner}_owner"
+    foreach ($peer in @('identity','dsh','wlt')) {
+        if ($peer -eq $Owner) { continue }
+        $peerDatabase = "bthwani_${peer}_dev"
+        $peerRuntime = "bthwani_${peer}_runtime"
+        foreach ($fault in @(
+            @{Database=$peerDatabase; Role=$runtime},
+            @{Database=$database; Role=$peerRuntime}
+        )) {
+            $null = Invoke-Pg 'postgres' $admin "GRANT CONNECT ON DATABASE $($fault.Database) TO $($fault.Role);"
+            try {
+                $sql = "SET ROLE $principal;" + [Environment]::NewLine + $Acl
+                $result = $sql | & docker --context $DockerContext exec -i $container psql -X -qAt -h 127.0.0.1 -U $admin -d $database -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -f - 2>&1
+                $exitCode = $LASTEXITCODE
+                if ($exitCode -eq 0 -or ($result | Out-String) -notmatch '\bP0001\b' -or
+                    ($result | Out-String) -notmatch 'runtime access requires a fresh dedicated owner and restricted principal') {
+                    throw "Fresh owner ACL did not reject cross-owner connection: $Owner"
+                }
+            } finally {
+                $null = Invoke-Pg 'postgres' $admin "REVOKE CONNECT ON DATABASE $($fault.Database) FROM $($fault.Role);"
+            }
+            Assert-ConnectDenied $fault.Database $fault.Role
+        }
+    }
+}
 function Assert-ConnectDenied([string]$Database,[string]$Role) {
     $result = & docker --context $DockerContext exec $container psql -X -qAt -h 127.0.0.1 -U $Role -d $Database -c 'SELECT 1' 2>&1
     if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch 'permission denied for database') {
@@ -251,13 +279,22 @@ try {
     Assert-Pg 'postgres' $admin "SELECT current_setting('password_encryption');" 'scram-sha-256'
     Assert-WrongPassword 'postgres' $admin
 
-    # Fresh Identity baseline and its dedicated serving role.
+    # Provision the three empty owner databases first so every subsequent
+    # fresh ACL check sees the complete cluster boundary, not a partial fixture.
     $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_identity_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_identity_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword';"
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT PASSWORD '$fixturePassword';"
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
     New-Database $identityDb 'bthwani_identity_owner' @('bthwani_identity_runtime')
+    New-Database $dshDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
+    New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_runtime')
+
+    # Fresh Identity baseline and its dedicated serving role.
     Assert-Pg $identityDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $identityDb 'identity' 'bthwani_identity_owner' $identitySchema
     Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.auth_refresh_tokens;"
     $identityAcl = Read-Baseline 'identity' 'access' $identitySchema
+    Assert-FreshAccessRejectsCrossOwnerGrant 'identity' $identityAcl
+    Assert-Denied $identityDb 'bthwani_identity_runtime' "SELECT * FROM $identitySchema.auth_refresh_tokens;"
     $null = Invoke-Pg $identityDb $admin ("SET ROLE bthwani_identity_owner;" + [Environment]::NewLine + $identityAcl)
     $null = Invoke-Docker @('cp',$identityBinary,($container + ':/tmp/identity-db-proof'))
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/identity-db-proof')
@@ -275,9 +312,7 @@ try {
     Write-Output 'PG_FRESH_IDENTITY_BASELINE=PASS dedicated_database=yes canonical_runtime_acl=yes development_role_proof=complete scram=yes'
 
     # Fresh DSH, nonempty native dump, restore to dedicated runtime database.
-    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_dsh_reader LOGIN NOINHERIT PASSWORD '$fixturePassword';"
     New-Database $sourceDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
-    New-Database $dshDb 'bthwani_dsh_owner' @('bthwani_dsh_runtime','bthwani_dsh_reader')
     foreach ($database in @($sourceDb,$dshDb)) {
         $null = Invoke-Pg $database $admin 'CREATE EXTENSION postgis;'
         Assert-Pg $database $admin "SELECT (EXISTS (SELECT 1 FROM pg_extension WHERE extname='postgis' AND extversion LIKE '3.7.%'))::text;" 'true'
@@ -310,6 +345,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     }
     Assert-DshReadback $dshDb
     $acl = Read-Baseline 'dsh' 'access' $dshSchema
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    Assert-FreshAccessRejectsCrossOwnerGrant 'dsh' $acl
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
     $withRuntimeAccess = Read-DshSnapshot $dshDb
@@ -368,8 +405,6 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
 
     # Fresh WLT baseline; only the sandbox role remains dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
-    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
-    New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_runtime')
     Assert-Pg $wltDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
     Assert-OwnerAccess $wltDb 'bthwani_wlt_runtime' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
