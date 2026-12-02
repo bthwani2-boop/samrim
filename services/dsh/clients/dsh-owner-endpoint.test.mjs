@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { createServer } from "node:http";
 import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
 import { listOperatorCaptainInterest } from "./captain-interest.ts";
 import { readApprovedCaptainStanding, requestCaptainApplication } from "./captain-standing.ts";
 import { DshPublicError, endpoint } from "./client-core.ts";
