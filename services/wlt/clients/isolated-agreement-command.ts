@@ -2,7 +2,7 @@ import { isPublicId } from "@bthwani/dsh";
 import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitOwnerConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitAgreementCommandConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -144,13 +144,13 @@ export function prepareFinanceAgreementProposal(input: unknown): AgreementPropos
   throw new WltProposalError("NOT_SENT", 400);
 }
 
-function admitConnection(origin: string, bearer: string, storeId: string, ErrorType: CommandError): void {
+function admitConnection(origin: string, bearer: string, storeId: string, operation: CommandOperation, ErrorType: CommandError): void {
+  if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
   try {
-    admitOwnerConnection(origin, bearer, "command");
+    admitAgreementCommandConnection(origin, bearer, operation.path.replace("{storeID}", storeId));
   } catch (error) {
     throw new ErrorType("NOT_SENT", error instanceof WltReadError ? error.status : 503);
   }
-  if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
 }
 
 // Only an exact receipt or a recognized owner rejection resolves a command.
@@ -196,7 +196,7 @@ async function recordDecision<D extends Decision>(
   operation: DecisionOperation, choices: readonly D[], origin: string,
   bearer: string, storeId: string, input: AgreementDecisionInput<D>, signal: AbortSignal,
 ): Promise<AgreementDecisionReceipt> {
-  admitConnection(origin, bearer, storeId, WltDecisionError);
+  admitConnection(origin, bearer, storeId, operation, WltDecisionError);
   const command = admitDecision(input, choices);
   return submit(operation, origin, bearer, {
     storeId,
@@ -206,11 +206,11 @@ async function recordDecision<D extends Decision>(
   }, command, signal, WltDecisionError, "DECISION_CONFLICT");
 }
 
-// Disposable local integration only; no activation or serving-binary write authority.
+// Authenticated isolated development proposal; no financial activation authority.
 export async function recordIsolatedFinanceAgreementProposal(
   origin: string, bearer: string, storeId: string, input: AgreementProposalInput, signal: AbortSignal,
 ): Promise<AgreementProposalReceipt> {
-  admitConnection(origin, bearer, storeId, WltProposalError);
+  admitConnection(origin, bearer, storeId, wltOperations.recordIsolatedFinanceAgreementProposal, WltProposalError);
   const command = prepareFinanceAgreementProposal(input);
   return submit(wltOperations.recordIsolatedFinanceAgreementProposal, origin, bearer, {
     storeId,

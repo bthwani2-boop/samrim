@@ -7,7 +7,7 @@ import { exactRecord, fundingIdValid } from "./validation.ts";
 
 const readBudgetMs = 12_000;
 
-type OwnerMode = "read" | "command";
+type OwnerMode = "read" | "merchant-command" | "finance-command";
 
 // These are the common WLT owner rejection codes, as emitted by the Go
 // failure boundary and declared in the owner Error schemas. A status alone
@@ -26,26 +26,44 @@ const commandStatuses = [...readStatuses, 409] as const;
 // The shared connection admission is evaluated on primitive values only.
 // Construct the URL once from the admitted origin; no caller-supplied object
 // can be coerced again after validation or while serializing Authorization.
-export function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
+function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
   const address = typeof origin === "string" &&
     /^http:\/\/(127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
   if (typeof origin !== "string" || !address || address[0] !== origin ||
-    Number(address[2]) > 65535 || (mode === "command" && address[1] !== "127.0.0.1")) {
+    Number(address[2]) > 65535 || (mode === "finance-command" && address[1] !== "127.0.0.1")) {
     throw new WltReadError(503);
   }
   if (!isIdentityCredential(bearer)) throw new WltReadError(401);
   return { root: new URL(origin), token: bearer };
 }
 
+/** One operation-specific admission boundary shared by pre-dispatch validation
+ * and wire exchange. Only Merchant consent can use the configured Android
+ * emulator host loopback. Finance remains a host-side command. */
+export function admitAgreementCommandConnection(origin: unknown, bearer: unknown, path: unknown) {
+  if (typeof path !== "string") throw new WltReadError(503);
+  const store = path.split("/")[4];
+  if (!isPublicId(store)) throw new WltReadError(503);
+  if (path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store)) {
+    return admitOwnerConnection(origin, bearer, "merchant-command");
+  }
+  if (path === wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store) ||
+      path === wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store)) {
+    return admitOwnerConnection(origin, bearer, "finance-command");
+  }
+  throw new WltReadError(503);
+}
+
 function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
   cursor?: string, body?: string) {
   if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
-  const { root, token } = admitOwnerConnection(origin, bearer, method === "POST" ? "command" : "read");
+  const { root, token } = method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
+    : admitOwnerConnection(origin, bearer, "read");
   const parts = path.split("/");
   const history = path === wltOperations.listCurrentCustomerWalletTransactions.path;
   const checkout = parts.at(-1);
   const readStore = parts.at(-2);
-  const commandStore = parts[4];
+
   if (method === "GET") {
     const allocation = fundingIdValid(checkout) &&
       path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
@@ -56,12 +74,7 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
       throw new WltReadError(503);
     }
   } else {
-    if (!isPublicId(commandStore) ||
-      (path !== wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", commandStore) &&
-       path !== wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", commandStore) &&
-       path !== wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", commandStore))) {
-      throw new WltReadError(503);
-    }
+
     if (typeof body !== "string" || body.length === 0) throw new WltReadError(400);
   }
   const url = new URL(path, root);
@@ -129,8 +142,8 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
   throw new WltReadError(502);
 }
 
-// Only generated disposable integration commands are admitted here. The
-// serving reader remains GET-only; no command is retried by the transport.
+// Only generated authenticated development agreement commands are admitted.
+// No command is retried by the transport; no activation is implied.
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
   body: string, signal: AbortSignal): Promise<{ status: number; value: unknown }> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body);

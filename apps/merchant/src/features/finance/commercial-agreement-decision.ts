@@ -26,7 +26,7 @@ async function send(actorId: string, storeId: string, command: MerchantDecision,
     const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
       process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
       process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN);
-    if (!origin?.startsWith("http://127.0.0.1:")) throw new WltDecisionError("NOT_SENT", 503);
+    if (!origin) throw new WltDecisionError("NOT_SENT", 503);
     await withNativeMerchantSession(signal, bearer => {
       if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
       return recordIsolatedMerchantAgreementDecision(origin, bearer, storeId, command, signal);

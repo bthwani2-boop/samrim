@@ -47,7 +47,7 @@ bounds and schema validation still apply.
 Parsers validate scope, response shape and exact whole-YER decimal amounts. Funding history uses exact UTC PostgreSQL microsecond instants (years 0001–9999, excluding the zero instant) for timestamps and cursors; no rounding or change to valid owner-issued cursors.
 An absent allocation is not permission to replay an uncertain write.
 
-Native financial reads require an explicitly configured Android emulator
+Native financial reads and Merchant agreement consent require an explicitly configured Android emulator
 (`isDevice === false`) with distinct Identity and WLT origins on
 `10.0.2.2` before session access. Physical Android, iOS and invalid or
 absent configuration are not admitted. Web and admitted native consumers
@@ -64,7 +64,7 @@ Verify generated metadata without changing files using
 `node tools/dev/generate-openapi-operations.mjs --check wlt` and
 `pnpm check:contracts`.
 
-The isolated SDK entrypoints accept a configured HTTP `127.0.0.1` origin.
+The isolated Finance SDK entrypoints accept only a configured HTTP `127.0.0.1` origin. Merchant consent also accepts the configured Android emulator host-loopback origin `10.0.2.2`, subject to the native consumer admission above.
 `recordIsolatedFinanceAgreementProposal` sends the expected current version,
 operation ID and fee terms. Subscription amounts use whole-YER decimal text.
 `recordIsolatedMerchantAgreementDecision` and
