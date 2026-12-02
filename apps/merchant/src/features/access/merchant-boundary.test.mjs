@@ -137,6 +137,23 @@ test("role exchange never retries ambiguous first admission as reentry", async t
   assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 1);
 });
 
+test("installed recovery accepts Expo's empty DELETE stream and rejects bytes", async t => {
+  const f = await fixture(t);
+  const recovery = request("DELETE", "recovery=installed");
+  const withStream = chunk => new Request(recovery, {
+    body: new ReadableStream({
+      start(controller) {
+        if (chunk) controller.enqueue(chunk);
+        controller.close();
+      },
+    }),
+    duplex: "half",
+  });
+  assert.equal((await DELETE(withStream())).status, 204);
+  assert.equal((await DELETE(withStream(new Uint8Array([1])))).status, 400);
+  assert.deepEqual(f.calls, []);
+});
+
 test("browser offer links use the same-origin gateway and release proof only for the current actor", async t => {
   const f = await fixture(t);
   const saved = pair(f.origin);

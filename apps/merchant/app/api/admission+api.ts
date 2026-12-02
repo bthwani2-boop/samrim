@@ -1,5 +1,5 @@
 import * as dsh from "@bthwani/dsh";
-import { readBoundedJSON } from "@bthwani/http-json";
+import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
 import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
@@ -139,8 +139,15 @@ function record(value: unknown): Data | null {
 function exact(value: Data, keys: readonly string[]) {
   return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
-function noBody(request: Request) {
-  return request.body === null && [null, "0"].includes(request.headers.get("Content-Length")) && !request.headers.has("Transfer-Encoding");
+async function noBody(request: Request) {
+  // Expo can expose an empty Node request as a Fetch stream.
+  try {
+    return await readBoundedBody(request, {
+      mode: "empty", maxBytes: 0, timeoutMs: 2000, signal: request.signal, canonicalEmptyLength: true,
+    }, () => true);
+  } catch {
+    return false;
+  }
 }
 
 async function observe(target: Config, saved: Cookies, signal: AbortSignal) {
@@ -180,11 +187,11 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
 async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal, expectedActorId?: string | null) {
   // GET is observational only. Rotation and revocation are explicit mutations.
   if (method === "GET") {
-    if (!noBody(request)) return failure("INVALID_REQUEST", 400);
+    if (!await noBody(request)) return failure("INVALID_REQUEST", 400);
     return observe(target, saved, signal);
   }
   if (method === "DELETE") {
-    if (!noBody(request) || expectedActorId === undefined) return failure("INVALID_REQUEST", 400);
+    if (!await noBody(request) || expectedActorId === undefined) return failure("INVALID_REQUEST", 400);
     const { access, refresh, actorId } = saved;
     // A verified logout must be bound to the actual current Merchant. The
     // separate installed-recovery action cannot revoke a live verified actor.
@@ -422,7 +429,7 @@ async function serve(request: Request, method: Method): Promise<Response> {
     const actor = decodeMerchantActor(encodedActor);
     if (!actor) return failure("INVALID_REQUEST", 400);
     const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
-    if (withoutBody && !noBody(request)) return failure("INVALID_REQUEST", 400);
+    if (withoutBody && !await noBody(request)) return failure("INVALID_REQUEST", 400);
     const body = withoutBody ? null : record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: op === "import" ? 8 * 1024 * 1024 : 16 * 1024, timeoutMs: 2000 }));
     if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
     const session = await current(target, saved.access, signal, saved.actorId);
