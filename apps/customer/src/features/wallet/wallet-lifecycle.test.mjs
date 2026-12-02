@@ -15,13 +15,38 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const balance = (actorId = actor, expiresAt = now + 120000) => ({
   kind: "ready", balance: { actorId, currency: "YER", balanceYer: exact, availableYer: exact }, expiresAt,
 });
-const history = (ids, nextCursor = null, actorId = actor, expiresAt = now + 120000) => ({
-  kind: "ready", history: {
-    actorId, currency: "YER", hasMore: nextCursor !== null, nextCursor,
-    items: ids.map(fundingId => ({ fundingId, amountYer: exact, postedAt: "2026-11-28T00:00:00Z" })),
-  }, expiresAt,
-});
-function harness(t, balances = [balance()], histories = [history(["funding-0001"], "next")]) {
+const fundingDates = {
+  "funding-0002": "2026-11-27T00:00:00Z",
+  "funding-0003": "2026-11-26T00:00:00Z",
+  "funding-original": "2026-11-27T00:00:00Z",
+  "funding-repeated": "2026-11-27T00:00:00Z",
+  "funding-retry": "2026-11-27T00:00:00Z",
+};
+const cursorFor = items => {
+  const tail = items.at(-1);
+  return Buffer.from(tail.postedAt + "|" + tail.fundingId).toString("base64url");
+};
+const history = (ids, hasMore = false, actorId = actor, expiresAt = now + 120000) => {
+  const items = ids.map(fundingId => ({
+    fundingId, amountYer: exact, postedAt: fundingDates[fundingId] ?? "2026-11-28T00:00:00Z",
+  }));
+  if (hasMore) {
+    const tail = items.at(-1);
+    for (let i = 10 - items.length; i > 0; i--) {
+      items.push({ fundingId: "a-" + tail.fundingId + "-" + i, amountYer: exact, postedAt: tail.postedAt });
+    }
+  }
+  return { kind: "ready", history: {
+    actorId, currency: "YER", hasMore, nextCursor: hasMore ? cursorFor(items) : null, items,
+  }, expiresAt };
+};
+const firstPage = history(["funding-0001"], true).history;
+const secondPage = history(["funding-0002"], true).history;
+const firstCursor = firstPage.nextCursor;
+const secondCursor = secondPage.nextCursor;
+const firstIds = firstPage.items.map(item => item.fundingId);
+const secondIds = secondPage.items.map(item => item.fundingId);
+function harness(t, balances = [balance()], histories = [history(["funding-0001"], true)]) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
   let active = true;
   const views = [], balanceCalls = [], historyCalls = [];
@@ -53,14 +78,14 @@ function harness(t, balances = [balance()], histories = [history(["funding-0001"
 }
 test("exact owner values and actor-bound continuation", async t => {
   const h = harness(t);
-  h.histories.push(history(["funding-0002"], null, actor, now + 90000));
+  h.histories.push(history(["funding-0002"], false, actor, now + 90000));
   await h.refresh();
   assert.equal(h.view().balance.balance.balanceYer, exact);
   assert.equal(h.historyCalls[0].expectedActor, actor);
   await h.more();
-  assert.equal(h.historyCalls[1].cursor, "next");
+  assert.equal(h.historyCalls[1].cursor, firstCursor);
   assert.equal(h.historyCalls[1].expectedActor, actor);
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "funding-0002"]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0002"]);
   assert.equal(h.view().history.expiresAt, now + 90000);
   await h.more();
   assert.equal(h.historyCalls.length, 2);
@@ -80,16 +105,16 @@ test("stalled page releases its lease, permits retry and rejects late completion
   assert.equal(h.view().loadingMore, false);
   assert.equal(h.view().balance.balance.balanceYer, exact);
   await h.more();
-  assert.equal(h.historyCalls[2].cursor, "next");
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "funding-0003"]);
+  assert.equal(h.historyCalls[2].cursor, firstCursor);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0003"]);
   stalled.resolve(history(["funding-late"]));
   await settle();
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "funding-0003"]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0003"]);
 });
 test("stalled continuation permits the next foreground poll", async t => {
   const stalled = deferred();
   const h = harness(t, [balance(), balance(actor, now + 180000)],
-    [history(["funding-0001"], "next"), stalled.promise, history(["funding-fresh"], null, actor, now + 180000)]);
+    [history(["funding-0001"], true), stalled.promise, history(["funding-fresh"], false, actor, now + 180000)]);
   await h.refresh();
   await h.more();
   h.tick(12000);
@@ -105,18 +130,20 @@ test("stalled continuation permits the next foreground poll", async t => {
 });
 test("duplicate items and repeated cursors retain the confirmed retry cursor", async t => {
   const h = harness(t);
-  h.histories.push(history(["funding-0001"]), history(["funding-0002"], "next"), history(["funding-0003"]));
+  const repeated = history(["funding-0002"], true);
+  repeated.history.nextCursor = firstCursor;
+  h.histories.push(history(["funding-0001"]), repeated, history(["funding-0003"]));
   await h.refresh();
   await h.more();
   assert.equal(h.view().moreError, true);
-  assert.equal(h.view().history.history.nextCursor, "next");
+  assert.equal(h.view().history.history.nextCursor, firstCursor);
   await h.more();
   assert.equal(h.view().moreError, true);
-  assert.equal(h.view().history.history.items.length, 1);
+  assert.equal(h.view().history.history.items.length, 10);
   await h.more();
   assert.equal(h.view().moreError, false);
-  assert.deepEqual(h.historyCalls.slice(1).map(call => call.cursor), ["next", "next", "next"]);
-  assert.equal(h.view().history.history.items.length, 2);
+  assert.deepEqual(h.historyCalls.slice(1).map(call => call.cursor), [firstCursor, firstCursor, firstCursor]);
+  assert.equal(h.view().history.history.items.length, 11);
 });
 test("page errors distinguish temporary unavailability from revoked access", async t => {
   const h = harness(t);
@@ -131,8 +158,8 @@ test("page errors distinguish temporary unavailability from revoked access", asy
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });
 for (const [name, page] of [
-  ["different actor", history(["funding-0002"], null, "fixture-customer-b")],
-  ["expired proof", history(["funding-0002"], null, actor, now)],
+  ["different actor", history(["funding-0002"], false, "fixture-customer-b")],
+  ["expired proof", history(["funding-0002"], false, actor, now)],
 ]) {
   test("continuation conceals private data on " + name, async t => {
     const h = harness(t);
@@ -145,7 +172,7 @@ for (const [name, page] of [
 test("initial reads reject unavailable, denied, expired and cross-account evidence", async t => {
   const h = harness(t, [
     denied("unavailable"), denied("signed-out"), balance(actor, now), balance(), balance(),
-  ], [history(["funding-0001"], null, "fixture-customer-b"), denied("unavailable")]);
+  ], [history(["funding-0001"], false, "fixture-customer-b"), denied("unavailable")]);
   for (const expected of ["unavailable", "signed-out", "signed-out", "signed-out", "unavailable"]) {
     await h.refresh();
     assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied(expected) });
@@ -158,7 +185,7 @@ test("poll retains valid same-actor evidence only until both new reads settle", 
   h.tick(30000);
   await settle();
   assert.equal(h.view().history.history.items[0].fundingId, "funding-0001");
-  pending.resolve(history(["funding-0002"], null, actor, now + 180000));
+  pending.resolve(history(["funding-0002"], false, actor, now + 180000));
   await settle();
   assert.equal(h.view().history.history.items[0].fundingId, "funding-0002");
   assert.equal(h.view().history.expiresAt, now + 180000);
@@ -180,14 +207,14 @@ test("foreground deadline clears data, rejects late balance and permits refresh"
   assert.equal(h.view().history.history.items[0].fundingId, "funding-0002");
 });
 test("expiry conceals both balance and history", async t => {
-  const h = harness(t, [balance(actor, now + 15000)], [history(["funding-0001"], null, actor, now + 10000)]);
+  const h = harness(t, [balance(actor, now + 15000)], [history(["funding-0001"], false, actor, now + 10000)]);
   await h.refresh();
   h.tick(10000);
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });
 test("background and stop cancel owned work and discard late data", async t => {
   const pending = deferred();
-  const h = harness(t, [balance(), balance()], [history(["funding-0001"], "next"), pending.promise, history(["funding-0002"])]);
+  const h = harness(t, [balance(), balance()], [history(["funding-0001"], true), pending.promise, history(["funding-0002"])]);
   await h.refresh();
   await h.more();
   h.setActive(false);
@@ -233,33 +260,35 @@ test("a clock jump beyond confirmed expiry prevents continuation dispatch", asyn
 
 test("unchanged head poll retains older verified pages, cursor and original expiry", async t => {
   const h = harness(t, [balance(), balance(actor, now + 180000)], [
-    history(["funding-0001"], "next"),
-    history(["funding-0002"], "older", actor, now + 90000),
-    history(["funding-0001"], "next", actor, now + 180000),
-    history(["funding-0003"], null, actor, now + 170000),
+    history(["funding-0001"], true),
+    history(["funding-0002"], true, actor, now + 90000),
+    history(["funding-0001"], true, actor, now + 180000),
+    history(["funding-0003"], false, actor, now + 170000),
   ]);
   await h.refresh();
   await h.more();
   h.tick(30000);
   await settle();
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "funding-0002"]);
-  assert.equal(h.view().history.history.nextCursor, "older");
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, ...secondIds]);
+  assert.equal(h.view().history.history.nextCursor, secondCursor);
   assert.equal(h.view().history.expiresAt, now + 90000);
   await h.more();
-  assert.equal(h.historyCalls.at(-1).cursor, "older");
-  assert.equal(h.view().history.history.items.length, 3);
+  assert.equal(h.historyCalls.at(-1).cursor, secondCursor);
+  assert.equal(h.view().history.history.items.length, 21);
   assert.equal(h.view().history.expiresAt, now + 90000);
 });
 
 for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "items"]) {
   test("changed first-page " + field + " discards old continuation", async t => {
-    const next = history(["funding-0001"], "next", actor, now + 180000);
-    if (field === "cursor") next.history.nextCursor = "replacement";
-    else if (field === "items") next.history.items.push(history(["funding-new"]).history.items[0]);
+    const next = history(["funding-0001"], true, actor, now + 180000);
+    if (field === "cursor") {
+      next.history.items.at(-1).fundingId = "a-000000";
+      next.history.nextCursor = cursorFor(next.history.items);
+    } else if (field === "items") next.history.items[0].fundingId = "funding-new";
     else next.history.items[0][field] = field === "amountYer" ? "1" :
-      field === "postedAt" ? "2026-11-27T00:00:00Z" : "funding-reversed";
+      field === "postedAt" ? "2026-11-29T00:00:00Z" : "funding-reversed";
     const h = harness(t, [balance(), balance(actor, now + 180000)], [
-      history(["funding-0001"], "next"), history(["funding-0002"], null), next,
+      history(["funding-0001"], true), history(["funding-0002"], false), next,
     ]);
     await h.refresh();
     await h.more();
@@ -270,20 +299,20 @@ for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "it
 }
 test("explicit refresh clears older pages even when first page matches", async t => {
   const h = harness(t, [balance(), balance()], [
-    history(["funding-0001"], "next"), history(["funding-0002"]), history(["funding-0001"], "next"),
+    history(["funding-0001"], true), history(["funding-0002"]), history(["funding-0001"], true),
   ]);
   await h.refresh();
   await h.more();
   await h.refresh();
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001"]);
-  assert.equal(h.view().history.history.nextCursor, "next");
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), firstIds);
+  assert.equal(h.view().history.history.nextCursor, firstCursor);
 });
 
 test("an elapsed refresh budget rejects a balance even before its timer callback", async t => {
   let clock = 0;
   t.mock.method(performance, "now", () => clock);
   const pending = deferred();
-  const h = harness(t, [pending.promise, balance()], [history(["fresh"])]);
+  const h = harness(t, [pending.promise, balance()], [history(["funding-fresh"])]);
   await h.refresh();
   clock = 12000;
   pending.resolve(balance());
@@ -292,7 +321,7 @@ test("an elapsed refresh budget rejects a balance even before its timer callback
   assert.equal(h.historyCalls.length, 0);
   assert.equal(h.balanceCalls[0].signal.aborted, true);
   await h.refresh();
-  assert.equal(h.view().history.history.items[0].fundingId, "fresh");
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
 });
 
 test("an elapsed refresh budget rejects late history after balance admission", async t => {
@@ -303,7 +332,7 @@ test("an elapsed refresh budget rejects late history after balance admission", a
   await h.refresh();
   assert.equal(h.view().balance.kind, "ready");
   clock = 12000;
-  pending.resolve(history(["late"]));
+  pending.resolve(history(["funding-late"]));
   await settle();
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
   assert.equal(h.historyCalls[0].signal.aborted, true);
@@ -314,17 +343,17 @@ test("an elapsed continuation budget preserves only confirmed history and permit
   t.mock.method(performance, "now", () => clock);
   const pending = deferred();
   const h = harness(t);
-  h.histories.push(pending.promise, history(["retry"]));
+  h.histories.push(pending.promise, history(["funding-retry"]));
   await h.refresh();
   await h.more();
   clock = 12000;
-  pending.resolve(history(["late"]));
+  pending.resolve(history(["funding-late"]));
   await settle();
   assert.equal(h.view().moreError, true);
   assert.equal(h.historyCalls[1].signal.aborted, true);
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001"]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), firstIds);
   await h.more();
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-0001", "retry"]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-retry"]);
 });
 
 test("silent refresh cannot dispatch after the confirmed session expires before its timer runs", async t => {
@@ -350,7 +379,7 @@ test("a failed continuation cannot retain expired owner evidence before the expi
 });
 
 test("accumulated owner history rejects conflicting or missing originals across pages", async t => {
-  const first = history(["funding-reversal"], "next");
+  const first = history(["funding-reversal"], true);
   first.history.items[0].reversesFundingId = "funding-original";
   const wrong = history(["funding-original"]);
   wrong.history.items[0].amountYer = "1";
@@ -363,10 +392,24 @@ test("accumulated owner history rejects conflicting or missing originals across 
   for (let i = 0; i < 3; i++) {
     await h.more();
     assert.equal(h.view().moreError, true);
-    assert.equal(h.view().history.history.nextCursor, "next");
-    assert.equal(h.view().history.history.items.length, 1);
+    assert.equal(h.view().history.history.nextCursor, first.history.nextCursor);
+    assert.equal(h.view().history.history.items.length, 10);
   }
   await h.more();
   assert.equal(h.view().moreError, false);
-  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), ["funding-reversal", "funding-original"]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...first.history.items.map(item => item.fundingId), "funding-original"]);
+});
+
+test("a newer continuation is rejected without losing the confirmed prefix", async t => {
+  const h = harness(t);
+  const newer = history(["funding-newer"]);
+  newer.history.items[0].postedAt = "2026-11-29T00:00:00Z";
+  h.histories.push(newer, history(["funding-0002"]));
+  await h.refresh();
+  await h.more();
+  assert.equal(h.view().moreError, true);
+  assert.deepEqual(h.view().history.history, firstPage);
+  await h.more();
+  assert.equal(h.view().moreError, false);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0002"]);
 });

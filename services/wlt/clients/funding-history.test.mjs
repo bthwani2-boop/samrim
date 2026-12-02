@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isIdentityActorId } from "@bthwani/identity";
-import { parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+import { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
@@ -197,4 +197,29 @@ test("visible funding reversals preserve the original journal identity, amount a
     [{ ...original, postedAt: stamp }, reversal],
   ];
   for (const items of invalid) assert.throws(() => parseCustomerFundingHistory(page(items)), { status: 502 });
+});
+
+test("accumulated funding history admits only the exact descending continuation", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: stamp,
+  }));
+  const nextCursor = Buffer.from(stamp + "|" + items.at(-1).fundingId).toString("base64url");
+  const first = parseCustomerFundingHistory({ ...page(items), hasMore: true, nextCursor });
+  const good = parseCustomerFundingHistory(page([older]), nextCursor);
+  assert.deepEqual(mergeCustomerFundingHistory(first, good), page([...items, older]));
+  // A separately valid first page is not necessarily a valid continuation.
+  const newer = parseCustomerFundingHistory(page([{ ...older, postedAt: "2026-11-21T00:00:00Z" }]));
+  assert.throws(() => mergeCustomerFundingHistory(first, newer), { status: 502 });
+});
+
+test("funding accumulation rejects forged continuation boundaries and repeated keys", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: stamp,
+  }));
+  const nextCursor = Buffer.from(stamp + "|" + items.at(-1).fundingId).toString("base64url");
+  const first = parseCustomerFundingHistory({ ...page(items), hasMore: true, nextCursor });
+  const good = parseCustomerFundingHistory(page([older]), nextCursor);
+  assert.throws(() => mergeCustomerFundingHistory({ ...first, nextCursor: cursor }, good), { status: 502 });
+  assert.throws(() => mergeCustomerFundingHistory(first, page([items[0]])), { status: 502 });
+  assert.deepEqual(mergeCustomerFundingHistory(first, page([])), page(items));
 });

@@ -108,24 +108,15 @@ function assertFundingRelationships(items: readonly CustomerFundingTransaction[]
   }
 }
 
-// Both inputs are previously admitted owner receipts. The caller retains
-// session and expiry authority; this function owns only financial history.
-export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
-  if (!current.hasMore || current.nextCursor === null || next.nextCursor === current.nextCursor ||
-      next.actorId !== current.actorId || next.currency !== current.currency) throw new WltReadError(502);
-  const items = [...current.items, ...next.items];
-  assertFundingRelationships(items, !next.hasMore);
-  return { ...next, items };
-}
-
-function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
+// One sequence admission for bounded owner pages and accumulated history.
+function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: boolean): CustomerFundingHistory {
   const { actorId, currency, items: rawItems, hasMore, nextCursor } =
     exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
   if (!isIdentityActorId(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
-  const entries = exactArray(rawItems, 0, 10);
-  if (hasMore ? typeof nextCursor !== "string" || entries.length !== 10 : nextCursor !== null) {
-    throw new WltReadError(502);
-  }
+  const entries = exactArray(rawItems, 0, accumulated ? Number.MAX_SAFE_INTEGER : 10);
+  if (hasMore
+    ? typeof nextCursor !== "string" || entries.length === 0 || entries.length % 10 !== 0
+    : nextCursor !== null) throw new WltReadError(502);
 
   const items: CustomerFundingTransaction[] = [];
   let previous = boundary;
@@ -135,14 +126,29 @@ function parsePage(value: unknown, boundary: FundingKey | null): CustomerFunding
     items.push(transaction);
     previous = key;
   }
-  assertFundingRelationships(items, boundary === null && !hasMore);
   if (hasMore) {
-    if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) {
-      throw new WltReadError(502);
-    }
+    if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeCursor(previous)) throw new WltReadError(502);
     return { actorId, currency, items, hasMore, nextCursor };
   }
   return { actorId, currency, items, hasMore, nextCursor: null };
+}
+
+// Independently valid pages may not form a valid continuation. Bind the
+// next sequence to the actual accumulated tail, then validate all relationships.
+export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
+  const prefix = admitHistory(current, null, true);
+  if (!prefix.hasMore || prefix.nextCursor === null) throw new WltReadError(502);
+  const continuation = admitHistory(next, decodeCursor(prefix.nextCursor, 502), false);
+  if (continuation.actorId !== prefix.actorId || continuation.currency !== prefix.currency) throw new WltReadError(502);
+  const items = [...prefix.items, ...continuation.items];
+  assertFundingRelationships(items, !continuation.hasMore);
+  return { ...continuation, items };
+}
+
+function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
+  const result = admitHistory(value, boundary, false);
+  assertFundingRelationships(result.items, boundary === null && !result.hasMore);
+  return result;
 }
 
 export function parseCustomerFundingHistory(value: unknown, requestedCursor?: string): CustomerFundingHistory {
