@@ -17,6 +17,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | Task | Consult first |
 | --- | --- |
 | Auth, sessions, privacy, native security | [Security](#p0-security-and-supply-chain) |
+| Optional model-assisted product features, tools, privacy, cost and failure | [Security](#p0-security-and-supply-chain), [Data and finance](#p0-data-and-financial-integrity) |
 | API design, compatibility, errors | [Contracts](#p0-service-contracts) |
 | Money, ledger, transactions, retry, concurrency | [Data and finance](#p0-data-and-financial-integrity) |
 | Code quality, CI, regression prevention | [Engineering](#p1-software-engineering-and-architecture), [Security](#p0-security-and-supply-chain) |
@@ -35,6 +36,8 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | [OWASP MASVS](https://masvs.owasp.org/) — mobile verification standard | Native storage, network, auth, privacy, platform interactions; test device behavior. | Does not replace backend authorization or native platform guidance. |
 | [NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final) — secure development framework | Threats, dependency and vulnerability handling, secure releases; integrate into existing lifecycle. | Risk-proportionate, not another administrative lifecycle. |
 | [SLSA](https://slsa.dev/spec/) — supply-chain specification | CI/build provenance, artifact integrity and trust; verify actual provenance. | Do not claim a level without evidence or add a build service without need. |
+| [NIST AI 600-1](https://doi.org/10.6028/NIST.AI.600-1) — AI RMF 1.0 generative AI profile (2024) | Risk identification, evaluation, monitoring and lifecycle controls for admitted model-assisted capabilities; compare with actual product outcomes. | Voluntary guidance, not a model mandate, certification, or new governance process. |
+| [OWASP Top 10 for LLM and Gen AI applications (2025)](https://genai.owasp.org/llm-top-10/) — risk and mitigation guide | Direct and indirect prompt injection, data disclosure, unsafe output, excessive agency and unbounded consumption; derive adversarial tests at actual trust and resource boundaries. | Model instructions alone cannot enforce authority; use existing owner controls and proof. No provider, budget, or activation admission. |
 
 ## P0 Service contracts
 
