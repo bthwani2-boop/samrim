@@ -29,7 +29,7 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
   if (request.headers.has("Content-Encoding")) return reject(400);
   const actor = readCustomerContext(request);
   if (!actor) return reject(400);
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);

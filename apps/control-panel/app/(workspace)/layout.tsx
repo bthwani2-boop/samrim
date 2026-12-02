@@ -5,7 +5,7 @@ import OperatorWorkspaceGate from "../../src/features/access/operator-workspace-
 import { findWorkspaceEntry } from "../../src/features/navigation/workspace-registry";
 import { canEnterOperatorWorkspace } from "../../src/features/session/operator-permissions";
 import { currentOperatorAccessState, currentOriginalOperatorPermissionState } from "../../src/server/current-operator-access";
-import { OPERATOR_REFRESH_COOKIE, resolveIsolatedOperatorConfig } from "../../src/server/operator-passkey-config";
+import { operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../src/server/operator-passkey-config";
 
 // The proxy overwrites x-bthwani-route with the actual URL (not a client claim).
 // The session and each effective scope are read from Identity on every request.
@@ -25,7 +25,7 @@ export default async function OperatorWorkspaceLayout({ children }: Readonly<{ c
   const signedOut = state.status === "signed-out" || (originalRequired && originalOperator.status === "signed-out");
   const recoverable = signedOut && config !== null &&
     requestHeaders.get("host") === new URL(config.browserOrigin).host &&
-    isIdentityCredential((await cookies()).get(OPERATOR_REFRESH_COOKIE)?.value ?? "");
+    isIdentityCredential((await cookies()).get(operatorCredentialNames(config).refresh)?.value ?? "");
   if (!allowed) return <OperatorWorkspaceGate hasWorkspace={!signedOut && Boolean(access?.grants.length)}
     identityUnavailable={state.status === "unavailable" || (originalRequired && originalOperator.status === "unavailable")}
     recoverable={recoverable} />;

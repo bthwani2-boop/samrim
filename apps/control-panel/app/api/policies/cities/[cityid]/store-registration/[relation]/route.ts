@@ -1,10 +1,9 @@
 import { changeOperatorStoreRegistrationPolicy, DshPublicError, getOperatorStoreRegistrationPolicy, isPublicId, listOperatorStoreRegistrationPolicyHistory, type OperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
-import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { currentOperatorAccessState } from "../../../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
+import { currentOperatorAccessState, currentOperatorCredential } from "../../../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "../../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../../../../src/server/request-security";
 
@@ -58,7 +57,7 @@ async function forward(request: NextRequest, context: Context, mutation: boolean
     request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) {
     return replyError("FORBIDDEN", 403);
   }
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+  const bearer = await currentOperatorCredential();
   if (!isIdentityCredential(bearer)) return replyError("UNAUTHORIZED", 401);
   const historyMatch = !mutation && new URL(request.url).search ?
     historyQuery.exec(new URL(request.url).search) : null;

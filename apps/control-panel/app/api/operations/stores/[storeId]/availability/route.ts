@@ -1,8 +1,7 @@
 import { DshPublicError, isPublicId, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
-import { cookies } from "next/headers";
-import { currentOperatorAccessState } from "../../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, isTrustedOperatorRequest, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
+import { currentOperatorAccessState, currentOperatorCredential } from "../../../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin, isTrustedOperatorRequest, resolveIsolatedOperatorConfig } from "../../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody } from "../../../../../../src/server/operator-passkey-transport";
 import { privateResponseHeaders as privateHeaders } from "../../../../../../src/server/request-security";
 
@@ -35,7 +34,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ st
       !admitsJSONMediaType(request.headers)) {
     return failure(400, "INVALID_REQUEST");
   }
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+  const bearer = await currentOperatorCredential();
   if (!bearer) return failure(401, "UNAUTHENTICATED");
   const state = await currentOperatorAccessState();
   if (state.status !== "verified") {

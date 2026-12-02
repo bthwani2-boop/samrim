@@ -6,10 +6,10 @@ import {type CaptainStandingStatus,
   captainStandingStatuses, changeOperatorCaptainStanding, DshPublicError, getOperatorCaptainStanding, isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings, operatorCaptainStandingChangeFrom,
 } from "@bthwani/dsh";
-import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { currentOperatorCredential } from "../current-operator-access";
 import { readOperatorAccessState } from "../operator-passkey-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "../operator-passkey-config";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "../operator-passkey-config";
 import { boundedRequestBody } from "../operator-passkey-transport";
 
 const error = (code: string, status: number) => NextResponse.json({ code }, { status, headers: privateHeaders });
@@ -46,7 +46,7 @@ export async function handleCaptainStandingRequest(request: Request, actorId?: s
   if (!captainStandingStatuses.includes(status as CaptainStandingStatus) ||
     (limit !== null && !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit)) ||
     (cursor !== null && !isOperatorCaptainCursor(cursor, status as CaptainStandingStatus))) return error("INVALID_REQUEST", 400);
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+  const bearer = await currentOperatorCredential();
   if (!isIdentityCredential(bearer)) return error("UNAUTHORIZED", 401);
   const state = await readOperatorAccessState(config, bearer);
   if (state.status !== "verified") return state.status === "signed-out"

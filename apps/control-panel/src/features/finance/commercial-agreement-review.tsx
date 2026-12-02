@@ -1,8 +1,7 @@
 import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "@bthwani/dsh";
 import { type CommercialAgreementReview, readOperatorCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
-import { cookies } from "next/headers";
-import { currentOperatorAccess } from "../../server/current-operator-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../server/operator-passkey-config";
+import { currentOperatorAccess, currentOperatorCredential } from "../../server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
@@ -41,7 +40,7 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
   if (storeId) {
     const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
     const wltOrigin = isolatedOperatorOrigin(process.env.OPERATOR_FINANCE_WLT_ORIGIN);
-    const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+    const bearer = await currentOperatorCredential();
     if (!bearer) {
       standing = { status: "denied" };
     } else if (!dshOrigin) {

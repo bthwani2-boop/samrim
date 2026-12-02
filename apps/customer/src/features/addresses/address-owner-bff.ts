@@ -57,7 +57,7 @@ export async function handleCustomerAddressOwner(request: Request, method: Metho
   } catch { return unavailable(); }
   const path = method === "SERVICEABILITY" ? "/api/customer-auth/serviceability" : "/api/customer-auth/addresses";
   if (!trustedCustomerRequest(request, config, method === "PUT" ? "PUT" : "GET", path, true)) return reject(403, "FORBIDDEN");
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400, "INVALID_REQUEST");
   if (!cookies.access) return reject(401, "UNAUTHORIZED");
   const expected = readCustomerContext(request);

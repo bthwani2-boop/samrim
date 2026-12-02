@@ -292,6 +292,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
   }));
   const port = await freePort();
   const base = `http://localhost:${port}`;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
 
   await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
     { cwd: panel, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true",
@@ -309,7 +310,15 @@ test("production Operator UI rechecks isolated Identity grants on every document
       "the standalone sign-in page must not expose workspace navigation");
     assert.doesNotMatch(guestHtml, /id="operator-bootstrap-proof"/,
       "a bootstrap opt-in cannot permit enrollment at an unapproved origin");
-    const retained = { cookie: `bthwani_operator_refresh=${refreshToken}` };
+    const foreignScope = "identity." + Buffer.from("http://127.0.0.1:3201").toString("hex") + ".";
+    const retired = { cookie: foreignScope + "bthwani_operator_refresh=" + refreshToken +
+      "; bthwani_operator_session=" + token };
+    const foreignEntry = await fetch(base + "/api/auth/session", { headers: retired });
+    assert.equal(foreignEntry.status, 401);
+    assert.equal(foreignEntry.headers.get("set-cookie"), null);
+    assert.equal(refreshCalls, 0, "another environment's refresh cannot dispatch to the selected owner");
+
+    const retained = { cookie: `${cookiePrefix}bthwani_operator_refresh=${refreshToken}` };
     const recoveryEntry = await fetch(`${base}/`, { headers: retained, signal: AbortSignal.timeout(7000) });
     assert.equal(recoveryEntry.status, 200);
     const recoveryHtml = await recoveryEntry.text();
@@ -330,9 +339,9 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.equal(recoveredBody.originalOperator, false);
     assert.doesNotMatch(JSON.stringify(recoveredBody), new RegExp(nextRefreshToken));
     const recoveredCookies = recoveredSession.headers.getSetCookie();
-    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
-    assert.ok(recoveredCookies.some(value => value.startsWith(`bthwani_operator_session=${token};`) && /httponly/i.test(value)));
-    const invalidRefresh = { cookie: `bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` };
+    assert.ok(recoveredCookies.some(value => value.startsWith(`${cookiePrefix}bthwani_operator_refresh=${nextRefreshToken};`) && /httponly/i.test(value)));
+    assert.ok(recoveredCookies.some(value => value.startsWith(`${cookiePrefix}bthwani_operator_session=${token};`) && /httponly/i.test(value)));
+    const invalidRefresh = { cookie: `${cookiePrefix}bthwani_operator_refresh=${Buffer.alloc(32, 10).toString("base64url")}` };
     malformedRefreshRejection = true;
     const uncertainRecovery = await fetch(`${base}/api/auth/session`, { headers: invalidRefresh });
     assert.equal(uncertainRecovery.status, 503, "malformed rejection cannot prove credential invalidity");
@@ -396,7 +405,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.match(cookie, /httponly/i, "Identity bearer must remain server-managed");
     assert.match(cookie, /samesite=strict/i);
     const sessionReadback = await fetch(`${base}/api/auth/session`, {
-      headers: { cookie: `bthwani_operator_session=${token}` }, signal: AbortSignal.timeout(7000),
+      headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}` }, signal: AbortSignal.timeout(7000),
     });
     assert.equal(sessionReadback.status, 200);
     const verifiedSession = await sessionReadback.json();
@@ -407,7 +416,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.doesNotMatch(JSON.stringify(verifiedSession), new RegExp(token));
 
     const signedInRoot = await fetch(`${base}/`, {
-      headers: { cookie: `bthwani_operator_session=${token}` },
+      headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       redirect: "manual", signal: AbortSignal.timeout(7000),
     });
     assert.equal(signedInRoot.status, 307);
@@ -415,7 +424,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     async function read(route, extra = {}) {
       const response = await fetch(base + route, {
-        headers: { cookie: `bthwani_operator_session=${token}`, ...extra },
+        headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}`, ...extra },
         cache: "no-store", signal: AbortSignal.timeout(7000),
       });
       const html = await response.text();
@@ -444,7 +453,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const permissionRoute = "/api/access/operators/synthetic-target/permissions/operations";
     const permissionAttempt = () => fetch(base + permissionRoute, {
       method: "PATCH",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}`,
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}`,
         "X-BThwani-Operator": "operator-synthetic" },
       body: new URLSearchParams({ state: "ACTIVE", expectedVersion: "0",
         operationId: "synthetic-op-001", reason: "isolated authority check only" }),
@@ -578,7 +587,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const verticalEndpoint="/api/catalog/verticals/grocery";
     const verticalCommand={operationId:"vertical-change-001",expectedVersion:1,active:false,reason:"Reviewed"};
     const writeVertical=(body=JSON.stringify(verticalCommand),extra={})=>fetch(base+verticalEndpoint,{
-      method:"PUT",headers:{cookie:`bthwani_operator_session=${token}`,origin:base,"content-type":"application/json","X-BThwani-Operator":"operator-synthetic",...extra},body,signal:AbortSignal.timeout(12000),
+      method:"PUT",headers:{cookie:`${cookiePrefix}bthwani_operator_session=${token}`,origin:base,"content-type":"application/json","X-BThwani-Operator":"operator-synthetic",...extra},body,signal:AbortSignal.timeout(12000),
     });
     assert.equal((await writeVertical(undefined,{origin:"http://attacker.invalid"})).status,400);
     assert.equal((await writeVertical(undefined,{"X-BThwani-Operator":"other"})).status,403);
@@ -608,7 +617,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     const categoryEndpoint = "/api/catalog/verticals/grocery/categories/category-01";
     const categoryCommand = { operationId: "category-change-001", expectedVersion: 1, parentId: null, name: "تصنيف معدّل", active: true, reason: "Reviewed" };
     const writeCategory = (body = JSON.stringify(categoryCommand), extra = {}) => fetch(base + categoryEndpoint, {
-      method: "PUT", headers: { cookie: `bthwani_operator_session=${token}`, origin: base, "content-type": "application/json",
+      method: "PUT", headers: { cookie: `${cookiePrefix}bthwani_operator_session=${token}`, origin: base, "content-type": "application/json",
         "X-BThwani-Operator": "operator-synthetic", ...extra }, body, signal: AbortSignal.timeout(12000),
     });
     assert.equal((await writeCategory(undefined, { origin: "http://attacker.invalid" })).status, 400);
@@ -720,14 +729,14 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     const rejected = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: "http://attacker.invalid", cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: "http://attacker.invalid", cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(rejected.status, 400, "cross-origin logout must not revoke a session");
     assert.equal(revokeCalls, 0);
 
     const withBody = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       body: "unexpected payload",
     });
     assert.equal(withBody.status, 400, "logout must reject a non-empty body");
@@ -736,7 +745,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
     ownerAvailable = false;
     const unconfirmed = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(unconfirmed.status, 503, "Identity outage must not be reported as a successful logout");
     assert.equal(unconfirmed.headers.get("set-cookie"), null, "unknown revocation retains the retry credential");
@@ -747,7 +756,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
       revokeReply = mode;
       const unknown = await fetch(`${base}/api/auth/session`, {
         method: "POST",
-        headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+        headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
       });
       assert.equal(unknown.status, 503, mode);
       assert.equal(unknown.headers.get("set-cookie"), null, mode);
@@ -757,7 +766,7 @@ test("production Operator UI rechecks isolated Identity grants on every document
 
     const logout = await fetch(`${base}/api/auth/session`, {
       method: "POST",
-      headers: { origin: base, cookie: `bthwani_operator_session=${token}` },
+      headers: { origin: base, cookie: `${cookiePrefix}bthwani_operator_session=${token}` },
     });
     assert.equal(logout.status, 204, "browser logout must invoke Identity revocation");
     assert.match(logout.headers.get("set-cookie") ?? "", /bthwani_operator_session=;/);

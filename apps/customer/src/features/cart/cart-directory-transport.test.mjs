@@ -7,6 +7,7 @@ import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "synthetic-customer";
 const token = Buffer.alloc(32, 14).toString("base64url");
 const browser = "http://localhost:18101";
@@ -21,7 +22,7 @@ function json(value, status = 200) {
 function request(query = "", extra = {}) {
   return new Request(browser + path + query, { headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId, ...extra,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId, ...extra,
   } });
 }
 async function listen(t, handler) {
@@ -93,7 +94,7 @@ test("directory denies invalid selectors, destination, credentials and role befo
     assert.equal((await GET(request("", extra))).status, 403);
   }
   assert.equal((await GET(request("", { Cookie: "" }))).status, 401);
-  assert.equal((await GET(request("", { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request("", { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   assert.equal((await GET(request("", { "X-Customer-Context": "other" }))).status, 403);
   f.setRole("merchant");
   assert.equal((await GET(request())).status, 403);

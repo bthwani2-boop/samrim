@@ -10,6 +10,7 @@ import { pendingCartChange } from "./cart-session.ts";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "customer-cart-test", storeId = "store-a", token = Buffer.alloc(32, 14).toString("base64url");
 const browser = "http://localhost:18101";
 const route = "/api/customer-auth/cart";
@@ -23,7 +24,7 @@ const json = (value, status = 200) => Response.json(value, { status, headers: { 
 const signal = () => AbortSignal.timeout(5000);
 function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
   return new Request(browser + path, { method, headers: {
-    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName + "=" + token,
+    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName(cookieOwner()) + "=" + token,
     "X-Customer-Context": actorId, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extra,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }

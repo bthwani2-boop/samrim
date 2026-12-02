@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
-import { identityOperations as ids, revokePersistentIdentitySession } from "@bthwani/identity";
+import { identityOperations as ids, isolatedIdentityCredentialKey, revokePersistentIdentitySession } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
@@ -18,8 +18,8 @@ const signal = () => new AbortController().signal;
 const expiry = n => new Date(Date.now() + n * 1000).toISOString();
 const session = (role = "merchant", actorId = actor, seconds = 600) => ({ role, actorId, sessionExpiresAt: expiry(seconds) });
 const cookie = (origin, key, actorId = actor) => key + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(actorId);
-const name = "bthwani_merchant_admission";
-const pair = (origin, a = access, r = refresh) => name + "=" + cookie(origin, a) + "; " + name + ".refresh=" + cookie(origin, r);
+const name = () => isolatedIdentityCredentialKey(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN, "bthwani_merchant_admission");
+const pair = (origin, a = access, r = refresh) => name() + "=" + cookie(origin, a) + "; " + name() + ".refresh=" + cookie(origin, r);
 const key = "bthwani.merchant.synthetic-admission.v1";
 const request = (method = "GET", query = "", data, saved, context, overrides = {}) => new Request(
   browser + "/api/admission" + (query ? "?" + query : ""), {
@@ -167,8 +167,8 @@ test("browser boundary rejects foreign authority, unbound or ambiguous credentia
     { Authorization: "Bearer caller" }, { "X-Actor-Id": other }, { Forwarded: "host=foreign.invalid" }]) {
     assert.equal((await GET(request("GET", "", undefined, saved, undefined, h))).status, 403);
   }
-  for (const c of [name + "=" + access, saved + "; " + name + "=" + cookie(f.origin, access),
-    pair("http://127.0.0.1:18103"), name + "=" + cookie(f.origin, access) + "; " + name + ".refresh=" + cookie(f.origin, refresh, other)]) {
+  for (const c of [name() + "=" + access, saved + "; " + name() + "=" + cookie(f.origin, access),
+    pair("http://127.0.0.1:18103"), name() + "=" + cookie(f.origin, access) + "; " + name() + ".refresh=" + cookie(f.origin, refresh, other)]) {
     const rejected = await GET(request("GET", "", undefined, c));
     assert.equal(rejected.status, 400);
     assert.deepEqual(await rejected.json(), { code: "SESSION_BINDING_UNVERIFIED" });
@@ -216,7 +216,7 @@ test("browser login issues bound HttpOnly credentials and GET never rotates; log
 test("browser renewal cannot replace the actor bound to a refresh-only cookie", async t => {
   const f = await fixture(t);
   f.rotateActor(other);
-  const response = await POST(request("POST", "", { refresh: true }, name + ".refresh=" + cookie(f.origin, refresh)));
+  const response = await POST(request("POST", "", { refresh: true }, name() + ".refresh=" + cookie(f.origin, refresh)));
   assert.equal(response.status, 403);
   assert.equal(f.family(), null);
   assert.ok(response.headers.getSetCookie().every(c => c.includes("Max-Age=0")));
@@ -546,7 +546,7 @@ test("native owner verification rejects a stored binding for a different actor b
 test("Merchant Web context preserves the verified Unicode actor across cookies, native Headers and owner dispatch", async t => {
   const unicode = "تاجر😀%";
   const f = await fixture(t, unicode);
-  const saved = name + "=" + cookie(f.origin, access, unicode);
+  const saved = name() + "=" + cookie(f.origin, access, unicode);
   const encoded = encodeURIComponent(unicode);
   for (const invalid of ["%", "%FF", "%66ixture-merchant-a", encoded.toLowerCase(), encoded + ",foreign"]) {
     const reply = await GET(request("GET", "stores=mine", undefined, saved, invalid));
@@ -628,7 +628,7 @@ test("Merchant browser denies oversized actor contexts before contacting either 
   const oversized = "ش".repeat(65);
   for (const [saved, context] of [
     [pair(f.origin), encodeURIComponent(oversized)],
-    [name + "=" + cookie(f.origin, access, oversized), actor],
+    [name() + "=" + cookie(f.origin, access, oversized), actor],
   ]) {
     assert.equal((await GET(request("GET", "stores=mine", undefined, saved, context))).status, 400);
   }
@@ -808,7 +808,7 @@ test("merchant explicit installed recovery clears the same known incomplete nati
 
 test("merchant recovery selector is explicit and exclusive of verified actor context", async t => {
   const f = await fixture(t);
-  const saved = name + ".refresh=" + cookie(f.origin, refresh);
+  const saved = name() + ".refresh=" + cookie(f.origin, refresh);
   for (const [query, context] of [["recovery=installed&recovery=installed", undefined],
     ["recovery=installed&extra=1", undefined], ["recovery=installed", actor], ["recovery=unknown", undefined]]) {
     const rejected = await DELETE(request("DELETE", query, undefined, saved, context));
@@ -893,4 +893,17 @@ test("merchant revoked access requires explicit installed recovery of the origin
   assert.equal(f.family(), null);
   await native.signOut(signal(), null);
   assert.equal(saved.values.size, 0);
+});
+
+test("legacy and foreign environment cookie names never reach the current merchant owner", async t => {
+  const f = await fixture(t);
+  const prior = "http://127.0.0.1:3201";
+  const old = isolatedIdentityCredentialKey(prior, "bthwani_merchant_admission") + "=" + cookie(prior, access) +
+    "; bthwani_merchant_admission=" + access;
+  const result = await GET(request("GET", "", undefined, old));
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { enabled: true, session: null, renewalRequired: false });
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.commerce, []);
 });

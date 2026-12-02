@@ -26,7 +26,7 @@ export async function POST(request: Request): Promise<Response> {
   if (query.size !== 1 || !store || !isPublicId(store) || request.headers.has("Content-Encoding")) return reject(400);
   const expected = readCustomerContext(request);
   if (!expected) return reject(400);
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);

@@ -33,7 +33,7 @@ export async function GET(request: Request): Promise<Response> {
   if (query.size !== (after === null ? 0 : 1) || (after !== null && !isPublicId(after))) return reject(400);
   const expected = readCustomerContext(request);
   if (!expected) return reject(400);
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);

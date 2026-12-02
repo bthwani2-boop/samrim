@@ -12,8 +12,8 @@ type Grant = Readonly<{ refreshToken: string; refreshExpiresAt: string }>;
 type Session = identity.VerifiedIdentitySession;
 type Data = Record<string, unknown>;
 const path = "/api/admission";
-const accessCookie = "bthwani_merchant_admission";
-const refreshCookie = accessCookie + ".refresh";
+function accessCookieName(target: Config) { return identity.isolatedIdentityCredentialKey(target.identity, "bthwani_merchant_admission"); }
+function refreshCookieName(target: Config) { return accessCookieName(target) + ".refresh"; }
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
 const failure = (code: string, status: number) => json({ code }, status);
@@ -81,6 +81,7 @@ function boundCredential(value: string, target: Config): { token: string; actorI
   } catch { return null; }
 }
 function cookies(request: Request, target: Config): Cookies | null {
+  const accessCookie = accessCookieName(target), refreshCookie = refreshCookieName(target);
   const raw = request.headers.get("Cookie") ?? "";
   if (raw.length > 8192) return null;
   const values = new Map<string, { token: string; actorId: string }>();
@@ -102,10 +103,10 @@ function seconds(expiry: string) {
 function cookie(name: string, value: string, lifetime: number) {
   return name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=" + lifetime;
 }
-function credentials(response: Response, target?: Config, session?: Session, bearer = "", grant?: Grant) {
+function credentials(response: Response, target: Config, session?: Session, bearer = "", grant?: Grant) {
   const binding = target && session ? "|" + encodeURIComponent(target.identity) + "|" + encodeURIComponent(session.actorId) : "";
-  response.headers.append("Set-Cookie", cookie(accessCookie, bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
-  response.headers.append("Set-Cookie", cookie(refreshCookie, grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(accessCookieName(target), bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(refreshCookieName(target), grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
   return response;
 }
 function sessionReceipt(target: Config, session: Session, bearer: string, grant: Grant, login: boolean) {
@@ -158,13 +159,13 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
     try { before = await current(target, saved.access, signal, saved.actorId); }
     catch (error) { if (!revoked(error)) throw error; }
   }
-  if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)));
+  if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)), target);
   if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
   signal.throwIfAborted();
   let rotated: identity.RotatedIdentitySession;
   try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
   catch (error) {
-    if (revoked(error)) return credentials(json(state(true, null)));
+    if (revoked(error)) return credentials(json(state(true, null)), target);
     throw error;
   }
   try {
@@ -173,7 +174,7 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
     return sessionReceipt(target, session, rotated.accessToken, rotated, false);
   } catch (error) {
     await cleanup(target, rotated.accessToken, rotated.refreshToken);
-    return credentials(ownerFailure(error, true));
+    return credentials(ownerFailure(error, true), target);
   }
 }
 async function sessionRequest(request: Request, method: Method, target: Config, saved: Cookies, signal: AbortSignal, expectedActorId?: string | null) {
@@ -201,7 +202,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
     signal.throwIfAborted();
     if (refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
     if (access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
-    return credentials(new Response(null, { status: 204, headers }));
+    return credentials(new Response(null, { status: 204, headers }), target);
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
   const input = record(await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 512, timeoutMs: 2000 }));

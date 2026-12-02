@@ -25,7 +25,7 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
   const id = query.get("eventId"), after = query.get("after");
   if (method === "POST" ? query.size !== 1 || !isNotificationId(id) :
       id !== null || query.size !== (after === null ? 0 : 1) || (after !== null && !isNotificationId(after))) return reject(400, "INVALID_REQUEST");
-  const expected = readCustomerContext(request), cookies = readCustomerCookies(request);
+  const expected = readCustomerContext(request), cookies = readCustomerCookies(request, config.owner);
   if (!expected || !cookies) return reject(400, "INVALID_REQUEST");
   if (!cookies.access) return reject(401, "UNAUTHORIZED");
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);

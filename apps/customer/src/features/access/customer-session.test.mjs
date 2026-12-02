@@ -7,6 +7,7 @@ import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./cus
 import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
 import { customerWebConfig, readCustomerContext, trustedCustomerRequest } from "./customer-web-boundary.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const browser = "http://localhost:18101";
 const token = n => Buffer.alloc(32, n).toString("base64url");
 const access = token(1);
@@ -17,7 +18,7 @@ const ticket = "f".repeat(48);
 const actor = "fixture-customer-a";
 const expiry = seconds => new Date(Date.now() + seconds * 1000).toISOString();
 const session = (seconds = 600, actorId = actor, role = "customer") => ({ actorId, role, sessionExpiresAt: expiry(seconds) });
-const cookiePair = (a = access, r = refresh) => customerCookieName + "=" + a + "; " + customerRefreshCookieName + "=" + r;
+const cookiePair = (a = access, r = refresh) => customerCookieName(cookieOwner()) + "=" + a + "; " + customerRefreshCookieName(cookieOwner()) + "=" + r;
 const signal = () => new AbortController().signal;
 
 function request(method = "GET", data, cookie, overrides = {}, url = browser + "/api/customer-auth") {
@@ -106,12 +107,12 @@ async function fixture(t) {
 }
 
 test("cookie admission rejects ambiguity and noncanonical credentials", () => {
-  assert.deepEqual(readCustomerCookies(request()), { access: null, refresh: null });
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair())), { access, refresh });
-  for (const value of [customerCookieName, customerCookieName + "=invalid", customerCookieName + "=" + token(1).slice(0, -1) + "B",
-    cookiePair() + "; " + customerCookieName + "=" + access, cookiePair() + "; " + customerRefreshCookieName + "=" + refresh,
-    customerCookieName + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
-    assert.equal(readCustomerCookies(request("GET", undefined, value)), null);
+  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null });
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh });
+  for (const value of [customerCookieName(cookieOwner()), customerCookieName(cookieOwner()) + "=invalid", customerCookieName(cookieOwner()) + "=" + token(1).slice(0, -1) + "B",
+    cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access, cookiePair() + "; " + customerRefreshCookieName(cookieOwner()) + "=" + refresh,
+    customerCookieName(cookieOwner()) + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
+    assert.equal(readCustomerCookies(request("GET", undefined, value), cookieOwner()), null);
   }
 });
 
@@ -128,7 +129,7 @@ test("disabled or foreign browser boundaries cannot call Identity", async t => {
     assert.equal((await POST(request("POST", { refresh: true }, cookiePair(), overrides))).status, 403);
   }
   assert.equal((await GET(request("GET", undefined, cookiePair(), {}, browser + "/api/customer-auth?x=1"))).status, 403);
-  assert.equal((await GET(request("GET", undefined, cookiePair() + "; " + customerCookieName + "=" + access))).status, 400);
+  assert.equal((await GET(request("GET", undefined, cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access))).status, 400);
   assert.equal((await DELETE(request("DELETE", { unexpected: true }, cookiePair()))).status, 400);
   assert.equal(owner.calls.length, 0);
 });
@@ -588,7 +589,7 @@ test("verified logout rejects a stale native actor without changing storage or I
 test("logout uses scoped refresh authority after access expiry without rotation or foreign revocation", async t => {
   for (const savedAccess of [undefined, token(6)]) {
     const f = await fixture(t);
-    const cookies = savedAccess === undefined ? customerRefreshCookieName + "=" + refresh : cookiePair(savedAccess);
+    const cookies = savedAccess === undefined ? customerRefreshCookieName(cookieOwner()) + "=" + refresh : cookiePair(savedAccess);
     f.foreignFamily("fixture-other");
     const wrong = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
     assert.equal(wrong.status, 409);
@@ -713,4 +714,16 @@ test("verified browser logout transports the exact actor under the existing cred
   await signOutCustomer(signal(), actor);
   assert.equal(locks, 7);
   assert.equal(f.family(), null);
+});
+
+test("foreign-environment and legacy browser cookies never reach the selected Identity owner", async t => {
+  const owner = await fixture(t);
+  const prior = "http://127.0.0.1:3201";
+  const old = customerCookieName(prior) + "=" + access + "; " +
+    customerRefreshCookieName(prior) + "=" + refresh + "; bthwani_customer_auth=" + access;
+  const result = await GET(request("GET", undefined, old));
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { enabled: true, session: null, renewalRequired: false });
+  assert.equal(result.headers.getSetCookie().length, 0);
+  assert.equal(owner.calls.length, 0);
 });

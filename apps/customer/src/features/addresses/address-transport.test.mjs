@@ -8,6 +8,7 @@ import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const browser = "http://localhost:18102";
 const path = "/api/customer-auth/addresses";
 const servicePath = "/api/customer-auth/serviceability";
@@ -27,7 +28,7 @@ const json = (res, status, body) => {
 function request(route = path, query = "", method = "GET", body, overrides = {}) {
   return new Request(browser + route + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
     ...(method === "PUT" ? { Origin: browser, "Content-Type": "application/json" } : {}), ...overrides,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
@@ -356,7 +357,7 @@ test("address BFF keeps Identity and operation-specific Commerce refusals separa
     assert.equal((await GET(request())).status, 503);
   }
   process.env.BTHWANI_ISOLATED_DSH_ORIGIN = f.dshOrigin;
-  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await GET(request(path, "", "GET", undefined, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   assert.equal((await GET(request(path, "", "GET", undefined, { "Content-Length": "1" }))).status, 400);
   assert.equal((await PUT(request(path, "?addressId=bad", "PUT", change))).status, 400);
   assert.equal(f.calls.length, 0);

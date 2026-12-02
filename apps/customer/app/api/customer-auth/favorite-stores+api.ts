@@ -33,7 +33,7 @@ async function handle(request: Request, method: "GET" | "PUT") {
       : favorite !== null || (store !== null && after !== null) || query.size !== (store !== null || after !== null ? 1 : 0))) {
     return failure(400, "INVALID_REQUEST");
   }
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return failure(400, "INVALID_REQUEST");
   if (!cookies.access) return failure(401, "UNAUTHORIZED");
   const expected = readCustomerContext(request);

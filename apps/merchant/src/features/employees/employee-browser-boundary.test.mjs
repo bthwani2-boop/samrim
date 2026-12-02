@@ -118,7 +118,7 @@ async function fixture(t) {
       else process.env[key] = value;
     }
   });
-  const saved = "bthwani_merchant_admission=" + token + "|" + encodeURIComponent(identity) + "|" + encodeURIComponent(actor);
+  const saved = "identity." + Buffer.from(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN).toString("hex") + ".bthwani_merchant_admission=" + token + "|" + encodeURIComponent(identity) + "|" + encodeURIComponent(actor);
   const request = (query, { method = "GET", context = actor, cookie = saved, body, headers = {} } = {}) =>
     new Request(browser + "/api/admission?" + query, {
       method,
@@ -167,7 +167,7 @@ test("employee browser rejects ambiguous selectors and unbound or foreign caller
   ]) await expectReply(await GET(f.request(query)), 400, { code: "INVALID_REQUEST" });
   await expectReply(await POST(f.request("employees=store-a&endState=NO_END_DATE", { method: "POST", body: registration })), 400, { code: "INVALID_REQUEST" });
   await expectReply(await GET(f.request("employees=store-a", { cookie: null })), 401, { code: "UNAUTHORIZED" });
-  await expectReply(await GET(f.request("employees=store-a", { cookie: "bthwani_merchant_admission=" + token })), 400, { code: "INVALID_REQUEST" });
+  await expectReply(await GET(f.request("employees=store-a", { cookie: "identity." + Buffer.from(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN).toString("hex") + ".bthwani_merchant_admission=" + token })), 400, { code: "INVALID_REQUEST" });
   await expectReply(await GET(f.request("employees=store-a", { context: null })), 403, { code: "MERCHANT_CONTEXT_CHANGED" });
   await expectReply(await GET(f.request("employees=store-a", { headers: { "Sec-Fetch-Site": "cross-site" } })), 403, { code: "FORBIDDEN" });
   assert.deepEqual(f.identityCalls, []);

@@ -182,8 +182,9 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
   }));
   const port = await freePort();
   const base = `http://localhost:${port}`;
+  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
   const api = `${base}/api/policies/cities/${city}`;
-  const cookie = `bthwani_operator_session=${token}`;
+  const cookie = `${cookiePrefix}bthwani_operator_session=${token}`;
 
   async function call(url, init = {}) {
     return fetch(url, {
@@ -259,7 +260,7 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
       reason: "Synthetic operational review of city limits",
     };
     const beforeSwitch = dshCalls.length;
-    const switchedCookie = `bthwani_operator_session=${otherToken}`;
+    const switchedCookie = `${cookiePrefix}bthwani_operator_session=${otherToken}`;
     res = await call(api, { headers: { cookie: switchedCookie } });
     assert.equal(res.status, 403, "account switch must fail closed for a pending read");
     res = await patch(change, {
@@ -356,7 +357,7 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     }
     identityAvailable = true;
     for (const [url, init] of protectedCalls) {
-      res = await call(url, { ...init, headers: { ...init.headers, cookie: `bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
+      res = await call(url, { ...init, headers: { ...init.headers, cookie: `${cookiePrefix}bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
       assert.equal(res.status, 401, "confirmed invalid session remains unauthorized");
     }
     assert.equal(dshCalls.length, dshBefore, "unavailable and denied sessions never reach DSH");

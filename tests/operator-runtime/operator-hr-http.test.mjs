@@ -78,10 +78,11 @@ test("production Operator HR documents preserve scope, paging and final authoriz
   const port = await freePort();
   const base = `http://localhost:${port}`;
   const origin = `http://127.0.0.1:${owner.address().port}`;
+  const cookiePrefix = "identity." + Buffer.from(origin).toString("hex") + ".";
   const path = "/hr/employees";
   async function document(route, authorized = true) {
     const response = await fetch(base + route, {
-      headers: authorized ? { cookie: `bthwani_operator_session=${token}` } : {},
+      headers: authorized ? { cookie: `${cookiePrefix}bthwani_operator_session=${token}` } : {},
       cache: "no-store", signal: AbortSignal.timeout(10000),
     });
     assert.equal(response.status, 200, route);

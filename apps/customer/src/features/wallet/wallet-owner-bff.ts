@@ -44,7 +44,7 @@ export async function handleWalletOwnerRead(request: Request, history: boolean):
   } catch {
     return reject(signal.aborted ? 503 : 400);
   }
-  const cookies = readCustomerCookies(request);
+  const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
 

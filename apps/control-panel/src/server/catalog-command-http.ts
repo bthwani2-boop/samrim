@@ -1,10 +1,9 @@
 import { changeOperatorCatalogCategory, changeOperatorCatalogVertical, DshPublicError, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
 import { readBoundedJSON } from "@bthwani/http-json";
 import { isIdentityCredential } from "@bthwani/identity";
-import { cookies } from "next/headers";
 import { type NextRequest, NextResponse } from "next/server";
-import { currentOperatorAccessState } from "./current-operator-access";
-import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, OPERATOR_COOKIE, resolveIsolatedOperatorConfig } from "./operator-passkey-config";
+import { currentOperatorAccessState, currentOperatorCredential } from "./current-operator-access";
+import { isolatedOperatorOrigin, isTrustedOperatorLoopbackTarget, resolveIsolatedOperatorConfig } from "./operator-passkey-config";
 import { privateResponseHeaders, unavailableSessionResponse } from "./request-security";
 
 const reply = (code: string, status: number) => NextResponse.json({ code }, { status, headers: privateResponseHeaders });
@@ -21,7 +20,7 @@ export async function catalogCommandHTTP(request: NextRequest, vertical: string,
   const { access } = state;
   if (!access.grants.includes("catalog") || request.headers.get("X-BThwani-Operator") !== encodeURIComponent(access.actorId)) return reply("FORBIDDEN", 403);
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-  const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+  const bearer = await currentOperatorCredential();
   if (!origin) return reply("DSH_OWNER_UNAVAILABLE", 503);
   if (!isIdentityCredential(bearer)) return reply("UNAUTHORIZED", 401);
   const input = await readBoundedJSON(request, { direction: "request", signal: request.signal, maxBytes: 4096, timeoutMs: 2000 });

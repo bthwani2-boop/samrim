@@ -1,7 +1,7 @@
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
 import { establishPersistentIdentitySession, identityOperations, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "@bthwani/identity";
 import { NextResponse } from "next/server";
-import { isTrustedOperatorRequest, OPERATOR_COOKIE, OPERATOR_REFRESH_COOKIE, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
+import { isTrustedOperatorRequest, operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
 import { cookieLifetimeSeconds, parseIssuedOperatorToken, parseVerifiedOperatorPrincipal, validAssertion } from "../../../../../src/server/operator-passkey-validation";
 import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
@@ -49,11 +49,11 @@ export async function POST(request: Request) {
 
     const response = NextResponse.json({ authenticated: true }, { status: 200, headers: privateResponseHeaders });
     // Only the isolated loopback HTTP configuration admits this route.
-    response.cookies.set(OPERATOR_REFRESH_COOKIE, persistent.refreshToken, {
+    response.cookies.set(operatorCredentialNames(config).refresh, persistent.refreshToken, {
       path: "/", httpOnly: true, secure: false, sameSite: "strict",
       maxAge: Math.max(0, Math.floor((Date.parse(persistent.refreshExpiresAt) - Date.now()) / 1000)),
     });
-    response.cookies.set(OPERATOR_COOKIE, issued.accessToken, {
+    response.cookies.set(operatorCredentialNames(config).access, issued.accessToken, {
       path: "/", httpOnly: true, secure: false, sameSite: "strict", maxAge,
     });
     undelivered = null;

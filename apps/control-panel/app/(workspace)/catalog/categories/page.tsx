@@ -1,12 +1,11 @@
 import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
-import { cookies } from "next/headers";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin, OPERATOR_COOKIE } from "../../../../src/server/operator-passkey-config";
+import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
+import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +28,7 @@ export default async function Page({ searchParams }: Readonly<{
   const taxonomy = parseCatalogTaxonomyQuery(params);
   if (taxonomy) {
     const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-    const bearer = (await cookies()).get(OPERATOR_COOKIE)?.value;
+    const bearer = await currentOperatorCredential();
     let page: CatalogCategoryPage | null = null;
     let directory: CatalogVerticalPage | null = null;
     let error = "";

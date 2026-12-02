@@ -5,6 +5,7 @@ import { GET, POST } from "../../../app/api/customer-auth/notifications+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { acknowledgeNotification, readNotifications } from "./inbox-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const browser = "http://localhost:18101";
 const actorId = "recipient-a";
 const token = Buffer.alloc(32, 7).toString("base64url");
@@ -18,7 +19,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(query = "", method = "GET", overrides = {}) {
   return new Request(browser + path + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: `${customerCookieName}=${token}`, "X-Customer-Context": actorId,
+    Cookie: `${customerCookieName(cookieOwner())}=${token}`, "X-Customer-Context": actorId,
     ...(method === "POST" ? { Origin: browser } : {}), ...overrides,
   } });
 }

@@ -7,6 +7,7 @@ import { GET as balanceRoute } from "../../../app/api/customer-auth/wallet+api.t
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const token = Buffer.alloc(32, 7).toString("base64url");
 const browser = "http://localhost:18101";
 const balancePath = "/api/customer-auth/wallet";
@@ -22,7 +23,7 @@ const admit = async () => ({ enabled: true, session: session() });
 function request(path = balancePath, overrides = {}) {
   return new Request(browser + path, { headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, ...overrides,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, ...overrides,
   } });
 }
 async function listen(t, handler) {
@@ -98,7 +99,7 @@ test("wallet routes reject foreign requests, missing cookies and invalid query b
     { Authorization: "Bearer caller" }, { "X-Actor-Id": "other" }, { "X-Forwarded-Host": "foreign.invalid" },
   ]) assert.equal((await balanceRoute(request(balancePath, headers))).status, 403);
   assert.equal((await balanceRoute(request(balancePath, { Cookie: "" }))).status, 401);
-  assert.equal((await balanceRoute(request(balancePath, { Cookie: customerCookieName + "=invalid" }))).status, 400);
+  assert.equal((await balanceRoute(request(balancePath, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }))).status, 400);
   for (const query of ["?cursor=x", "?other=x", "?cursor=" + cursor + "&cursor=" + cursor]) {
     assert.equal((await historyRoute(request(historyPath + query))).status, 400);
   }

@@ -9,6 +9,7 @@ import { createCartDisplayLifetime } from "../cart/cart-session.ts";
 import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read.ts";
 import { readCheckoutReview } from "./checkout-review-transport.web.ts";
 
+const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const actorId = "customer-a";
 const storeId = "store-a";
 const token = Buffer.alloc(32, 14).toString("base64url");
@@ -29,7 +30,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(body = input, extra = {}, query = "?storeId=store-a") {
   return new Request(browser + route + query, { method: "POST", headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName + "=" + token, "X-Customer-Context": actorId,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId,
     "Content-Type": "application/json", ...extra,
   }, body: JSON.stringify(body) });
 }
@@ -143,7 +144,7 @@ test("route preserves exact admitted conflicts without disclosing stale identity
 });
 test("route refuses encoded or malformed bodies and invalid context", async t => {
   const state = await owners(t);
-  for (const extra of [{ "Content-Encoding": "gzip" }, { "X-Customer-Context": "%" }, { "X-Customer-Context": "" }, { Cookie: "bthwani_customer_auth=invalid" }, { "Content-Type": "text/plain" }]) {
+  for (const extra of [{ "Content-Encoding": "gzip" }, { "X-Customer-Context": "%" }, { "X-Customer-Context": "" }, { Cookie: customerCookieName(cookieOwner()) + "=invalid" }, { "Content-Type": "text/plain" }]) {
     assert.equal((await POST(request(input, extra))).status, 400);
   }
   assert.equal((await POST(request(input, {}, "?storeId=../x"))).status, 400);
