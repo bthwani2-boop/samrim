@@ -128,7 +128,8 @@ paths:
       parameters:
         - in: query
           name: after
-          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+          description: nextCursor from a page of the same city and relation. A cursor from another scope or an old Store-ID-only bookmark must restart without after.
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicationReviewCursor' }
       responses:
         '200':
           description: DSH owner facts only, no financial or publication approval

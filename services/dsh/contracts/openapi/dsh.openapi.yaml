@@ -724,6 +724,11 @@ components:
         registrationTermsRecorded: { type: boolean }
         weeklyHoursRecorded: { type: boolean }
         catalogRecorded: { type: boolean }
+    PublicationReviewCursor:
+      type: string
+      description: Exclusive Store-ID pagination cursor bound to the issuing city and Store relation.
+      pattern: '^[a-z0-9-]{1,64}\.(DIRECT|MARKETPLACE)\.[a-z0-9-]{1,64}$'
+      maxLength: 141
     PublicationReviewPage:
       type: object
       additionalProperties: false
@@ -735,7 +740,7 @@ components:
           type: array
           maxItems: 20
           items: { $ref: '#/components/schemas/PublicationReviewItem' }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+        nextCursor: { $ref: '#/components/schemas/PublicationReviewCursor' }
     StoreRegistrationPolicy:
       type: object
       additionalProperties: false

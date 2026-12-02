@@ -85,6 +85,9 @@ func TestOperatorPublicationReviewAdmission(t *testing.T) {
 		{name: "empty cursor", method: "GET", target: path + "?after=", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
 		{name: "repeated cursor", method: "GET", target: path + "?after=a&after=b", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
 		{name: "invalid cursor", method: "GET", target: path + "?after=../x", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
+		{name: "unscoped cursor", method: "GET", target: path + "?after=store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "foreign city cursor", method: "GET", target: path + "?after=aden.DIRECT.store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
+		{name: "foreign relation cursor", method: "GET", target: path + "?after=sanaa.MARKETPLACE.store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 400},
 		{name: "injected actor", method: "GET", target: path + "?actorId=other", auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
 		{name: "invalid relation", method: "GET", target: strings.Replace(path, "DIRECT", "OTHER", 1), auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
 		{name: "invalid city", method: "GET", target: strings.Replace(path, "sanaa", "Sanaa", 1), auth: "Bearer " + testfixture.Bearer("synthetic"), status: 400},
@@ -93,7 +96,7 @@ func TestOperatorPublicationReviewAdmission(t *testing.T) {
 		{name: "HEAD", method: "HEAD", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
 		{name: "PATCH", method: "PATCH", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), status: 405},
 		{name: "first page unavailable", method: "GET", target: path, auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1},
-		{name: "next page unavailable", method: "GET", target: path + "?after=store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1},
+		{name: "next page unavailable", method: "GET", target: path + "?after=sanaa.DIRECT.store-01", auth: "Bearer " + testfixture.Bearer("synthetic"), role: OperatorRole, status: 503, sessions: 1, permissions: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := &publicationAdmissionIdentity{t: t, role: tc.role, sessionErr: tc.sessionErr, permissionErr: tc.permissionErr}
@@ -173,7 +176,7 @@ func TestOperatorPublicationReviewRealPostgres(t *testing.T) {
 		return page
 	}
 	first := read(publicationTestPath)
-	if first.CityID != "sanaa" || first.Relation != "DIRECT" || len(first.Items) != 20 || first.NextCursor != "store-20" {
+	if first.CityID != "sanaa" || first.Relation != "DIRECT" || len(first.Items) != 20 || first.NextCursor != "sanaa.DIRECT.store-20" {
 		t.Fatalf("incorrect first page: %+v", first)
 	}
 	if !first.Items[0].RegistrationTermsRecorded || !first.Items[0].LocationRecorded || first.Items[0].WeeklyHoursRecorded || first.Items[0].CatalogRecorded || first.Items[1].RegistrationTermsRecorded {

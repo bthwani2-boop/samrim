@@ -57,7 +57,7 @@ export type { CatalogVertical, CatalogVerticalChange, CatalogVerticalPage, Catal
 export { changeOperatorCatalogVertical, listOperatorCatalogVerticals, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";
 export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
-export { isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";
+export { isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
 export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";

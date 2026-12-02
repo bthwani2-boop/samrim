@@ -15,6 +15,9 @@ test("publication review distinguishes the unselected page from malformed and fo
     { city: "sanaa", relation: ["DIRECT"] },
     { city: "sanaa", relation: "DIRECT", after: ["store-a"] },
     { city: "sanaa", relation: "DIRECT", actor: "foreign" },
+    { city: "sanaa", relation: "DIRECT", after: "store-a" },
+    { city: "sanaa", relation: "DIRECT", after: "aden.DIRECT.store-a" },
+    { city: "sanaa", relation: "DIRECT", after: "sanaa.MARKETPLACE.store-a" },
     ...["", "A", "a/b", "a\n", "a".repeat(65)].flatMap(id => [
       { city: id, relation: "DIRECT" },
       { city: "sanaa", relation: "DIRECT", after: id },
@@ -24,7 +27,7 @@ test("publication review distinguishes the unselected page from malformed and fo
 
 test("publication review preserves exact relation and cursor and admits only candidate store IDs after the cursor", () => {
   const first = { city: "sanaa", relation: "MARKETPLACE" };
-  const next = { city: "sanaa", relation: "DIRECT", after: "store-b" };
+  const next = { city: "sanaa", relation: "DIRECT", after: "sanaa.DIRECT.store-b" };
   assert.deepEqual(parsePublicationReviewScope(first), first);
   assert.deepEqual(parsePublicationReviewScope(next), next);
   assert.deepEqual(parsePublicationReviewScope({ city: "a".repeat(64), relation: "DIRECT" }), { city: "a".repeat(64), relation: "DIRECT" });
@@ -39,7 +42,7 @@ test("publication review preserves exact relation and cursor and admits only can
 test("review links round-trip the exact selected scope without losing the page cursor", () => {
   for (const scope of [
     { city: "sanaa", relation: "MARKETPLACE" },
-    { city: "aden", relation: "DIRECT", after: "store-a" },
+    { city: "aden", relation: "DIRECT", after: "aden.DIRECT.store-a" },
   ]) {
     for (const storeId of [undefined, "store-b"]) {
       const url = new URL(publicationReviewHref(scope, storeId), "https://example.invalid");

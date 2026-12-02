@@ -1,7 +1,7 @@
 import { listPublicCities } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
+import { parsePublicationReviewScope, publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
 import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 import { readOperatorPublicationReview } from "../../../../src/server/operator-publication-review";
@@ -9,11 +9,15 @@ import { readOperatorPublicationReview } from "../../../../src/server/operator-p
 export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
-  const review = await readOperatorPublicationReview(await searchParams);
+  const input = await searchParams;
+  const review = await readOperatorPublicationReview(input);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
 
-  const scope = "scope" in review ? review.scope : null;
+  const restartScope = review.kind === "invalid" && input.after !== undefined
+    ? parsePublicationReviewScope({ ...input, after: undefined })
+    : null;
+  const scope = "scope" in review ? review.scope : restartScope;
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
   const cityDirectory = scope && origin
     ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(3000) }).catch(() => null)
@@ -41,7 +45,10 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
         "أدخل معرّف المدينة لمراجعة المتاجر."}
       {scope && !cityDirectory ? " تعذّر تحميل اقتراحات المدن من DSH." : null}
     </p>
-    {review.kind === "invalid" ? <p role="alert">نطاق المراجعة غير صالح.</p> : null}
+    {review.kind === "invalid" ? <p role="alert">
+      {restartScope?.city ? <>رابط الصفحة غير صالح لهذه المدينة وطريقة العمل.{" "}
+        <a href={publicationReviewHref(restartScope)}>افتح الصفحة الأولى</a></> : "نطاق المراجعة غير صالح."}
+    </p> : null}
     {review.kind === "unavailable" ? <p role="alert">تعذّرت قراءة المتاجر من DSH. حاول مجددًا.</p> : null}
     {review.kind === "ready" && <section aria-label="حقائق مراجعة المتاجر">
       <PublicationReviewPageSummary items={review.page.items} />

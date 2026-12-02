@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -36,24 +35,13 @@ type PublicationReviewPage struct {
 
 const publicationReviewLimit = 20
 
-// The only admitted query is one optional, nonempty Store ID. Empty delimiters
-// and extra query segments must not silently collapse to the first page.
-func publicationReviewCursor(raw string) (string, bool) {
+// The cursor carries the city and relation of the page that issued it.
+func publicationReviewCursor(raw, cityID, relation string) (string, bool) {
 	if raw == "" {
 		return "", true
 	}
-	if strings.Contains(raw, "&") {
-		return "", false
-	}
-	q, err := url.ParseQuery(raw)
-	if err != nil || len(q) != 1 {
-		return "", false
-	}
-	v, ok := q["after"]
-	if !ok || len(v) != 1 || !publicid.Valid(v[0]) {
-		return "", false
-	}
-	return v[0], true
+	after, ok := strings.CutPrefix(raw, "after="+cityID+"."+relation+".")
+	return after, ok && publicid.Valid(after)
 }
 
 func (g *PostgresStoreGrants) readPublicationReview(ctx context.Context, cityID, relation, after string) (PublicationReviewPage, error) {
@@ -87,7 +75,7 @@ ORDER BY s.id COLLATE "C" LIMIT $4`, cityID, relation, after, publicationReviewL
 			return PublicationReviewPage{}, ErrStoreOwnerUnavailable
 		}
 		if len(page.Items) == publicationReviewLimit {
-			page.NextCursor = page.Items[len(page.Items)-1].ID
+			page.NextCursor = cityID + "." + relation + "." + page.Items[len(page.Items)-1].ID
 			break
 		}
 		page.Items = append(page.Items, item)
@@ -138,7 +126,7 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			return
 		}
 		cityID, relation := r.PathValue("cityID"), r.PathValue("relation")
-		after, ok := publicationReviewCursor(r.URL.RawQuery)
+		after, ok := publicationReviewCursor(r.URL.RawQuery, cityID, relation)
 		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
 			!publicid.Valid(cityID) || !validRegistrationRelation(relation) {
 			writeFailure(w, ErrInvalidChange)

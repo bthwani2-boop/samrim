@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -278,7 +279,7 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 		defer cancel()
 		switch r.Method {
 		case http.MethodGet:
-			after, ok := publicationReviewCursor(r.URL.RawQuery)
+			after, ok := catalogListAfter(r.URL.RawQuery)
 			if !ok || id != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 				writeFailure(w, ErrInvalidChange)
 				return
@@ -323,4 +324,23 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	})
+}
+
+// Catalog category and vertical lists accept a public ID as their starting point.
+func catalogListAfter(raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if strings.Contains(raw, "&") {
+		return "", false
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q) != 1 {
+		return "", false
+	}
+	values := q["after"]
+	if len(values) != 1 || !publicid.Valid(values[0]) {
+		return "", false
+	}
+	return values[0], true
 }
