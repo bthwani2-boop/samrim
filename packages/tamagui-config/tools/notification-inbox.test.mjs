@@ -200,3 +200,89 @@ test("wrong acknowledgement receipt and expired confirmation conceal data", asyn
     assert.ok(f.state().message);
   }
 });
+
+test("elapsed read deadline rejects a late receipt before timer delivery", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  let resolve;
+  const f = fixture(t, { read: () => new Promise(r => { resolve = r; }) });
+  f.inbox.sync();
+  clock = 20000;
+  resolve(receipt());
+  await turn();
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, false);
+  assert.ok(f.state().message);
+});
+
+test("late acknowledgement cannot dispatch its readback before a delayed timeout fires", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  let resolve;
+  let reads = 0;
+  let writes = 0;
+  const f = fixture(t, {
+    read: async () => { reads++; return receipt(); },
+    acknowledge: () => { writes++; return new Promise(r => { resolve = r; }); },
+  });
+  f.inbox.sync(); await turn();
+  const operation = f.inbox.mark(f.state().view, id);
+  clock = 40000;
+  resolve({ expiresAt, value: { actorId: actor, id, read: true } });
+  await operation;
+  assert.equal(reads, 1);
+  assert.equal(writes, 1);
+  assert.equal(f.state().view, null);
+  assert.match(f.state().message, /لم تتأكد/);
+  await f.inbox.refresh();
+  assert.equal(reads, 2);
+  assert.equal(writes, 1);
+});
+
+test("acknowledgement and readback share one elapsed operation deadline", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  let releaseAck;
+  let releaseRead;
+  let reads = 0;
+  const f = fixture(t, {
+    read: () => ++reads === 1 ? Promise.resolve(receipt()) : new Promise(r => { releaseRead = r; }),
+    acknowledge: () => new Promise(r => { releaseAck = r; }),
+  });
+  f.inbox.sync(); await turn();
+  const operation = f.inbox.mark(f.state().view, id);
+  clock = 39999;
+  releaseAck({ expiresAt, value: { actorId: actor, id, read: true } });
+  await turn();
+  assert.equal(reads, 2);
+  clock = 40000;
+  releaseRead(receipt(true));
+  await operation;
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, false);
+  assert.match(f.state().message, /لم تتأكد/);
+});
+
+test("publishing busy state cannot dispatch a synchronously retired operation", async t => {
+  let reads = 0;
+  let writes = 0;
+  let retire = false;
+  let state = emptyNotificationInbox;
+  const inbox = createNotificationInbox({
+    active: () => true,
+    read: async () => { reads++; return receipt(); },
+    acknowledge: async () => { writes++; return { expiresAt, value: { actorId: actor, id, read: true } }; },
+  }, next => {
+    state = next;
+    if (retire && next.busy) inbox.stop();
+  });
+  t.after(() => inbox.stop());
+  inbox.sync(); await turn();
+  assert.equal(reads, 1);
+  retire = true;
+  await inbox.mark(state.view, id);
+  assert.equal(writes, 0);
+  assert.equal(reads, 1);
+  assert.equal(state.view, null);
+  assert.equal(state.busy, false);
+});
