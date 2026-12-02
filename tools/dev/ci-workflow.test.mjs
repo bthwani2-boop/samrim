@@ -175,3 +175,49 @@ test("CI admits one route for development PRs and main pushes", () => {
   assert.equal(workflow.jobs.sonar.if,
     expression("github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"));
 });
+
+test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
+  const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
+  assert.deepEqual(codeql.on.push.branches, ["main"]);
+  assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
+  assert.ok(codeql.on.schedule.length);
+  assert.ok(Object.hasOwn(codeql.on, "workflow_dispatch"));
+  assert.deepEqual(codeql.permissions, { contents: "read" });
+  assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
+  const scan = codeql.jobs.analyze;
+  assert.deepEqual(scan.permissions, { contents: "read", "security-events": "write" });
+  assert.equal(scan.if, expression("github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.equal(scan.strategy["fail-fast"], false);
+  assert.deepEqual(scan.strategy.matrix.include, [
+    { language: "actions", "build-mode": "none" },
+    { language: "go", "build-mode": "autobuild" },
+    { language: "javascript-typescript", "build-mode": "none" },
+    { language: "python", "build-mode": "none" },
+  ]);
+  assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
+  assert.equal(scan.steps[0].with["persist-credentials"], false);
+  const check = scan.steps.find(item => item.name === "Verify exact candidate").run;
+  const checkout = (head, status) => run(
+    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS";; *) return 99;; esac; }',
+    check, { env: { ...process.env, CODEQL_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: status } });
+  assert.equal(checkout("candidate", "").status, 0);
+  assert.notEqual(checkout("different", "").status, 0);
+  assert.notEqual(checkout("candidate", "dirty").status, 0);
+  const go = scan.steps.find(item => item.name === "Set up pinned Go");
+  assert.equal(go.if, expression("matrix.language == 'go'"));
+  assert.equal(go.with["go-version-file"], ".go-version");
+  const init = scan.steps.find(item => item.name === "Initialize CodeQL");
+  const analyze = scan.steps.find(item => item.name === "Perform CodeQL analysis");
+  assert.match(init.uses, /^github\/codeql-action\/init@[a-f0-9]{40}$/);
+  assert.equal(analyze.uses, init.uses.replace("/init@", "/analyze@"));
+  assert.deepEqual(init.with, {
+    languages: expression("matrix.language"), "build-mode": expression("matrix.build-mode"), queries: "security-extended",
+  });
+  assert.deepEqual(analyze.with, {
+    category: "/language:" + expression("matrix.language"),
+    ref: expression("github.event_name == 'pull_request' && format('refs/pull/{0}/head', github.event.pull_request.number) || github.ref"),
+    sha: expression("env.CODEQL_SOURCE_SHA"), "wait-for-processing": true,
+  });
+  assert.equal(Object.hasOwn(scan, "continue-on-error"), false);
+  assert.ok(scan.steps.every(item => !Object.hasOwn(item, "continue-on-error")));
+});
