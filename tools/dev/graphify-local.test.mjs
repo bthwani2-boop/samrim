@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -104,9 +104,12 @@ test("native index, native outcomes, safe source admission and isolated current 
     writeFileSync(join(dir, "docs/note.md"), "# Excluded evidence\n");
     const oldSource = "package fixture\nfunc OldFixture() int { return 1 }\n";
     const newSource = "package fixture\nfunc NewFixture() int { return 1 }\n";
-    writeFileSync(source, oldSource);
     const fixed = new Date("2026-01-01T00:00:00Z");
-    utimesSync(source, fixed, fixed);
+    const initialFixture = openSync(source, "wx", 0o600);
+    try {
+      writeFileSync(initialFixture, oldSource);
+      futimesSync(initialFixture, fixed, fixed);
+    } finally { closeSync(initialFixture); }
     writeFileSync(join(dir, "ambiguity-a.ts"), "export function nativeAmbiguous() { return 1; }\n");
     writeFileSync(join(dir, "ambiguity-b.ts"), "export function nativeAmbiguous() { return 2; }\n");
     git("init", "-b", "fixture-a");
@@ -144,11 +147,18 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.ok(JSON.parse(readFileSync(graph, "utf8")).nodes.length);
     assert.equal(existsSync(nativeLock), false);
 
-    const settled = lstatSync(source);
-    writeFileSync(source, newSource);
-    utimesSync(source, settled.atime, settled.mtime);
-    assert.equal(lstatSync(source).size, settled.size);
-    assert.equal(lstatSync(source).mtimeMs, settled.mtimeMs);
+    // Keep the same open file identity throughout the timestamp-preserving
+    // mutation; a path-based check followed by a write can race replacement.
+    const fixture = openSync(source, "r+");
+    try {
+      const settled = fstatSync(fixture);
+      assert.equal(Buffer.byteLength(newSource), settled.size);
+      writeFileSync(fixture, newSource);
+      futimesSync(fixture, settled.atime, settled.mtime);
+      const mutated = fstatSync(fixture);
+      assert.equal(mutated.size, settled.size);
+      assert.equal(mutated.mtimeMs, settled.mtimeMs);
+    } finally { closeSync(fixture); }
     const diagnosticBefore = readFileSync(graph);
     const proof = cli(["prove", "example.go", "--", "explain", "NewFixture"]);
     assert.match(proof.stdout, /NewFixture/);
