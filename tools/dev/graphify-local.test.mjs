@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -90,6 +90,13 @@ test("native index, native outcomes, safe source admission and isolated current 
   const source = join(dir, "example.go");
   const evidence = result => JSON.parse(result.stderr.split(/\r?\n/).find(line => line.startsWith("{")));
   const cleanProofTemp = () => assert.deepEqual(readdirSync(proofTemp).filter(name => name.startsWith("bthwani-graphify-proof-")), []);
+  // Every fixture revision belongs to one exclusively created file. Positional
+  // writes preserve its identity and never reopen a mutable pathname.
+  let fixture;
+  const writeFixture = text => {
+    const bytes = Buffer.from(text, "utf8");
+    assert.equal(writeSync(fixture, bytes, 0, bytes.length, 0), bytes.length);
+  };
   try {
     mkdirSync(join(dir, "tools/dev"), { recursive: true });
     mkdirSync(join(dir, "tools/security"), { recursive: true });
@@ -105,11 +112,9 @@ test("native index, native outcomes, safe source admission and isolated current 
     const oldSource = "package fixture\nfunc OldFixture() int { return 1 }\n";
     const newSource = "package fixture\nfunc NewFixture() int { return 1 }\n";
     const fixed = new Date("2026-01-01T00:00:00Z");
-    const initialFixture = openSync(source, "wx", 0o600);
-    try {
-      writeFileSync(initialFixture, oldSource);
-      futimesSync(initialFixture, fixed, fixed);
-    } finally { closeSync(initialFixture); }
+    fixture = openSync(source, "wx+", 0o600);
+    writeFixture(oldSource);
+    futimesSync(fixture, fixed, fixed);
     writeFileSync(join(dir, "ambiguity-a.ts"), "export function nativeAmbiguous() { return 1; }\n");
     writeFileSync(join(dir, "ambiguity-b.ts"), "export function nativeAmbiguous() { return 2; }\n");
     git("init", "-b", "fixture-a");
@@ -147,18 +152,13 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.ok(JSON.parse(readFileSync(graph, "utf8")).nodes.length);
     assert.equal(existsSync(nativeLock), false);
 
-    // Keep the same open file identity throughout the timestamp-preserving
-    // mutation; a path-based check followed by a write can race replacement.
-    const fixture = openSync(source, "r+");
-    try {
-      const settled = fstatSync(fixture);
-      assert.equal(Buffer.byteLength(newSource), settled.size);
-      writeFileSync(fixture, newSource);
-      futimesSync(fixture, settled.atime, settled.mtime);
-      const mutated = fstatSync(fixture);
-      assert.equal(mutated.size, settled.size);
-      assert.equal(mutated.mtimeMs, settled.mtimeMs);
-    } finally { closeSync(fixture); }
+    const settled = fstatSync(fixture);
+    assert.equal(Buffer.byteLength(newSource), settled.size);
+    writeFixture(newSource);
+    futimesSync(fixture, settled.atime, settled.mtime);
+    const mutated = fstatSync(fixture);
+    assert.equal(mutated.size, settled.size);
+    assert.equal(mutated.mtimeMs, settled.mtimeMs);
     const diagnosticBefore = readFileSync(graph);
     const proof = cli(["prove", "example.go", "--", "explain", "NewFixture"]);
     assert.match(proof.stdout, /NewFixture/);
@@ -188,7 +188,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     const observer = watch(proofTemp, (_event, name) => {
       if (!changed && String(name).startsWith("bthwani-graphify-proof-")) {
         changed = true;
-        writeFileSync(source, newSource.replace("return 1", "return 2"));
+        writeFixture(newSource.replace("return 1", "return 2"));
       }
     });
     let drift;
@@ -223,5 +223,9 @@ test("native index, native outcomes, safe source admission and isolated current 
     git("switch", "fixture-a");
     assert.deepEqual(readFileSync(graph), saved);
     cleanProofTemp();
-  } finally { rmSync(base, { recursive: true, force: true }); }
+  } finally {
+    try {
+      if (fixture !== undefined) closeSync(fixture);
+    } finally { rmSync(base, { recursive: true, force: true }); }
+  }
 });
