@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -561,10 +561,15 @@ test("actual spawned SSR worker cannot inherit Windows account metadata or owner
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("owner-connected environment files cannot be admitted to an isolated smoke host", t => {
-  const app = mkdtempSync(join(tmpdir(), "bthwani-ssr-fixture-"));
-  t.after(() => rmSync(app, { recursive: true, force: true }));
+test("isolated SSR admits only an inspectable directory with no environment entries", t => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-ssr-fixture-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const app = join(root, "app");
+  assert.throws(() => assertNoSsrEnvironmentFiles(app));
+  mkdirSync(app);
+  writeFileSync(join(app, ".env.example"), "FIXTURE_ONLY=1");
   assert.doesNotThrow(() => assertNoSsrEnvironmentFiles(app));
+  assert.throws(() => assertNoSsrEnvironmentFiles(join(app, ".env.example")));
   for (const name of [".env", ".env.local", ".env.production", ".env.production.local",
     ".env.development", ".env.development.local", ".env.test", ".env.test.local"]) {
     const file = join(app, name);
@@ -572,6 +577,13 @@ test("owner-connected environment files cannot be admitted to an isolated smoke 
     assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
     rmSync(file);
   }
+  const directory = join(app, ".env.local");
+  mkdirSync(directory);
+  assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
+  rmSync(directory, { recursive: true });
+  // A dangling directory link is still a forbidden entry, not evidence of absence.
+  symlinkSync(join(root, "missing-target"), directory, "junction");
+  assert.throws(() => assertNoSsrEnvironmentFiles(app), /environment file is not admitted/);
 });
 
 test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {

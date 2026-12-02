@@ -1,8 +1,7 @@
 // Shared structural HTTP/SSR admission; this does not establish browser hydration.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
-import { join } from "node:path";
 import { parse as parseJavaScript } from "@babel/parser";
 import { parse } from "parse5";
 
@@ -259,10 +258,17 @@ export function assertIsolatedSsrEnvironment(source, mode = "production") {
   }
 }
 
+const ssrEnvironmentFiles = new Set([
+  ".env", ".env.local", ".env.production", ".env.production.local",
+  ".env.development", ".env.development.local", ".env.test", ".env.test.local",
+]);
+
 export function assertNoSsrEnvironmentFiles(app) {
-  for (const name of [".env", ".env.local", ".env.production", ".env.production.local",
-    ".env.development", ".env.development.local", ".env.test", ".env.test.local"]) {
-    assert.ok(!existsSync(join(app, name)), "Owner-connected environment file is not admitted to isolated SSR: " + name);
+  // Enumerate the directory once. Missing or unreadable directories fail
+  // closed; dangling links and nonregular entries cannot masquerade as absence.
+  for (const entry of readdirSync(app)) {
+    const name = process.platform === "win32" ? entry.toLowerCase() : entry;
+    assert.ok(!ssrEnvironmentFiles.has(name), "Owner-connected environment file is not admitted to isolated SSR: " + entry);
   }
 }
 
