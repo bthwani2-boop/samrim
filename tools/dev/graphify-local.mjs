@@ -6,7 +6,7 @@ import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readd
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalGitEnvironment, forbiddenName, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { canonicalGitEnvironment, forbiddenName, openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 import { captureSourceSnapshot, sha256 } from "./source-snapshot.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -319,27 +319,34 @@ function refresh(force = false) {
   }, assertNoLocalGraphifyWriters);
 }
 
+// Exploration admits the publication, not a claim about current source.
+// Explicit status/coverage remain responsible for full source verification.
+function queryPublication() {
+  const git = openRepositoryReader(root);
+  if (git("rev-parse", "--abbrev-ref", "HEAD").toString("utf8").trim().startsWith("archive/")) {
+    throw new Error("BLOCKED: source branch is not admitted");
+  }
+  if (lstatSync(outputDir, { throwIfNoEntry: false })) assertRealDirectory(outputDir);
+  const indexed = readStamp();
+  const bytes = readPublishedGraph();
+  const graphDigest = bytes ? sha256(bytes) : null;
+  const repository = git.checkout.replaceAll("\\", "/").toLowerCase();
+  const assessment = evaluateIndex(indexed, { ...indexed, repository }, graphDigest);
+  if (!assessment.queryable) throw new Error("BLOCKED: " + assessment.reason);
+  return { indexed, graphDigest, repository };
+}
+
 function query(action, args) {
   if (args.some(arg => arg === "--graph" || arg.startsWith("--graph="))) {
     throw new Error("Use the local published graph; --graph is managed by the runner");
   }
-  const before = validate();
-  if (!before.assessment.queryable) throw new Error("BLOCKED: " + before.assessment.reason);
-  let output;
-  try {
-    output = execute(graphifyExe, [action, ...args, "--graph", graph], 0, canonicalGitEnvironment());
-  } catch (error) {
-    throw new Error("BLOCKED: local Graphify CLI query failed: " + error.message);
+  const before = queryPublication();
+  const output = execute(graphifyExe, [action, ...args, "--graph", graph], 0, canonicalGitEnvironment());
+  const after = queryPublication();
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    throw new Error("BLOCKED: graph publication changed during query");
   }
-  const after = validate();
-  if (!after.assessment.queryable || before.current.repository !== after.current.repository) {
-    throw new Error("BLOCKED: repository or index trust changed during query");
-  }
-  const changedDuringQuery = JSON.stringify(before) !== JSON.stringify(after);
-  if (before.assessment.status === "INVALIDATED" || changedDuringQuery) {
-    const reason = [before.assessment.reason, changedDuringQuery ? "source or graph changed during query" : null].filter(Boolean).join("; ");
-    process.stderr.write("INVALIDATED index evidence: " + reason + ". Results come from the available local graph; its revision or coverage may differ from current source. Verify affected paths directly.\n");
-  }
+  process.stderr.write("DIAGNOSTIC: published local graph; source freshness not checked. Use status/coverage only when current evidence is needed.\n");
   process.stdout.write(output.toString("utf8"));
 }
 

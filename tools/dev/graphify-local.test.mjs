@@ -308,7 +308,17 @@ test("Git events never write the local index; the sole sync path reconciles chan
     assert.equal(stale.queryable, true);
     const staleQuery = spawnSync(process.execPath, [script, "query", "example_example"], { cwd: dir, encoding: "utf8", windowsHide: true });
     assert.equal(staleQuery.status, 0);
-    assert.match(staleQuery.stderr, /INVALIDATED.*branch differs/);
+    assert.match(staleQuery.stderr, /DIAGNOSTIC: published local graph; source freshness not checked/);
+    // Exploration must not implicitly perform full source admission.
+    const indexPath = join(dir, ".git", "index");
+    const indexBytes = readFileSync(indexPath);
+    try {
+      writeFileSync(indexPath, "fixture invalid index");
+      cli(["status"], 2);
+      cli(["query", "example_example"]);
+    } finally {
+      writeFileSync(indexPath, indexBytes);
+    }
     assert.equal(JSON.parse(cli(["coverage", "example.ts"], 2)).coverage, "INVALIDATED");
     cli(["sync"]);
     assert.equal(proof().head, first.head);
