@@ -189,6 +189,14 @@ func agreementCommandAuthority(peers agreementPeers, token, store string, stage 
 	return agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store}, nil
 }
 
+func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
+	var admitted bool
+	if err := tx.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&admitted); err != nil || !admitted {
+		return ErrAgreementUnconfirmed
+	}
+	return nil
+}
+
 func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority agreementAuthority,
 	write func(context.Context, *sql.Tx, principal, financialStanding) (T, error)) (T, error) {
 	var empty T
@@ -203,18 +211,24 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 		return empty, ErrAgreementUnconfirmed
 	}
 	defer tx.Rollback()
-	var admitted bool
-	if err = tx.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&admitted); err != nil || !admitted {
-		return empty, ErrAgreementUnconfirmed
-	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", authority.store); err != nil {
 		return empty, ErrAgreementUnconfirmed
+	}
+	// The Store lock can outlive the prior permission observation. Both this
+	// check and the pre-commit check run in fresh READ COMMITTED snapshots.
+	if err = confirmAgreementRuntime(ctx, tx); err != nil {
+		return empty, err
 	}
 	result, outcome := write(ctx, tx, actor, standing)
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
 		return empty, outcome
 	}
-	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome, tx.Commit)
+	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome, func() error {
+		if err := confirmAgreementRuntime(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // Proposal, consent and Finance review share one receipt boundary. Before

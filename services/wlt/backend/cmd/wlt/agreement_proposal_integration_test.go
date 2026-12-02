@@ -115,6 +115,16 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		_, err := wallet.RecordFinanceAgreementProposal(ctx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
 		return err
 	}, func() {
+		executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_wallet_balances FROM bthwani_wlt_runtime")
+	})
+	executeFixture(t, ctx, owner, "GRANT SELECT ON wlt.customer_wallet_balances TO bthwani_wlt_runtime")
+	if !errors.Is(err, wallet.ErrAgreementUnconfirmed) {
+		t.Fatalf("expected rollback after runtime grant changed during Store wait: %v", err)
+	}
+	err = duringStoreWait(blocked.StoreID, func() error {
+		_, err := wallet.RecordFinanceAgreementProposal(ctx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
+		return err
+	}, func() {
 		executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='proposal-lock'")
 	})
 	if !errors.Is(err, wallet.ErrAgreementForbidden) {
