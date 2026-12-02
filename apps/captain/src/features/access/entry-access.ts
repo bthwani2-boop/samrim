@@ -1,5 +1,6 @@
 import { CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile } from "@bthwani/identity";
+import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import type {
   leaveCaptainAdmission, readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode,
 } from "./admission-transport";
@@ -27,18 +28,18 @@ const initial: EntryAccess = Object.freeze({
 const disabled: EntryAccess = Object.freeze({
   ...initial, admission: Object.freeze({ enabled: false, standingReady: false, recoveryRequired: false, session: null }),
 });
-type Request = { controller: AbortController; deadline: ReturnType<typeof setTimeout> };
+type Outcome = { change: Partial<EntryAccess>; expiresAt?: number; reconcile?: { actor?: string } };
 
-// Entry owns only the presentation lifetime and the unsubmitted phone form.
-// The admission owner still owns credential storage, Identity and DSH effects.
+// Entry owns the unsubmitted phone form and presentation, not credentials.
 export function createCaptainEntryAccess(port: Port, native: boolean) {
   let snapshot = native ? initial : disabled;
   const listeners = new Set<() => void>();
-  let active = false;
-  let scope: object | undefined;
-  let current: Request | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  let periodic: ReturnType<typeof setInterval> | undefined;
+  const lifetime = createCaptainAccessLifetime(native, () => publish(native ? initial : disabled), visit => {
+    void read(visit);
+  }, visit => {
+    if (snapshot.admission?.session || (!snapshot.admission && !snapshot.error)) void read(visit);
+  });
+
   function publish(next: EntryAccess) {
     if (snapshot === next) return;
     snapshot = Object.freeze(next);
@@ -47,16 +48,14 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
   function update(change: Partial<EntryAccess>) {
     publish({ ...snapshot, ...change });
   }
-  function retire(request: Request, abort = false) {
-    if (current !== request) return false;
-    current = undefined;
-    clearTimeout(request.deadline);
-    if (abort) request.controller.abort();
-    return true;
+  function sessionLive(value: EntryAccess) {
+    const session = value.admission?.session;
+    if (!session) return true;
+    const at = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    return at !== null && at > Date.now();
   }
-  function clearExpiry() {
-    clearTimeout(expiry);
-    expiry = undefined;
+  function getSnapshot() {
+    return sessionLive(snapshot) ? snapshot : initial;
   }
   function isGuest(value: EntryAccess) {
     return value.admission?.enabled &&
@@ -77,40 +76,54 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
       error instanceof CaptainStandingError &&
       ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code);
   }
-  async function run(kind: "read" | "request" | "verify" | "leave",
-    action: (signal: AbortSignal) => Promise<Partial<EntryAccess>>, withdraw = false, reconcile?: () => string | undefined) {
-    if (!active || current) return;
-    const controller = new AbortController();
-    const request: Request = { controller, deadline: setTimeout(() => {
-      if (!retire(request, true)) return;
-      clearExpiry();
-      publish({ ...initial, error: new IdentityClientError(0,
-        kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") });
-    }, 20_000) };
-    current = request;
-    if (withdraw) clearExpiry();
-    update({ busy: true, error: null, ...(withdraw ? { admission: null } : {}) });
-    try {
-      const change = await action(controller.signal);
-      if (!retire(request)) return;
-      update({ ...change, busy: false });
-      if (reconcile && !snapshot.admission) void read(reconcile());
-    } catch (error) {
-      if (!retire(request)) return;
-      if (kind === "read" || kind === "leave" || consumed(error)) {
-        clearExpiry();
-        update({ admission: null, ticket: "", code: "", pending: false, busy: false, error });
-      } else {
-        update({ busy: false, error });
-      }
-    }
+
+  function run(visit: object, kind: "read" | "request" | "verify" | "leave",
+    task: (signal: AbortSignal) => Promise<Outcome>, withdraw = false, resetForm = false) {
+    return lifetime.run(visit, {
+      timeout: 20_000,
+      start() {
+        if (withdraw) lifetime.clearExpiry();
+        if (resetForm) publish({ ...initial, busy: true });
+        else update({ busy: true, error: null, ...(withdraw ? { admission: null } : {}) });
+      },
+      task,
+      success({ change, expiresAt, reconcile }) {
+        // Reserve the actor-bound follow-up before any refreshable publication.
+        if (reconcile) {
+          void read(visit, reconcile.actor, true);
+          return;
+        }
+        const next = { ...snapshot, ...change, busy: false };
+        if (expiresAt !== undefined) {
+          if (expiresAt <= Date.now()) {
+            publish({ ...initial, error: new IdentityClientError(401, "UNAUTHORIZED") });
+            return;
+          }
+          lifetime.scheduleExpiry(visit, expiresAt, () => {
+            if (snapshot.admission === next.admission) void read(visit);
+          });
+        }
+        publish(next);
+      },
+      failure(error) {
+        if (kind === "read" || kind === "leave" || consumed(error)) {
+          lifetime.clearExpiry();
+          update({ admission: null, ticket: "", code: "", pending: false, busy: false, error });
+        } else {
+          update({ busy: false, error });
+        }
+      },
+      timeoutReached() {
+        lifetime.clearExpiry();
+        publish({ ...initial, error: new IdentityClientError(0,
+          kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") });
+      },
+    });
   }
-  async function read(expectedActor?: string) {
-    if (!active || current) return;
-    await run("read", async signal => {
+  function read(visit: object, expectedActor?: string, resetForm = false) {
+    return run(visit, "read", async signal => {
       const observed = await port.read(signal);
-      // The route may have lost focus while the owner was resolving.
-      if (signal.aborted) return {};
+      signal.throwIfAborted();
       const at = verified(observed);
       if (expectedActor !== undefined && observed.session?.actorId !== expectedActor) {
         throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
@@ -119,111 +132,73 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
         session: observed.session ? Object.freeze({ ...observed.session }) : null,
         ...(observed.standing ? { standing: Object.freeze({ ...observed.standing }) } : {}),
       });
-      if (at !== null) {
-        expiry = setTimeout(() => {
-          if (active && snapshot.admission === admission) void read();
-        }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
-      }
-      return admission.session || admission.recoveryRequired || !admission.enabled
+      const change = admission.session || admission.recoveryRequired || !admission.enabled
         ? { admission, phone: "", ticket: "", code: "", pending: false }
         : { admission };
-    }, true);
-  }
-  function suspend() {
-    active = false;
-    if (current) retire(current, true);
-    clearExpiry();
-    clearInterval(periodic);
-    periodic = undefined;
-    // A phone proof belongs to the focused visit, never a later actor or route.
-    publish(native ? initial : disabled);
-  }
-  function activate() {
-    if (!native) return;
-    active = true;
-    void read();
-    periodic = setInterval(() => {
-      if (snapshot.admission?.session || (!snapshot.admission && !snapshot.error)) void read();
-    }, 30_000);
+      return at === null ? { change } : { change, expiresAt: at };
+    }, true, resetForm);
   }
   function canAct(expected: EntryAccess) {
-    return active && !current && snapshot === expected;
+    const visit = lifetime.capture();
+    return visit && !lifetime.busy() && snapshot === expected ? visit : undefined;
   }
   return {
-    getSnapshot: () => snapshot,
+    getSnapshot,
     getServerSnapshot: () => native ? initial : disabled,
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => { listeners.delete(notify); };
     },
-    focus(interactive: boolean) {
-      suspend();
-      const token = {};
-      scope = token;
-      if (interactive) activate();
-      return {
-        setActive(next: boolean) {
-          if (scope !== token || next === active) return;
-          if (next) activate();
-          else suspend();
-        },
-        dispose() {
-          if (scope !== token) return;
-          scope = undefined;
-          suspend();
-        },
-      };
-    },
+    focus: lifetime.focus,
     refresh(expected: EntryAccess) {
-      if (canAct(expected)) void read();
+      const visit = lifetime.capture();
+      if (visit && !lifetime.busy() && getSnapshot() === expected) void read(visit);
     },
     setPhone(expected: EntryAccess, value: string) {
-      if (active && !current && isGuest(snapshot) && snapshot.admission === expected.admission && !snapshot.ticket) update({ phone: value });
+      if (lifetime.capture() && !lifetime.busy() && isGuest(snapshot) && snapshot.admission === expected.admission && !snapshot.ticket) update({ phone: value });
     },
     setCode(expected: EntryAccess, value: string) {
-      if (active && !current && isGuest(snapshot) && snapshot.admission === expected.admission &&
+      if (lifetime.capture() && !lifetime.busy() && isGuest(snapshot) && snapshot.admission === expected.admission &&
         snapshot.ticket && snapshot.ticket === expected.ticket) update({ code: value });
     },
     editPhone(expected: EntryAccess) {
       if (canAct(expected) && isGuest(expected) && expected.ticket) update({ ticket: "", code: "" });
     },
     requestCode(expected: EntryAccess) {
-      if (!canAct(expected) || !isGuest(expected) || !expected.admission?.standingReady || expected.ticket) return;
+      const visit = canAct(expected);
+      if (!visit || !isGuest(expected) || !expected.admission?.standingReady || expected.ticket) return;
       const phone = normalizeYemeniMobile(expected.phone);
       if (!phone) return;
-      void run("request", async signal => ({
+      void run(visit, "request", async signal => ({ change: {
         ticket: await port.requestCode(phone, signal), code: "", pending: false,
-      }));
+      } }));
     },
     verify(expected: EntryAccess) {
-      if (!canAct(expected) || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket || !/^\d{6}$/.test(expected.code)) return;
-      let actor: string | undefined;
-      void run("verify", async signal => {
+      const visit = canAct(expected);
+      if (!visit || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket || !/^\d{6}$/.test(expected.code)) return;
+      void run(visit, "verify", async signal => {
         const result = await port.verify(expected.ticket, expected.code, signal);
-        if (result.state === "pending") return { ticket: "", code: "", pending: true };
+        if (result.state === "pending") return { change: { ticket: "", code: "", pending: true } };
         if (!hasActiveCaptainSession(result.session)) {
           throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED");
         }
-        actor = result.session.actorId;
-        // Admission has issued a session, but only the next complete owner
-        // read may publish its current Identity and DSH standing together.
-        return initial;
-      }, false, () => actor);
+        // Only a fresh, matching-actor owner read may publish admission.
+        return { change: initial, reconcile: { actor: result.session.actorId } };
+      });
     },
     signOut(expected: EntryAccess) {
-      if (!canAct(expected) || !expected.admission?.enabled) return;
+      const visit = canAct(expected);
+      if (!visit || !expected.admission?.enabled) return;
       const session = expected.admission.session;
-      if (session && !hasActiveCaptainSession(session)) {
-        void read();
+      if (session && (!hasActiveCaptainSession(session) || !sessionLive(expected))) {
+        void read(visit);
         return;
       }
       if (!session && !expected.admission.recoveryRequired) return;
-      // The verified action is actor-bound. Only explicit recovery, presented
-      // after a fresh owner read, may retire an unidentified installed context.
-      void run("leave", async signal => {
+      void run(visit, "leave", async signal => {
         await port.leave(signal, session?.actorId);
-        return initial;
-      }, true, () => undefined);
+        return { change: initial, reconcile: {} };
+      }, true);
     },
   };
 }

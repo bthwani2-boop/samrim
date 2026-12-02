@@ -1,5 +1,6 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import type { leaveCaptainAdmission, readCaptainAdmission } from "./admission-transport";
 import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
 
@@ -8,172 +9,118 @@ export type CaptainRouteAccess = Verified | Readonly<{
   kind: "checking" | "denied" | "unavailable" | "signing-out" | "sign-out-unconfirmed";
 }>;
 type Port = Readonly<{ read: typeof readCaptainAdmission; leave: typeof leaveCaptainAdmission }>;
-type Request = { controller: AbortController; deadline: ReturnType<typeof setTimeout> };
 const initial = Object.freeze({ kind: "checking" } as const);
 
-/** Presentation lifetime only. Identity and DSH remain the authorization owners. */
+/** Presentation only: Identity and DSH still own authority. */
 export function createCaptainProtectedAccess(port: Port) {
   let snapshot: CaptainRouteAccess = initial;
   const listeners = new Set<() => void>();
-  let active = false;
-  let current: Request | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  let periodic: ReturnType<typeof setInterval> | undefined;
   let pendingActor: string | undefined;
-  let scope: object | undefined;
+  const lifetime = createCaptainAccessLifetime(true, () => publish(initial), visit => {
+    if (pendingActor !== undefined) publish({ kind: "sign-out-unconfirmed" });
+    else void check(visit);
+  }, visit => { void check(visit); });
 
   function publish(next: CaptainRouteAccess) {
     if (snapshot.kind === next.kind && next.kind !== "allowed") return;
     snapshot = Object.freeze(next);
     for (const notify of listeners) notify();
   }
-
-  function retire(request: Request, abort = false) {
-    if (current !== request) return false;
-    current = undefined;
-    clearTimeout(request.deadline);
-    if (abort) request.controller.abort();
-    return true;
+  function getSnapshot(): CaptainRouteAccess {
+    return snapshot.kind === "allowed" && snapshot.expiresAt <= Date.now() ? initial : snapshot;
   }
-
-  function clearExpiry() {
-    clearTimeout(expiry);
-    expiry = undefined;
+  function unavailable() {
+    lifetime.clearExpiry();
+    publish({ kind: "unavailable" });
   }
-
-  function begin(timeout: number, failure: "unavailable" | "sign-out-unconfirmed") {
-    const controller = new AbortController();
-    const request: Request = { controller, deadline: setTimeout(() => {
-      if (!retire(request, true)) return;
-      clearExpiry();
-      publish({ kind: failure });
-    }, timeout) };
-    current = request;
-    return request;
-  }
-
-  function scheduleExpiry(grant: Verified) {
-    clearExpiry();
-    expiry = setTimeout(() => {
-      if (!active || snapshot !== grant) return;
-      if (grant.expiresAt > Date.now()) {
-        scheduleExpiry(grant);
-        return;
-      }
-      publish(initial);
-      void check();
-    }, Math.min(2_147_483_647, Math.max(0, grant.expiresAt - Date.now())));
-  }
-
-  async function check() {
-    if (!active || pendingActor !== undefined || current || snapshot.kind === "denied") return;
-    if (snapshot.kind !== "allowed" || snapshot.expiresAt <= Date.now()) {
-      clearExpiry();
-      publish(initial);
-    }
-    const request = begin(20_000, "unavailable");
-    try {
-      const result = await port.read(request.controller.signal);
-      if (current !== request) return;
-      const session = result.session;
-      const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-      let grant: Verified | undefined;
-      if (result.enabled && result.standingReady && !result.recoveryRequired &&
-          hasActiveCaptainSession(session) && expiresAt !== null && expiresAt > Date.now()) {
-        try {
-          const standing = captainStandingFrom(result.standing, session.actorId);
-          grant = { kind: "allowed", session, standing, expiresAt };
-        } catch {
-          // Invalid or absent DSH approval cannot admit an Identity role.
+  function check(visit: object) {
+    if (pendingActor !== undefined || snapshot.kind === "denied") return;
+    return lifetime.run(visit, {
+      timeout: 20_000,
+      start() {
+        if (getSnapshot().kind !== "allowed") {
+          lifetime.clearExpiry();
+          publish(initial);
         }
-      }
-      retire(request);
-      clearExpiry();
-      if (!grant) {
-        publish({ kind: "denied" });
-        return;
-      }
-      publish(grant);
-      scheduleExpiry(grant);
-    } catch {
-      if (!retire(request)) return;
-      clearExpiry();
-      publish({ kind: "unavailable" });
-    }
+      },
+      async task(signal) {
+        const result = await port.read(signal);
+        signal.throwIfAborted();
+        const session = result.session;
+        const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+        if (result.enabled && result.standingReady && !result.recoveryRequired &&
+            hasActiveCaptainSession(session) && expiresAt !== null && expiresAt > Date.now()) {
+          try {
+            return Object.freeze({ kind: "allowed" as const, session: Object.freeze({ ...session }),
+              standing: Object.freeze(captainStandingFrom(result.standing, session.actorId)), expiresAt });
+          } catch {
+            // Invalid or absent DSH approval cannot admit an Identity role.
+          }
+        }
+        return null;
+      },
+      success(grant) {
+        lifetime.clearExpiry();
+        if (!grant || grant.expiresAt <= Date.now()) {
+          publish({ kind: "denied" });
+          return;
+        }
+        lifetime.scheduleExpiry(visit, grant.expiresAt, () => {
+          if (snapshot !== grant) return;
+          publish(initial);
+          void check(visit);
+        });
+        publish(grant);
+      },
+      failure: unavailable,
+      timeoutReached: unavailable,
+    });
   }
 
-  async function leave(actorId: string) {
-    if (!active || current || pendingActor !== actorId) return;
-    clearExpiry();
-    publish({ kind: "signing-out" });
-    const request = begin(8_000, "sign-out-unconfirmed");
-    try {
-      await port.leave(request.controller.signal, actorId);
-      if (!retire(request)) return;
-      pendingActor = undefined;
-      publish({ kind: "denied" });
-    } catch (error) {
-      if (!retire(request)) return;
-      if (error && typeof error === "object" && "code" in error && error.code === "CAPTAIN_CONTEXT_CHANGED") {
+  function leave(visit: object, actorId: string) {
+    if (pendingActor !== actorId) return;
+    const unconfirmed = () => publish({ kind: "sign-out-unconfirmed" });
+    return lifetime.run(visit, {
+      timeout: 8_000,
+      start() {
+        lifetime.clearExpiry();
+        publish({ kind: "signing-out" });
+      },
+      task: signal => port.leave(signal, actorId),
+      success() {
         pendingActor = undefined;
         publish({ kind: "denied" });
-      } else {
-        publish({ kind: "sign-out-unconfirmed" });
-      }
-    }
+      },
+      failure(error) {
+        if (error && typeof error === "object" && "code" in error && error.code === "CAPTAIN_CONTEXT_CHANGED") {
+          pendingActor = undefined;
+          publish({ kind: "denied" });
+        } else unconfirmed();
+      },
+      timeoutReached: unconfirmed,
+    });
   }
-
-  function suspend() {
-    active = false;
-    if (current) retire(current, true);
-    clearExpiry();
-    clearInterval(periodic);
-    periodic = undefined;
-    publish(initial);
-  }
-
-  function activate() {
-    active = true;
-    if (pendingActor !== undefined) publish({ kind: "sign-out-unconfirmed" });
-    else void check();
-    periodic = setInterval(() => void check(), 30_000);
-  }
-
   return {
-    getSnapshot: () => snapshot,
+    getSnapshot,
     getServerSnapshot: () => initial,
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => { listeners.delete(notify); };
     },
-    focus(interactive: boolean) {
-      suspend();
-      const token = {};
-      scope = token;
-      if (interactive) activate();
-      return {
-        setActive(next: boolean) {
-          if (scope !== token || active === next) return;
-          if (next) activate();
-          else suspend();
-        },
-        dispose() {
-          if (scope !== token) return;
-          scope = undefined;
-          suspend();
-        },
-      };
-    },
+    focus: lifetime.focus,
     retry(expected: CaptainRouteAccess) {
-      if (!active || snapshot !== expected) return;
-      if (expected.kind === "unavailable") void check();
-      else if (expected.kind === "sign-out-unconfirmed" && pendingActor !== undefined) void leave(pendingActor);
+      const visit = lifetime.capture();
+      if (!visit || getSnapshot() !== expected) return;
+      if (expected.kind === "unavailable") void check(visit);
+      else if (expected.kind === "sign-out-unconfirmed" && pendingActor !== undefined) void leave(visit, pendingActor);
     },
     signOut(expected: CaptainRouteAccess) {
-      if (!active || snapshot !== expected || expected.kind !== "allowed" || expected.expiresAt <= Date.now()) return;
-      pendingActor = expected.session.actorId;
-      if (current) retire(current, true);
-      void leave(pendingActor);
+      const visit = lifetime.capture();
+      if (!visit || getSnapshot() !== expected || expected.kind !== "allowed") return;
+      const actor = expected.session.actorId;
+      pendingActor = actor;
+      lifetime.cancel(visit);
+      void leave(visit, actor);
     },
   };
 }

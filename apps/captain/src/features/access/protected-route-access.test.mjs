@@ -163,3 +163,42 @@ test("logout interruption hides workspace and only current explicit retry can co
   await settle();
   assert.equal(h.owner.getSnapshot().kind, "denied");
 });
+
+test("protected read cannot admit a late receipt before timer delivery", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const h = harness(t);
+  clock = 20000;
+  h.reads[0].resolve(admitted());
+  await settle();
+  assert.equal(h.owner.getSnapshot().kind, "unavailable");
+  assert.equal(h.reads[0].signal.aborted, true);
+});
+
+test("protected logout cannot dispatch after signing-out publication loses focus", async t => {
+  const h = harness(t);
+  h.reads[0].resolve(admitted());
+  await settle();
+  const unsubscribe = h.owner.subscribe(() => {
+    if (h.owner.getSnapshot().kind === "signing-out") {
+      unsubscribe();
+      h.emit("blur");
+    }
+  });
+  t.after(unsubscribe);
+  h.owner.signOut(h.owner.getSnapshot());
+  assert.equal(h.leaves.length, 0);
+  h.emit("focus");
+  assert.equal(h.owner.getSnapshot().kind, "sign-out-unconfirmed");
+  h.owner.retry(h.owner.getSnapshot());
+  assert.equal(h.leaves.length, 1);
+  assert.equal(h.leaves[0].actorId, "captain-a");
+});
+
+test("protected snapshot withdraws elapsed authority before expiry timer delivery", async t => {
+  const h = harness(t);
+  h.reads[0].resolve(admitted("captain-a", 1, 10000));
+  await settle();
+  t.mock.timers.setTime(now + 10000);
+  assert.equal(h.owner.getSnapshot().kind, "checking");
+});

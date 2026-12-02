@@ -343,3 +343,70 @@ test("an invalid issued session consumes the proof but cannot trigger unbound re
   assert.equal(h.state().error.code, "PHONE_CHALLENGE_CONSUMED");
   assert.equal(h.reads.length, 1);
 });
+
+test("entry refuses an elapsed owner read and phone receipt before timer delivery", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const h = harness(t);
+  clock = 20000;
+  await h.answer(approved());
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  h.owner.refresh(h.state());
+  await h.answer(guest);
+  h.owner.setPhone(h.state(), "771234567");
+  h.owner.requestCode(h.state());
+  clock = 40000;
+  h.codes[0].resolve("late");
+  await settle();
+  assert.equal(h.state().ticket, "");
+  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+});
+
+test("entry publication losing focus cannot dispatch an obsolete logout", async t => {
+  const h = harness(t);
+  await h.answer(approved());
+  const unsubscribe = h.owner.subscribe(() => {
+    if (h.state().busy) {
+      unsubscribe();
+      h.emit("blur");
+    }
+  });
+  t.after(unsubscribe);
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().admission, null);
+});
+
+test("late verification cannot reconcile into an expired visit", async t => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const h = harness(t);
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.verify(h.state());
+  clock = 20000;
+  h.verifies[0].resolve({ state: "approved", session: approved().session });
+  await settle();
+  assert.equal(h.reads.length, 1);
+  assert.equal(h.state().ticket, "");
+  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+});
+
+test("verification reconciliation reserves the matching actor before publishing a refreshable state", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  await h.enterCode();
+  const unsubscribe = h.owner.subscribe(() => {
+    const state = h.state();
+    if (!state.busy && !state.admission && !state.error) h.owner.refresh(state);
+  });
+  t.after(unsubscribe);
+  h.owner.verify(h.state());
+  h.verifies[0].resolve({ state: "approved", session: approved("captain-a").session });
+  await settle();
+  assert.equal(h.reads.length, 2);
+  await h.answer(approved("captain-b"));
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.code, "CAPTAIN_CONTEXT_CHANGED");
+});
