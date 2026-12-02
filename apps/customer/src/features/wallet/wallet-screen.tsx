@@ -18,19 +18,24 @@ export default function WalletScreen() {
       active,
       readBalance: readNativeWallet,
       readHistory: readNativeWalletTransactions,
-    }, setView);
+    }, next => { if (lifecycle.current === owner) setView(next); });
     lifecycle.current = owner;
     return {
-      sync: () => owner.refresh(),
+      sync: owner.sync,
       hide: owner.hide,
       stop() {
-        lifecycle.current = null;
+        if (lifecycle.current === owner) {
+          lifecycle.current = null;
+          setView(emptyWalletView);
+        }
         owner.stop();
       },
     };
   }), []));
 
+  const owner = lifecycle.current;
+  const displayed = owner?.visible(view) ?? emptyWalletView;
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-    <WalletContent view={view} native refresh={() => lifecycle.current?.refresh()} loadMore={() => lifecycle.current?.loadMore()} />
+    <WalletContent view={displayed} native refresh={() => owner?.refresh(displayed)} loadMore={() => owner?.loadMore(displayed)} />
   </SafeAreaView>;
 }

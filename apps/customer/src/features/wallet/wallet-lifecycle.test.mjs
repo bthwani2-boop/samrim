@@ -71,8 +71,8 @@ function harness(t, balances = [balance()], histories = [history(["funding-0001"
     controller, balances, histories, balanceCalls, historyCalls,
     view: () => views.at(-1),
     setActive(value) { active = value; },
-    async refresh() { controller.refresh(); await settle(); },
-    async more() { controller.loadMore(); await settle(); },
+    async refresh() { controller.refresh(views.at(-1) ?? emptyWalletView); await settle(); },
+    async more() { controller.loadMore(views.at(-1) ?? emptyWalletView); await settle(); },
     tick(ms) { t.mock.timers.tick(ms); },
   };
 }
@@ -97,7 +97,7 @@ test("stalled page releases its lease, permits retry and rejects late completion
   await h.refresh();
   await h.more();
   assert.equal(h.view().loadingMore, true);
-  h.controller.loadMore();
+  h.controller.loadMore(h.view());
   assert.equal(h.historyCalls.length, 2);
   h.tick(12000);
   assert.equal(h.historyCalls[1].signal.aborted, true);
@@ -359,8 +359,8 @@ test("an elapsed continuation budget preserves only confirmed history and permit
 test("silent refresh cannot dispatch after the confirmed session expires before its timer runs", async t => {
   const h = harness(t);
   await h.refresh();
-  t.mock.timers.setTime(now + 130000);
-  h.controller.refresh(true);
+  t.mock.method(Date, "now", () => now + 130000);
+  h.tick(30000);
   await settle();
   assert.equal(h.balanceCalls.length, 1);
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
@@ -412,4 +412,67 @@ test("a newer continuation is rejected without losing the confirmed prefix", asy
   await h.more();
   assert.equal(h.view().moreError, false);
   assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0002"]);
+});
+
+test("reentrant cancellation admits only the replacement work", async t => {
+  const first = deferred(), latest = deferred();
+  const h = harness(t, [first.promise, latest.promise], [history(["funding-current"])]);
+  h.controller.sync();
+  h.balanceCalls[0].signal.addEventListener("abort", () => h.controller.sync(), { once: true });
+  h.controller.sync();
+  assert.equal(h.balanceCalls.length, 2);
+  assert.equal(h.balanceCalls[0].signal.aborted, true);
+  assert.equal(h.balanceCalls[1].signal.aborted, false);
+  latest.resolve(balance());
+  await settle();
+  first.resolve(balance("fixture-customer-b"));
+  await settle();
+  assert.equal(h.view().balance.balance.actorId, actor);
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-current");
+});
+
+test("old view actions cannot dispatch against a replacement actor or page", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), balance(foreign)],
+    [history(["funding-0001"], true), history(["funding-0001"], true, foreign), history(["funding-0002"], false, foreign)]);
+  await h.refresh();
+  const old = h.view();
+  h.controller.hide();
+  h.controller.sync();
+  await settle();
+  const replacement = h.view();
+  assert.equal(replacement.balance.balance.actorId, foreign);
+  assert.equal(h.controller.visible(old), emptyWalletView);
+  h.controller.refresh(old);
+  h.controller.loadMore(old);
+  assert.equal(h.balanceCalls.length, 2);
+  assert.equal(h.historyCalls.length, 2);
+  h.controller.loadMore(replacement);
+  await settle();
+  assert.equal(h.historyCalls[2].expectedActor, foreign);
+  assert.equal(h.view().history.history.items.length, 11);
+  h.controller.loadMore(replacement);
+  assert.equal(h.historyCalls.length, 3);
+});
+
+test("elapsed display and manual refresh cannot reuse expired session proof", async t => {
+  const h = harness(t);
+  await h.refresh();
+  const rendered = h.view();
+  t.mock.timers.setTime(now + 130000);
+  assert.equal(h.controller.visible(rendered).balance.kind, "signed-out");
+  assert.equal(h.controller.visible(rendered).history, null);
+  h.controller.refresh(rendered);
+  assert.equal(h.balanceCalls.length, 1);
+  assert.equal(h.view().balance.kind, "signed-out");
+});
+
+test("manual refresh from a verified view remains bound to its actor", async t => {
+  const h = harness(t, [balance(), balance("fixture-customer-b")]);
+  await h.refresh();
+  h.controller.refresh(h.view());
+  await settle();
+  assert.equal(h.balanceCalls[1].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  assert.equal(h.historyCalls.length, 1);
 });
