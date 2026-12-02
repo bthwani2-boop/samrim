@@ -84,11 +84,11 @@ validate_compose_model() {
       .build == null and (.networks | exact_keys(["api"])) and trust("mailpit") and
       loopback_port("3226";8025) and .command == ["--smtp-require-tls",
         "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
-    (.services["payment-mock"] |
-      .profiles == ["payment-test"] and .image == "bthwani/payment-mock:dev" and
-      .pull_policy == "never" and
-      (.networks | exact_keys(["payment-test"])) and
-      (.ports // [] | length) == 0 and (.volumes // [] | length) == 0)
+    (.services["payment-mock"] | del(.logging,.restart) == {
+      "profiles":["payment-test"],"image":"bthwani/payment-mock:dev",
+      "pull_policy":"never","user":"1000:1000","cap_drop":["ALL"],
+      "security_opt":["no-new-privileges:true"],"networks":{"payment-test":null},
+      "command":null,"entrypoint":null})
   ' >/dev/null
 }
 
@@ -288,6 +288,17 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.wlt.image = "bthwani/identity:dev"'
     '.services["payment-mock"].build = {"context":"."}'
     '.services["payment-mock"].image = "bthwani/payment-mock:latest"'
+    '.services["payment-mock"].user = "0:0"'
+    'del(.services["payment-mock"].user)'
+    'del(.services["payment-mock"].cap_drop)'
+    '.services["payment-mock"].cap_drop = ["NET_RAW"]'
+    'del(.services["payment-mock"].security_opt)'
+    '.services["payment-mock"].security_opt = ["no-new-privileges:false"]'
+    '.services["payment-mock"].entrypoint = ["unexpected"]'
+    '.services["payment-mock"].command = ["unexpected"]'
+    '.services["payment-mock"].environment = {"JAVA_OPTS":"unexpected"}'
+    '.services["payment-mock"].ports = [{"target":8080,"published":"8080","host_ip":"127.0.0.1"}]'
+    '.services["payment-mock"].volumes = [{"type":"volume","source":"postgres-data","target":"/data"}]'
     '.services.dsh.volumes[0].read_only = false'
     '.services.identity.volumes += [{"type":"bind","source":"/var/run/docker.sock","target":"/var/run/docker.sock"}]'
     'del(.volumes["postgres-data"].external)'
