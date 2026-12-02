@@ -54,6 +54,7 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
       return captainResume && code === "CAPTAIN_NOT_ACTIVE" ? code : undefined;
     case 404: return operatorAccess && code === "NOT_FOUND" ? code : undefined;
     case 409:
+      if (method === "DELETE" && path === ops.revokePersistentIdentitySession.path && code === "SESSION_CONTEXT_CHANGED") return code;
       if (merchantAdmit || captainAdmit) return code === "ALREADY_PROVISIONED" ? code : undefined;
       return (method === "PATCH" && operatorAccess || method === "POST" &&
         (path === ops.establishPersistentIdentitySession.path || path === ops.rotatePersistentIdentitySession.path)) &&
@@ -197,7 +198,7 @@ async function receive(reply: Response, representation: Representation, scope: R
 }
 
 async function dispatch(
-  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope,
+  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope, sessionContext?: string,
 ): Promise<Response> {
   assertCurrent(scope);
   let stop: (() => void) | undefined;
@@ -215,6 +216,7 @@ async function dispatch(
         headers: {
           Accept: "application/json", "Cache-Control": "no-store",
           ...(bearer === null ? {} : { Authorization: "Bearer " + bearer }),
+          ...(sessionContext === undefined ? {} : { "X-Session-Context": sessionContext }),
           ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
@@ -270,10 +272,13 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
 export async function ownerRequest(
   baseUrl: string, path: string, bearer: string | null,
   method: Method, expectedStatus: number, caller?: AbortSignal,
-  payload?: Payload, cleanup = false,
+  payload?: Payload, cleanup = false, sessionContext?: string,
 ): Promise<unknown> {
   if (bearer !== null && !isIdentityCredential(bearer)) {
     throw new IdentityClientError(401, "UNAUTHORIZED");
+  }
+  if (sessionContext !== undefined && (method !== "DELETE" || path !== identityOperations.revokePersistentIdentitySession.path)) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const target = endpoint(baseUrl, path);
   const lifetime = new AbortController();
@@ -286,7 +291,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope), expectedStatus, scope, path, method);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method);
     assertCurrent(scope);
     return value;
   } finally {

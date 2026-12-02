@@ -82,13 +82,15 @@ func (v *Verifier) Verify(ctx context.Context, authorization string) (Principal,
 // An unexpected, incomplete, or expired owner response is never a
 // current authenticated principal, even when an adapter returns nil error.
 func validPrincipal(p Principal) bool {
-	if p.ActorID == "" || len(p.ActorID) > 128 || !utf8.ValidString(p.ActorID) ||
-		strings.TrimSpace(p.ActorID) != p.ActorID ||
-		strings.ContainsFunc(p.ActorID, unicode.IsControl) ||
-		!p.ExpiresAt.After(time.Now().UTC()) {
+	return p.ExpiresAt.After(time.Now().UTC()) && validSessionContext(p.ActorID, p.Role)
+}
+
+func validSessionContext(actor, role string) bool {
+	if actor == "" || len(actor) > 128 || !utf8.ValidString(actor) ||
+		strings.TrimSpace(actor) != actor || strings.ContainsFunc(actor, unicode.IsControl) {
 		return false
 	}
-	switch p.Role {
+	switch role {
 	case "customer", "merchant", "captain", "operator":
 		return true
 	default:

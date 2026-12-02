@@ -135,16 +135,33 @@ export async function DELETE(request: Request): Promise<Response> {
   const expected = readCustomerContext(request);
   const saved = readCustomerCookies(request);
   if (!expected || !saved) return error("INVALID_REQUEST", 400);
-  // The rendered actor is an expectation, never an authorization. Resolve
-  // the actual current browser credential before revoking either credential.
+  // The rendered actor is only a narrowing expectation. An expired access
+  // token cannot identify a principal, but the refresh bearer can revoke
+  // its own family at Identity under an atomic actor/role condition.
   const { access, refresh } = saved;
-  if (!access) return error("CUSTOMER_CONTEXT_CHANGED", 409);
+  let verified = false;
   try {
-    const session = await current(target, access, request.signal);
-    if (session.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
+    if (access) {
+      try {
+        const session = await current(target, access, request.signal);
+        if (session.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
+        verified = true;
+      } catch (cause) { if (!denied(cause) || !refresh) throw cause; }
+    }
+    if (!access && !refresh) return error("CUSTOMER_CONTEXT_CHANGED", 409);
     request.signal.throwIfAborted();
-    if (refresh) await confirmRevocation(() => revokePersistentIdentitySession(target.owner, refresh, request.signal));
-    await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
+    if (refresh) {
+      try {
+        await revokePersistentIdentitySession(target.owner, refresh, request.signal, { actorId: expected, role: "customer" });
+        // The owner atomically retires the access session belonging to
+        // this family. Do not revoke a second, potentially unrelated family.
+        return credentials(new Response(null, { status: 204, headers }));
+      } catch (cause) {
+        if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") return error("CUSTOMER_CONTEXT_CHANGED", 409);
+        if (!denied(cause)) throw cause;
+      }
+    }
+    if (verified && access) await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
     return credentials(new Response(null, { status: 204, headers }));
   } catch (cause) { return ownerFailure(cause); }
 }

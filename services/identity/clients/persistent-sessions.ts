@@ -51,15 +51,24 @@ export async function rotatePersistentIdentitySession(
 
 async function revokeFamily(
   origin: string, refreshToken: string, caller?: AbortSignal, cleanup = false,
+  expected?: Readonly<{ actorId: string; role: IdentityRole }>,
 ): Promise<void> {
   const { path } = identityOperations.revokePersistentIdentitySession;
-  await ownerRequest(origin, path, refreshToken, "DELETE", 204, caller, undefined, cleanup);
+  let context: string | undefined;
+  if (expected !== undefined) {
+    if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
+      throw new IdentityClientError(400, "INVALID_REQUEST");
+    }
+    context = expected.role + ":" + encodeURIComponent(expected.actorId);
+  }
+  await ownerRequest(origin, path, refreshToken, "DELETE", 204, caller, undefined, cleanup, context);
 }
 
 export async function revokePersistentIdentitySession(
   baseUrl: string, refreshToken: string, signal?: AbortSignal,
+  expected?: Readonly<{ actorId: string; role: IdentityRole }>,
 ): Promise<void> {
-  await revokeFamily(baseUrl, refreshToken, signal);
+  await revokeFamily(baseUrl, refreshToken, signal, false, expected);
 }
 
 function activeRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {

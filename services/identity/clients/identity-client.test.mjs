@@ -1965,3 +1965,26 @@ test("Identity admits no late owner receipt before the abort timer runs", async 
     }
   }
 });
+
+
+test("persistent logout narrows the exact presented refresh family without supplying actor authority", async () => {
+  const context = { actorId: "fixture-\u0639, customer", role: "customer" };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.method, "DELETE");
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId));
+    assert.equal("body" in options, false);
+    return response({error:"SESSION_CONTEXT_CHANGED"},409);
+  }, async () => {
+    await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    for (const invalid of [null, {actorId:"",role:"customer"}, {actorId:"a",role:"unknown"}, {actorId:"a\x00",role:"customer"}]) {
+      await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+    }
+  });
+  assert.equal(calls,1);
+  await withFetch(async()=>response({error:"SESSION_CONTEXT_CHANGED"},409),
+    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
+});

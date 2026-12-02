@@ -39,6 +39,7 @@ async function fixture(t) {
   let revokeFailure = false;
   let enrollFailure = false;
   let issuedRole = "customer";
+  let familyActor = actor, familyRole = "customer";
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -60,7 +61,7 @@ async function fixture(t) {
       case ops.establishPersistentIdentitySession.path:
         if (enrollFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
         if (key !== live) return denied();
-        family = refresh;
+        family = refresh; familyActor = verified.actorId; familyRole = verified.role;
         return json(201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
       case ops.getVerifiedIdentitySession.path:
         if (req.method === "GET") return key === live ? json(200, verified) : denied();
@@ -69,10 +70,15 @@ async function fixture(t) {
       case ops.rotatePersistentIdentitySession.path:
         if (key !== family) return denied();
         if (req.method === "DELETE") {
+          const expected = req.headers["x-session-context"];
+          if (expected !== undefined && expected !== familyRole + ":" + encodeURIComponent(familyActor)) {
+            return json(409, { error: "SESSION_CONTEXT_CHANGED" });
+          }
           if (revokeFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
           family = null; live = null; return empty();
         }
         live = nextAccess; family = nextRefresh; verified = session(600, rotatedActor);
+        familyActor = rotatedActor; familyRole = verified.role;
         return json(200, { accessToken: live, refreshToken: family,
           sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
       default: return json(404, { error: "NOT_FOUND" });
@@ -93,6 +99,7 @@ async function fixture(t) {
   return { origin, calls, short: () => { verified = session(60); },
     outage: value => { outage = value; }, actor: value => { rotatedActor = value; },
     wrongRole: () => { verified = session(600, actor, "merchant"); },
+    foreignFamily: (id, role = "customer") => { familyActor = id; familyRole = role; },
     revokeFailure: value => { revokeFailure = value; }, enrollFailure: value => { enrollFailure = value; },
     issuedRole: value => { issuedRole = value; }, retire: () => { live = null; family = null; },
     current: () => live, family: () => family };
@@ -578,26 +585,53 @@ test("verified logout rejects a stale native actor without changing storage or I
   assert.equal(f.family(), refresh);
 });
 
-test("verified logout cannot use a refresh-only or denied access as current actor proof", async t => {
-  const f = await fixture(t);
-  const binding = JSON.stringify({ origin: f.origin, actorId: actor });
-  const local = storage({ [refreshKey]: refresh, [bindingKey]: binding });
-  const native = createCustomerNativeSession(local.store, f.origin);
-  await assert.rejects(native.signOut(signal(), actor), { code: "CUSTOMER_CONTEXT_CHANGED" });
-  const browserResult = await DELETE(request("DELETE", undefined, customerRefreshCookieName + "=" + refresh,
-    { "X-Customer-Context": actor }));
-  assert.equal(browserResult.status, 409);
-  assert.equal(browserResult.headers.getSetCookie().length, 0);
-  assert.equal(f.calls.length, 0);
-  const deniedAccess = token(6);
-  local.values.set(accessKey, deniedAccess);
-  await assert.rejects(native.signOut(signal(), actor), { status: 401 });
-  const deniedWeb = await DELETE(request("DELETE", undefined, cookiePair(deniedAccess), { "X-Customer-Context": actor }));
-  assert.equal(deniedWeb.status, 401);
-  assert.equal(deniedWeb.headers.getSetCookie().length, 0);
-  assert.equal(local.values.has(pendingKey), false);
-  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
-  assert.equal(f.family(), refresh);
+test("logout uses scoped refresh authority after access expiry without rotation or foreign revocation", async t => {
+  for (const savedAccess of [undefined, token(6)]) {
+    const f = await fixture(t);
+    const cookies = savedAccess === undefined ? customerRefreshCookieName + "=" + refresh : cookiePair(savedAccess);
+    f.foreignFamily("fixture-other");
+    const wrong = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
+    assert.equal(wrong.status, 409);
+    assert.deepEqual(await wrong.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
+    assert.equal(wrong.headers.getSetCookie().length, 0);
+    assert.equal(f.family(), refresh);
+    f.foreignFamily(actor, "merchant");
+    const wrongRole = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
+    assert.equal(wrongRole.status, 409);
+    assert.equal(f.family(), refresh);
+    f.foreignFamily(actor);
+    f.revokeFailure(true);
+    const outage = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
+    assert.equal(outage.status, 503);
+    assert.equal(outage.headers.getSetCookie().length, 0);
+    assert.equal(f.family(), refresh);
+    f.revokeFailure(false);
+    const result = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
+    assert.equal(result.status, 204);
+    assert.ok(result.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
+    assert.equal(f.family(), null);
+    assert.equal(f.current(), null);
+    assert.ok(!f.calls.some(c => c.method === "POST" || c.method === "DELETE" && c.path !== ops.revokePersistentIdentitySession.path));
+  }
+});
+
+test("native logout retires refresh-only or expired access with the bound actor and role", async t => {
+  for (const savedAccess of [undefined, token(6)]) {
+    const f = await fixture(t);
+    const binding = JSON.stringify({ origin: f.origin, actorId: actor });
+    const local = storage({ [refreshKey]: refresh, [bindingKey]: binding,
+      ...(savedAccess === undefined ? {} : { [accessKey]: savedAccess }) });
+    const native = createCustomerNativeSession(local.store, f.origin);
+    f.foreignFamily("fixture-other");
+    await assert.rejects(native.signOut(signal(), actor), { code: "CUSTOMER_CONTEXT_CHANGED" });
+    assert.equal(local.values.get(refreshKey), refresh);
+    assert.equal(f.family(), refresh);
+    f.foreignFamily(actor);
+    await native.signOut(signal(), actor);
+    assert.equal(local.values.size, 0);
+    assert.equal(f.family(), null);
+    assert.ok(!f.calls.some(c => c.method === "POST"));
+  }
 });
 
 test("verified native logout rechecks the actual owner, cancellation and exact credential snapshot", async t => {

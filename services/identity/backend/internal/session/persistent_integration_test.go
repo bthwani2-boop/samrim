@@ -83,7 +83,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	// Age both fixture timestamps together so the database invariant
 	// consumed_at >= issued_at remains intact while exercising late replay.
 	exec("UPDATE "+schema+".auth_refresh_tokens SET issued_at=issued_at-interval '2 minutes', consumed_at=consumed_at-interval '2 minutes' WHERE token_digest=$1", grantDigest[:])
-	if e = owner.EndPersistent(ctx, grantDigest); !errors.Is(e, ErrUnauthorized) {
+	if e = owner.EndPersistent(ctx, grantDigest, nil); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("old consumed credential could sign out the active family: %v", e)
 	}
 	if e = oldLookupErr(rotatedAccess); e != nil {
@@ -94,6 +94,39 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	}
 	if !errors.Is(oldLookupErr(rotatedAccess), ErrUnauthorized) {
 		t.Fatal("old replay failed to revoke new access")
+	}
+	// Expiry of an access credential must not prevent context-bound family
+	// revocation, nor let a stale UI select a different actor or role.
+	_, expiredAccess := issue("persistent-expired-customer", "customer")
+	expiredGrant, e := owner.StartPersistent(ctx, expiredAccess)
+	if e != nil {
+		t.Fatal(e)
+	}
+	expiredRefresh, e := bearerDigest("Bearer " + expiredGrant.RefreshToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	exec("UPDATE "+schema+".auth_sessions SET issued_at=clock_timestamp()-interval '2 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE token_digest=$1", expiredAccess[:])
+	if !errors.Is(oldLookupErr(expiredAccess), ErrUnauthorized) {
+		t.Fatal("expired access still verified")
+	}
+	for _, expected := range []SessionContext{{"persistent-other", "customer"}, {"persistent-expired-customer", "merchant"}} {
+		if e = owner.EndPersistent(ctx, expiredRefresh, &expected); !errors.Is(e, ErrPersistentContextChanged) {
+			t.Fatalf("foreign context admitted: %v", e)
+		}
+	}
+	var retired bool
+	if e = db.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+schema+".auth_session_families WHERE first_access_digest=$1", expiredAccess[:]).Scan(&retired); e != nil || retired {
+		t.Fatalf("mismatch changed family: %v %v", retired, e)
+	}
+	if e = owner.EndPersistent(ctx, expiredRefresh, &SessionContext{"persistent-expired-customer", "customer"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = owner.RotatePersistent(ctx, expiredRefresh); !errors.Is(e, ErrUnauthorized) {
+		t.Fatal("revoked family rotated", e)
+	}
+	if e = db.QueryRowContext(ctx, "SELECT f.revoked_at IS NOT NULL AND s.revoked_at IS NOT NULL FROM "+schema+".auth_session_families f JOIN "+schema+".auth_sessions s ON s.token_digest=f.current_access_digest WHERE f.first_access_digest=$1", expiredAccess[:]).Scan(&retired); e != nil || !retired {
+		t.Fatalf("family and access not durably revoked: %v %v", retired, e)
 	}
 	// Near the absolute family deadline a new access credential must not
 	// outlive the family, even when its normal TTL is much longer.
@@ -144,7 +177,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	// Lost refresh responses can still be signed out using the recently consumed credential.
-	if e = owner.EndPersistent(ctx, opRefresh); e != nil {
+	if e = owner.EndPersistent(ctx, opRefresh, nil); e != nil {
 		t.Fatal(e)
 	}
 	if !errors.Is(oldLookupErr(operatorCurrent), ErrUnauthorized) {
@@ -307,7 +340,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 					t.Fatalf("replacement access denied: %v", err)
 				}
 			case "end":
-				if err = owner.EndPersistent(ctx, refresh); err != nil {
+				if err = owner.EndPersistent(ctx, refresh, nil); err != nil {
 					t.Fatalf("logout cannot retire future access: %v", err)
 				}
 			case "replay":
@@ -416,7 +449,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = owner.EndPersistent(ctx, d); err != nil {
+			if err = owner.EndPersistent(ctx, d, nil); err != nil {
 				t.Errorf("could not end the refreshed device session: %v", err)
 			}
 			if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {

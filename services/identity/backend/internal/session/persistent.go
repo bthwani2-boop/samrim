@@ -26,8 +26,15 @@ type PersistentRotation struct {
 type PersistentOwner interface {
 	StartPersistent(context.Context, [32]byte) (PersistentGrant, error)
 	RotatePersistent(context.Context, [32]byte) (PersistentRotation, error)
-	EndPersistent(context.Context, [32]byte) error
+	EndPersistent(context.Context, [32]byte, *SessionContext) error
 }
+
+// SessionContext is an optional narrowing condition, never authorization.
+// The presented refresh digest remains the sole credential. Match the
+// durable family under its lock, including after access expiry.
+type SessionContext struct{ ActorID, Role string }
+
+var ErrPersistentContextChanged = errors.New("refresh family context changed")
 
 var ErrPersistenceExists = errors.New("persistent session already registered")
 var ErrRecentRefreshConflict = errors.New("refresh credential was just consumed")
@@ -255,7 +262,10 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	return PersistentRotation{access, accessExpiry, refresh, refreshExpiry}, nil
 }
 
-func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte) error {
+func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte, expected *SessionContext) error {
+	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+		return ErrPersistentContextChanged
+	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return err
@@ -284,12 +294,12 @@ func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte) err
 	if err != nil {
 		return err
 	}
-	var familyID string
+	var familyID, actor, role string
 	var currentAccess []byte
 	var revoked, consumed sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT f.id::text,f.current_access_digest,f.revoked_at,t.consumed_at
+	err = tx.QueryRowContext(ctx, `SELECT f.id::text,f.actor_id,f.role,f.current_access_digest,f.revoked_at,t.consumed_at
       FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
-      WHERE t.token_digest=$1 FOR UPDATE OF f,t`, digest[:]).Scan(&familyID, &currentAccess, &revoked, &consumed)
+      WHERE t.token_digest=$1 FOR UPDATE OF f,t`, digest[:]).Scan(&familyID, &actor, &role, &currentAccess, &revoked, &consumed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrUnauthorized
 	}
@@ -307,6 +317,9 @@ func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte) err
 		if now.Before(consumed.Time) || now.Sub(consumed.Time) >= refreshReplayGrace {
 			return ErrUnauthorized
 		}
+	}
+	if expected != nil && (expected.ActorID != actor || expected.Role != role) {
+		return ErrPersistentContextChanged
 	}
 	// A caller holding the just-consumed refresh token can still explicitly
 	// sign out the family after a response was lost during rotation.

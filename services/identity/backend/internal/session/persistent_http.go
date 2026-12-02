@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -17,6 +20,27 @@ func NewPersistentSessionHandler(owner PersistentOwner) http.Handler {
 
 const PersistentStartPath = "/v1/sessions/persistent"
 const PersistentRefreshPath = "/v1/sessions/refresh"
+
+var sessionContextEncoding = regexp.MustCompile(`^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$`)
+
+// The optional context constrains only refresh-family DELETE. It never
+// supplies a principal or grants authority. Decode exactly one ASCII header.
+func persistentEndContext(r *http.Request) (*SessionContext, bool) {
+	values := r.Header.Values("X-Session-Context")
+	if len(values) == 0 {
+		return nil, true
+	}
+	if r.URL.Path != PersistentRefreshPath || r.Method != http.MethodDelete || len(values) != 1 ||
+		len(values[0]) > 400 || strings.ContainsFunc(values[0], func(c rune) bool { return c < 33 || c > 126 }) {
+		return nil, false
+	}
+	role, encoded, ok := strings.Cut(values[0], ":")
+	actor, err := url.PathUnescape(encoded)
+	if !ok || err != nil || !sessionContextEncoding.MatchString(encoded) || !validSessionContext(actor, role) {
+		return nil, false
+	}
+	return &SessionContext{ActorID: actor, Role: role}, true
+}
 
 func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	noStore(w)
@@ -40,6 +64,11 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
+	expected, valid := persistentEndContext(r)
+	if !valid {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
 	_, digest, admitted := admitAuthorization(w, r.Header)
 	if !admitted {
 		return
@@ -60,12 +89,16 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost:
 		result, err = h.owner.RotatePersistent(ctx, digest)
 	default:
-		err = h.owner.EndPersistent(ctx, digest)
+		err = h.owner.EndPersistent(ctx, digest, expected)
 		status = http.StatusNoContent
 	}
 	if errors.Is(err, ErrUnauthorized) {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
 		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+		return
+	}
+	if errors.Is(err, ErrPersistentContextChanged) {
+		respond(w, http.StatusConflict, map[string]string{"error": "SESSION_CONTEXT_CHANGED"})
 		return
 	}
 	if errors.Is(err, ErrPersistenceExists) || errors.Is(err, ErrRecentRefreshConflict) {

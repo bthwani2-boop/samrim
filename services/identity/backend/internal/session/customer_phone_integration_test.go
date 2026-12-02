@@ -116,7 +116,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = owner.EndPersistent(ctx, secondRefresh); err != nil {
+	if err = owner.EndPersistent(ctx, secondRefresh, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = reader.Lookup(ctx, secondAccess); !errors.Is(err, ErrUnauthorized) {

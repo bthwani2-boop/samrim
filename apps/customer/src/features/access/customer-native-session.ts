@@ -100,16 +100,34 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     if (!saved.pending) return;
     signal.throwIfAborted();
     const { access, refresh, binding } = saved;
+    let active = false;
     if (access) {
       try {
         const verified = await readVerifiedIdentitySession(owner(), access, signal);
         if (verified.role !== "customer" || verified.actorId !== binding?.actorId) throw stale();
+        active = true;
       } catch (error) {
         if (!denied(error)) throw error;
       }
     }
-    if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
-    if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    if (saved.pending === "sign-out") {
+      let ended = false;
+      if (refresh && binding) {
+        try {
+          await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
+          ended = true;
+        } catch (cause) {
+          if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+            throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+          }
+          if (!denied(cause)) throw cause;
+        }
+      }
+      if (!ended && active && access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    } else {
+      if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
+      if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    }
     signal.throwIfAborted();
     await clear();
   }
@@ -226,11 +244,16 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       signal.throwIfAborted();
       const saved = await snapshot();
       if (!saved.access && !saved.refresh && !saved.pending && !saved.binding) return;
-      if (!saved.access || saved.binding?.actorId !== expectedActorId) throw changed();
-      // Do not authorize a new logout by local storage alone or by a denied
-      // access read. An existing quarantined operation has its own recovery.
-      const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
-      if (verified.role !== "customer" || verified.actorId !== expectedActorId) throw changed();
+      if (saved.binding?.actorId !== expectedActorId || (!saved.access && !saved.refresh)) throw changed();
+      // The binding is an expectation, not an authenticated principal.
+      // A live access must agree; otherwise the owner's scoped refresh
+      // revocation can safely end the installed family without rotation.
+      if (saved.access) {
+        try {
+          const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
+          if (verified.role !== "customer" || verified.actorId !== expectedActorId) throw changed();
+        } catch (cause) { if (!denied(cause) || !saved.refresh) throw cause; }
+      }
       const before = await snapshot();
       if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
       signal.throwIfAborted();
