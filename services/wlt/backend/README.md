@@ -95,13 +95,15 @@ table mutation, reservation/release execution, sandbox execution, role
 membership or grant options are admitted. The disposable test uses synthetic
 login principals; it is not a persistent provisioning procedure.
 
-No current guarded retained provisioning or runtime permission transition
-procedure has been accepted. Do not infer one from historical documentation.
-Do not replay the fresh baseline over a retained database. Protect applied
-history, data, credentials and recovery obligations; reconcile an uncertain
-result at the actual owner before retry. Historical experimental migrations
-remain provenance in Git, including 6db78a588760e21bab1d895eceab13cb8763590e,
-not an active migration path.
+For explicitly authorized synthetic refoundation, use the native owner-only
+procedure in the [environment runbook](../../../infra/README.md#retained-data-interruption-and-recovery)
+and SQL-01. The single ordered baseline above owns fresh initialization;
+do not replay it over an existing schema or create migration files merely
+because synthetic records exist. Preserve required records, credentials,
+applied history where applicable and recovery obligations. Protected
+retained upgrades require their separate approved transition; reconcile
+uncertain effects at the owner before retry. Historical experimental
+migrations remain Git provenance, not an active migration path.
 
 ## Explicit synthetic commands
 

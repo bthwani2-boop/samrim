@@ -405,12 +405,21 @@ image evidence and release admission remain independent of daily development.
 
 Use [SQL-01 and local lifecycle](../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades)
 and [safety](../governance/safety.md). Fresh baseline changes are tested
-against a separate empty owner namespace. Existing retained data requires
-a separately authorized, reviewed ordered migration/restore transition,
-verified restricted restorable backup, owner readback and rollback proof.
-Never replay the baseline into an existing owner schema, run a general
-reset, prune resources, use `down -v`, or replace credentials or volumes
-merely to recover startup. No blind retries, shared source-triggered
+against a separate empty owner namespace. For an explicitly authorized,
+verified synthetic owner refoundation, stop only the affected incompatible
+writers, establish actual owner/data and dependency inventory, preserve or
+transfer required records and rehearse native recovery. Recreate only the
+affected owner database from pristine template0, with its verified locale,
+owner and restricted CONNECT grants; apply its canonical baseline in order
+as the non-serving owner in a transaction and apply any dedicated access SQL
+required by that owner. Retire obsolete privileges/roles only after proving
+absence of consumers and cluster-wide dependencies. Verify complete owner
+admission and unaffected database/container identities before resuming the
+service. No migration files for disposable synthetic data. Protected
+continuity obligations follow the separately authorized SQL-01 transition,
+with verified restorable backup and rollback proof. Never replay a baseline
+over an existing schema, run a general reset, prune resources, use `down -v`,
+or replace credentials or volumes merely to recover startup. No blind retries, shared source-triggered
 restart or hidden fallback environment. Use the same canonical owner for
 recovery; verify health, grants, persisted data and affected journeys after
 interruption. Do not confuse a VHDX or a backup file with a tested restore.
