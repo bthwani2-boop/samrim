@@ -174,14 +174,18 @@ func runIdentity(verifyOnly bool) error {
 		// Enrollment and recovery have separate opt-ins but one canonical
 		// verified development owner. Neither route issues a recovery proof.
 		if os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP") == "true" {
+			project := os.Getenv("IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT")
 			if !policy.AllowsInitialOperatorBootstrap() ||
 				os.Getenv("IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR") != "true" ||
 				os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") != "true" ||
-				!isLocalDevelopmentFirstOperatorDatabase(ctx, db, schema) {
+				!firstOperatorSchemaAdmitted(project, schema) ||
+				session.VerifyDevelopmentRuntime(ctx, db, schema) != nil {
 				return errors.New("initial Operator bootstrap requires exact authorized development Identity owner and origin")
 			}
-			if err := auth.AllowLocalDevelopmentFirstOwner(); err != nil {
-				return errors.New("local First Operator guard refused")
+			if project == "" {
+				if err := auth.AllowLocalDevelopmentFirstOwner(); err != nil {
+					return errors.New("local First Operator guard refused")
+				}
 			}
 			initial := session.NewOperatorInitialRegistrationHandler(auth)
 			routes.Handle(session.OperatorInitialRegistrationOptionsPath, initial)

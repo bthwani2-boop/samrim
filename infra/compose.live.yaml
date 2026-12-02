@@ -3,6 +3,8 @@ name: bthwani-live
 services:
   identity:
     image: bthwani/identity:live
+    environment:
+      IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT: bthwani-live
     build:
       context: ../services/identity
       dockerfile: backend/Dockerfile
