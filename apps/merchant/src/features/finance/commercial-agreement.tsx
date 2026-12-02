@@ -2,13 +2,14 @@ import { DshPublicError, isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
-import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
+import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
@@ -50,9 +51,40 @@ const stateLabels = {
 } as const;
 const modes = { BTHWANI_CAPTAIN: "كابتن بثواني", PARTNER_CAPTAIN: "كابتن المتجر", CUSTOMER_PICKUP: "استلام العميل" } as const;
 
+function DecisionForm({ submit, status }: Readonly<{
+  submit: (decision: "ACCEPTED" | "DECLINED", reason: string) => void;
+  status?: "sending" | "uncertain" | "rejected" | "invalid" | undefined;
+}>) {
+  const { theme } = useMobileAppearance();
+  const [reason, setReason] = useState("");
+  const text = reason.trim();
+  const disabled = status === "sending" || !text || Array.from(text).length > 300;
+  return (
+    <View style={{ gap: 8 }}>
+      <Text style={{ color: theme.color }}>سبب القرار</Text>
+      <TextInput accessibilityLabel="سبب القرار" value={reason} onChangeText={setReason}
+        editable={status !== "sending"} maxLength={600}
+        style={{ color: theme.color, minHeight: 56, padding: 8, textAlign: "right" }} />
+      <View style={{ flexDirection: "row-reverse", flexWrap: "wrap", gap: 16 }}>
+        {([ ["ACCEPTED", "الموافقة على هذا الإصدار"], ["DECLINED", "رفض هذا الإصدار"] ] as const).map(([decision, label]) => (
+          <Pressable key={decision} accessibilityRole="button" disabled={disabled} accessibilityState={{ disabled }}
+            onPress={() => submit(decision, text)} style={{ minHeight: 44, justifyContent: "center", opacity: disabled ? 0.55 : 1 }}>
+            <Text style={{ color: theme.interactiveText }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {status === "sending" && <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>جارٍ إرسال القرار إلى WLT…</Text>}
+      {status === "uncertain" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تأكيد النتيجة. تحقّق من أحدث حالة، أو أعد إرسال القرار نفسه بالسبب نفسه.</Text>}
+      {status === "rejected" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>رفض WLT القرار. تحقّق من حالة المقترح وصلاحية المتجر.</Text>}
+      {status === "invalid" && <Text accessibilityRole="alert" style={{ color: theme.warningText }}>أدخل سببًا صالحًا في 300 حرف أو أقل.</Text>}
+    </View>
+  );
+}
+
 function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorkspaceAccess; actorId: string; storeId: string }) {
   const { theme } = useMobileAppearance();
-  const controller = useMemo(() => createCommercialAgreementController(actorId, storeId, readMerchantCommercialAgreement), [actorId, storeId]);
+  const controller = useMemo(() => createCommercialAgreementController(actorId, storeId, readMerchantCommercialAgreement,
+    submitMerchantAgreementDecision), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const proposal = view.state === "ready" ? view.review.proposal : null;
@@ -74,9 +106,12 @@ function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorksp
             {line("التحصيل: " + (proposal.collector === "PLATFORM_MANAGED" ? "بثواني" : "المتجر"))}
             {line("التنفيذ: " + proposal.fulfillmentModes.map(mode => modes[mode]).join("، "))}
             {line("موعد النفاذ المقترح (UTC): " + proposal.proposedEffectiveAt)}
+            {view.state === "ready" && proposal.reviewState === "AWAITING_MERCHANT_CONSENT" &&
+              <DecisionForm key={proposal.operationId} status={view.decision}
+                submit={(decision, reason) => { void controller.decide(view, decision, reason); }} />}
           </View>
         )}
-      <Pressable accessibilityRole="button" disabled={view.state === "loading"} onPress={() => controller.refresh(view)}
+      <Pressable accessibilityRole="button" disabled={view.state === "loading" || (view.state === "ready" && view.decision === "sending")} onPress={() => controller.refresh(view)}
         style={{ minHeight: 44, justifyContent: "center" }}>
         <Text style={{ color: theme.interactiveText }}>إعادة التحقق</Text>
       </Pressable>

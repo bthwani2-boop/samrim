@@ -11,6 +11,7 @@ type OwnerRequest = Readonly<{
   change?: unknown;
   acceptedStatuses?: readonly number[];
   byteLimit?: number;
+  admit?: () => boolean;
 }>;
 type Document = Record<string, unknown>;
 type State = { enabled: boolean; session: VerifiedIdentitySession | null; renewalRequired: boolean };
@@ -108,7 +109,7 @@ async function request(method: Method, query: string, encodedActor: string | und
 }
 
 export async function requestMerchantOwnerDocument({
-  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024,
+  query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024, admit,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
   if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   let encodedActor: string;
@@ -121,7 +122,10 @@ export async function requestMerchantOwnerDocument({
   const selector = query.toString();
   const data = change === undefined ? undefined : JSON.stringify(change);
   const statuses = [...acceptedStatuses];
-  return browserLock(signal, "shared", () => request(method, selector, encodedActor, data, statuses, byteLimit, signal));
+  return browserLock(signal, "shared", () => {
+    if (admit && !admit()) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    return request(method, selector, encodedActor, data, statuses, byteLimit, signal);
+  });
 }
 export async function readBrowserAdmission(signal: AbortSignal) {
   return browserLock(signal, "exclusive", async () => {

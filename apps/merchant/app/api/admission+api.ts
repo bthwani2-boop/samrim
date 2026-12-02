@@ -1,7 +1,7 @@
 import * as dsh from "@bthwani/dsh";
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
-import { readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
+import { prepareMerchantAgreementDecision, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, WltDecisionError, WltReadError } from "@bthwani/wlt";
 import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
 import { confirmMerchantPublicVisibility } from "../../src/features/stores/merchant-public-link-proof.ts";
 
@@ -137,6 +137,9 @@ function ownerFailure(error: unknown, writing: boolean) {
     }
   }
   if (error instanceof WltReadError && [401, 403].includes(error.status)) return failure("STORE_ACCESS_DENIED", error.status);
+  if (error instanceof WltDecisionError && error.outcome !== "UNCONFIRMED" && error.status >= 400 && error.status < 500) {
+    return failure(error.status === 409 ? "AGREEMENT_DECISION_CONFLICT" : "AGREEMENT_DECISION_REJECTED", error.status);
+  }
   return failure(writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE", 503);
 }
 function record(value: unknown): Data | null {
@@ -242,7 +245,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
 
 type Operation = "standing" | "options" | "register" | "receipt" | "availability" | "profile" |
   "catalog" | "draft" | "edit" | "inventory" | "history" | "employees" | "employee" |
-  "hire" | "employeeCorrection" | "employeeHistory" | "agreement" | "import" | "storefront";
+  "hire" | "employeeCorrection" | "employeeHistory" | "agreement" | "agreementDecision" | "import" | "storefront";
 function selection(q: URLSearchParams, method: Method): Operation | null {
   // Every admitted selector has an explicit shape. There is no arbitrary path,
   // external destination, method forwarding, or caller-supplied credential.
@@ -280,6 +283,7 @@ function selection(q: URLSearchParams, method: Method): Operation | null {
     if (method === "PATCH" && q.size === 2 && id("employees") && dsh.isCompanyEmployeeId(q.get("employeeId"))) return "employeeCorrection";
   }
   if (method === "POST") {
+    if (single("agreement")) return "agreementDecision";
     if (q.size === 1 && q.get("registration") === "create") return "register";
     if (single("catalog")) return "draft";
     if (single("employees")) return "hire";
@@ -301,6 +305,12 @@ async function ownerProjection(op: Operation, q: URLSearchParams, method: Method
   if (op === "agreement") {
     if (!target.wlt) throw new WltReadError(503);
     return ok({ agreement: { actorId: actor, review: await readOwnedMerchantCommercialAgreementReview(target.wlt, bearer, q.get("agreement")!, signal) } });
+  }
+  if (op === "agreementDecision") {
+    if (!target.wlt) throw new WltDecisionError("NOT_SENT", 503);
+    const command = prepareMerchantAgreementDecision(body);
+    const receipt = await recordIsolatedMerchantAgreementDecision(target.wlt, bearer, q.get("agreement")!, command, signal);
+    return ok({ actorId: actor, receipt });
   }
   if (!target.dsh) throw new dsh.DshPublicError(503, "OWNER_UNAVAILABLE");
   const origin = target.dsh;

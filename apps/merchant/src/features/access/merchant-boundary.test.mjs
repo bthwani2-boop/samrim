@@ -137,6 +137,44 @@ test("role exchange never retries ambiguous first admission as reentry", async t
   assert.equal(f.calls.filter(c => c.path === ids.resumeVerifiedCurrentCustomerMerchantSession.path).length, 1);
 });
 
+test("agreement consent passes only the bound decision and preserves uncertainty after session loss", async t => {
+  const f = await fixture(t);
+  const decision = { version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", decision: "ACCEPTED", reason: "الشروط واضحة" };
+  const calls = [];
+  let outcome = "receipt";
+  process.env.BTHWANI_ISOLATED_WLT_ORIGIN = await listen(t, async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    calls.push({ path: req.url, method: req.method, bearer: req.headers.authorization, body: JSON.parse(raw) });
+    if (outcome === "session-lost") {
+      await fetch(f.origin + ids.getVerifiedIdentitySession.path, { method: "DELETE", headers: { Authorization: `Bearer ${access}` } });
+    }
+    const receipt = { storeId: outcome === "foreign" ? "other-store" : "store-a", version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", state: "RECORDED" };
+    res.writeHead(outcome === "conflict" ? 409 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(outcome === "conflict" ? { error: "DECISION_CONFLICT" } : receipt));
+  });
+  const post = (body = decision, context = actor, selector = "agreement=store-a") =>
+    POST(request("POST", selector, body, pair(f.origin), context));
+  assert.equal((await post(decision, other)).status, 403);
+  assert.equal((await post({ ...decision, actorId: actor })).status, 400);
+  assert.equal((await post(decision, actor, "agreement=store-a&agreement=other-store")).status, 400);
+  assert.equal(calls.length, 0);
+  const accepted = await post();
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { actorId: actor, receipt: {
+    storeId: "store-a", version: 4, proposalOperationId: "proposal-04", operationId: "decision-04", state: "RECORDED",
+  } });
+  assert.deepEqual(calls[0], { path: "/v1/merchants/stores/store-a/commercial-agreement/decisions", method: "POST", bearer: `Bearer ${access}`, body: decision });
+  for (const [mode, status, code] of [["conflict", 409, "AGREEMENT_DECISION_CONFLICT"], ["foreign", 503, "OPERATION_RESULT_UNKNOWN"], ["session-lost", 503, "OPERATION_RESULT_UNKNOWN"]]) {
+    outcome = mode;
+    const response = await post();
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { code });
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(call => call.body.operationId === decision.operationId));
+});
+
 test("installed recovery accepts Expo's empty DELETE stream and rejects bytes", async t => {
   const f = await fixture(t);
   const recovery = request("DELETE", "recovery=installed");

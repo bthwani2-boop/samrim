@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createCommercialAgreementController } from "./commercial-agreement-controller.ts";
+import { submitAgreementDecision } from "./commercial-agreement-recovery.ts";
 
 test("both agreement consumers pass verified workspace admission; the renderer has no independent request lifetime", () => {
   const source = name => readFileSync(new URL(name, import.meta.url), "utf8");
@@ -23,7 +25,7 @@ const proposal = {
     reviewState: "REVIEW_APPROVED_PENDING_ACTIVATION" },
 };
 const turn = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t) {
+function fixture(t, submit) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, session,
@@ -33,7 +35,7 @@ function fixture(t) {
   const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
   const owner = createCommercialAgreementController(actorId, storeId,
-    (actor, id, signal) => new Promise((resolve, reject) => reads.push({ actor, id, signal, resolve, reject })));
+    (actor, id, signal) => new Promise((resolve, reject) => reads.push({ actor, id, signal, resolve, reject })), submit);
   const stop = owner.bindWorkspace(source);
   t.after(stop);
   return { admitted, listeners, reads, source, owner, stop, publish, setParent(next) { parent = next; }, view: owner.getSnapshot,
@@ -41,6 +43,79 @@ function fixture(t) {
     async open(value = absent) { publish(admitted); await this.answer(value); },
   };
 }
+
+test("consent binds the current proposal, refuses overlaps and rereads owner state after submission", async t => {
+  const writes = [];
+  const f = fixture(t, (actor, id, draft, signal, admitted) => new Promise(resolve => writes.push({ actor, id, draft, signal, admitted, resolve })));
+  await f.open(proposal);
+  await f.owner.decide(f.view(), "ACCEPTED", "السبب");
+  assert.equal(writes.length, 0);
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  f.owner.refresh(f.view());
+  await f.answer(pending);
+  const before = f.view();
+  const first = f.owner.decide(before, "ACCEPTED", "السبب");
+  assert.equal(f.view().decision, "sending");
+  await f.owner.decide(before, "DECLINED", "مختلف");
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].draft, { decision: "ACCEPTED", reason: "السبب", version: 3, proposalOperationId: "agreement-3" });
+  assert.equal(writes[0].actor, actorId);
+  assert.equal(writes[0].id, storeId);
+  assert.equal(writes[0].admitted(), true);
+  writes[0].resolve();
+  await first;
+  assert.equal(f.view().state, "loading");
+  await f.answer({ ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_FINANCE_REVIEW" } });
+  assert.equal(f.view().review.proposal.reviewState, "AWAITING_FINANCE_REVIEW");
+});
+
+test("owner reply from a withdrawn Store is concealed and cannot refresh a replacement workspace", async t => {
+  let complete, checked;
+  const f = fixture(t, (_actor, _store, _draft, signal, admitted) => new Promise(resolve => { complete = resolve; checked = { signal, admitted }; }));
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  await f.open(pending);
+  const writing = f.owner.decide(f.view(), "DECLINED", "السبب");
+  f.setParent({ ...f.admitted, foreground: false });
+  assert.equal(checked.admitted(), false);
+  assert.equal(checked.signal.aborted, true);
+  assert.equal(f.view().state, "hidden");
+  f.publish(f.admitted);
+  complete();
+  await writing;
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.view().state, "loading");
+  await f.answer(pending);
+  assert.equal(f.view().decision, undefined);
+});
+
+test("decision recovery persists the operation before dispatch and refuses changed content after interruption", async () => {
+  const stored = new Map(), sent = [];
+  let ids = 0;
+  let authorized = true;
+  const port = {
+    read: async key => stored.get(key) ?? null,
+    write: async (key, value) => { stored.set(key, value); },
+    lock: (_key, run) => run(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+  };
+  const draft = { version: 3, proposalOperationId: "agreement-3", decision: "DECLINED", reason: "السبب الأصلي" };
+  const original = await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => authorized, async command => {
+    assert.equal(stored.size, 1);
+    assert.ok(![...stored.values()][0].includes(draft.reason));
+    sent.push(command);
+    throw new Error("interrupted after dispatch");
+  }), /interrupted/);
+  assert.equal(original, undefined);
+  await assert.rejects(submitAgreementDecision(port, actorId, storeId, { ...draft, reason: "سبب آخر" }, () => authorized,
+    async () => assert.fail("changed payload was dispatched")), { outcome: "UNCONFIRMED" });
+  await submitAgreementDecision(port, actorId, storeId, draft, () => authorized, async command => { sent.push(command); });
+  assert.deepEqual(sent[0], sent[1]);
+  await submitAgreementDecision({ ...port, write: async (key, value) => { stored.set(key, value); authorized = false; } },
+    actorId, "store-b", draft, () => authorized, async () => assert.fail("withdrawn scope dispatched"))
+    .then(() => assert.fail("withdrawn scope was admitted"), error => assert.equal(error.outcome, "NOT_SENT"));
+  assert.equal(stored.size, 2);
+});
 
 test("agreement admission is current actor and Store, with explicit absence and exact financial proposal", async t => {
   const f = fixture(t);

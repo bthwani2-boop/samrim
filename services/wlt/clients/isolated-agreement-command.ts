@@ -86,7 +86,7 @@ function validReason(value: unknown): value is string {
     !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function admitDecision<D extends Decision>(input: AgreementDecisionInput<D>, choices: readonly D[]): AgreementDecisionInput<D> {
+function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
     const { version, proposalOperationId, operationId, decision, reason } = exactRecord(
       input, ["version", "proposalOperationId", "operationId", "decision", "reason"],
@@ -100,6 +100,10 @@ function admitDecision<D extends Decision>(input: AgreementDecisionInput<D>, cho
     // A rejected field is never serialized or sent.
   }
   throw new WltDecisionError("NOT_SENT", 400);
+}
+
+export function prepareMerchantAgreementDecision(input: unknown): AgreementDecisionInput<MerchantDecision> {
+  return admitDecision(input, ["ACCEPTED", "DECLINED"]);
 }
 
 function admitProposal(input: AgreementProposalInput): AgreementProposalInput {
@@ -163,11 +167,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
     );
 
     if (status === 200) {
-      const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
-      if (Object.entries(expected).every(([key, field]) => receipt[key] === field) &&
-        (receipt.state === "RECORDED" || receipt.state === "REPLAYED")) {
-        return Object.freeze({ ...expected, state: receipt.state });
-      }
+      return confirmReceipt(value, expected);
     } else {
       const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
       if (code && exactRecord(value, ["error"]).error === code) {
@@ -178,6 +178,18 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
     if (error instanceof ErrorType) throw error;
   }
   throw new ErrorType("UNCONFIRMED", 503);
+}
+
+function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknown, expected: T): Readonly<T & Pick<AgreementReceipt, "state">> {
+  const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
+  if (!Object.entries(expected).every(([key, field]) => receipt[key] === field) ||
+      (receipt.state !== "RECORDED" && receipt.state !== "REPLAYED")) throw new WltReadError(502);
+  return Object.freeze({ ...expected, state: receipt.state });
+}
+
+export function confirmMerchantAgreementDecision(value: unknown, storeId: string, command: AgreementDecisionInput<MerchantDecision>): AgreementDecisionReceipt {
+  const { operationId, proposalOperationId, version } = command;
+  return confirmReceipt(value, { storeId, operationId, proposalOperationId, version });
 }
 
 async function recordDecision<D extends Decision>(

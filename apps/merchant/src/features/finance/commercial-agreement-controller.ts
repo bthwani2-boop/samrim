@@ -1,13 +1,16 @@
-import { type CommercialAgreementReview, parseCommercialAgreementReview } from "@bthwani/wlt";
+import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
 import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
-type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview }>;
+type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
+type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview; decision?: DecisionStatus }>;
 const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
 type Read = (actorId: string, storeId: string, signal: AbortSignal) => Promise<CommercialAgreementReview>;
-type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout> };
+type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
+type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean) => Promise<void>;
 
-export function createCommercialAgreementController(actorId: string, storeId: string, read: Read) {
+export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
   let view: View = hidden;
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: Request | null = null;
@@ -49,7 +52,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     request.controller.abort();
     // Abort listeners may synchronously replace the binding or request.
     if (binding === owned && view === previous && !active) {
-      publish(admitted() ? { state: "error" } : hidden);
+      publish(admitted() ? request.timeoutView : hidden);
     }
   }
 
@@ -68,18 +71,23 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     return true;
   }
 
-  async function load() {
-    if (!admitted() || active) return;
+  function begin(timeoutView: View) {
     const controller = new AbortController();
     const request: Request = {
-      controller, deadline: performance.now() + timeoutMs,
+      controller, deadline: performance.now() + timeoutMs, timeoutView,
       timer: setTimeout(() => expired(request), timeoutMs),
     };
     active = request;
+    return request;
+  }
+
+  async function load() {
+    if (!admitted() || active) return;
+    const request = begin({ state: "error" });
     try {
       publish({ state: "loading" });
       if (!admit(request)) return;
-      const value = await read(actorId, storeId, controller.signal);
+      const value = await read(actorId, storeId, request.controller.signal);
       if (!admit(request)) return;
       const review = parseCommercialAgreementReview(value, storeId);
       if (review.proposal) {
@@ -93,6 +101,29 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       if (!admit(request)) return;
       retire(request);
       publish({ state: "error" });
+    }
+  }
+
+  async function decide(expected: View, decision: MerchantDecision["decision"], reason: string) {
+    if (!submit || active || expected !== getSnapshot() || expected.state !== "ready") return;
+    const proposal = expected.review.proposal;
+    if (proposal?.reviewState !== "AWAITING_MERCHANT_CONSENT") return;
+    const status = (value: DecisionStatus): View => ({ state: "ready", review: expected.review, decision: value });
+    const request = begin(status("uncertain"));
+    try {
+      publish(status("sending"));
+      if (!admit(request)) return;
+      await submit(actorId, storeId, { decision, reason, version: proposal.version, proposalOperationId: proposal.operationId },
+        request.controller.signal, () => admit(request));
+      if (!admit(request)) return;
+      retire(request);
+      void load();
+    } catch (error) {
+      if (!admit(request)) return;
+      retire(request);
+      const result = error instanceof WltDecisionError && error.outcome !== "UNCONFIRMED"
+        ? error.status === 400 ? "invalid" : "rejected" : "uncertain";
+      publish(status(result));
     }
   }
 
@@ -128,6 +159,6 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     getSnapshot,
     getServerSnapshot: () => hidden,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, refresh,
+    bindWorkspace, refresh, decide,
   };
 }
