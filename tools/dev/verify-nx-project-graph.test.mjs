@@ -60,20 +60,30 @@ test("native test targets retain all admitted owner and surface suites", () => {
   assert.deepEqual(projects("--with-target=test"), [...goProjects, ...manifests.map(pkg => pkg.name)].sort());
 });
 
-test("owner contracts and database changes reach Go tests and their actual HTTP consumers", () => {
+test("owner contract, schema and serving ACL changes reach their complete native test consumer chain", () => {
+  // Identity is consumed by all four surfaces, DSH and WLT. DSH also
+  // supplies Identity's Captain standing and WLT's current Store authority.
+  // WLT has no Captain consumer; do not invent one to broaden selection.
+  const commonSurfaces = ["@bthwani/control-panel", "@bthwani/customer", "@bthwani/merchant"];
+  const dshConsumers = [...commonSurfaces, "@bthwani/captain", "@bthwani/dsh", "@bthwani/wlt", ...goProjects].sort();
+  const identityConsumers = [...dshConsumers, "@bthwani/identity"].sort();
+  const wltConsumers = [...commonSurfaces, "@bthwani/wlt", "wlt-backend"].sort();
   const cases = [
-    ["services/identity/contracts/openapi/paths/session.yaml", goProjects],
-    ["services/identity/database/schema/20_sessions.sql", goProjects],
-    ["services/dsh/contracts/openapi/paths/stores.yaml", goProjects],
-    ["services/dsh/contracts/openapi/paths/captain-standing.yaml", goProjects],
-    ["services/dsh/database/schema/50_captains.sql", goProjects],
-    ["services/dsh/database/schema/00_marketplace.sql", goProjects],
-    ["services/wlt/database/schema/00_ledger.sql", ["wlt-backend"]],
-    ["services/wlt/database/sandbox/20_test_reversal.sql", ["wlt-backend"]],
+    ["services/identity/contracts/openapi/paths/session.yaml", identityConsumers],
+    ["services/identity/database/schema/20_sessions.sql", identityConsumers],
+    ["services/identity/database/access/00_runtime.sql", identityConsumers],
+    ["services/dsh/contracts/openapi/paths/stores.yaml", dshConsumers],
+    ["services/dsh/contracts/openapi/paths/captain-standing.yaml", dshConsumers],
+    ["services/dsh/database/schema/50_captains.sql", dshConsumers],
+    ["services/dsh/database/schema/00_marketplace.sql", dshConsumers],
+    ["services/dsh/database/access/00_runtime.sql", dshConsumers],
+    ["services/wlt/database/schema/00_ledger.sql", wltConsumers],
+    ["services/wlt/database/schema/20_permissions.sql", wltConsumers],
+    ["services/wlt/database/sandbox/20_test_reversal.sql", wltConsumers],
   ];
   for (const [file, expected] of cases) {
-    const selected = affected(file).filter(name => goProjects.includes(name));
-    assert.deepEqual(selected, expected, file);
+    assert.ok(existsSync(resolve(root, file)), "Missing canonical owner input: " + file);
+    assert.deepEqual(affected(file), expected, file);
   }
 });
 
