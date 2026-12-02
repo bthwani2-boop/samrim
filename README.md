@@ -90,26 +90,27 @@ Use relevant existing specifications under specs/. For an authorized existing fe
 
 Use native setup-plan.ps1 and setup-tasks.ps1 only where derived artifacts are needed. Do not initialize, create a branch or dispatch another agent without applicable authority. Preserve authorized public-safe project specifications in Git; exclude generated workflow state and secrets, not the whole specs/ directory. CLI readiness and path resolution do not establish SDD completion.
 
-For applicable local relationship analysis, follow the [Graphify lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, create, update or repair the index using:
+For applicable local relationship analysis, follow the [Graphify lifecycle](AGENTS.md#6-mandatory-evidence-and-acceptance). On Surface, update the single native local index (default `sync`) when useful:
 
     node tools/dev/graphify-local.mjs
 
-Explore the published graph without rebuilding it or scanning the source tree. These queries are diagnostic and preserve native output and exit codes (including 3 for ambiguity and 4 for no match in native lookups); check current freshness only when relying on the result as current evidence:
+Graphify owns incremental updates and its native OS writer lock. Explore the diagnostic graph without rebuilding or scanning source, preserving native output and exit codes:
 
     node tools/dev/graphify-local.mjs query "task-relevant source and consumers" --budget 4000
     node tools/dev/graphify-local.mjs affected "symbol"
     node tools/dev/graphify-local.mjs cycles
 
-The default command is `sync`; see AGENTS.md for incremental reuse, deliberate `refresh`, and stale or invalidated graph handling. For current graph evidence, use:
+When current graph evidence is actually needed, run one fresh native code-only extraction, exact path-membership check and task-relevant query in disposable output:
 
-    node tools/dev/graphify-local.mjs status
-    node tools/dev/graphify-local.mjs coverage <supported-affected-paths>
+    node tools/dev/graphify-local.mjs prove tools/dev/graphify-local.mjs tools/dev/source-snapshot.mjs -- query "captureSourceSnapshot" --budget 4000
 
-For changes to the Graphify runner or its affected inputs, run the Graphify-specific tests directly on the authorized local checkout, outside CI:
+The proof reports source and engine identity and graph digest, without touching the diagnostic index. Inspect actual query relationships and direct owner source; file membership alone is not relationship proof. No custom lock, publication stamp, staged index or CI integration.
+
+For changes to this local adapter or its affected inputs, run its actual native integration tests directly on the authorized checkout, outside CI:
 
     node --test tools/dev/graphify-local.test.mjs
 
-Shared source-admission tests run in the native workspace suite and on Windows under the source-snapshot owner. The Graphify developer suite runs separately. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
+Shared source-admission tests remain with the native source-snapshot owner. See the [reference catalog](docs/reference/engineering-references.md) for official sources and the [documentation index](docs/README.md) for history.
 
 ## Nx, dependencies and CI
 
