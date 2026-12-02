@@ -64,7 +64,9 @@ test("exact Go toolchain admission rejects PATH-resolved command names", () => {
 });
 
 test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
-  verifyServicePlacement(serviceFixture(t));
+  const base = serviceFixture(t);
+  put(base, "services/wlt/database/schema/50_additional_domain.sql", "SELECT 1;\n");
+  verifyServicePlacement(base);
 });
 
 for (const [name, error] of [
@@ -72,6 +74,9 @@ for (const [name, error] of [
   ["services/dsh/backend/main.go", /Go source outside/],
   ["services/dsh/backend/internal/misc/handler.go", /named owner domain/],
   ["services/identity/database/migrations/01_old.sql", /baseline-first/],
+  ["services/dsh/database/migrations/01_new.sql", /baseline-first/],
+  ["services/wlt/database/migrations/01_agreement_runtime.sql", /baseline-first/],
+  ["services/wlt/database/migrations/01_agreement_runtime_rollback.sql", /baseline-first/],
   ["services/dsh/database/sandbox/10_demo.sql", /SQL outside/],
   ["services/dsh/database/access/10_extra.sql", /SQL outside/],
   ["services/identity/database/access/10_extra.sql", /SQL outside/],
