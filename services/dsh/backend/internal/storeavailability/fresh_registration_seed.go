@@ -18,8 +18,11 @@ func SeedFreshSyntheticRegistration(ctx context.Context, tx *sql.Tx, schema stri
 		!ownerschema.Isolated(schema) {
 		return errors.New("synthetic registration bootstrap scope denied")
 	}
-	var database string
-	if err := tx.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || (database != DevelopmentDatabase && database != "bthwani_refoundation") {
+	var database, role string
+	var sameSession bool
+	if err := tx.QueryRowContext(ctx, "SELECT current_database(),current_user,session_user=current_user").Scan(&database, &role, &sameSession); err != nil || !sameSession ||
+		!((database == DevelopmentDatabase && (role == DevelopmentOwnerRole || role == DevelopmentRuntimeRole)) ||
+			(database == RegressionDatabase && role == RegressionOwnerRole)) {
 		return errors.New("synthetic registration bootstrap database denied")
 	}
 	var empty bool
@@ -134,7 +137,10 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 
 const (
 	DevelopmentDatabase    = "bthwani_dsh_dev"
+	DevelopmentOwnerRole   = "bthwani_dsh_owner"
 	DevelopmentRuntimeRole = "bthwani_dsh_runtime"
+	RegressionDatabase     = "bthwani_dsh_regression_test"
+	RegressionOwnerRole    = "bthwani_dsh_regression_owner"
 )
 
 // VerifyDevelopmentRuntime admits only the dedicated non-owning principal.

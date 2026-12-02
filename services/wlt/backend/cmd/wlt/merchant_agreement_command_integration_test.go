@@ -22,12 +22,15 @@ import (
 func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, merchant string) (*sql.DB, string) {
 	t.Helper()
 	const schema = "dsh_test_wlt_agreement"
-	const role = "bthwani_wlt_dsh_fixture"
-	const database = "bthwani_refoundation"
+	const role = "bthwani_dsh_regression_owner"
+	const database = "bthwani_dsh_regression_test"
 	db := openTestDB(t, "postgres://"+role+":synthetic-only@127.0.0.1:5432/"+database+"?sslmode=disable")
 	var admitted bool
 	if err := db.QueryRowContext(ctx, `SELECT current_database()=$1 AND current_user=$2 AND session_user=current_user
- AND EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)=current_user)
+ AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d JOIN pg_catalog.pg_roles r ON r.oid=d.datdba
+    WHERE d.datname=current_database() AND r.rolname=current_user AND r.rolcanlogin
+    AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid))
  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$3)`, database, role, schema).Scan(&admitted); err != nil || !admitted {
 		t.Fatalf("fresh isolated DSH fixture admission denied: %v", err)
 	}

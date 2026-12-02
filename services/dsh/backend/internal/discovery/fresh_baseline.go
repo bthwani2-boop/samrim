@@ -129,7 +129,7 @@ func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSou
 		return err
 	}
 	defer tx.Rollback()
-	if err := requireRefoundationDatabase(ctx, tx); err != nil {
+	if err := requireFreshOwnerDatabase(ctx, tx, false); err != nil {
 		return fmt.Errorf("fresh DSH baseline denied: %w", err)
 	}
 	var alreadyExists bool

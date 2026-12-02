@@ -385,11 +385,11 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     if ($DockerContext -eq 'bthwani-lenovo') {
         # Reuse the existing Customer Cart owner test and its two disposable CI
         # databases; no permanent serving connection, no additional container.
-        $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_ci LOGIN NOINHERIT PASSWORD '$fixturePassword';"
-        New-Database 'bthwani_refoundation' 'bthwani_ci' @('bthwani_ci')
-        New-Database 'bthwani_dsh_boundary_fixture' 'bthwani_ci' @('bthwani_ci')
-        $null = Invoke-Pg 'bthwani_refoundation' $admin 'CREATE EXTENSION postgis; GRANT USAGE ON SCHEMA public TO bthwani_ci;'
-        Install-Baseline 'bthwani_dsh_boundary_fixture' 'dsh' 'bthwani_ci' 'dsh_test_seed_boundary'
+        $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_regression_owner LOGIN NOINHERIT PASSWORD '$fixturePassword';"
+        New-Database 'bthwani_dsh_regression_test' 'bthwani_dsh_regression_owner' @('bthwani_dsh_regression_owner')
+        New-Database 'bthwani_dsh_boundary_fixture' 'bthwani_dsh_regression_owner' @('bthwani_dsh_regression_owner')
+        $null = Invoke-Pg 'bthwani_dsh_regression_test' $admin 'CREATE EXTENSION postgis; GRANT USAGE ON SCHEMA public TO bthwani_dsh_regression_owner;'
+        Install-Baseline 'bthwani_dsh_boundary_fixture' 'dsh' 'bthwani_dsh_regression_owner' 'dsh_test_seed_boundary'
         $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
         $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
         $null = Invoke-Docker @('cp',$cartBinary,($container + ':/tmp/dsh-cart-proof'))

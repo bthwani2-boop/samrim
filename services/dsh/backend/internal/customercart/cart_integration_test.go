@@ -212,21 +212,21 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	if !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(password) {
 		t.Fatal("Customer Cart requires an ephemeral CI credential")
 	}
-	prefix := "postgres://bthwani_ci:" + password + "@127.0.0.1:5432/"
+	prefix := "postgres://bthwani_dsh_regression_owner:" + password + "@127.0.0.1:5432/"
 	const suffix = "?sslmode=disable"
-	dsn := prefix + "bthwani_refoundation" + suffix
+	dsn := prefix + "bthwani_dsh_regression_test" + suffix
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	var admitted bool
-	if err = db.QueryRowContext(ctx, `SELECT current_database()='bthwani_refoundation'
-		AND current_user='bthwani_ci' AND session_user=current_user
+	if err = db.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_regression_test'
+		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
 		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
 		AND d.datdba=r.oid AND r.rolcanlogin
 		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid)
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
 		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
 		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
 		t.Fatal("Customer Cart fixture requires its disposable non-elevated owner")
@@ -295,7 +295,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	defer boundaryDB.Close()
 	var boundaryReady bool
 	if err := boundaryDB.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_boundary_fixture'
-		AND current_user='bthwani_ci' AND session_user=current_user
+		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
 		AND pg_catalog.to_regclass('dsh_test_seed_boundary.customer_carts') IS NOT NULL`).Scan(&boundaryReady); err != nil || !boundaryReady {
 		t.Fatal("Customer Cart requires a real alternate database fixture")
 	}
@@ -774,7 +774,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	var database, role string
-	if err = db.QueryRow("SELECT current_database(),current_user").Scan(&database, &role); err != nil || database != "bthwani_refoundation" || role != "bthwani_ci" {
+	if err = db.QueryRow("SELECT current_database(),current_user").Scan(&database, &role); err != nil || database != "bthwani_dsh_regression_test" || role != "bthwani_dsh_regression_owner" {
 		t.Fatalf("wrong disposable owner: %v", err)
 	}
 	const schema = "dsh_test_cart_scope_fixture"

@@ -21,7 +21,7 @@ func isolatedAvailabilityTransport(listen string, getenv func(string) string) bo
 		getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" &&
 		getenv("DSH_IDENTITY_VERIFIER_URL") == isolatedDSHVerifierURL &&
 		getenv("DSH_DB_HOST") == "postgres" &&
-		(getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase || getenv("REF_POSTGRES_DB") == "bthwani_refoundation")
+		getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase
 }
 
 func verifyAvailabilityContainerDatabase(ctx context.Context, db *sql.DB, schema string) error {
@@ -29,12 +29,12 @@ func verifyAvailabilityContainerDatabase(ctx context.Context, db *sql.DB, schema
 		return errors.New("Store availability database identity unverified")
 	}
 	var verified bool
-	err := db.QueryRowContext(ctx, `SELECT current_database() IN ('bthwani_refoundation',$2) AND
+	err := db.QueryRowContext(ctx, `SELECT current_database()=$2 AND current_user=$3 AND session_user=current_user AND
   (SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname=$1 AND c.relkind='r' AND c.relname IN
     ('stores','service_cities','store_operational_availability','store_operational_weekly_hours',
     'store_operational_commands','store_operational_audit','store_operational_limits',
-    'store_operational_limits_audit','store_operational_policy_commands'))=9`, schema, storeavailability.DevelopmentDatabase).Scan(&verified)
+    'store_operational_limits_audit','store_operational_policy_commands'))=9`, schema, storeavailability.DevelopmentDatabase, storeavailability.DevelopmentRuntimeRole).Scan(&verified)
 	if err != nil || !verified {
 		return errors.New("Store availability requires the verified isolated database and complete owner schema")
 	}

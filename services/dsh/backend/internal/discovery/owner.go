@@ -22,12 +22,8 @@ type Owner struct {
 
 // Fresh bootstrap and synthetic import are isolated developer-only operations. Do not accept a similarly
 // named production/donor database even when it contains a dsh_test_* schema.
-func isRefoundationDatabase(name string) bool {
-	return name == storeavailability.DevelopmentDatabase || isRegressionFixtureDatabase(name)
-}
-
-func isRegressionFixtureDatabase(name string) bool {
-	return name == "bthwani_refoundation"
+func regressionFixturePrincipal(database, role string) bool {
+	return database == storeavailability.RegressionDatabase && role == storeavailability.RegressionOwnerRole
 }
 
 func (o *Owner) isIsolatedTestOwner() bool {
@@ -35,13 +31,23 @@ func (o *Owner) isIsolatedTestOwner() bool {
 		os.Getenv("BTHWANI_ISOLATED_TEST_MODE") == "true"
 }
 
-func requireRefoundationDatabase(ctx context.Context, tx *sql.Tx) error {
-	var name string
-	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&name); err != nil {
+// Verify the actual non-elevated database owner before any bootstrap or
+// destructive regression import. A historical name or a foreign role is not authority.
+func requireFreshOwnerDatabase(ctx context.Context, tx *sql.Tx, regressionOnly bool) error {
+	var database, role string
+	var owned bool
+	err := tx.QueryRowContext(ctx, `SELECT current_database(), current_user,
+	  session_user=current_user AND d.datdba=r.oid AND r.rolcanlogin
+	  AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+	  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+	  FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
+	  WHERE r.rolname=current_user`).Scan(&database, &role, &owned)
+	if err != nil {
 		return fmt.Errorf("DSH database identity unavailable: %w", err)
 	}
-	if !isRefoundationDatabase(name) {
-		return errors.New("outside the isolated refoundation database")
+	if !owned || !(regressionFixturePrincipal(database, role) ||
+		(!regressionOnly && database == storeavailability.DevelopmentDatabase && role == storeavailability.DevelopmentOwnerRole)) {
+		return errors.New("outside the isolated DSH owner database")
 	}
 	return nil
 }
@@ -108,12 +114,8 @@ func (o *Owner) ImportSynthetic(ctx context.Context) error {
 	defer tx.Rollback()
 	// Regression fixtures overwrite their own facts; the dedicated serving
 	// database is persistent development data, not a regression fixture.
-	var database string
-	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
-		return fmt.Errorf("DSH synthetic import database identity unavailable: %w", err)
-	}
-	if !isRegressionFixtureDatabase(database) {
-		return errors.New("DSH synthetic import denied: outside the isolated refoundation database")
+	if err := requireFreshOwnerDatabase(ctx, tx, true); err != nil {
+		return fmt.Errorf("DSH synthetic import denied: %w", err)
 	}
 	queries := []string{
 		"INSERT INTO " + pq.QuoteIdentifier(o.Schema) + ".service_cities(id,active) VALUES ('sanaa',true),('aden',true) ON CONFLICT (id) DO UPDATE SET active=excluded.active",
@@ -199,7 +201,7 @@ func (o *Owner) ImportSyntheticDemo(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err = requireRefoundationDatabase(ctx, tx); err != nil {
+	if err = requireFreshOwnerDatabase(ctx, tx, false); err != nil {
 		return err
 	}
 	// Serialize fixture creation and prevent concurrent writes to its source facts.

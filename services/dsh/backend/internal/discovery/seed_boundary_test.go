@@ -44,7 +44,7 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 	requireDiscoveryBoundaryFixture(t)
 	for _, database := range []string{"bthwani_dsh_boundary_fixture", "bthwani_dsh_dev"} {
 		t.Run(database, func(t *testing.T) {
-			role := "bthwani_ci"
+			role := "bthwani_dsh_regression_owner"
 			if database == storeavailability.DevelopmentDatabase {
 				role = "bthwani_dsh_owner"
 			}
@@ -73,7 +73,7 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 			if after := readback(); after != before {
 				t.Fatalf("alternate fixture changed: %v -> %v", before, after)
 			}
-			if err == nil || !strings.Contains(err.Error(), "outside the isolated refoundation database") {
+			if err == nil || !strings.Contains(err.Error(), "outside the isolated DSH owner database") {
 				t.Fatalf("alternate import not denied: %v", err)
 			}
 		})
@@ -182,10 +182,10 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		t.Fatalf("repeat: %v", err)
 	}
 	for _, tc := range []struct{ user, database, isolated string }{
-		{"bthwani_ci", "bthwani_dsh_dev", "true"},
+		{"bthwani_dsh_regression_owner", "bthwani_dsh_dev", "true"},
 		{"bthwani_dsh_owner", "bthwani_dsh_dev", "true"},
 		{"bthwani_dsh_runtime", "bthwani_dsh_dev", "false"},
-		{"bthwani_ci", "bthwani_refoundation", "true"},
+		{"bthwani_dsh_regression_owner", "bthwani_dsh_regression_test", "true"},
 	} {
 		if err = runSeed(owner.Schema, tc.user, tc.database, tc.isolated); err == nil {
 			t.Fatalf("unsafe seed accepted: %+v", tc)

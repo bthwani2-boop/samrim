@@ -704,12 +704,12 @@ restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bt
 echo 'IDENTITY_DISPOSABLE_RESTORE_PASS real_postgresql=true active_and_revoked_authorizations=true'
 finish_stage
 
-start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation discovery
+start_stage bthwani-ci-discovery-pg bthwani_dsh_regression_owner bthwani_dsh_regression_test discovery
 # The DSH cart and checkout proof uses the native spatial owner in this
 # disposable regression database, not an extension in an Identity/WLT owner DB.
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_regression_test \
   -c 'CREATE EXTENSION postgis;'
-create_fixture_database bthwani_dsh_boundary_fixture bthwani_ci
+create_fixture_database bthwani_dsh_boundary_fixture bthwani_dsh_regression_owner
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_dsh_owner LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_dsh_runtime LOGIN NOINHERIT PASSWORD '$ci_password';"
@@ -720,7 +720,7 @@ create_fixture_database bthwani_dsh_dev bthwani_dsh_owner bthwani_dsh_runtime
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_dev \
   -c 'CREATE EXTENSION postgis;'
 for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
-  boundary_owner=bthwani_ci
+  boundary_owner=bthwani_dsh_regression_owner
   if [[ "$boundary_db" == bthwani_dsh_dev ]]; then boundary_owner=bthwani_dsh_owner; fi
   docker exec "$current" sh -c \
     "set -e; for f in /agent02/services/dsh/database/schema/*.sql; do sed 's/__SCHEMA__/dsh_test_seed_boundary/g' \"\$f\" | psql -X -q -v ON_ERROR_STOP=1 -U $boundary_owner -d $boundary_db; done"
@@ -728,8 +728,8 @@ done
 run_test "$current" /agent02/services/dsh/backend/internal/discovery \
   /agent02/bin/dsh-discovery.test "$discovery_pattern" "$discovery_expected" \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
-  -e REF_POSTGRES_USER=bthwani_ci -e REF_POSTGRES_PASSWORD="$ci_password" \
-  -e REF_POSTGRES_DB=bthwani_refoundation \
+  -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
+  -e REF_POSTGRES_DB=bthwani_dsh_regression_test \
   -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
 run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test \
   '^TestRealCustomerCartPostgres$' 'TestRealCustomerCartPostgres' \
@@ -738,13 +738,13 @@ run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test \
 run_test "$current" /agent02/services/dsh/backend/internal/employees \
   /agent02/bin/dsh-employees.test '^TestCompanyEmployeeDirectoryPostgres$' 'TestCompanyEmployeeDirectoryPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
-  -e REF_POSTGRES_USER=bthwani_ci -e REF_POSTGRES_PASSWORD="$ci_password" \
-  -e REF_POSTGRES_DB=bthwani_refoundation -e DSH_DB_HOST=127.0.0.1
+  -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
+  -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
 run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
   /agent02/bin/dsh-employee-mount.test '^(TestEmployeeDirectoryExplicitIsolatedTransport|TestEmployeeDirectoryMountPostgres)$' 'TestEmployeeDirectoryExplicitIsolatedTransport,TestEmployeeDirectoryMountPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
-  -e REF_POSTGRES_USER=bthwani_ci -e REF_POSTGRES_PASSWORD="$ci_password" \
-  -e REF_POSTGRES_DB=bthwani_refoundation -e DSH_DB_HOST=127.0.0.1
+  -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
+  -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
 finish_stage
 
 start_stage bthwani-session02-orderability-pg bthwani_agent02 orderability_agent02 orderability
@@ -804,9 +804,9 @@ finish_stage
 
 start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev wallet
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
-  -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
+  -c "CREATE ROLE bthwani_dsh_regression_owner LOGIN PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';"
-create_fixture_database bthwani_refoundation bthwani_wlt_dsh_fixture
+create_fixture_database bthwani_dsh_regression_test bthwani_dsh_regression_owner
 create_fixture_database bthwani_identity_dev bthwani_identity_fixture
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
   -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \

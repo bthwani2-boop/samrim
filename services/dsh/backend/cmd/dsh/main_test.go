@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) {
@@ -431,15 +433,19 @@ func TestStoreAvailabilityContainerTransportRequiresExplicitVerifiedBoundary(t *
 		"BTHWANI_ISOLATED_CONTAINER_MODE": "true",
 		"DSH_IDENTITY_VERIFIER_URL":       isolatedDSHVerifierURL,
 		"DSH_DB_HOST":                     "postgres",
-		"REF_POSTGRES_DB":                 "bthwani_refoundation",
+		"REF_POSTGRES_DB":                 "bthwani_dsh_dev",
 	}
 	get := func(key string) string { return good[key] }
-	for _, db := range []string{"bthwani_refoundation", "bthwani_dsh_dev"} {
+	if !isolatedAvailabilityTransport("0.0.0.0:8080", get) {
+		t.Fatal("dedicated development container transport refused")
+	}
+	for _, db := range []string{"bthwani_refoundation", storeavailability.RegressionDatabase, "bthwani_identity_dev", "bthwani_wlt_dev"} {
 		good["REF_POSTGRES_DB"] = db
-		if !isolatedAvailabilityTransport("0.0.0.0:8080", get) {
-			t.Fatalf("admitted container transport refused for %s", db)
+		if isolatedAvailabilityTransport("0.0.0.0:8080", get) {
+			t.Fatalf("foreign fixture container transport admitted for %s", db)
 		}
 	}
+	good["REF_POSTGRES_DB"] = storeavailability.DevelopmentDatabase
 	for _, addr := range []string{":8080", "0.0.0.0:9090", "192.0.2.10:8080", "[::]:8080", ""} {
 		if isolatedAvailabilityTransport(addr, get) {
 			t.Fatalf("unsafe listener %q admitted", addr)

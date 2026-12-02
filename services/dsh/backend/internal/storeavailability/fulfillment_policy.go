@@ -321,6 +321,6 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 // orderability test stages. A role from one stage has no authority in another.
 func IsolatedCheckoutPrincipal(database, role string) bool {
 	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
-		(database == "bthwani_refoundation" && role == "bthwani_ci") ||
+		(database == RegressionDatabase && role == RegressionOwnerRole) ||
 		(database == "orderability_agent02" && role == "bthwani_agent02")
 }

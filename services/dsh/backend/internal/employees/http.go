@@ -78,11 +78,13 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
 	var ready bool
-	err := db.QueryRowContext(ctx, `SELECT pg_catalog.current_database() IN ('bthwani_refoundation',$3)
+	err := db.QueryRowContext(ctx, `SELECT ((pg_catalog.current_database()=$3 AND current_user=$5) OR
+		(pg_catalog.current_database()=$6 AND current_user=$7)) AND session_user=current_user
 		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL
 		AND pg_catalog.to_regclass($4) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
 			WHERE attrelid=pg_catalog.to_regclass($1) AND attname='profile_version' AND NOT attisdropped)`,
-		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes").Scan(&ready)
+		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes",
+		storeavailability.DevelopmentRuntimeRole, storeavailability.RegressionDatabase, storeavailability.RegressionOwnerRole).Scan(&ready)
 	if err != nil || !ready {
 		return nil, errors.New("isolated employee directory migration unavailable")
 	}
