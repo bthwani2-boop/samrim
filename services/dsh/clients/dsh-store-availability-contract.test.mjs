@@ -384,3 +384,32 @@ test("weekly intervals preserve overnight and adjacent boundaries, including wee
     }, async () => assert.deepEqual((await updateStoreOperationalAvailability(base,storeId,bearer,{...change,weekly})).availability.weekly,[...weekly].reverse()));
   }
 });
+
+test("operational version and preparation domains agree with owner contracts", async () => {
+  const max=Number.MAX_SAFE_INTEGER;
+  const schemas=YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml",import.meta.url),"utf8")).components.schemas;
+  assert.equal(schemas.OperationalAvailability.properties.version.maximum,max);
+  assert.equal(schemas.OperationalAvailabilityChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(schemas.CityStoreOperationalPolicy.properties.version.maximum,max);
+  assert.equal(schemas.CityStoreOperationalPolicyChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(schemas.OperationalAvailability.properties.preparationMinutes.maximum,1440);
+  assert.equal(schemas.OperationalAvailabilityChange.properties.preparationMinutes.maximum,1440);
+  const last={...change,expectedVersion:max-1,preparationMinutes:1440};
+  const committed={...availability,version:max,preparationMinutes:1440};
+  await withFetch(async()=>ownerJson({availability:committed,replay:true}),async()=>{
+    assert.equal((await updateStoreOperationalAvailability(base,storeId,bearer,last)).availability.version,max);
+  });
+  await withFetch(async()=>ownerJson(committed),async()=>{
+    assert.equal((await getStoreOperationalAvailability(base,storeId,bearer)).version,max);
+  });
+  let writes=0;
+  await withFetch(async()=>{writes++;return ownerJson(committed);},async()=>{
+    for(const invalid of [{...change,expectedVersion:max},{...change,expectedVersion:max+1},{...change,preparationMinutes:1441}]){
+      await rejectsAs(()=>updateStoreOperationalAvailability(base,storeId,bearer,invalid),"INVALID_OPERATIONAL_CHANGE");
+    }
+  });
+  assert.equal(writes,0);
+  for(const invalid of [{...committed,version:max+1},{...committed,preparationMinutes:1441}]){
+    await withFetch(async()=>ownerJson(invalid),()=>rejectsAs(()=>getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
+  }
+});

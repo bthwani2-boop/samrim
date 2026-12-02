@@ -127,7 +127,7 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if !identityaccess.ValidActorID(snapshot.ActingActorID) {
+	if !validOperationalVersion(snapshot.Version) || (prep.Valid && (prep.Int64 < 0 || prep.Int64 > 1440)) || !identityaccess.ValidActorID(snapshot.ActingActorID) {
 		return Snapshot{}, ErrUnknownResult
 	}
 	if until.Valid {

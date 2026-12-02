@@ -77,7 +77,7 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
   const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
   if (!item || typeof item.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(item.operationId) ||
-    !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0) ||
+    !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0, 1440) ||
     typeof item.reason !== "string" || trimOwnerWhitespace(item.reason).length === 0 ||
     /\p{Cs}/u.test(item.reason) || Array.from(item.reason).length > 300 ||
     (item.pausedUntil !== undefined && item.pausedUntil !== null && !isDateTime(item.pausedUntil))) return null;
@@ -94,7 +94,7 @@ function availabilitySnapshot(value: unknown, storeId: string): StoreOperational
   if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
     item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
-    !integer(item.preparationMinutes, 0) || !integer(item.version, 1) ||
+    !integer(item.preparationMinutes, 0, 1440) || !integer(item.version, 1) ||
     typeof item.actingActorId !== "string" ||
     (item.weekly === null ? item.actingActorId !== "" : !isIdentityActorId(item.actingActorId)) ||
     typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;

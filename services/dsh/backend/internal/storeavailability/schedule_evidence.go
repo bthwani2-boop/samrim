@@ -63,7 +63,7 @@ func EvaluateCustomerSchedule(now time.Time, raw []byte) CustomerScheduleEvidenc
 		Timezone    string         `json:"timezone"`
 		Weekly      []WeeklyWindow `json:"weekly"`
 	}
-	if json.Unmarshal(raw, &hours) != nil || hours.Version < 1 || hours.Version > 9007199254740991 {
+	if json.Unmarshal(raw, &hours) != nil || !validOperationalVersion(hours.Version) {
 		return unavailable
 	}
 	if hours.PausedUntil != nil {

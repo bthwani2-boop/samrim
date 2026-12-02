@@ -309,3 +309,49 @@ func TestStorePersistenceRejectsInvalidActorBeforeDatabaseAccess(t *testing.T) {
 		}
 	}
 }
+
+type exactOperationalPolicy int64
+
+func (version exactOperationalPolicy) CurrentLimits(context.Context, string) (Limits, error) {
+	return Limits{Version: int64(version), MaxPause: time.Hour, MaxPreparationMinutes: 1440}, nil
+}
+
+func TestOperationalVersionDomainBeforePersistence(t *testing.T) {
+	const maxExact int64 = 9007199254740991
+	for _, tc := range []struct {
+		name             string
+		expected, policy int64
+		preparation      int
+		want             error
+	}{
+		{"initial", 1, 1, 0, nil},
+		{"last exact successor", maxExact - 1, maxExact, 1440, nil},
+		{"zero version", 0, 1, 0, ErrInvalidChange},
+		{"exhausted version", maxExact, 1, 0, ErrInvalidChange},
+		{"unsafe version", maxExact + 1, 1, 0, ErrInvalidChange},
+		{"int64 overflow", 9223372036854775807, 1, 0, ErrInvalidChange},
+		{"unsafe policy", 1, maxExact + 1, 0, ErrPolicyUnavailable},
+		{"preparation outside durable domain", 1, 1, 1441, ErrInvalidChange},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			s, err := NewService(fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, fakeGrant{}, exactOperationalPolicy(tc.policy), fakeRepo{&writes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := validChange()
+			change.ExpectedVersion, change.PreparationMinutes = tc.expected, tc.preparation
+			got, replay, err := s.Change(context.Background(), "verified-token", change)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("expected %v, got %v", tc.want, err)
+			}
+			if tc.want == nil {
+				if writes != 1 || replay || got.Version != tc.expected+1 {
+					t.Errorf("wrong admitted successor: %+v replay=%v writes=%d", got, replay, writes)
+				}
+			} else if writes != 0 {
+				t.Errorf("rejected numeric command reached writer %d times", writes)
+			}
+		})
+	}
+}

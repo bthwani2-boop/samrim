@@ -33,7 +33,7 @@ type CityPolicyWriter interface {
 
 func validCityPolicyChange(change CityPolicyChange) bool {
 	return publicid.Valid(change.CityID) &&
-		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 && change.ExpectedVersion < maxCityPolicyVersion &&
+		operationIDRule.MatchString(change.OperationID) && change.ExpectedVersion >= 0 && change.ExpectedVersion < maxOperationalVersion &&
 		change.MaxPauseSeconds >= 0 && change.MaxPauseSeconds <= 31536000 &&
 		change.MaxPreparationMinutes >= 0 && change.MaxPreparationMinutes <= 1440 &&
 		utf8.ValidString(change.Reason) && utf8.RuneCountInString(strings.TrimSpace(change.Reason)) >= 1 &&
@@ -182,6 +182,9 @@ func (source *PostgresPolicySource) applyCityPolicyOnce(
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		version = 0
+	}
+	if version != 0 && !validOperationalVersion(version) {
+		return CityPolicy{}, false, ErrPolicyUnavailable
 	}
 	if version != change.ExpectedVersion {
 		return CityPolicy{}, false, ErrPolicyVersionConflict

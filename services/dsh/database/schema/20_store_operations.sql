@@ -5,7 +5,7 @@ CREATE TABLE __SCHEMA__.store_operational_availability (
     store_timezone text NOT NULL CHECK (char_length(store_timezone) BETWEEN 3 AND 64),
     paused_until timestamptz,
     preparation_minutes integer CHECK (preparation_minutes BETWEEN 0 AND 1440),
-    version bigint NOT NULL DEFAULT 1 CHECK (version >= 1),
+    version bigint NOT NULL DEFAULT 1 CHECK (version BETWEEN 1 AND 9007199254740991),
     changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -22,8 +22,9 @@ CREATE TABLE __SCHEMA__.store_operational_commands (
     store_id text NOT NULL REFERENCES __SCHEMA__.store_operational_availability(store_id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (char_length(operation_id) BETWEEN 8 AND 128),
     request_hash text NOT NULL CHECK (char_length(request_hash)=64),
-    resulting_version bigint NOT NULL CHECK (resulting_version >= 1),
+    resulting_version bigint NOT NULL CHECK (resulting_version BETWEEN 2 AND 9007199254740991),
     result_snapshot jsonb NOT NULL CHECK (jsonb_typeof(result_snapshot) = 'object'),
+    CHECK ((result_snapshot->'version' = to_jsonb(resulting_version)) IS TRUE),
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (store_id, operation_id)
 );
@@ -37,7 +38,7 @@ CREATE TABLE __SCHEMA__.store_operational_audit (
     before_snapshot jsonb NOT NULL,
     after_snapshot jsonb NOT NULL,
     changed_at timestamptz NOT NULL DEFAULT now(),
-    policy_version bigint CHECK (policy_version >= 1),
+    policy_version bigint CHECK (policy_version BETWEEN 1 AND 9007199254740991),
     UNIQUE (store_id, operation_id),
     FOREIGN KEY (store_id, operation_id) REFERENCES __SCHEMA__.store_operational_commands(store_id, operation_id)
 );
@@ -56,7 +57,7 @@ CREATE TABLE __SCHEMA__.store_operational_limits (
     city_id text PRIMARY KEY REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
     max_preparation_minutes integer NOT NULL CHECK (max_preparation_minutes BETWEEN 0 AND 1440),
-    version bigint NOT NULL CHECK (version >= 1),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     changed_by_actor text NOT NULL CHECK (__SCHEMA__.valid_actor_id(changed_by_actor)),
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT now()
@@ -66,7 +67,7 @@ CREATE TABLE __SCHEMA__.store_operational_limits (
 -- never fabricate a version for an action that was recorded before the policy.
 CREATE TABLE __SCHEMA__.store_operational_limits_audit (
     city_id text NOT NULL REFERENCES __SCHEMA__.service_cities(id) ON DELETE RESTRICT,
-    version bigint NOT NULL CHECK (version >= 1),
+    version bigint NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
     max_pause_seconds integer NOT NULL CHECK (max_pause_seconds BETWEEN 0 AND 31536000),
     max_preparation_minutes integer NOT NULL CHECK (max_preparation_minutes BETWEEN 0 AND 1440),
     acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
@@ -123,7 +124,7 @@ CREATE TABLE __SCHEMA__.store_operational_policy_commands (
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
-    resulting_version bigint NOT NULL CHECK (resulting_version >= 1),
+    resulting_version bigint NOT NULL CHECK (resulting_version BETWEEN 1 AND 9007199254740991),
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (city_id, operation_id),
     FOREIGN KEY (city_id, resulting_version)

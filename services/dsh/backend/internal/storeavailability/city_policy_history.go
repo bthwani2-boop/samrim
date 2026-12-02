@@ -23,7 +23,7 @@ type CityPolicyHistoryReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, city string, limit int, before int64) (CityPolicyHistoryPage, error) {
-	if !publicid.Valid(city) || limit < 1 || limit > 50 || before < 0 || before > maxCityPolicyVersion {
+	if !publicid.Valid(city) || limit < 1 || limit > 50 || before < 0 || before > maxOperationalVersion {
 		return CityPolicyHistoryPage{}, ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
@@ -59,7 +59,7 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 
 func cityPolicyHistoryUpperBound(before int64) int64 {
 	if before == 0 {
-		return maxCityPolicyVersion + 1
+		return maxOperationalVersion + 1
 	}
 	return before
 }
@@ -88,7 +88,7 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			return
 		}
 		limit, before, ok := policyHistoryParams(r.URL.RawQuery)
-		if !ok || before > maxCityPolicyVersion || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !ok || before > maxOperationalVersion || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
