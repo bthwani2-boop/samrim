@@ -2,6 +2,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { parseEnv } = require("node:util");
 
 const repositoryRoot = path.resolve(__dirname, "../..");
 
@@ -17,32 +18,32 @@ const MAP_KEY_NAMES = {
   "merchant": { android: "GOOGLE_MAPS_ANDROID_API_KEY_MERCHANT", ios: "GOOGLE_MAPS_IOS_API_KEY_MERCHANT" },
 };
 
-function mobileMapsApiKey(appKey, platform) {
-  const envNames = MAP_KEY_NAMES[appKey];
-  if (!envNames) return undefined;
-  const specificEnvName = envNames[platform];
-  const baseEnvName = `GOOGLE_MAPS_${platform.toUpperCase()}_API_KEY`;
-  const packageScoped = appKey === "customer" || appKey === "merchant";
-  let value = process.env[specificEnvName]?.trim() || (!packageScoped ? process.env[baseEnvName]?.trim() : "") || "";
-  if (!value) {
-    // No implicit secrets from any deleted worktree or donor environment.
-    const secretsRoot = process.env.BTHWANI_SECRETS_ROOT?.trim();
-    const envPath = secretsRoot ? path.join(secretsRoot, "env", "mobile.env") : undefined;
-    if (envPath && fs.existsSync(envPath)) {
-      for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
-        const separator = line.indexOf("=");
-        if (separator > 0) {
-          const name = line.slice(0, separator).trim();
-          if (name === specificEnvName || (!packageScoped && name === baseEnvName)) {
-            const candidate = line.slice(separator + 1).trim().replace(/^(['"])(.*)\1$/, "$2");
-            if (candidate) value = candidate;
-            if (name === specificEnvName && value) break;
-          }
-        }
-      }
-    }
+function mobileMapsApiKeys(appKey) {
+  const names = MAP_KEY_NAMES[appKey];
+  const packageScoped = appKey !== "app-captain";
+  const resolveKey = (source, platform) => {
+    const specific = source[names[platform]]?.trim();
+    const shared = packageScoped ? undefined : source[`GOOGLE_MAPS_${platform.toUpperCase()}_API_KEY`]?.trim();
+    return specific || shared || undefined;
+  };
+  const android = resolveKey(process.env, "android");
+  const ios = resolveKey(process.env, "ios");
+  const secretsRoot = process.env.BTHWANI_SECRETS_ROOT?.trim();
+  if ((android && ios) || !secretsRoot) return { android, ios };
+
+  // Read the explicitly authorized source once for both platforms. Native
+  // dotenv parsing does not populate process.env or import unrelated values.
+  let file;
+  try {
+    file = parseEnv(fs.readFileSync(path.join(secretsRoot, "env", "mobile.env"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return { android, ios };
+    throw new Error("Cannot read the explicitly configured mobile.env");
   }
-  return value || undefined;
+  return {
+    android: android || resolveKey(file, "android"),
+    ios: ios || resolveKey(file, "ios"),
+  };
 }
 
 function appRoot(appKey) {
@@ -202,8 +203,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     throw new Error("Invalid cameraMode for " + appKey + ": " + cameraMode);
   }
   const adaptiveIcon = appAsset(appKey, "adaptive-icon.png");
-  const androidMapsApiKey = options.maps ? mobileMapsApiKey(appKey, "android") : undefined;
-  const iosMapsApiKey = options.maps ? mobileMapsApiKey(appKey, "ios") : undefined;
+  const { android: androidMapsApiKey, ios: iosMapsApiKey } = options.maps ? mobileMapsApiKeys(appKey) : {};
   // Enforce the approved platform key independently. Android builds must not require
   // an unrelated iOS credential, and no native platform may silently proceed without its key.
   const nativeBuildPlatform = process.env.EAS_BUILD === "true" ? process.env.EAS_BUILD_PLATFORM : undefined;

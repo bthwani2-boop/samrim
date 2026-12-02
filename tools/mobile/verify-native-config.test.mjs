@@ -302,6 +302,64 @@ test("Maps config requires explicit opt-in to mobile.env and rejects missing key
   }
 });
 
+test("Maps uses native dotenv syntax and one explicit file snapshot without importing unrelated variables", () => {
+  const root = mkdtempSync(join(tmpdir(), "bthwani-native-dotenv-"));
+  const file = join(root, "env", "mobile.env");
+  const names = [
+    "BTHWANI_SECRETS_ROOT", "EAS_BUILD", "BTHWANI_ENFORCE_NATIVE_KEYS",
+    "GOOGLE_MAPS_ANDROID_API_KEY", "GOOGLE_MAPS_IOS_API_KEY",
+    ...["CUSTOMER", "MERCHANT", "APP_CAPTAIN"].flatMap(app => [
+      "GOOGLE_MAPS_ANDROID_API_KEY_" + app, "GOOGLE_MAPS_IOS_API_KEY_" + app,
+    ]),
+    "BTHWANI_SYNTHETIC_UNRELATED_DOTENV",
+  ];
+  const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  try {
+    for (const name of names) delete process.env[name];
+    process.env.BTHWANI_SECRETS_ROOT = root;
+    mkdirSync(join(root, "env"));
+    writeFileSync(file, [
+      "# synthetic config",
+      "export GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER = customer-android # comment",
+      'GOOGLE_MAPS_IOS_API_KEY_CUSTOMER="customer-ios#literal"',
+      "GOOGLE_MAPS_ANDROID_API_KEY_MERCHANT=merchant-android",
+      "GOOGLE_MAPS_IOS_API_KEY_MERCHANT=merchant-ios",
+      "GOOGLE_MAPS_ANDROID_API_KEY=shared-android",
+      "GOOGLE_MAPS_IOS_API_KEY=shared-ios",
+      "GOOGLE_MAPS_ANDROID_API_KEY_APP_CAPTAIN=captain-android",
+      "BTHWANI_SYNTHETIC_UNRELATED_DOTENV=not-imported",
+    ].join("\n"));
+    fs.readFileSync = (source, ...args) => {
+      if (source === file) reads++;
+      return readFile(source, ...args);
+    };
+    const maps = app => defineBthwaniExpoApp(app, { maps: true }).plugins
+      .find(plugin => Array.isArray(plugin) && plugin[0] === "react-native-maps")?.[1];
+
+    assert.deepEqual(maps("customer"), { androidGoogleMapsApiKey: "customer-android", iosGoogleMapsApiKey: "customer-ios#literal" });
+    assert.equal(reads, 1);
+    assert.deepEqual(maps("merchant"), { androidGoogleMapsApiKey: "merchant-android", iosGoogleMapsApiKey: "merchant-ios" });
+    assert.equal(reads, 2);
+    assert.deepEqual(maps("app-captain"), { androidGoogleMapsApiKey: "captain-android", iosGoogleMapsApiKey: "shared-ios" });
+    assert.equal(reads, 3);
+    process.env.GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER = "explicit-android";
+    process.env.GOOGLE_MAPS_IOS_API_KEY_CUSTOMER = "explicit-ios";
+    assert.deepEqual(maps("customer"), { androidGoogleMapsApiKey: "explicit-android", iosGoogleMapsApiKey: "explicit-ios" });
+    assert.equal(reads, 3, "explicit values do not require a file read");
+    assert.equal(process.env.BTHWANI_SYNTHETIC_UNRELATED_DOTENV, undefined);
+    assert.equal(process.env.GOOGLE_MAPS_IOS_API_KEY_MERCHANT, undefined);
+  } finally {
+    fs.readFileSync = readFile;
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("new Customer and Merchant require package-specific Maps keys instead of donor or shared keys", () => {
   const names = [
     "BTHWANI_SECRETS_ROOT", "BTHWANI_ENFORCE_NATIVE_KEYS", "EAS_BUILD",
