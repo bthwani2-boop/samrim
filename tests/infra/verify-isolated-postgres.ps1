@@ -24,11 +24,17 @@ $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGen
 $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 $cartBinary = "$binary-cart"
 $identityBinary = "$binary-identity"
+$wltBinary = "$binary-wlt"
 
 function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Native Docker failed: $($Arguments[0])" }
     return ($result -join [Environment]::NewLine).Trim()
+}
+function Assert-WltRuntimeAdmission([string]$Expected) {
+    $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
+        $container,'/tmp/wlt-runtime-proof','-test.v','-test.run','^TestFreshWalletRuntimeAdmission$')
+    if ($proof -cnotmatch '(?m)^--- PASS: TestFreshWalletRuntimeAdmission \(') { throw 'WLT runtime admission proof did not run' }
 }
 function Invoke-Pg([string]$Database,[string]$Role,[string]$Sql) {
     $result = $Sql | & docker --context $DockerContext exec -i $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -U $Role -d $Database --single-transaction -f -
@@ -138,7 +144,7 @@ try {
     if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing candidate identity' }
     $inputs = @('services/identity/database/schema','services/identity/database/access','services/identity/backend',
         'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
-        'services/dsh/backend','tests/infra/verify-owner-postgres-ci.sh',
+        'services/dsh/backend','services/wlt/backend','tests/infra/verify-owner-postgres-ci.sh','tests/infra/verify-isolated-postgres.ps1',
         '.go-version','tools/dev/check-go.mjs')
     if ($DockerContext -ne 'default') { $inputs += @('infra/compose.yaml','infra/.env.example') }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
@@ -169,6 +175,11 @@ try {
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
             & $goExecutable test -mod=readonly -c -o $cartBinary ./internal/customercart
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cartBinary -PathType Leaf)) { throw 'Customer Cart proof compilation failed' }
+        } finally { Pop-Location }
+        Push-Location services/wlt/backend
+        try {
+            & $goExecutable test -mod=readonly -c -o $wltBinary ./cmd/wlt
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $wltBinary -PathType Leaf)) { throw 'WLT proof compilation failed' }
         } finally { Pop-Location }
     } finally { foreach ($key in $previous.Keys) { [Environment]::SetEnvironmentVariable($key,$previous[$key],'Process') } }
 
@@ -339,6 +350,18 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-ConnectDenied $identityDb 'bthwani_wlt_runtime'
     Assert-ConnectDenied $dshDb 'bthwani_wlt_runtime'
     Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
+    $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
+    $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof')
+    Assert-WltRuntimeAdmission 'admit'
+    $decision = 'wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)'
+    $null = Invoke-Pg $wltDb $admin "SET ROLE bthwani_wlt_owner; GRANT EXECUTE ON FUNCTION $decision TO PUBLIC; REVOKE EXECUTE ON FUNCTION $decision FROM bthwani_wlt_runtime;"
+    Assert-WltRuntimeAdmission 'deny'
+    $null = Invoke-Pg $wltDb $admin "SET ROLE bthwani_wlt_owner; REVOKE EXECUTE ON FUNCTION $decision FROM PUBLIC; GRANT EXECUTE ON FUNCTION $decision TO bthwani_wlt_runtime;"
+    Assert-WltRuntimeAdmission 'admit'
+    $null = Invoke-Pg $wltDb $admin 'GRANT bthwani_wlt_sandbox TO bthwani_wlt_runtime;'
+    Assert-WltRuntimeAdmission 'deny'
+    $null = Invoke-Pg $wltDb $admin 'REVOKE bthwani_wlt_sandbox FROM bthwani_wlt_runtime;'
+    Assert-WltRuntimeAdmission 'admit'
     if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }
     Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes scoped_runtime=yes sandbox_dormant=yes'
@@ -355,6 +378,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
         if ([IO.File]::Exists($identityBinary)) { [IO.File]::Delete($identityBinary) }
+        if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }
 }

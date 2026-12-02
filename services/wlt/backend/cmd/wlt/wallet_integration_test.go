@@ -23,6 +23,26 @@ import (
 	"time"
 )
 
+func TestFreshWalletRuntimeAdmission(t *testing.T) {
+	want := os.Getenv("WLT_FRESH_RUNTIME_PROOF")
+	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || want == "" {
+		t.Skip("NOT_RUN: requires the disposable fresh PostgreSQL owner stage")
+	}
+	if want != "admit" && want != "deny" {
+		t.Fatal("invalid fresh runtime proof expectation")
+	}
+	const dsn = "postgres://bthwani_wlt_runtime@127.0.0.1:5432/bthwani_wlt_dev?sslmode=disable"
+	db := openTestDB(t, dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("runtime connection unavailable: %v", err)
+	}
+	if err := checkDatabase(ctx, db); (err == nil) != (want == "admit") {
+		t.Fatalf("runtime admission: want %s, got %v", want, err)
+	}
+}
+
 func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("WLT_OWNER_CI_TEST") != "true" {
 		t.Skip("NOT_RUN: requires the disposable WLT PostgreSQL owner stage")
