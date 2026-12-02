@@ -1,12 +1,12 @@
 # check=error=true
 FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off GOCACHE=/root/.cache/go-build
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download && go mod verify
 COPY backend/cmd/ ./cmd/
 COPY backend/internal/ ./internal/
-RUN go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/dsh ./cmd/dsh
+RUN --mount=type=cache,target=/root/.cache/go-build go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/dsh ./cmd/dsh
 
 FROM alpine:3.22.8@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS runtime
 RUN apk upgrade --no-cache
