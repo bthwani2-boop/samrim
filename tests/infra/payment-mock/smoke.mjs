@@ -89,10 +89,13 @@ export function requestFunding(port, reference, timeout) {
   return requestWithCurl(nativeCurl, port, reference, timeout);
 }
 
-function fixtureCases() {
-  const directory = join(root, "mappings");
-  const cases = readdirSync(directory).filter(file => file.endsWith(".json")).sort().map(file => {
-    const mapping = JSON.parse(readFileSync(join(directory, file), "utf8"));
+function fixtureCases(mappings) {
+  if (!mappings) {
+    const directory = join(root, "mappings");
+    mappings = readdirSync(directory).filter(file => file.endsWith(".json")).sort()
+      .map(file => JSON.parse(readFileSync(join(directory, file), "utf8")));
+  }
+  const cases = mappings.map(mapping => {
     const reference = mapping.response.jsonBody.reference;
     assert.equal(mapping.request.url, funding + reference, "PAYMENT_FIXTURE_PATH");
     assert.equal(mapping.request.method, "GET", "PAYMENT_FIXTURE_METHOD");
@@ -149,8 +152,7 @@ async function waitForProvider(request) {
   }
 }
 
-async function verifyRequests(request) {
-  const cases = fixtureCases();
+async function verifyRequests(request, cases = fixtureCases()) {
   verifyResponse(await waitForProvider(request), cases.get(accepted), accepted);
   for (const [reference, expected] of cases) {
     if (reference !== accepted) verifyResponse(await request(reference), expected, reference);
@@ -168,6 +170,43 @@ function docker(args, timeout = 30000) {
   return execFileSync("docker", args, { encoding: "utf8", windowsHide: true, timeout }).trim();
 }
 
+// The image inputs and executing proof have separate immutable identities.
+// Unrelated repository commits cannot invalidate this fixture's evidence.
+export function capturePaymentProof(directory, revision) {
+  assert.match(revision, /^[a-f0-9]{40}$/, "PAYMENT_IMAGE_REVISION");
+  const git = args => execFileSync("git", ["-C", directory, ...args],
+    { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim();
+  const head = git(["rev-parse", "--verify", "HEAD"]);
+  const prefix = git(["rev-parse", "--show-prefix"]);
+  assert.ok(prefix.endsWith("/"), "PAYMENT_PROOF_DIRECTORY");
+  const scope = [".", ":(top).node-version"];
+  const buildInputs = ["Dockerfile", ".dockerignore", "mappings"];
+  assert.equal(git(["diff", "--name-only", revision, head, "--", ...buildInputs]), "",
+    "PAYMENT_BUILD_INPUTS_CHANGED");
+  const tree = git(["rev-parse", "--verify", head + ":" + prefix.slice(0, -1)]);
+  assert.match(tree, /^[a-f0-9]{40}$/, "PAYMENT_PROOF_TREE");
+  assert.equal(git(["show", head + ":.node-version"]), process.versions.node, "PAYMENT_NODE_VERSION");
+  function verifyCurrent() {
+    const current = git(["rev-parse", "--verify", "HEAD"]);
+    assert.equal(git(["diff", "--name-only", head, current, "--", ...scope]), "",
+      "PAYMENT_PROOF_INPUTS_CHANGED");
+    assert.equal(git(["status", "--porcelain", "--untracked-files=all", "--", ...scope]), "",
+      "PAYMENT_PROOF_INPUTS_DIRTY");
+    assert.equal(git(["ls-files", "--others", "--ignored", "--exclude-standard", "--", "mappings"]), "",
+      "PAYMENT_IGNORED_FIXTURE");
+    return current;
+  }
+  verifyCurrent();
+  // Read the expected responses from the immutable admitted tree, not from
+  // mutable mappings that another writer could change during the requests.
+  const paths = git(["ls-tree", "-r", "-z", "--name-only", head, "--", "mappings"]).split("\0").filter(Boolean);
+  const mappings = paths.map(path => {
+    assert.match(path, /^mappings\/cash-in-[a-z0-9-]+\.json$/, "PAYMENT_FIXTURE_PATH");
+    return JSON.parse(git(["show", head + ":" + prefix + path]));
+  });
+  return { head, tree, cases: fixtureCases(mappings), verifyCurrent };
+}
+
 async function runDockerSmoke() {
   const context = "bthwani-lenovo";
   assert.notEqual(process.env.GITHUB_ACTIONS, "true", "PAYMENT_LOCAL_ONLY");
@@ -177,12 +216,7 @@ async function runDockerSmoke() {
   assert.ok(flag === "--image" && extra.length === 0 &&
     /^bthwani\/payment-mock:[a-f0-9]{40}$/.test(image ?? ""), "PAYMENT_EXACT_IMAGE_REQUIRED");
   const revision = image.split(":")[1];
-  const git = args => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, timeout: 10000 }).trim();
-  const head = git(["rev-parse", "--verify", "HEAD"]);
-  const inputs = ["Dockerfile", ".dockerignore", "mappings"];
-  assert.equal(git(["diff", "--name-only", revision, head, "--", ...inputs]), "", "PAYMENT_BUILD_INPUTS_CHANGED");
-  assert.equal(git(["status", "--porcelain", "--untracked-files=all", "--", ...inputs]), "", "PAYMENT_BUILD_INPUTS_DIRTY");
-  assert.equal(git(["ls-files", "--others", "--ignored", "--exclude-standard", "--", "mappings"]), "", "PAYMENT_IGNORED_FIXTURE");
+  const proof = capturePaymentProof(root, revision);
   const run = args => docker(["--context", context, ...args]);
   const imageId = run(["image", "inspect", "--format", "{{.Id}}", image]);
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/, "PAYMENT_IMAGE_ID");
@@ -208,9 +242,7 @@ async function runDockerSmoke() {
     assert.equal(run(["exec", container, "id", "-u"]), "1000", "PAYMENT_CONTAINER_USER");
     const curl = (args, timeout) => execute("docker", ["--context", context, "exec", container, "curl", ...args],
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
-    await verifyRequests((reference, timeout) => requestWithCurl(curl, 8080, reference, timeout));
-    assert.equal(git(["rev-parse", "--verify", "HEAD"]), head, "PAYMENT_CANDIDATE_CHANGED");
-    assert.equal(git(["status", "--porcelain", "--untracked-files=all", "--", ...inputs]), "", "PAYMENT_BUILD_INPUTS_CHANGED");
+    await verifyRequests((reference, timeout) => requestWithCurl(curl, 8080, reference, timeout), proof.cases);
   } finally {
     const owned = containers();
     if (owned) {
@@ -221,7 +253,10 @@ async function runDockerSmoke() {
     }
     assert.equal(containers(), "", "PAYMENT_CONTAINER_RETAINED");
   }
+  const observed = proof.verifyCurrent();
+  assert.equal(run(["image", "inspect", "--format", "{{.Id}}", image]), imageId, "PAYMENT_IMAGE_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + imageId +
+    " proof_tree=" + proof.tree + " candidate=" + proof.head + " observed=" + observed +
     " network=none ports=none mounts=none cases=9 missing=404 connected_timeout=true recovery=true");
 }
 
