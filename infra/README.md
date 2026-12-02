@@ -380,6 +380,15 @@ docker @compose build --check dsh
 docker @compose build dsh
 ```
 
+For a security refresh of the official Alpine runtime packages, use the
+same pinned base and the native package upgrade in each owner Dockerfile.
+Refresh the affected owner builds with `docker @compose build --no-cache`
+and the affected service names; ordinary source builds retain BuildKit caching.
+The upstream package repositories can advance without changing a base digest.
+Verify the installed package versions and scan each resulting image before
+admission. Do not pin a vulnerable patch version or treat an old cached
+upgrade layer as a fresh security update.
+
 Skip both build commands for configuration-only changes. Verify new image
 ID, source label, actual binary Go version and image security admission.
 Record previous admitted image/configuration, dependency readiness and
