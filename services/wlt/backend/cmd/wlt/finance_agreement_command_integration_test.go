@@ -20,18 +20,18 @@ import (
 // Use the real Identity and the isolated durable WLT owner transaction.
 func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, origin, dshOrigin, merchant, finance, other, proposer, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedServingHandler(reader, executor, origin, dshOrigin, false)
+	commandHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(executor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedServingHandler(reader, reader, origin, dshOrigin, false)
+	deniedHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(owner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	readerServer := httptest.NewServer(readerHandler)
-	defer readerServer.Close()
+	deniedServer := httptest.NewServer(deniedHandler)
+	defer deniedServer.Close()
 	call := func(serverURL, role, token string, d wallet.AgreementDecision, expected int, state string) {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{
@@ -133,8 +133,8 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 		expected := map[error]int{nil: 200, wallet.ErrAgreementInvalid: 400, wallet.ErrAgreementUnauthorized: 401,
 			wallet.ErrAgreementForbidden: 403, wallet.ErrAgreementConflict: 409, wallet.ErrAgreementUnconfirmed: 503}[wantErr]
 		serverURL := commandServer.URL
-		if db == reader {
-			serverURL = readerServer.URL
+		if db == owner {
+			serverURL = deniedServer.URL
 		}
 		call(serverURL, "operators", token, d, expected, want)
 	}
@@ -142,7 +142,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	check(executor, merchant, approve, "", wallet.ErrAgreementForbidden)
 	check(executor, other, approve, "", wallet.ErrAgreementForbidden)
 	check(executor, "invalid", approve, "", wallet.ErrAgreementUnauthorized)
-	check(reader, finance, approve, "", wallet.ErrAgreementUnconfirmed)
+	check(owner, finance, approve, "", wallet.ErrAgreementUnconfirmed)
 	check(executor, finance, decision("finance-approve", "ACCEPTED"), "", wallet.ErrAgreementInvalid)
 	check(executor, finance, decision("finance-pending", "FINANCE_APPROVED"), "", wallet.ErrAgreementConflict)
 	check(executor, proposer, approve, "", wallet.ErrAgreementConflict)

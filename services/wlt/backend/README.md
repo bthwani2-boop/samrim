@@ -2,14 +2,12 @@
 
 WLT is the authoritative read/write financial owner. The
 [owner HTTP contract](../contracts/openapi/README.md) defines financial
-reads and transactional agreement commands. The existing isolated
-read/write handler in [wallet](internal/wallet/agreement_command_http.go)
-mounts both; the daily development binary in [cmd/wlt](cmd/wlt/) currently
-mounts only reads and development health under its interim reader admission.
-This is not the approved final runtime boundary. Follow the
+reads and transactional agreement commands. One canonical read/write
+handler in [wallet](internal/wallet/postgres_read.go) mounts both in the
+development binary in [cmd/wlt](cmd/wlt/). Follow the
 [WLT transition decision](../../../governance/engineering.md#local-development-data-lifecycle)
 for the least-privilege read/write runtime and required proof.
-Neither the current reader nor the isolated agreement commands activate
+The current agreement commands do not activate
 agreements, authorize checkout, capture payments, settle balances or
 transfer money.
 
@@ -17,8 +15,8 @@ transfer money.
 
 Use the repository Go pin. Both modes require
 BTHWANI_ISOLATED_TEST_MODE=true. The database is bthwani_wlt_dev and the
-serving principal is bthwani_wlt_runtime with its existing restricted,
-read-only grants.
+serving principal is bthwani_wlt_runtime with restricted read projections
+and EXECUTE on the two admitted transactional agreement functions.
 Local development data and funding are synthetic; the disposable test
 instances use the same database identity contract, never the persistent
 development database. This does not admit production or additional write roles.
@@ -29,12 +27,12 @@ development database. This does not admit production or additional write roles.
 | WLT_DEV_LISTEN_ADDR | 127.0.0.1 with an explicit nonzero port | 0.0.0.0:8080 |
 | WLT_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
-| WLT_DSH_ORIGIN | Admitted HTTP loopback origin for Merchant reads | http://dsh:8080 |
+| WLT_DSH_ORIGIN | Required admitted HTTP loopback origin | http://dsh:8080 |
 
 The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
 contract, not production TLS admission. Credentials remain private.
-Absent DSH configuration leaves Merchant agreement reads unavailable.
+Both Identity and DSH configuration are required.
 Invalid peer origins are rejected before database access.
 
 The [environment owner](../../../infra/README.md) owns native Compose,
@@ -43,15 +41,15 @@ Lenovo loopback port 3203. The current definitions do not establish an
 accepted retained environment or automatic reconciliation workflow.
 
 The serving startup gate in [main.go](cmd/wlt/main.go) checks the effective
-reader principal and owner database/schema, required tables, projections,
+read/write principal and owner database/schema, required tables, projections,
 functions, journal triggers and reversal constraint. It rejects excessive
 database, schema, object and command privileges and role memberships.
 It is not a complete fresh-provisioning, schema-content or retained-data
 acceptance check. It can admit existing isolated journal rows. Sandbox
 functions are optional for serving; required core journal integrity is not.
 
-Development health rechecks the current read-only database admission and, in container mode,
-Identity's bounded uncached readiness response. It is not session, grant,
+Development health rechecks scoped read/write database admission and both
+Identity and DSH bounded uncached readiness responses in both modes. It is not session, grant,
 ledger or journey readiness. Serving drains active requests on shutdown
 within its configured bound. Never restart, replace or migrate a retained
 owner outside the authorized lifecycle.
@@ -68,23 +66,21 @@ disposable integration fixture applies the following baseline in order:
 | --- | --- |
 | 00_ledger.sql | Immutable Customer funding journal, exact UTC instant domain and reversal integrity |
 | 10_projections.sql | Ledger, balance and history projections |
-| 20_permissions.sql | Restricted reader access |
+| 20_permissions.sql | Restricted read projections |
 | 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
 | 40_order_wallet_reservations.sql | Allocation, release, availability and reservation-aware reversal |
 
 The baseline requires the bthwani_wlt_owner identity on the isolated
-bthwani_wlt_dev database. Its grants require pre-existing reader and
-command roles. Keep administrative/owner authority separate from runtime
-credentials. PostgreSQL roles are cluster-scoped; proof must include their
-effective privileges and membership, not merely their names. The command
-role receives only the agreement review projection and explicit agreement
-proposal/decision functions from the baseline. In a serving environment
-the command role must remain dormant (NOLOGIN, NOINHERIT, no database
-CONNECT and no role memberships) until separately admitted. The
-disposable test deliberately uses synthetic login principals to exercise
-commands; it is not a persistent provisioning procedure.
+bthwani_wlt_dev database and pre-existing non-owning runtime role.
+Keep administrative/owner authority separate from runtime credentials.
+PostgreSQL roles are cluster-scoped; proof must include effective privileges
+and membership, not merely names. The runtime receives required read
+projections and only the explicit proposal/decision functions. No direct
+table mutation, reservation/release execution, sandbox execution, role
+membership or grant options are admitted. The disposable test uses synthetic
+login principals; it is not a persistent provisioning procedure.
 
-No current guarded retained provisioning or command-role activation
+No current guarded retained provisioning or runtime permission transition
 procedure has been accepted. Do not infer one from historical documentation.
 Do not replay the fresh baseline over a retained database. Protect applied
 history, data, credentials and recovery obligations; reconcile an uncertain
@@ -119,7 +115,7 @@ actor for reversal). A changed actor or amount is denied. Session validity
 is rechecked before commit. Verify the durable balance and linked history
 through owner reads.
 
-The disposable agreement fixture mounts the explicit Finance proposal,
+The canonical handler in the disposable fixture mounts the explicit Finance proposal,
 Merchant consent/refusal and Finance review commands. WLT compares bounded
 Identity and DSH observations around the Store-locked transaction and
 rolls back observed scope drift. DSH and WLT commit independently.

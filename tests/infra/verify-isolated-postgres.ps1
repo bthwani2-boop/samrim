@@ -324,21 +324,22 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     }
     Write-Output 'DSH_NATIVE_CART_SPATIAL_PASS owner_http=yes checkout=yes boundary=yes'
 
-    # Fresh WLT baseline; command and sandbox roles remain dormant.
+    # Fresh WLT baseline; only the sandbox role remains dormant.
     # Existing owner integration tests own posting/decision/restore behavior.
-    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_command NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
+    $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_wlt_owner NOLOGIN NOINHERIT; CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$fixturePassword'; CREATE ROLE bthwani_wlt_sandbox NOLOGIN NOINHERIT;"
     New-Database $wltDb 'bthwani_wlt_owner' @('bthwani_wlt_runtime')
     Assert-Pg $wltDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
     Assert-OwnerAccess $wltDb 'bthwani_wlt_runtime' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
     Assert-Denied $wltDb 'bthwani_wlt_runtime' 'SELECT * FROM wlt.customer_funding_journal;'
+    Assert-Pg $wltDb $admin "SELECT (has_function_privilege('bthwani_wlt_runtime','wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE') AND has_function_privilege('bthwani_wlt_runtime','wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE') AND NOT has_function_privilege('bthwani_wlt_runtime','wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE'))::text;" 'true'
     Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
-    Assert-Pg $wltDb $admin "SELECT (count(*)=2 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname IN ('bthwani_wlt_command','bthwani_wlt_sandbox');" 'true'
+    Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
     Assert-ConnectDenied $wltDb 'bthwani_identity_runtime'
     Assert-WrongPassword $wltDb 'bthwani_wlt_runtime'
     if (git diff --name-only $revision HEAD -- $inputs) { throw 'Fresh proof committed inputs changed' }
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs changed' }
-    Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes reader_only=yes sandbox_command_dormant=yes'
+    Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes scoped_runtime=yes sandbox_dormant=yes'
 } finally {
     try {
         if ($container -cmatch '^[a-f0-9]{64}$') {

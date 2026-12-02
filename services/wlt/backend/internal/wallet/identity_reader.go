@@ -45,6 +45,7 @@ const (
 	identityFinanceDocument
 	dshStandingDocument
 	identityHealthDocument
+	dshHealthDocument
 	sandboxProviderDocument
 )
 
@@ -214,6 +215,23 @@ func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
 	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, identityHealthDocument)
 	if err != nil || status != http.StatusOK || health.Status != "ok" {
 		return errors.New("Identity development dependency unavailable")
+	}
+	return nil
+}
+
+// CheckDevelopmentDSHHealth verifies only DSH's public readiness document.
+// It cannot attest Store standing or grant financial authority.
+func CheckDevelopmentDSHHealth(ctx context.Context, origin string) error {
+	if origin != "http://dsh:8080" && !validLoopbackOwnerOrigin(origin) {
+		return errors.New("invalid isolated DSH health origin")
+	}
+	var health struct {
+		Service string `json:"service"`
+		Status  string `json:"status"`
+	}
+	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, identityReplyLimit, dshHealthDocument)
+	if err != nil || status != http.StatusOK || health.Service != "dsh" || health.Status != "ok" {
+		return errors.New("DSH development dependency unavailable")
 	}
 	return nil
 }

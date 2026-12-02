@@ -2,7 +2,6 @@ package wallet
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -30,34 +29,6 @@ type agreementDecisionReceipt struct {
 }
 
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
-
-// NewIsolatedServingHandler mounts the existing reader and command owner on
-// one native mux. Separate credentials remain subject to their own admission.
-func NewIsolatedServingHandler(reader, command *sql.DB, identityOrigin, dshOrigin string, containerMode bool) (http.Handler, error) {
-	if command == nil {
-		return nil, errors.New("isolated agreement command database unavailable")
-	}
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return nil, err
-	}
-	mux, err := newWalletHandler(reader, identityOrigin, containerMode, dshOrigin)
-	if err != nil {
-		return nil, err
-	}
-	mountAgreementCommandRoutes(mux,
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return recordAgreementDecision(ctx, command, peers, token, d, merchantStage)
-		},
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-			return recordAgreementDecision(ctx, command, peers, token, d, financeStage)
-		},
-		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
-			return recordAgreementProposal(ctx, command, peers, token, p)
-		},
-	)
-	return canonicalWalletPaths(mux), nil
-}
 
 func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
 	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(merchantStage, merchant))

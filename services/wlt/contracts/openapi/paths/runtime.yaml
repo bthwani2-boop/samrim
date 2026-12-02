@@ -3,11 +3,11 @@ paths:
     get:
       operationId: getWltDevelopmentHealth
       summary: Check isolated WLT runtime dependencies
-      description: Rechecks the current isolated read-only database admission and, in container mode, Identity health. Accepts only the exact GET target without query, body or representation metadata. Does not attest wallet balances, authorization, ledger integrity or production readiness.
+      description: Rechecks the current isolated scoped read/write database admission and Identity and DSH health in both modes. Accepts only the exact GET target without query, body or representation metadata. Does not attest wallet balances, authorization, ledger integrity or production readiness.
       security: []
       responses:
         '200':
-          description: Read-only database admission and configured Identity dependency verified; empty response
+          description: Scoped read/write database admission and configured Identity and DSH dependencies verified; empty response
           headers:
             Cache-Control: { schema: { type: string, const: no-store } }
         '400':
@@ -26,4 +26,4 @@ paths:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
         '503':
-          description: Read-only database admission fails or a required dependency is unavailable; empty response
+          description: Scoped read/write database admission fails or a required dependency is unavailable; empty response

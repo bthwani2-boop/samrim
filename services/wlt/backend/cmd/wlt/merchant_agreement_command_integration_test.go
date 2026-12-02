@@ -106,7 +106,6 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	}
 	assert(executor, customer, decision("command-store"), "", wallet.ErrAgreementForbidden)
 	assert(executor, "invalid", decision("command-store"), "", wallet.ErrAgreementUnauthorized)
-	assert(reader, merchant, decision("command-store"), "", wallet.ErrAgreementUnconfirmed)
 	assert(owner, merchant, decision("command-store"), "", wallet.ErrAgreementUnconfirmed)
 	assert(executor, merchant, decision("command-store"), "RECORDED", nil)
 	assert(executor, merchant, decision("command-store"), "REPLAYED", nil)
@@ -148,9 +147,9 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	assert(executor, merchant, decision("command-rollback"), "", wallet.ErrAgreementForbidden)
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='command-relation'")
 	assert(executor, merchant, decision("command-relation"), "", wallet.ErrAgreementForbidden)
-	executeFixture(t, ctx, owner, "GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_command")
+	executeFixture(t, ctx, owner, "GRANT SELECT (decision) ON wlt.store_commercial_agreement_decisions TO bthwani_wlt_runtime")
 	assert(executor, merchant, decision("command-grant"), "", wallet.ErrAgreementUnconfirmed)
-	executeFixture(t, ctx, owner, "REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_command")
+	executeFixture(t, ctx, owner, "REVOKE SELECT (decision) ON wlt.store_commercial_agreement_decisions FROM bthwani_wlt_runtime")
 	var count int
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'command-%'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unauthorized durable writes %d %v", count, err)

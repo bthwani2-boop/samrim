@@ -45,7 +45,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	wltRoot := filepath.Join(fixtureRoot, "services", "wlt", "database")
 	owner := openTestDB(t, "postgres://bthwani_wlt_owner:synthetic-only"+network)
 	reader := openTestDB(t, runtimeDSN)
-	executor := openTestDB(t, "postgres://bthwani_wlt_command:synthetic-only"+network)
+	executor := openTestDB(t, runtimeDSN)
 	identity := openTestDB(t, identityDSN)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -59,7 +59,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	apply("schema", "00_ledger.sql")
 	if err := checkDatabase(ctx, reader); err == nil {
-		t.Fatal("current runtime accepted a ledger without reader projections")
+		t.Fatal("current runtime accepted a ledger without runtime projections and commands")
 	}
 	apply("schema", "10_projections.sql")
 	apply("schema", "20_permissions.sql")
@@ -69,7 +69,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
 	})
-	// Post only from the isolated fixture owner; the HTTP runtime stays read-only.
+	// Post only from the isolated fixture owner; the HTTP runtime cannot post synthetic funding.
 	// Preserve this exact posting while installing the separate sandbox.
 	const post = `INSERT INTO wlt.customer_funding_journal
 		(funding_id,actor_id,provider_id,provider_reference,amount_yer,currency)
@@ -87,7 +87,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	})
 	apply("sandbox", "10_test_funding.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
-		t.Fatal("optional reversal command must not prevent core reader admission", err)
+		t.Fatal("optional reversal command must not prevent core runtime admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
@@ -109,8 +109,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT SELECT ON wlt.commercial_agreement_review_states TO bthwani_wlt_runtime",
 			"REVOKE SELECT ON wlt.commercial_agreement_review_states FROM bthwani_wlt_runtime"},
 		{"agreement decision execution",
-			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime",
-			"REVOKE EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
+			"GRANT EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime WITH GRANT OPTION",
+			"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM bthwani_wlt_runtime"},
 		{"wallet availability write",
 			"GRANT UPDATE (available_yer) ON wlt.customer_wallet_availability TO bthwani_wlt_runtime",
 			"REVOKE UPDATE (available_yer) ON wlt.customer_wallet_availability FROM bthwani_wlt_runtime"},
@@ -130,8 +130,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals TO bthwani_wlt_runtime",
 			"REVOKE SELECT (commission_basis_points) ON wlt.store_commercial_agreement_proposals FROM bthwani_wlt_runtime"},
 		{"commercial proposal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime",
-			"REVOKE EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
+			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime WITH GRANT OPTION",
+			"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
 		{"private journal column read",
 			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_runtime",
 			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_runtime"},
@@ -149,7 +149,23 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
 			defer executeFixture(t, ctx, owner, privilege.revoke)
 			if err := checkDatabase(ctx, reader); err == nil {
-				t.Fatal("runtime accepted a reader with excess privileges")
+				t.Fatal("runtime accepted excess privileges")
+			}
+		})
+	}
+	for _, signature := range []string{
+		"wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)",
+		"wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)",
+	} {
+		t.Run("required execute "+signature, func(t *testing.T) {
+			withoutRuntimeExecute(t, ctx, owner, signature, func() {
+				if err := checkDatabase(ctx, reader); err == nil {
+					t.Fatal("runtime admitted without required command execution")
+				}
+
+			})
+			if err := checkDatabase(ctx, reader); err != nil {
+				t.Fatal("restored command grant rejected", err)
 			}
 		})
 	}
@@ -159,7 +175,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 
 	// A named-object allowlist must not silently admit a new view, command or
 	// sequence. Use real PostgreSQL grants in this disposable test only.
-	t.Run("complete reader catalog admission", func(t *testing.T) {
+	t.Run("complete runtime catalog admission", func(t *testing.T) {
 		for _, object := range []struct {
 			name, create, grant, revoke, drop string
 		}{
@@ -209,7 +225,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if err := checkDatabase(ctx, reader); err != nil {
 			t.Fatal("restored owner baseline refused", err)
 		}
-		t.Log("WLT_READER_CATALOG_ADMISSION_PASS")
+		t.Log("WLT_RUNTIME_CATALOG_ADMISSION_PASS")
 	})
 
 	const identitySchema = "identity_test_wlt"
@@ -317,6 +333,31 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("canonical serving readiness and financial target", func(t *testing.T) {
 		client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		defer client.CloseIdleConnections()
+		assertHealth := func(want int) {
+			t.Helper()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/health", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != want {
+				t.Fatalf("canonical health status=%d want=%d", resp.StatusCode, want)
+			}
+		}
+		assertHealth(http.StatusOK)
+		for _, signature := range []string{
+			"wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)",
+			"wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)",
+		} {
+			withoutRuntimeExecute(t, ctx, owner, signature, func() {
+				assertHealth(http.StatusServiceUnavailable)
+			})
+			assertHealth(http.StatusOK)
+		}
 		for _, tc := range []struct {
 			target string
 			want   int
@@ -1022,4 +1063,11 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if !t.Failed() {
 		t.Log("WLT_CORE_JOURNAL_ADMISSION_PASS no_sandbox_required=true trigger_denial=true required_checks_enforced=true funding_timestamp_domain=true reversal_identity_amount_reference_time=true rollback=true")
 	}
+}
+
+func withoutRuntimeExecute(t *testing.T, ctx context.Context, owner *sql.DB, signature string, verify func()) {
+	t.Helper()
+	executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM bthwani_wlt_runtime")
+	defer executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO bthwani_wlt_runtime")
+	verify()
 }

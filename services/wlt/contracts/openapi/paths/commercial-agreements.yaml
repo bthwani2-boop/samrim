@@ -87,7 +87,7 @@ paths:
     post:
       operationId: recordIsolatedMerchantAgreementDecision
       summary: Record isolated Merchant consent or refusal
-      description: Disposable isolated owner integration only, not mounted by the read-only serving binary. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []
@@ -144,7 +144,7 @@ paths:
       operationId: recordIsolatedFinanceAgreementProposal
       summary: Record proposed terms for an isolated Store agreement
       description: >-
-        Disposable owner integration only. Identity verifies the Finance Operator and DSH verifies current
+        Isolated development serving command. Identity verifies the Finance Operator and DSH verifies current
         Store standing. WLT records a proposal at the next version and replays identical operations.
         Reconcile an uncertain result using the same operation ID and payload. This operation creates
         neither consent nor agreement activation, and does not change wallet balances.
@@ -198,7 +198,7 @@ paths:
     post:
       operationId: recordIsolatedFinanceAgreementDecision
       summary: Record an isolated Finance review decision
-      description: Disposable isolated owner integration only, not mounted by the read-only serving binary. Requires current explicit Finance permission and DSH standing, exact consented proposal and distinct authority. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current explicit Finance permission and DSH standing, exact consented proposal and distinct authority. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []

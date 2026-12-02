@@ -4,15 +4,13 @@
 It defines read and write operations under WLT financial authority.
 Common schemas and opaque-session security remain in the entrypoint.
 
-The daily isolated development listener currently mounts GET operations.
-The existing isolated read/write handler mounts those reads and all three
-agreement POST operations using a separate scoped command principal.
-The interim daily listener does not mount those commands; their contract
-and isolated implementation do not establish the runtime transition.
+The canonical isolated development listener mounts GET operations and all
+three agreement POST operations with one scoped read/write runtime principal.
+A retained deployment requires the separately authorized runtime transition.
 
 | Path fragment | Operation and scope |
 | --- | --- |
-| [runtime.yaml](paths/runtime.yaml) | `GET /health`: development reader database admission and container-mode Identity health; no finance readiness claim |
+| [runtime.yaml](paths/runtime.yaml) | `GET /health`: scoped read/write database admission and Identity/DSH health; no finance readiness claim |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me`: current Customer posted and available balance |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me/transactions`: current Customer bounded funding history |
 | [payment-intents.yaml](paths/payment-intents.yaml) | `GET /v1/wallets/me/order-payment-allocations/{checkoutID}`: current Customer exact allocation/release or explicit absence |

@@ -18,18 +18,18 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := wallet.NewIsolatedServingHandler(reader, executor, identityOrigin, dshOrigin, false)
+	commandHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(executor)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	readerHandler, err := wallet.NewIsolatedServingHandler(reader, reader, identityOrigin, dshOrigin, false)
+	deniedHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(owner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	readerServer := httptest.NewServer(readerHandler)
-	defer readerServer.Close()
+	deniedServer := httptest.NewServer(deniedHandler)
+	defer deniedServer.Close()
 	bps := int32(375)
 	proposal := wallet.AgreementProposal{
 		StoreID: "proposal-owner", OperationID: "proposal-owner-01", FeeModel: "COMMISSION",
@@ -40,8 +40,8 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	check := func(db *sql.DB, bearer string, input wallet.AgreementProposal, state string, want error) {
 		t.Helper()
 		origin := commandServer.URL
-		if db == reader {
-			origin = readerServer.URL
+		if db == owner {
+			origin = deniedServer.URL
 		}
 		switch want {
 		case nil:
@@ -59,7 +59,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	check(executor, merchant, proposal, "", wallet.ErrAgreementForbidden)
 	check(executor, other, proposal, "", wallet.ErrAgreementForbidden)
 	check(executor, revoked, proposal, "", wallet.ErrAgreementForbidden)
-	check(reader, proposer, proposal, "", wallet.ErrAgreementUnconfirmed)
+	check(owner, proposer, proposal, "", wallet.ErrAgreementUnconfirmed)
 	check(executor, proposer, proposal, "RECORDED", nil)
 	check(executor, proposer, proposal, "REPLAYED", nil)
 	changed := proposal

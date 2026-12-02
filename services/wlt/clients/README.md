@@ -15,7 +15,7 @@ agreements or settle payments.
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
-| `isolated-agreement-command.ts` | Disposable local Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
+| `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
 | `transport.ts` | Contract-bound reads and isolated agreement command exchange with verified response framing, one 12-second budget and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
@@ -70,7 +70,7 @@ operation ID and fee terms. Subscription amounts use whole-YER decimal text.
 `recordIsolatedMerchantAgreementDecision` and
 `recordIsolatedFinanceAgreementDecision` send the Store, exact proposal version
 and operation ID, decision operation ID and role-specific decision. These
-routes are mounted in the disposable integration runtime.
+routes are mounted by the canonical isolated read/write runtime.
 
 The caller supplies and retains one operation ID and immutable payload.
 A verified receipt binds the Store, version and operation. Decision receipts

@@ -1,4 +1,4 @@
-// WLT SDK: read-only serving operations and explicitly isolated agreement commands.
+// WLT SDK: scoped financial reads and authenticated isolated agreement commands.
 // The owner alone selects and writes financial facts.
 
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";

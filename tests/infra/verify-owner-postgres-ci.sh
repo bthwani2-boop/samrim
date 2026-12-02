@@ -435,15 +435,15 @@ verify_wlt_restoration() {
        FROM wlt.commercial_agreement_review_states WHERE store_id IN ('store-a','store-b');"
     wlt_expect bthwani_wlt_owner "$db" base-decision-history '3' \
       "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id IN ('store-a','store-b');"
-    wlt_expect bthwani_wlt_runtime "$db" proposal-reader-scope t \
+    wlt_expect bthwani_wlt_runtime "$db" proposal-runtime-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_proposals','SELECT')
        AND NOT has_table_privilege('wlt.store_commercial_agreement_proposals','INSERT,UPDATE,DELETE,TRUNCATE')
-       AND NOT has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE');"
-    wlt_expect bthwani_wlt_runtime "$db" decision-reader-scope t \
+       AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE');"
+    wlt_expect bthwani_wlt_runtime "$db" decision-runtime-scope t \
       "SELECT NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT')
        AND NOT has_table_privilege('wlt.commercial_agreement_review_states','SELECT')
-       AND NOT has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE');"
-    wlt_expect bthwani_wlt_command "$db" agreement-command-scope t \
+       AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE');"
+    wlt_expect bthwani_wlt_runtime "$db" agreement-command-scope t \
       "SELECT has_table_privilege('wlt.latest_commercial_agreement_reviews','SELECT')
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_proposals','SELECT,INSERT,UPDATE')
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
@@ -708,10 +708,9 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refo
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_dev \
   -c "CREATE ROLE bthwani_wlt_runtime LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
-  -c "CREATE ROLE bthwani_wlt_command LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "CREATE ROLE bthwani_identity_fixture LOGIN PASSWORD '$ci_password';" \
   -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
-  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox,bthwani_wlt_command,bthwani_identity_fixture;" \
+  -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox,bthwani_identity_fixture;" \
   -c "GRANT CREATE ON DATABASE bthwani_wlt_dev TO bthwani_identity_fixture;"
 docker exec "$current" mkdir -p /agent02/services/wlt/database
 docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"

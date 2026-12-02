@@ -84,7 +84,7 @@ DECLARE
     current_version bigint;
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
-        OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
+        OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_runtime')
         OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE = '42501';
     END IF;
@@ -168,7 +168,7 @@ DECLARE
     decision_stage text;
 BEGIN
     IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
-        OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_command')
+        OR session_user NOT IN ('bthwani_wlt_owner','bthwani_wlt_runtime')
         OR current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'isolated agreement command principal required' USING ERRCODE='42501';
     END IF;
@@ -249,8 +249,6 @@ ORDER BY p.store_id,p.version DESC;
 REVOKE ALL ON wlt.latest_commercial_agreement_reviews FROM PUBLIC;
 GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_runtime;
 
--- Dormant until a separately admitted authenticated transport owns this role.
-GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_command;
-GRANT SELECT ON wlt.latest_commercial_agreement_reviews TO bthwani_wlt_command;
+-- The runtime may execute only the authenticated agreement transactions.
 GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text),
-    wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_command;
+    wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) TO bthwani_wlt_runtime;

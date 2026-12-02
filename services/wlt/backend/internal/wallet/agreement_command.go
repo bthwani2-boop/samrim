@@ -34,48 +34,6 @@ var (
 	agreementOperationID     = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 )
 
-// Only the admitted command principal may execute a review. This does not
-// grant privileges or activate the serving reader.
-const agreementCommandAdmissionSQL = `
-WITH owner_schema AS (
- SELECT oid,nspowner FROM pg_catalog.pg_namespace WHERE nspname='wlt'
-), commands AS (
- SELECT to_regprocedure('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)') AS oid
- UNION ALL
- SELECT to_regprocedure('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)')
-)
-SELECT current_database()='bthwani_wlt_dev'
- AND current_user='bthwani_wlt_command' AND session_user=current_user
- AND current_setting('transaction_isolation')='read committed'
- AND r.rolcanlogin AND NOT(r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls OR r.rolinherit)
- AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_auth_members WHERE member=r.oid OR roleid=r.oid)
- AND EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE datname=current_database() AND pg_get_userbyid(datdba)='bthwani_wlt_owner')
- AND has_database_privilege(current_database(),'CONNECT')
- AND NOT has_database_privilege(current_database(),'CREATE,TEMP,CONNECT WITH GRANT OPTION')
- AND EXISTS(SELECT 1 FROM owner_schema WHERE pg_get_userbyid(nspowner)='bthwani_wlt_owner')
- AND has_schema_privilege('wlt','USAGE')
- AND NOT has_schema_privilege('wlt','USAGE WITH GRANT OPTION')
- AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE has_schema_privilege(oid,'CREATE'))
- AND has_table_privilege('wlt.latest_commercial_agreement_reviews','SELECT')
- AND NOT EXISTS(
- SELECT 1 FROM pg_catalog.pg_class c JOIN owner_schema s ON c.relnamespace=s.oid
- WHERE c.relkind IN ('r','p','v','m','f','S')
- AND (pg_get_userbyid(c.relowner)<>'bthwani_wlt_owner'
- OR CASE WHEN c.relkind='S' THEN has_sequence_privilege(c.oid,'USAGE,SELECT,UPDATE')
- ELSE has_table_privilege(c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION')
- OR has_any_column_privilege(c.oid,'INSERT,UPDATE,REFERENCES,SELECT WITH GRANT OPTION')
- OR (c.relname<>'latest_commercial_agreement_reviews' AND has_any_column_privilege(c.oid,'SELECT')) END))
- AND (SELECT count(*) FROM commands c JOIN pg_catalog.pg_proc p ON p.oid=c.oid
- WHERE p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']
- AND pg_get_userbyid(p.proowner)='bthwani_wlt_owner' AND has_function_privilege(p.oid,'EXECUTE'))=2
- AND NOT EXISTS(
- SELECT 1 FROM pg_catalog.pg_proc p JOIN owner_schema s ON p.pronamespace=s.oid
- WHERE pg_get_userbyid(p.proowner)<>'bthwani_wlt_owner'
- OR has_function_privilege(p.oid,'EXECUTE WITH GRANT OPTION')
- OR (has_function_privilege(p.oid,'EXECUTE') AND NOT EXISTS(SELECT 1 FROM commands c WHERE c.oid=p.oid)))
-FROM pg_catalog.pg_roles r WHERE r.rolname=current_user
-`
-
 type decisionStage uint8
 
 const (
@@ -246,7 +204,7 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	}
 	defer tx.Rollback()
 	var admitted bool
-	if err = tx.QueryRowContext(ctx, agreementCommandAdmissionSQL).Scan(&admitted); err != nil || !admitted {
+	if err = tx.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&admitted); err != nil || !admitted {
 		return empty, ErrAgreementUnconfirmed
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", authority.store); err != nil {

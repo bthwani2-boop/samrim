@@ -19,14 +19,29 @@ func validFinancialInstant(at time.Time) bool {
 	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
 }
 
-// NewHandler mounts one canonical serving mux in either isolated mode.
+// NewHandler mounts one canonical read/write serving mux in either isolated mode.
 // The entrypoint supplies the existing readiness callback; its database
 // admission remains independent of financial authorization.
-func NewHandler(db *sql.DB, identityOrigin string, containerMode bool, health http.HandlerFunc, dshOrigin ...string) (http.Handler, error) {
-	mux, err := newWalletHandler(db, identityOrigin, containerMode, dshOrigin...)
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc) (http.Handler, error) {
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
 	if err != nil {
 		return nil, err
 	}
+	mux, err := newWalletHandler(db, identityOrigin, containerMode, dshOrigin)
+	if err != nil {
+		return nil, err
+	}
+	mountAgreementCommandRoutes(mux,
+		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
+		},
+		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
+		},
+		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+			return recordAgreementProposal(ctx, db, peers, token, p)
+		},
+	)
 	if health != nil {
 		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
