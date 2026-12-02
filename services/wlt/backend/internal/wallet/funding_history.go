@@ -141,7 +141,7 @@ func makeHistoryCursor(entry fundingTransaction) string {
 
 // SQL provides one actor-scoped snapshot with a single lookahead row.
 // Only the actual eleventh valid older row can establish continuation.
-func readFundingHistory(ctx context.Context, db *sql.DB, actor string, boundary *historyCursor) (fundingHistory, error) {
+func readFundingHistory(ctx context.Context, db *sql.Tx, actor string, boundary *historyCursor) (fundingHistory, error) {
 	page := fundingHistory{ActorID: actor, Currency: "YER", Items: make([]fundingTransaction, 0, historyPageSize)}
 	var dateArg any
 	var idArg string

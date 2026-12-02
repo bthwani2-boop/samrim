@@ -71,7 +71,7 @@ func parseInt64YER(raw string) (int64, bool) {
 
 // Absent and another Customer's checkout have identical owner read semantics.
 // The allocation and release are read in one PostgreSQL statement/snapshot.
-func readOrderPaymentAllocation(ctx context.Context, db *sql.DB, actor, checkout string) (allocationReadback, error) {
+func readOrderPaymentAllocation(ctx context.Context, db *sql.Tx, actor, checkout string) (allocationReadback, error) {
 	result := allocationReadback{ActorID: actor, CheckoutID: checkout}
 	var a paymentAllocation
 	err := db.QueryRowContext(ctx, `SELECT store_id,method,total_yer::text,wallet_yer::text,cash_yer::text,currency,state

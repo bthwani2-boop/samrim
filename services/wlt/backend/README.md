@@ -50,8 +50,12 @@ principal anywhere in the cluster, and access to the Identity or DSH owner
 database. Financial routines execute under the owner with a fixed search path.
 Serving and sandbox commands use the same owner catalog admission; their
 identities and allowed functions remain distinct. Sandbox checks it before
-execution and again before commit. The serving role does not require the
-optional sandbox functions. This is not a complete fresh-provisioning,
+execution and again before commit. Every serving financial read uses one
+read-only READ COMMITTED transaction, verifying its actual runtime principal
+and catalog before and after the projection. The existing Identity/DSH
+authority checks still surround the read. Observed catalog drift discards the
+result; this is not a claim of atomic revocation across independent owners.
+The serving role does not require the optional sandbox functions. This is not a complete fresh-provisioning,
 schema-content or retained-data acceptance check. Existing isolated journal
 rows may be present.
 

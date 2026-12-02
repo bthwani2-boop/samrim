@@ -1,5 +1,29 @@
 package wallet
 
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// The native database pool and an active transaction use the same catalog
+// admission. Transaction callers must use the actual connection of the effect.
+type runtimeAdmissionQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer) error {
+	denied := errors.New("WLT requires the isolated runtime principal with restricted read/write privileges and the complete owner baseline")
+	if queryer == nil || ctx.Err() != nil {
+		return denied
+	}
+	var safe bool
+	if err := queryer.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
+		return denied
+	}
+	return nil
+}
+
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
 // The serving role does not depend on installation of sandbox routines.
@@ -257,8 +281,8 @@ CROSS JOIN principals a
 WHERE principal.rolname=current_user
 `
 
-// RuntimeAdmissionSQL is used at serving startup, readiness and financial
-// agreement transaction boundaries. The role cannot inherit or own objects.
+// RuntimeAdmissionSQL is used at serving startup, readiness and every
+// financial read/write transaction boundary. The role cannot inherit or own objects.
 const RuntimeAdmissionSQL = ownerAdmissionSQL + `
   AND principal.rolname='bthwani_wlt_runtime' AND NOT principal.rolinherit
 `

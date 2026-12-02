@@ -228,6 +228,16 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 		}
 	}
 	assertReview()
+	t.Run("Merchant read rejects catalog drift", func(t *testing.T) {
+		remove := createFixtureOwnedObject(t, ctx, reader)
+		body := readWallet(t, ctx, server.URL, merchant, path, http.StatusServiceUnavailable)
+		var failure map[string]string
+		if json.Unmarshal(body, &failure) != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("unsafe catalog disclosed Merchant agreement: %s", body)
+		}
+		remove()
+		assertReview()
+	})
 	readWallet(t, ctx, server.URL, customer, path, http.StatusForbidden)
 	readWallet(t, ctx, server.URL, merchant, base+"absent-store/commercial-agreement", http.StatusForbidden)
 	readWallet(t, ctx, server.URL, merchant, base+"command-relation/commercial-agreement", http.StatusServiceUnavailable)

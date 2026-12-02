@@ -101,7 +101,7 @@ func readAdmittedAgreement(ctx context.Context, reader agreementReader, store st
 	return result, nil
 }
 
-func readAgreement(ctx context.Context, db *sql.DB, store string) (agreementResult, error) {
+func readAgreement(ctx context.Context, db *sql.Tx, store string) (agreementResult, error) {
 	result := agreementResult{StoreID: store}
 	var p agreementProposal
 	err := db.QueryRowContext(ctx, `SELECT version,operation_id,store_relation,fee_model,collector,currency,

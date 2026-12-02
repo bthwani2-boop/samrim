@@ -83,15 +83,10 @@ func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
 }
 
 func checkDatabase(ctx context.Context, db *sql.DB) error {
-	denied := errors.New("WLT requires the isolated runtime principal with restricted read/write privileges and the complete owner baseline")
-	if db == nil || ctx.Err() != nil {
-		return denied
+	if db == nil {
+		return errors.New("WLT database unavailable")
 	}
-	var safe bool
-	if err := db.QueryRowContext(ctx, wallet.RuntimeAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
-		return denied
-	}
-	return nil
+	return wallet.VerifyRuntimeAdmission(ctx, db)
 }
 
 func developmentHealth(db *sql.DB, identityOrigin, dshOrigin string) http.HandlerFunc {

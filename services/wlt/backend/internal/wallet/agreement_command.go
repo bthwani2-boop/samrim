@@ -190,8 +190,7 @@ func agreementCommandAuthority(peers agreementPeers, token, store string, stage 
 }
 
 func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
-	var admitted bool
-	if err := tx.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&admitted); err != nil || !admitted {
+	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
 		return ErrAgreementUnconfirmed
 	}
 	return nil

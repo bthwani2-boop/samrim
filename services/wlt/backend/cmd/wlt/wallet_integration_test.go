@@ -545,6 +545,29 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		readWallet(t, ctx, server.URL, one, path, 403)
 		readWallet(t, ctx, server.URL, finance, path+"?actorId=other-operator", 400)
 		readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-unregistered/commercial-agreement", http.StatusServiceUnavailable)
+		t.Run("all financial reads require current database admission", func(t *testing.T) {
+			routes := []struct{ bearer, target string }{
+				{one, "/v1/wallets/me"},
+				{one, "/v1/wallets/me/transactions"},
+				{one, "/v1/wallets/me/order-payment-allocations/checkout-exact-big"},
+				{finance, path},
+			}
+			for _, route := range routes {
+				readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusOK)
+			}
+			remove := createFixtureOwnedObject(t, ctx, reader)
+			for _, route := range routes {
+				body := readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusServiceUnavailable)
+				var failure map[string]string
+				if json.Unmarshal(body, &failure) != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+					t.Fatalf("unsafe catalog disclosed financial read: %s", body)
+				}
+			}
+			remove()
+			for _, route := range routes {
+				readWallet(t, ctx, server.URL, route.bearer, route.target, http.StatusOK)
+			}
+		})
 		// A valid WLT proposal cannot override DSH's current relation.
 		executeFixture(t, ctx, dshDB, "UPDATE dsh_test_wlt_agreement.stores SET relation='DIRECT' WHERE id='store-a'")
 		readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
@@ -759,6 +782,41 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	readWallet(t, ctx, server.URL, one, "/v1/wallets/me/transactions?actorId=wallet-two", 400)
 	readWallet(t, ctx, server.URL, merchant, "/v1/wallets/me", 403)
 	readWallet(t, ctx, server.URL, one, "/v1/wallets/me?actorId=wallet-two", 400)
+	t.Run("catalog drift during blocked financial read discards result", func(t *testing.T) {
+		lock, err := owner.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/wallets/me", nil)
+		req.Header.Set("Authorization", "Bearer "+one)
+		pending := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, req)
+			pending <- recorder
+		}()
+		waitForWalletQuery(t, ctx, reader, "wlt.customer_wallet_availability")
+		remove := createFixtureOwnedObject(t, ctx, reader)
+		if err := lock.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case response := <-pending:
+			var failure map[string]string
+			if response.Code != http.StatusServiceUnavailable || json.Unmarshal(response.Body.Bytes(), &failure) != nil ||
+				len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+				t.Fatalf("unsafe in-flight read disclosed financial data: %d %s", response.Code, response.Body.String())
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		remove()
+		readWallet(t, ctx, server.URL, one, "/v1/wallets/me", http.StatusOK)
+	})
 	digest := sha256.Sum256(bytes.Repeat([]byte{1}, 32))
 	t.Run("revoked while PostgreSQL read is blocked", func(t *testing.T) {
 		lock, err := owner.BeginTx(ctx, nil)

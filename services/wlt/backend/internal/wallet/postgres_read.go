@@ -59,19 +59,55 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 	return canonicalWalletPaths(mux), nil
 }
 
+// The projection and its catalog admission use one actual PostgreSQL
+// connection. READ COMMITTED provides fresh observations around the bounded
+// projection read, including after a lock wait. No financial read can publish
+// a result from a rejected transaction. Identity and DSH are still checked
+// independently by the existing HTTP authority boundary.
+func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.Tx) (T, error)) (T, error) {
+	var empty T
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		return empty, err
+	}
+	defer tx.Rollback()
+	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+		return empty, err
+	}
+	result, err := read(tx)
+	if err != nil {
+		return empty, err
+	}
+	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+		return empty, err
+	}
+	if err := tx.Commit(); err != nil {
+		return empty, err
+	}
+	return result, nil
+}
+
 func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
 	if db == nil {
-		return nil, errors.New("WLT balance reader unavailable")
+		return nil, errors.New("WLT financial reader unavailable")
 	}
 	return newHandlerWithHistoryMode(identityOrigin, func(ctx context.Context, actorID string) (walletAmounts, error) {
-		var balance walletAmounts
-		err := db.QueryRowContext(ctx, balanceSQL, actorID).Scan(&balance.Posted, &balance.Available)
-		return balance, err
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
+			var balance walletAmounts
+			err := tx.QueryRowContext(ctx, balanceSQL, actorID).Scan(&balance.Posted, &balance.Available)
+			return balance, err
+		})
 	}, func(ctx context.Context, actorID string, cursor *historyCursor) (fundingHistory, error) {
-		return readFundingHistory(ctx, db, actorID, cursor)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (fundingHistory, error) {
+			return readFundingHistory(ctx, tx, actorID, cursor)
+		})
 	}, func(ctx context.Context, storeID string) (agreementResult, error) {
-		return readAgreement(ctx, db, storeID)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (agreementResult, error) {
+			return readAgreement(ctx, tx, storeID)
+		})
 	}, func(ctx context.Context, actor, checkout string) (allocationReadback, error) {
-		return readOrderPaymentAllocation(ctx, db, actor, checkout)
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (allocationReadback, error) {
+			return readOrderPaymentAllocation(ctx, tx, actor, checkout)
+		})
 	}, containerMode, dshOrigin...)
 }
