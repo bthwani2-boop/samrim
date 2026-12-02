@@ -94,7 +94,7 @@ For applicable local relationship analysis, follow the [Graphify lifecycle](AGEN
 
     node tools/dev/graphify-local.mjs
 
-Explore the published graph without rebuilding it or scanning the source tree. These queries are diagnostic; check current freshness only when relying on the result as current evidence:
+Explore the published graph without rebuilding it or scanning the source tree. These queries are diagnostic and preserve native output and exit codes (including 3 for ambiguity and 4 for no match in native lookups); check current freshness only when relying on the result as current evidence:
 
     node tools/dev/graphify-local.mjs query "task-relevant source and consumers" --budget 4000
     node tools/dev/graphify-local.mjs affected "symbol"

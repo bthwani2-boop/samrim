@@ -246,18 +246,38 @@ test("Git events never write the local index; the sole sync path reconciles chan
     writeFileSync(join(dir, "tools", "security", "verify-secrets.mjs"), readFileSync(new URL("../security/verify-secrets.mjs", import.meta.url)));
     writeFileSync(join(dir, ".gitignore"), "graphify-out/\n");
     writeFileSync(join(dir, "example.ts"), "export function example() { return 1; }\n");
+    writeFileSync(join(dir, "ambiguity-a.ts"), "export function nativeAmbiguous() { return 1; }\n");
+    writeFileSync(join(dir, "ambiguity-b.ts"), "export function nativeAmbiguous() { return 2; }\n");
     git("init", "-b", "fixture-a");
     git("config", "user.name", "Graphify fixture");
     git("config", "user.email", "graphify-fixture@example.invalid");
     git("config", "commit.gpgsign", "false");
     git("config", "core.autocrlf", "false");
-    git("add", ".gitignore", script, "example.ts");
+    git("add", ".gitignore", script, "example.ts", "ambiguity-a.ts", "ambiguity-b.ts");
     git("commit", "-m", "fixture initial");
     cli([]);
     const first = proof();
     const initialStamp = readFileSync(stamp, "utf8");
     assert.equal(JSON.parse(initialStamp).version, 3);
     assert.match(JSON.parse(initialStamp).nativeStateSha256, /^[a-f0-9]{64}$/);
+    // The adapter must preserve native answers and diagnostic alternatives,
+    // including the distinct non-success outcomes, without touching publication.
+    const nativeGraphify = process.platform === "win32" ? "graphify.exe" : "graphify";
+    const fixtureGraph = join(dir, "graphify-out", "graph.json");
+    const queryCases = [
+      [["explain", "example_example"], 0],
+      [["explain", "nativeAmbiguous"], 3],
+      [["explain", "ZZZ_no_fixture_node_7745319"], 4],
+    ];
+    for (const [args, expected] of queryCases) {
+      const native = spawnSync(nativeGraphify, [...args, "--graph", fixtureGraph], { cwd: dir, encoding: "utf8", windowsHide: true });
+      const wrapped = spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: "utf8", windowsHide: true });
+      assert.equal(native.status, expected, native.stdout + native.stderr);
+      assert.equal(wrapped.status, expected, wrapped.stdout + wrapped.stderr);
+      assert.equal(wrapped.stdout, native.stdout);
+      assert.equal(wrapped.stderr, "DIAGNOSTIC: published local graph; source freshness not checked. Use status/coverage only when current evidence is needed.\n" + native.stderr);
+    }
+    assert.equal(readFileSync(stamp, "utf8"), initialStamp);
     cli(["sync"]);
     assert.equal(readFileSync(stamp, "utf8"), initialStamp, "an exact current graph is reused without a build");
     writeFileSync(stamp, JSON.stringify({ ...JSON.parse(initialStamp), engineVersion: "0.0.0" }));

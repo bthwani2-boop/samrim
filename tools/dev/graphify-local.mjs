@@ -23,31 +23,48 @@ const busyCode = "GRAPHIFY_REFRESH_LOCK_EXISTS";
 const stampVersion = 3;
 const engineVersionPattern = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
-function execute(program, args, timeout = 0, env = process.env, live = false) {
+// Native process transport and native command outcomes are different.
+function invoke(program, args, timeout = 0, env = process.env, live = false) {
   const result = spawnSync(program, args, {
     cwd: root, env, encoding: "buffer", shell: false, windowsHide: true,
     timeout, maxBuffer: graphLimit,
     ...(live ? { stdio: ["ignore", "inherit", "inherit"] } : {}),
   });
-  if (result.error || result.status !== 0) {
-    const message = result.error?.code || (result.stderr || Buffer.alloc(0)).toString("utf8").slice(0, 500);
-    const failure = new Error(program + " failed: " + (message || "exit " + result.status));
+  if (result.error || result.signal || !Number.isInteger(result.status)) {
+    const failure = new Error(program + " transport failed: " + (result.error?.code ?? result.signal ?? "no exit status"));
     // A terminated native launcher may leave Python descendants behind.
-    if (program === graphifyExe && (result.signal || ["ETIMEDOUT", "ENOBUFS"].includes(result.error?.code))) {
+    // A failure to launch (e.g. ENOENT) does not create a writer.
+    if (program === graphifyExe && (result.pid > 0 || result.signal || ["ETIMEDOUT", "ENOBUFS"].includes(result.error?.code))) {
       failure.preserveRefreshLock = true;
     }
     throw failure;
   }
+  return result;
+}
+
+// Version checks, extraction and writer admission require actual success.
+// Exploratory commands instead preserve the native result and exit status.
+function execute(program, args, timeout = 0, env = process.env, live = false) {
+  const result = invoke(program, args, timeout, env, live);
+  if (result.status !== 0) {
+    const message = (result.stderr ?? Buffer.alloc(0)).toString("utf8").trim();
+    throw new Error(program + " failed: " + (message || "exit " + result.status));
+  }
   return result.stdout ?? Buffer.alloc(0);
 }
 
-export function evaluateIndex(stored, current, graphHash) {
-  const blocked = (reason) => ({ status: "BLOCKED", queryable: false, reason });
+function publicationFailure(stored, repository, graphHash) {
   if (stored?.version !== stampVersion || !engineVersionPattern.test(stored.engineVersion ?? ""))
-    return blocked("unverified local Graphify index; run sync");
-  if (stored.repository !== current.repository) return blocked("indexed repository differs");
-  if (!graphHash) return blocked("local graph file is absent");
-  if (stored.graphSha256 !== graphHash) return blocked("graph changed since last verified local stamp; revision is unverified");
+    return "unverified local Graphify index; run sync";
+  if (stored.repository !== repository) return "indexed repository differs";
+  if (!graphHash) return "local graph file is absent";
+  if (stored.graphSha256 !== graphHash) return "graph changed since last verified local stamp; revision is unverified";
+  return null;
+}
+
+export function evaluateIndex(stored, current, graphHash) {
+  const reason = publicationFailure(stored, current.repository, graphHash);
+  if (reason) return { status: "BLOCKED", queryable: false, reason };
   const gaps = [];
   if (stored.engineVersion !== current.engineVersion) gaps.push("indexed engine differs");
   if (current.unsafeTracked || current.unsafeUntracked) gaps.push("source paths require safe admission");
@@ -333,8 +350,8 @@ function queryPublication() {
   const bytes = readPublishedGraph();
   const graphDigest = bytes ? sha256(bytes) : null;
   const repository = git.checkout.replaceAll("\\", "/").toLowerCase();
-  const assessment = evaluateIndex(indexed, { ...indexed, repository }, graphDigest);
-  if (!assessment.queryable) throw new Error("BLOCKED: " + assessment.reason);
+  const reason = publicationFailure(indexed, repository, graphDigest);
+  if (reason) throw new Error("BLOCKED: " + reason);
   return { indexed, graphDigest, repository };
 }
 
@@ -343,13 +360,15 @@ function query(action, args) {
     throw new Error("Use the local published graph; --graph is managed by the runner");
   }
   const before = queryPublication();
-  const output = execute(graphifyExe, [action, ...args, "--graph", graph], 0, canonicalGitEnvironment());
+  const result = invoke(graphifyExe, [action, ...args, "--graph", graph], 0, canonicalGitEnvironment());
   const after = queryPublication();
   if (JSON.stringify(before) !== JSON.stringify(after)) {
     throw new Error("BLOCKED: graph publication changed during query");
   }
   process.stderr.write("DIAGNOSTIC: published local graph; source freshness not checked. Use status/coverage only when current evidence is needed.\n");
-  process.stdout.write(output.toString("utf8"));
+  if (result.stderr?.length) process.stderr.write(result.stderr);
+  if (result.stdout?.length) process.stdout.write(result.stdout);
+  process.exitCode = result.status;
 }
 
 function assertCoverageScope(paths) {
