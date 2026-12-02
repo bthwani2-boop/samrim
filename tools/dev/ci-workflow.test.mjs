@@ -99,6 +99,34 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.ok(sonar.steps.every(item => !/setup-go@|check:coverage|check-go\.mjs/.test(item.uses ?? item.run ?? "")));
 });
 
+test("CI runs the canonical fresh owner matrix and measured integrations exactly once, failing closed", () => {
+  const command = step("backend", "Verify isolated PostgreSQL owners and measure coverage");
+  const expected = [
+    "bash tests/infra/test-owner-postgres-output.sh",
+    "pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext default",
+    "bash tests/infra/verify-owner-postgres-ci.sh --coverage",
+  ];
+  assert.deepEqual(command.trim().split(/\r?\n/), expected);
+  const gate = workflow.jobs.backend.steps.find(item => item.name === "Verify isolated PostgreSQL owners and measure coverage");
+  assert.equal(gate.shell, "bash");
+  assert.equal(gate.if, undefined);
+  assert.equal(gate["continue-on-error"], undefined);
+  assert.match(gate.env.BTHWANI_CI_POSTGRES_IMAGE, /^postgis\/postgis:18-3\.7-alpine@sha256:[a-f0-9]{64}$/);
+  // Test orchestration failure propagation only, not PostgreSQL behavior.
+  const fixture = (fail = "") => run(
+    'bash() { printf "bash %s\\n" "$*"; [[ "$*" != "$FAIL_CALL" ]]; }\n' +
+    'pwsh() { printf "pwsh %s\\n" "$*"; [[ "$*" != "$FAIL_CALL" ]]; }',
+    command, { env: { ...process.env, FAIL_CALL: fail } });
+  const success = fixture();
+  assert.equal(success.status, 0);
+  assert.deepEqual(success.output.trim().split("\n"), expected);
+  for (let i = 0; i < expected.length; i++) {
+    const failure = fixture(expected[i].slice(expected[i].indexOf(" ") + 1));
+    assert.notEqual(failure.status, 0, expected[i]);
+    assert.deepEqual(failure.output.trim().split("\n"), expected.slice(0, i + 1));
+  }
+});
+
 test("hosted PostgreSQL owner integration does not build development images", () => {
   const ownerRunner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const buildImage = /^\s*docker\s+(?:(?:image|buildx|compose)\s+)?build(?:\s|$)/m;

@@ -160,10 +160,12 @@ jobs:
       - name: Verify real Go modules with race detector and measured coverage
         run: node tools/dev/check-go.mjs --ci --sonar-report
       - name: Verify isolated PostgreSQL owners and measure coverage
+        shell: bash
         env:
           BTHWANI_CI_POSTGRES_IMAGE: postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a
         run: |
           bash tests/infra/test-owner-postgres-output.sh
+          pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext default
           bash tests/infra/verify-owner-postgres-ci.sh --coverage
       - *source
       - name: Publish measured Go coverage

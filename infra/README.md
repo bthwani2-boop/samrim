@@ -487,17 +487,21 @@ pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bt
 
 The disposable Compose proof derives only PostgreSQL from the canonical
 model, with unique test network and external volume names; project-name
-override alone is not safe. The local proofs establish only their own
-synthetic model, database,
-isolation and restore scope, not acceptance of the persistent serving
-project. They are separate from hosted CI evidence.
+override alone is not safe. The proofs establish only their own synthetic model, database, isolation
+and restore scope, not acceptance of the persistent serving project.
+The fresh baseline, restricted ACL, restore and connection matrix use the
+same PowerShell proof in both local development and hosted CI. The local
+proof also runs the native Cart test; hosted CI executes it once in the
+measured owner integration runner.
 
 The current [GitHub CI workflow](../.github/workflows/ci.yml) runs on pushes
 to `main` and pull requests targeting `main`. In addition to source,
 contract, security and quality checks, its Go job executes the existing
-isolated PostgreSQL owner tests and WLT restore proof through
-[`verify-owner-postgres-ci.sh`](../tests/infra/verify-owner-postgres-ci.sh)
-using the pinned PostGIS image. Its exact-candidate Go coverage artifact
+fresh baseline, restricted ACL, restore and connection matrix through
+[`verify-isolated-postgres.ps1`](../tests/infra/verify-isolated-postgres.ps1)
+and the measured PostgreSQL owner tests and WLT restore through
+[`verify-owner-postgres-ci.sh`](../tests/infra/verify-owner-postgres-ci.sh),
+using the same pinned PostGIS image. Its exact-candidate Go coverage artifact
 includes owner integration profiles for Sonar; the quick Go check alone
 still reports `database_integration=NOT_RUN`. Do not remove that coverage
 producer without an evidenced equivalent replacement. See [GitHub Actions
