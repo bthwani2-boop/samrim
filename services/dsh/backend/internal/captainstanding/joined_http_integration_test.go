@@ -182,7 +182,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		})
 		return child
 	}
-	start("./identity-server",
+	start("/agent02/bin/identity",
 		"BTHWANI_ISOLATED_TEST_MODE=true",
 		"IDENTITY_DB_SCHEMA="+identitySchema,
 		"IDENTITY_TEST_DATABASE_URL="+identityDSN,
@@ -190,7 +190,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		"IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION=true",
 		"IDENTITY_DSH_CAPTAIN_STANDING_URL="+dshURL,
 		"IDENTITY_SYNTHETIC_PHONE_AUTH=false")
-	start("./dsh-server",
+	start("/agent02/bin/dsh",
 		"BTHWANI_ISOLATED_TEST_MODE=true",
 		"DSH_DB_SCHEMA="+dshSchema,
 		"REF_POSTGRES_USER=bt_cap_s02",

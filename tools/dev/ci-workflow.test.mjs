@@ -138,6 +138,53 @@ test("hosted PostgreSQL owner integration does not build development images", ()
   }
 });
 
+test("disposable PostgreSQL stages receive only their native owner workspace", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const stages = [...runner.matchAll(/^start_stage (\S+) \S+ \S+ (\S+)$/gm)].map(match => [match[1], match[2]]);
+  assert.deepEqual(stages, [
+    ["bthwani-ci-identity-pg", "identity"],
+    ["bthwani-ci-discovery-pg", "discovery"],
+    ["bthwani-session02-orderability-pg", "orderability"],
+    ["bthwani-session02-captain-pg", "captain"],
+    ["bthwani-session02-operator-pg", "identity"],
+    ["bthwani-session02-webauthn-pg", "identity"],
+    ["bthwani-session01-merchant-pg", "merchant"],
+    ["bthwani-ci-wlt-pg", "wallet"],
+  ]);
+  const identity = "services/identity/database/schema";
+  const dsh = "services/dsh/database/schema";
+  const expected = {
+    identity: ["bin/identity-session.test", identity],
+    discovery: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+      "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
+    orderability: ["bin/identity", "bin/dsh-storeavailability.test", identity, dsh],
+    captain: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
+    merchant: ["bin/dsh-storeavailability.test", dsh],
+    wallet: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
+      "services/wlt/database/schema", "services/wlt/database/sandbox"],
+  };
+  // This isolates file-copy orchestration, not database/owner acceptance.
+  const fixture = (kind, fail = "") => run(
+    'source tests/infra/verify-owner-postgres-ci.sh\n' +
+    'current=fixture; scratch=/scratch\n' +
+    'docker() { case "$1" in exec) [[ "$2" == fixture && "$3" == mkdir && "$4" == -p ]];; ' +
+    'cp) printf "%s\\n" "$3"; [[ "$3" != "$FAIL_DEST" ]];; *) return 90;; esac; }',
+    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_DEST: fail } });
+  for (const [kind, files] of Object.entries(expected)) {
+    const destinations = files.map(file => "fixture:/agent02/" + file);
+    const success = fixture(kind);
+    assert.equal(success.status, 0, kind);
+    assert.deepEqual(success.output.trim().split("\n"), destinations, kind);
+    for (const destination of destinations) {
+      const failure = fixture(kind, destination);
+      assert.notEqual(failure.status, 0, destination);
+      assert.deepEqual(failure.output.trim().split("\n"), destinations.slice(0, destinations.indexOf(destination) + 1));
+    }
+  }
+  assert.notEqual(fixture("unknown").status, 0);
+  assert.equal(fixture("unknown").output, "");
+});
+
 test("Sonar requires the complete unchanged native owner coverage receipt", t => {
   const cwd = mkdtempSync(join(tmpdir(), "bthwani-ci-reports-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));

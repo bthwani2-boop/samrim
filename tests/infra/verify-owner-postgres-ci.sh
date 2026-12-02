@@ -40,8 +40,61 @@ accept_owner_inventory() {
     }'
 }
 
+# Each disposable stage receives only the native executables and owner
+# baselines it actually consumes. Package directories preserve Go test cwd.
+stage_workspace() {
+  local kind="$1" path source
+  local -a paths
+  case "$kind" in
+    identity)
+      paths=(bin/identity-session.test services/identity/database/schema
+        services/identity/backend/internal/session)
+      ;;
+    discovery)
+      paths=(bin/dsh bin/dsh-discovery.test bin/dsh-customercart.test
+        bin/dsh-employees.test bin/dsh-employee-mount.test
+        services/dsh/database/schema services/dsh/database/access
+        services/dsh/backend/internal/discovery services/dsh/backend/internal/employees
+        services/dsh/backend/cmd/dsh)
+      ;;
+    orderability)
+      paths=(bin/identity bin/dsh-storeavailability.test
+        services/identity/database/schema services/dsh/database/schema
+        services/dsh/backend/internal/storeavailability)
+      ;;
+    captain)
+      paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
+        services/identity/database/schema services/dsh/database/schema
+        services/identity/backend/internal/session services/dsh/backend/internal/captainstanding)
+      ;;
+    merchant)
+      paths=(bin/dsh-storeavailability.test services/dsh/database/schema
+        services/dsh/backend/internal/storeavailability)
+      ;;
+    wallet)
+      paths=(bin/identity bin/dsh bin/wlt-wallet.test
+        services/identity/database/schema services/dsh/database/schema
+        services/wlt/database/schema services/wlt/database/sandbox)
+      ;;
+    *) echo "Unknown disposable workspace: $kind" >&2; return 1 ;;
+  esac
+  for path in "${paths[@]}"; do
+    case "$path" in
+      bin/*) source="$scratch/${path#bin/}" ;;
+      services/*/database/*) source="$path" ;;
+      services/*/backend/*)
+        docker exec "$current" mkdir -p "/agent02/$path" || return 1
+        continue
+        ;;
+      *) return 1 ;;
+    esac
+    docker exec "$current" mkdir -p "/agent02/${path%/*}" || return 1
+    docker cp "$source" "$current:/agent02/$path" || return 1
+  done
+}
+
 start_stage() {
-  local name="$1" role="$2" db="$3"
+  local name="$1" role="$2" db="$3" kind="$4"
   [[ -z "$current" ]] || { echo "Previous disposable DB still active" >&2; exit 1; }
   docker run --detach --rm --name "$name" --network none \
     --tmpfs /var/lib/postgresql:rw,size=536870912 \
@@ -82,23 +135,7 @@ start_stage() {
     sleep 1
   done
   [[ "$tcp_ready" == yes ]] || { echo "Final disposable PostgreSQL TCP database not ready" >&2; exit 1; }
-  docker exec "$name" mkdir -p /agent02/bin \
-    /agent02/services/identity/database \
-    /agent02/services/identity/backend/internal/session \
-    /agent02/services/dsh/database \
-    /agent02/services/dsh/backend/internal/discovery \
-    /agent02/services/dsh/backend/internal/storeavailability \
-    /agent02/services/dsh/backend/internal/captainstanding \
-    /agent02/services/dsh/backend/internal/employees \
-    /agent02/services/dsh/backend/cmd/dsh
-  docker cp services/identity/database/schema "$name:/agent02/services/identity/database/schema"
-  docker cp services/dsh/database/schema "$name:/agent02/services/dsh/database/schema"
-  for executable in identity-session.test identity dsh-discovery.test dsh-storeavailability.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
-    docker cp "$scratch/$executable" "$name:/agent02/bin/$executable"
-  done
-  # Joined tests use only these fresh binaries and localhost within --network none.
-  docker exec "$name" cp /agent02/bin/identity /agent02/services/dsh/backend/internal/captainstanding/identity-server
-  docker exec "$name" cp /agent02/bin/dsh /agent02/services/dsh/backend/internal/captainstanding/dsh-server
+  stage_workspace "$kind" || exit 1
   echo "ISOLATED_STAGE_READY name=$name database=$db network=none volumes=none"
 }
 # Joined owner tests must communicate over actual HTTP, never a shared database
@@ -614,7 +651,7 @@ done
 
 # Identity persistence and restore share only the Identity fixture owner.
 # No DSH or WLT database is provisioned in this disposable stage.
-start_stage bthwani-ci-identity-pg bthwani_identity_test_owner bthwani_identity_test
+start_stage bthwani-ci-identity-pg bthwani_identity_test_owner bthwani_identity_test identity
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE DATABASE bthwani_identity_restore_test OWNER bthwani_identity_test_owner TEMPLATE template0;" \
   -c "REVOKE ALL ON DATABASE bthwani_identity_test, bthwani_identity_restore_test FROM PUBLIC;"
@@ -634,7 +671,7 @@ restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bt
 echo 'IDENTITY_DISPOSABLE_RESTORE_PASS real_postgresql=true active_and_revoked_authorizations=true'
 finish_stage
 
-start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation
+start_stage bthwani-ci-discovery-pg bthwani_ci bthwani_refoundation discovery
 # The DSH cart and checkout proof uses the native spatial owner in this
 # disposable regression database, not an extension in an Identity/WLT owner DB.
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_refoundation \
@@ -651,7 +688,6 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
 # the runtime is non-owning and never receives blanket table/function grants.
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_dev \
   -c 'CREATE EXTENSION postgis;'
-docker cp services/dsh/database/access "$current:/agent02/services/dsh/database/access"
 for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
   boundary_owner=bthwani_ci
   if [[ "$boundary_db" == bthwani_dsh_dev ]]; then boundary_owner=bthwani_dsh_owner; fi
@@ -680,7 +716,7 @@ run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
   -e REF_POSTGRES_DB=bthwani_refoundation -e DSH_DB_HOST=127.0.0.1
 finish_stage
 
-start_stage bthwani-session02-orderability-pg bthwani_agent02 orderability_agent02
+start_stage bthwani-session02-orderability-pg bthwani_agent02 orderability_agent02 orderability
 provision_joined_identity orderability_agent02 bthwani_agent02
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
@@ -693,7 +729,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 finish_stage
 
-start_stage bthwani-session02-captain-pg bt_cap_s02 refoundation_captain_agent02
+start_stage bthwani-session02-captain-pg bt_cap_s02 refoundation_captain_agent02 captain
 provision_joined_identity refoundation_captain_agent02 bt_cap_s02
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestCaptainIdentityVerifiedAdmissionRealPostgres$' 'TestCaptainIdentityVerifiedAdmissionRealPostgres' \
@@ -709,7 +745,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
   -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bt_cap_s02:${ci_password}@127.0.0.1:5432/refoundation_captain_agent02?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session02-operator-pg bt_op_s02 refoundation_operator_agent02
+start_stage bthwani-session02-operator-pg bt_op_s02 refoundation_operator_agent02 identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test '^TestOperatorPermissionManagementRealPostgresAndHTTP$' 'TestOperatorPermissionManagementRealPostgresAndHTTP' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_OPERATOR_ADMIN_TEST=true \
@@ -717,7 +753,7 @@ run_test "$current" /agent02/services/identity/backend/internal/session \
   -e BTHWANI_OPERATOR_TEST_DATABASE_URL="postgres://bt_op_s02:${ci_password}@127.0.0.1:5432/refoundation_operator_agent02?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session02-webauthn-pg bthwani_fido_s02 refoundation_webauthn_s02
+start_stage bthwani-session02-webauthn-pg bthwani_fido_s02 refoundation_webauthn_s02 identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
   /agent02/bin/identity-session.test \
   '^(TestOperatorPasskeyRealWebAuthnSignatureSQL|TestInitialOperatorBootstrapRealPostgresAndWebAuthn)$' \
@@ -727,7 +763,7 @@ run_test "$current" /agent02/services/identity/backend/internal/session \
   -e BTHWANI_OPERATOR_PASSKEY_DATABASE_URL="postgres://bthwani_fido_s02:${ci_password}@127.0.0.1:5432/refoundation_webauthn_s02?sslmode=disable"
 finish_stage
 
-start_stage bthwani-session01-merchant-pg bthwani_session01 merchant_agent01
+start_stage bthwani-session01-merchant-pg bthwani_session01 merchant_agent01 merchant
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
@@ -735,7 +771,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_session01:${ci_password}@127.0.0.1:5432/merchant_agent01?sslmode=disable"
 finish_stage
 
-start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev
+start_stage bthwani-ci-wlt-pg bthwani_wlt_owner bthwani_wlt_dev wallet
 docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c "CREATE ROLE bthwani_wlt_dsh_fixture LOGIN PASSWORD '$ci_password';" \
   -c "CREATE DATABASE bthwani_refoundation OWNER bthwani_wlt_dsh_fixture TEMPLATE template0;" \
@@ -749,10 +785,6 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN PASSWORD '$ci_password';" \
   -c "REVOKE ALL ON DATABASE bthwani_wlt_dev FROM PUBLIC;" \
   -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox;"
-docker exec "$current" mkdir -p /agent02/services/wlt/database
-docker cp services/wlt/database/schema "$current:/agent02/services/wlt/database/schema"
-docker cp services/wlt/database/sandbox "$current:/agent02/services/wlt/database/sandbox"
-docker cp "$scratch/wlt-wallet.test" "$current:/agent02/bin/wlt-wallet.test"
 start_wlt_provider
 run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \
   '^TestWalletOwnerPostgresAndIdentity$' 'TestWalletOwnerPostgresAndIdentity' \
