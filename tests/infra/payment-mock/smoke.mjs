@@ -3,12 +3,12 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readVerifiedFile } from "../../../tools/security/verify-secrets.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { readVerifiedFile } from "../../../tools/security/verify-secrets.mjs";
 
 const loopback = "127.0.0.1";
 const root = fileURLToPath(new URL("./", import.meta.url));
