@@ -26,6 +26,8 @@ const refreshKey = accessKey + ".refresh.v1";
 const pendingKey = accessKey + ".pending.v1";
 
 type Marker = "in-flight" | "refreshing" | "sign-out" | "owner-denied";
+type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null }>;
+type Retirement = Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>;
 type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>>;
 type CaptainAdmissionState = Readonly<{
   enabled: boolean;
@@ -57,6 +59,7 @@ export function createCaptainAdmission(binding: Binding) {
   const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
   const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+  const contextChanged = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
   const guest = (enabled: boolean, standingReady: boolean, recoveryRequired: boolean): CaptainAdmissionState =>
     ({ enabled, standingReady, recoveryRequired, session: null });
 
@@ -87,43 +90,61 @@ export function createCaptainAdmission(binding: Binding) {
   const identityReads = serialQueue();
   let admissionBusy = false;
 
-  // The storage queue owns this classification. Any surviving credential or
-  // marker blocks fresh admission until the installed context is retired.
-  async function hasLocalCredentials(): Promise<boolean> {
-    return Boolean(await get(pendingKey) || await get(accessKey) || await get(refreshKey));
+  // The storage queue owns the exact installed snapshot. An incomplete
+  // family blocks new admission until explicitly retired.
+  async function installed(): Promise<InstalledCredentials> {
+    return { marker: await get(pendingKey), bearer: await get(accessKey), refresh: await get(refreshKey) };
   }
-
+  function sameInstalled(left: InstalledCredentials, right: InstalledCredentials): boolean {
+    return left.marker === right.marker && left.bearer === right.bearer && left.refresh === right.refresh;
+  }
+  async function hasLocalCredentials(): Promise<boolean> {
+    const saved = await installed();
+    return Boolean(saved.marker || saved.bearer || saved.refresh);
+  }
   async function entryGuest(standingReady: boolean): Promise<CaptainAdmissionState> {
     return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
   }
+  async function removeConfirmed(key: string): Promise<void> {
+    await remove(key).catch(() => undefined);
+    if (await get(key) !== null) throw unknown();
+  }
 
-  // Caller holds storage queue. Do not release quarantine until owner
-  // revocation and local removal are confirmed for both credentials.
-  async function recoverQuarantine(signal: AbortSignal, strict = false, receivedRefresh: string | null = null): Promise<boolean> {
-    const marker = await get(pendingKey);
-    if (!marker) return false;
-    try {
-      checkActive(signal);
-      const bearer = await get(accessKey);
-      const savedRefresh = await get(refreshKey);
-      if (receivedRefresh && savedRefresh && receivedRefresh !== savedRefresh) throw stale();
-      // An issued receipt can still be known to the caller when its secure
-      // storage write failed before persistence. Revoke it explicitly.
-      const refresh = savedRefresh ?? receivedRefresh;
-      if (refresh) {
+  // One retirement foundation owns all installed credential removal.
+  // A bound request has no authority over an unverified refresh family;
+  // explicit installed recovery and issued-receipt cleanup are distinct.
+  async function retireInstalled(saved: InstalledCredentials, scope: Retirement, signal: AbortSignal): Promise<void> {
+    if (!saved.marker || !sameInstalled(saved, await installed())) throw unknown();
+    checkActive(signal);
+    const received = scope.kind === "installed" ? scope.receivedRefresh : null;
+    if (received && saved.refresh && received !== saved.refresh) throw stale();
+    const refresh = saved.refresh ?? received;
+    if (refresh) {
+      if (scope.kind === "bound") {
+        try {
+          await revokePersistentIdentitySession(identityOrigin, refresh, signal, { actorId: scope.actorId, role: "captain" });
+        } catch (error) {
+          // A missing/revoked refresh does not prove its actor. A mismatch
+          // or unverified family cannot admit further deletion or fallback.
+          if (isIdentitySessionDenied(error) || (error instanceof IdentityClientError &&
+              error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED")) throw contextChanged();
+          throw error;
+        }
+      } else {
         await confirmIdentityRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal));
       }
-      if (bearer && marker !== "owner-denied") {
-        await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
-      }
-      checkActive(signal);
-      if (savedRefresh) await remove(refreshKey);
-      if (bearer) await remove(accessKey);
-      await remove(pendingKey);
-    } catch (error) {
-      if (strict) throw error;
     }
-    return true;
+    if (!sameInstalled(saved, await installed())) throw unknown();
+    checkActive(signal);
+    const bearer = saved.bearer;
+    if (bearer && (scope.kind === "bound" || saved.marker !== "owner-denied")) {
+      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
+    }
+    if (!sameInstalled(saved, await installed())) throw unknown();
+    checkActive(signal);
+    if (saved.refresh) await removeConfirmed(refreshKey);
+    if (saved.bearer) await removeConfirmed(accessKey);
+    await removeConfirmed(pendingKey);
   }
 
   // Cleanup must remain bounded even when the original UI request is cancelled.
@@ -257,8 +278,7 @@ export function createCaptainAdmission(binding: Binding) {
   async function releaseCredentialHandoff(bearer: string, refresh: string, marker: Marker): Promise<void> {
     if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
         await get(refreshKey) !== refresh) throw unknown();
-    await remove(pendingKey).catch(() => undefined);
-    if (await get(pendingKey) !== null) throw unknown();
+    await removeConfirmed(pendingKey);
   }
 
   async function commitAdmission(bearer: string, refresh: string, signal: AbortSignal): Promise<void> {
@@ -281,16 +301,18 @@ export function createCaptainAdmission(binding: Binding) {
   }
 
   async function abandonCaptain(bearer: string, refresh: string | null): Promise<void> {
-    const persisted = await storage.run(async () => {
-      if (await get(accessKey) !== bearer) return false;
-      // A lost release acknowledgement/readback may leave credentials without
-      // their marker. Quarantine the exact abandoned bearer before cleanup.
+    const saved = await storage.run(async () => {
+      if (await get(accessKey) !== bearer) return null;
+      // Quarantine the exact issued bearer; a delayed cleanup never adopts
+      // an installed snapshot belonging to a different admission.
       if (!await get(pendingKey)) await mark("in-flight");
       if (refresh && !await get(refreshKey)) await put(refreshKey, refresh).catch(() => undefined);
-      return true;
-    }).catch(() => false);
-    if (persisted) {
-      await boundedCleanup(signal => storage.run(() => recoverQuarantine(signal, false, refresh)));
+      const current = await installed();
+      if (current.bearer !== bearer || !current.marker) return null;
+      return current;
+    }).catch(() => null);
+    if (saved) {
+      await boundedCleanup(signal => storage.run(() => retireInstalled(saved, { kind: "installed", receivedRefresh: refresh }, signal)));
       return;
     }
     if (refresh) await boundedCleanup(signal => revokePersistentIdentitySession(identityOrigin, refresh, signal));
@@ -342,34 +364,39 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  // A protected view owns only its verified actor context. Recovery from the
-  // entry view is explicitly unbound and owns the installed credential state.
-  // A marker or a revoked access token alone cannot identify an actor.
+  // The protected view may retire only a verified actor context. Entry
+  // recovery is explicitly unbound and owns the installed credential state.
   async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string): Promise<void> {
-    // Retiring an installed Identity session must not depend on DSH availability.
     if (!configured()) throw unavailable();
     if (admissionBusy) throw signOutRequired();
     await storage.run(async () => {
       if (admissionBusy) throw signOutRequired();
       checkActive(signal);
-      const marker = await get(pendingKey);
-      const bearer = await get(accessKey);
-      const refresh = await get(refreshKey);
-      if (!marker && !bearer && !refresh) return;
-      const contextChanged = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
-      if (expectedActorId !== undefined) {
-        if (!bearer) throw contextChanged();
-        const current = await readVerifiedIdentitySession(identityOrigin, bearer, signal)
+      const before = await installed();
+      if (!before.marker && !before.bearer && !before.refresh) return;
+      const scope: Retirement = expectedActorId === undefined ? { kind: "installed" } : { kind: "bound", actorId: expectedActorId };
+      if (scope.kind === "bound") {
+        if (!before.bearer) throw contextChanged();
+        const current = await readVerifiedIdentitySession(identityOrigin, before.bearer, signal)
           .catch(error => { if (isIdentitySessionDenied(error)) throw contextChanged(); throw error; });
-        if (current.role !== "captain" || current.actorId !== expectedActorId) throw contextChanged();
+        if (current.role !== "captain" || current.actorId !== scope.actorId) throw contextChanged();
       }
-      // The storage queue excludes other admission writes. Read back the
-      // verified snapshot before granting authority to destructive recovery.
-      if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
-          await get(refreshKey) !== refresh) throw contextChanged();
+      if (!sameInstalled(before, await installed())) throw contextChanged();
       checkActive(signal);
-      if (!marker) await mark("sign-out");
-      await recoverQuarantine(signal, true);
+      const saved = before.marker ? before : { ...before, marker: "sign-out" };
+      if (!before.marker) await mark("sign-out");
+      try {
+        await retireInstalled(saved, scope, signal);
+      } catch (error) {
+        // The owner definitively refused the bound family before mutation.
+        // Roll back only this call's newly created marker, never peer state
+        // or an existing recovery marker. Unknown effects stay quarantined.
+        if (!before.marker && error instanceof IdentityClientError && error.code === "CAPTAIN_CONTEXT_CHANGED") {
+          if (!sameInstalled(saved, await installed())) throw unknown();
+          await removeConfirmed(pendingKey);
+        }
+        throw error;
+      }
     });
   }
   // Only the installed admission owner may exchange a Captain bearer for an
