@@ -1,11 +1,11 @@
 "use client";
 
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry";
-import { endOperatorBrowserSession, notifyOperatorSessionChanged, readLockedOperatorBrowserSession, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
+import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
+import { type OperatorWorkspacePresentation, observeOperatorWorkspace } from "../session/operator-workspace-lifecycle";
 import { OperatorIcon, type OperatorIconName } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
@@ -49,92 +49,16 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const pathname = usePathname();
   const [signOutState, setSignOutState] = useState<"idle" | "pending" | "unconfirmed">("idle");
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sessionVisible, setSessionVisible] = useState(true);
-  const [sessionInvalidated, setSessionInvalidated] = useState(false);
-  const [sessionUnavailable, setSessionUnavailable] = useState(false);
+  const [sessionPresentation, setSessionPresentation] = useState<OperatorWorkspacePresentation>("verified");
+  const sessionVisible = sessionPresentation === "verified";
+  const sessionInvalidated = sessionPresentation === "invalidated";
+  const sessionUnavailable = sessionPresentation === "unavailable";
   const signingOut = useRef(false);
   useEffect(() => {
     if (!verifiedActorId || !verifiedExpiresAt || !verifiedGrants || signOutState !== "idle") return;
-    let active = true;
-    let pending = false;
-    let changedWhilePending = false;
-    let expiry: ReturnType<typeof setTimeout> | undefined;
-    const conceal = () => { if (active) setSessionVisible(false); };
-    const foreground = () => document.visibilityState !== "hidden";
-    const arm = (value: string) => {
-      clearTimeout(expiry);
-      const remaining = (identitySessionExpiryMilliseconds(value) ?? 0) - Date.now();
-      if (!Number.isFinite(remaining) || remaining <= 0) { conceal(); return false; }
-      expiry = setTimeout(conceal, Math.min(remaining, 2147483647));
-      return true;
-    };
-    async function check() {
-      if (!active || signingOut.current || pending || !foreground()) return;
-      pending = true;
-      try {
-        const decision = await withOperatorBrowserSession(async () => {
-          if (!active || signingOut.current) throw new Error("Obsolete session check");
-          return readLockedOperatorBrowserSession();
-        });
-        if (!active || signingOut.current) return;
-        const grants = decision?.grants;
-        if (!decision ||
-            decision.actorId !== verifiedActorId || decision.originalOperator !== originalOperator || !Array.isArray(grants) ||
-            !verifiedGrants || grants.length !== verifiedGrants.length ||
-            !verifiedGrants.every(grant => grants.includes(grant))) {
-          conceal();
-          setSessionInvalidated(true);
-          active = false;
-          window.location.replace("/");
-          return;
-        }
-        if (typeof decision.sessionExpiresAt !== "string" || !arm(decision.sessionExpiresAt)) {
-          throw new Error("Invalid session expiry");
-        }
-        setSessionUnavailable(false);
-        if (!changedWhilePending && foreground()) setSessionVisible(true);
-      } catch {
-        if (active && !signingOut.current) {
-          conceal();
-          setSessionUnavailable(true);
-        }
-      }
-      finally {
-        pending = false;
-        if (changedWhilePending) {
-          changedWhilePending = false;
-          if (active) void check();
-        }
-      }
-    }
-    const recheck = () => {
-      conceal();
-      if (pending) changedWhilePending = true;
-      else void check();
-    };
-    const visibility = () => {
-      if (document.visibilityState === "hidden") conceal();
-      else recheck();
-    };
-    arm(verifiedExpiresAt);
-    if (document.visibilityState === "hidden") conceal();
-    else void check();
-    const timer = setInterval(() => void check(), 30_000);
-    const unsubscribe = subscribeOperatorSessionChanged(recheck);
-    window.addEventListener("focus", recheck);
-    window.addEventListener("pageshow", recheck);
-    window.addEventListener("pagehide", conceal);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      active = false;
-      clearTimeout(expiry);
-      clearInterval(timer);
-      unsubscribe();
-      window.removeEventListener("focus", recheck);
-      window.removeEventListener("pageshow", recheck);
-      window.removeEventListener("pagehide", conceal);
-      document.removeEventListener("visibilitychange", visibility);
-    };
+    return observeOperatorWorkspace({
+      actorId: verifiedActorId, sessionExpiresAt: verifiedExpiresAt, grants: verifiedGrants, originalOperator,
+    }, setSessionPresentation, () => signingOut.current, () => window.location.replace("/"));
   }, [verifiedActorId, verifiedExpiresAt, verifiedGrants, originalOperator, signOutState]);
   const menuButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
