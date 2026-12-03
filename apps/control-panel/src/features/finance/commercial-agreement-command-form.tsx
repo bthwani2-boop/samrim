@@ -5,6 +5,7 @@ import { Alert, Button } from "antd";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
+import { admitFinanceAgreementResponse } from "./commercial-agreement-command-response";
 
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
@@ -53,11 +54,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
           headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(scope.actorId) },
           body: JSON.stringify({ ...preview, operationId }),
         });
-        signal.throwIfAborted();
-        const cache = response.headers.get("Cache-Control")?.toLowerCase().split(",").map(entry => entry.trim());
-        if (cache?.includes("no-store") && response.status === 204 && response.body === null) return "readback";
-        await response.body?.cancel();
-        return cache?.includes("no-store") && [400, 401, 403, 404, 409].includes(response.status) ? "rejected" : "uncertain";
+        return admitFinanceAgreementResponse(response, signal);
       });
       if (controller.signal.aborted) return;
       setStatus(outcome);
