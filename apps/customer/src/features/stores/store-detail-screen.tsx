@@ -27,7 +27,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const [search, setSearch] = React.useState({ storeId: id, draft: "", query: "" });
   const query = search.storeId === id ? search.query : "";
   const draft = search.storeId === id ? search.draft : "";
-  const scope = JSON.stringify([api, id, query, linkedOffer !== undefined, linkedOffer]);
+  const scope = JSON.stringify([api, id, fullPage, query, linkedOffer !== undefined, linkedOffer]);
   React.useEffect(() => { setSearch({ storeId: id, draft: "", query: "" }); }, [id]);
   const [retry, setRetry] = React.useState(0);
   const [state, setState] = React.useState<PublicStoreDetailState>({ scope: "", loading: true, offers: [] });
@@ -45,7 +45,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
       return () => { revision.current++; abort.abort(); };
     }
     resolvePublicStoreDetail(
-      getPublicStore(api, id, abort.signal),
+      getPublicStore(api, id, abort.signal, { includeProfile: fullPage }),
       linkedOffer === undefined
         ? listPublicOffers(api, id, { query, signal: abort.signal, limit: 20 })
         : getPublicOffer(api, id, linkedOffer, abort.signal).then(offer => ({ items: [offer] })),
@@ -57,7 +57,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           setState({ scope, loading: false, offers: [], error: publicFailureCode(error) });
       });
     return () => { revision.current++; pending.current?.abort(); };
-  }, [api, id, query, linkedOffer, scope, retry]);
+  }, [api, id, query, linkedOffer, scope, retry, fullPage]);
   const visible: PublicStoreDetailState = state.scope === scope ? state : { scope, loading: true, offers: [] };
   const cartSession = useStoreCart(visible.store?.id);
   const textStyle = { color: theme.color };
@@ -124,6 +124,10 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
         {visible.loading ? <ActivityIndicator accessibilityLabel="جارٍ تحميل المتجر" color={theme.actionBackground} /> : null}
         {visible.store ? <>
           <Text accessibilityRole="header" testID="store-title" style={{ ...textStyle, fontSize: 26, fontWeight: "700" }}>{visible.store.name}</Text>
+          {visible.store.description ? <Text testID="public-store-description"
+            style={{ color: theme.colorSecondary, lineHeight: 24, textAlign: "auto" }}>
+            {visible.store.description}
+          </Text> : null}
           <FavoriteStores key={visible.store.id} storeId={visible.store.id} />
           <StoreShareButton key={JSON.stringify([visible.store.id, api])} storeId={visible.store.id} ownerOrigin={api} />
           {!fullPage && linkedOffer === undefined ? (

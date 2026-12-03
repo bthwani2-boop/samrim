@@ -59,8 +59,11 @@ paths:
       operationId: replaceCurrentCustomerCart
       summary: Replace a Customer single-Store cart draft with optimistic version and stable operation ID
       description: >-
-        DSH checks current Customer Identity, Store publication, Offer/Variant/stock
-        and bound operation payload in one isolated owner transaction. The UTF-8 JSON
+        DSH checks current Customer Identity, Store publication and bound operation payload
+        in one isolated owner transaction. Added lines or increased quantities require
+        current Offer, Variant and stock eligibility. The same draft may retain, decrease
+        or remove previously admitted lines whose stock or Offer availability has changed.
+        The UTF-8 JSON
         command representation is limited to 16384 bytes, including escaped identifiers.
         An ambiguous connection or 503 after dispatch must be reconciled using the same
         operation identity; never assume a paid or confirmed Order.

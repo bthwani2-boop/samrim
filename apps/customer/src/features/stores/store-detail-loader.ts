@@ -1,8 +1,8 @@
-import { isPublicId, type PublicOffer, type PublicPage, type PublicStore } from "@bthwani/dsh";
+import { isPublicId, type PublicOffer, type PublicPage, type PublicStoreDetail } from "@bthwani/dsh";
 import { publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 
 export interface PublicStoreDetailResult {
-  store: PublicStore;
+  store: PublicStoreDetail;
   offers: PublicOffer[];
   nextCursor?: string | undefined;
   offersRevision?: number | undefined;
@@ -12,7 +12,7 @@ export interface PublicStoreDetailResult {
 export interface PublicStoreDetailState {
   scope: string;
   loading: boolean;
-  store?: PublicStore | undefined;
+  store?: PublicStoreDetail | undefined;
   offers: PublicOffer[];
   offersRevision?: number | undefined;
   cursor?: string | undefined;
@@ -53,7 +53,7 @@ export function recoverPublicStoreDetail(
 // The Store and its first Offer page are separate owner reads. Observe both
 // immediately: publication denial on either read must not wait for the other.
 export async function resolvePublicStoreDetail(
-  storeRequest: Promise<PublicStore>,
+  storeRequest: Promise<PublicStoreDetail>,
   offersRequest: Promise<OfferSelection>,
 ): Promise<PublicStoreDetailResult> {
   const offersOutcome = offersRequest.then<OffersOutcome, OffersOutcome>(

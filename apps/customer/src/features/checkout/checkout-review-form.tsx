@@ -247,7 +247,8 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
       })}
       <FulfillmentChoice value={draft.mode} onChange={changeMode} />
       {draft.mode && draft.mode !== "CUSTOMER_PICKUP"
-        ? <DeliveryAddressReview actorId={actorId} storeId={storeId} onSelectionChange={selectAddress} /> : null}
+        ? <DeliveryAddressReview actorId={actorId} storeId={storeId}
+          onSelectionChange={selectAddress} showFeePreview={!result} /> : null}
       <RecipientForm value={draft.recipient} pickup={draft.mode === "CUSTOMER_PICKUP"}
         onChange={recipient => changeDraft({ ...draft, recipient: { ...recipient } })} />
       <Pressable testID="checkout-submit-review" accessibilityRole="button"

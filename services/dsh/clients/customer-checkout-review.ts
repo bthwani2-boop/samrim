@@ -1,6 +1,6 @@
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
-import { type DeliveryServiceability, isCustomerAddressId, parseDeliveryServiceability } from "./customer-addresses.ts";
+import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -26,7 +26,7 @@ export type CustomerCheckoutReview = Readonly<{
   actorId: string; storeId: string; cartVersion: number; salesChannel: CheckoutSalesChannel;
   recipientPurpose: CheckoutRecipientPurpose; fulfillmentMode: CheckoutFulfillmentMode;
   merchandise: CustomerCartMerchandiseEstimate; delivery?: DeliveryServiceability;
-  distanceFeeEstimate?: Readonly<{policyVersion: number; distanceMetres: number; feeYer: string}>;
+  distanceFeeEstimate?: DistanceFeeEstimate;
   checkoutReady: false; blockers: CustomerCheckoutBlocker[];
   storeSchedule: Readonly<
     {status: "UNAVAILABLE"} |
@@ -119,19 +119,6 @@ function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityF
   return invalid();
 }
 
-function feeFrom(raw: unknown, delivery?: DeliveryServiceability): NonNullable<CustomerCheckoutReview["distanceFeeEstimate"]> {
-  const evidence = delivery?.evidence;
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
-    delivery?.status !== "SERVICEABLE" || !evidence) invalid();
-  const { policyVersion, distanceMetres, feeYer } = value;
-  if (policyVersion !== evidence.policyVersion || typeof distanceMetres !== "number" || !Number.isSafeInteger(distanceMetres) ||
-    distanceMetres !== Math.round(evidence.distanceMetres) || distanceMetres < 0 || distanceMetres > evidence.radiusMetres ||
-    typeof feeYer !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(feeYer) ||
-    BigInt(feeYer) > BigInt(distanceMetres) * 100000n || (distanceMetres > 0 && feeYer === "0")) invalid();
-  return { policyVersion, distanceMetres, feeYer };
-}
-
 function reviewFrom(value: unknown, storeId: string, actorId: string, input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
   const raw = ownerRecord(value);
   if (!raw) invalid();
@@ -150,7 +137,7 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
     merchandise = parseCustomerCartMerchandiseEstimate(raw.merchandise, storeId, actorId, input.expectedCartVersion);
     if (input.addressId !== undefined) {
       const received = ownerRecord(raw.delivery);
-      if (!received) invalid();
+      if (!received || Object.hasOwn(received, "distanceFeeEstimate")) invalid();
       if (Object.hasOwn(received, "evidence")) {
         const evidence = ownerRecord(received.evidence);
         if (!evidence) invalid();
@@ -160,7 +147,7 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
       if (!delivery.evidence || delivery.evidence.addressVersion !== input.expectedAddressVersion) invalid();
     }
   } catch { return invalid(); }
-  const distanceFeeEstimate = Object.hasOwn(raw, "distanceFeeEstimate") ? feeFrom(raw.distanceFeeEstimate, delivery) : undefined;
+  const distanceFeeEstimate = Object.hasOwn(raw, "distanceFeeEstimate") ? parseDistanceFeeEstimate(raw.distanceFeeEstimate, delivery) : undefined;
   const blockers: CustomerCheckoutBlocker[] = ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"];
   if (delivery?.status === "UNSERVICEABLE") blockers.push("ADDRESS_UNSERVICEABLE");
   const returned = ownerList(raw.blockers, blockers.length);

@@ -186,6 +186,8 @@ func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
 	switch kind {
 	case publicCities, publicVerticals, publicStores, publicMarketplaceOffers, publicOffers, publicEstimate:
 		return true
+	case publicStoreDetail:
+		return r.URL.RawQuery == "" || r.URL.RawQuery == "profile=1"
 	default:
 		return r.URL.RawQuery == ""
 	}
@@ -268,7 +270,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case publicStores:
 		s.listStores(ctx, w, r)
 	case publicStoreDetail:
-		s.storeDetail(ctx, w, route.storeID)
+		s.storeDetail(ctx, w, route.storeID, r.URL.RawQuery == "profile=1")
 	case publicMarketplaceOffers, publicOffers:
 		s.listOffers(ctx, w, r, route.storeID)
 	case publicOfferDetail:

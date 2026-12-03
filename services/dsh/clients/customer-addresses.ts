@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isAdvisoryDistanceFee, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -17,11 +17,13 @@ export type CustomerAddressChange = Readonly<Omit<CustomerAddress, "id" | "versi
 export type CustomerAddressPage = Readonly<{ actorId: string; items: CustomerAddress[]; nextCursor?: string }>;
 export type CustomerAddressRead = Readonly<{ actorId: string; address: CustomerAddress }>;
 export type CustomerAddressResult = Readonly<{ actorId: string; address: CustomerAddress; replay: boolean }>;
+export type DistanceFeeEstimate = Readonly<{ policyVersion: number; distanceMetres: number; feeYer: string }>;
 export type DeliveryServiceability = Readonly<{
   actorId: string;
   storeId: string;
   addressId: string;
   status: "SERVICEABLE" | "UNSERVICEABLE" | "UNAVAILABLE";
+  distanceFeeEstimate?: DistanceFeeEstimate;
   evidence?: Readonly<{
     storeCityId: string;
     addressCityId: string;
@@ -174,14 +176,30 @@ export async function saveCustomerAddress(origin: string, bearer: string, actor:
   ensureCurrent(signal, true);
   return parseCustomerAddressResult(value, actor, id, command);
 }
+export function parseDistanceFeeEstimate(raw: unknown, delivery?: DeliveryServiceability): DistanceFeeEstimate {
+  const evidence = delivery?.evidence;
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
+    delivery?.status !== "SERVICEABLE" || !evidence) invalidResponse();
+  const { policyVersion, distanceMetres, feeYer } = value;
+  if (policyVersion !== evidence.policyVersion || !integer(distanceMetres, 0, evidence.radiusMetres) ||
+    distanceMetres !== Math.round(evidence.distanceMetres) ||
+    !isAdvisoryDistanceFee(feeYer, distanceMetres)) invalidResponse();
+  return { policyVersion, distanceMetres, feeYer };
+}
+
 export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
   const value = ownerRecord(raw);
   if (!isIdentityActorId(actor) || !isPublicId(store) || !isCustomerAddressId(address) || !value) invalidResponse();
   const hasEvidence = Object.hasOwn(value, "evidence");
-  if (!exactOwnerKeys(value, hasEvidence ? ["actorId", "storeId", "addressId", "status", "evidence"] : ["actorId", "storeId", "addressId", "status"]) ||
+  const hasFee = Object.hasOwn(value, "distanceFeeEstimate");
+  const keys = ["actorId", "storeId", "addressId", "status"];
+  if (hasEvidence) keys.push("evidence");
+  if (hasFee) keys.push("distanceFeeEstimate");
+  if (!exactOwnerKeys(value, keys) ||
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();
   if (value.status === "UNAVAILABLE") {
-    if (hasEvidence) invalidResponse();
+    if (hasEvidence || hasFee) invalidResponse();
     return { actorId: actor, storeId: store, addressId: address, status: value.status };
   }
   if (!hasEvidence || (value.status !== "SERVICEABLE" && value.status !== "UNSERVICEABLE")) invalidResponse();
@@ -192,7 +210,7 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
     typeof evidence.distanceMetres !== "number" || !Number.isFinite(evidence.distanceMetres) || evidence.distanceMetres < 0) invalidResponse();
   const serviceable = evidence.storeCityId === evidence.addressCityId && evidence.distanceMetres <= evidence.radiusMetres;
   if (serviceable !== (value.status === "SERVICEABLE")) invalidResponse();
-  return {
+  const delivery: DeliveryServiceability = {
     actorId: actor, storeId: store, addressId: address, status: value.status,
     evidence: {
       storeCityId: evidence.storeCityId, addressCityId: evidence.addressCityId,
@@ -200,6 +218,7 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
       radiusMetres: evidence.radiusMetres, distanceMetres: evidence.distanceMetres,
     },
   };
+  return hasFee ? { ...delivery, distanceFeeEstimate: parseDistanceFeeEstimate(value.distanceFeeEstimate, delivery) } : delivery;
 }
 export async function evaluateDeliveryServiceability(origin: string, bearer: string, actor: string, store: string, address: string, signal?: AbortSignal) {
   requireContext(bearer, actor);

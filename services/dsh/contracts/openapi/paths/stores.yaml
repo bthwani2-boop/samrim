@@ -110,10 +110,13 @@ paths:
     get:
       operationId: getPublicStore
       summary: Read one published Store via public link, including DIRECT Stores
-      description: Public Store detail accepts only a bodyless GET with the path Store ID and no query string.
+      description: Public Store detail accepts a bodyless GET. Request profile=1 to include a nonempty published Store description.
       security: []
       parameters:
         - $ref: '../dsh.openapi.yaml#/components/parameters/StoreId'
+        - in: query
+          name: profile
+          schema: { type: string, const: '1' }
       responses:
         '200':
           description: Only public Store projection fields; neither private Merchant nor Customer data

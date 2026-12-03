@@ -147,7 +147,7 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 		defer cancel()
 		switch r.Method {
 		case http.MethodGet:
-			after, ok := publicationReviewCursor(r.URL.RawQuery)
+			after, ok := catalogListAfter(r.URL.RawQuery)
 			if !ok || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 				writeFailure(w, ErrInvalidChange)
 				return

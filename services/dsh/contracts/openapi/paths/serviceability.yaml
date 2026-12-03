@@ -7,8 +7,10 @@ paths:
         Read-only DSH evaluation of current published Store, active cities,
         stored coordinates and effective city policy. Missing or foreign
         address, missing policy, invalid coordinates or unavailable Store
-        yield UNAVAILABLE without evidence. This is not a fee, reservation,
-        fulfillment authorization or checkout quote. Re-evaluate at confirmation.
+        yield UNAVAILABLE without evidence. When the address is serviceable
+        and the current policy has a tariff, returns an advisory distance fee.
+        Fulfillment authorization and a payable quote require separate owner
+        evidence. Re-evaluate at confirmation.
       security:
         - OpaqueSession: []
       parameters:

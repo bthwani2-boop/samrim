@@ -131,6 +131,9 @@ test("serviceability binds geographic evidence and exact owner route", async t =
     return json(value);
   });
   assert.deepEqual(await evaluateDeliveryServiceability(origin, bearer, actor, "store-a", id), value);
+  const distanceFeeEstimate = { policyVersion: 2, distanceMetres: 30000, feeYer: "450" };
+  const priced = { ...value, distanceFeeEstimate };
+  assert.deepEqual(parseDeliveryServiceability(priced, actor, "store-a", id), priced);
   for (const bad of [
     { ...value, actorId: "customer-b" }, { ...value, addressId: otherId }, { ...value, storeId: "store-b" },
     { ...value, status: "UNAVAILABLE" }, { ...value, status: "UNSERVICEABLE" },
@@ -140,6 +143,11 @@ test("serviceability binds geographic evidence and exact owner route", async t =
   assert.deepEqual(parseDeliveryServiceability(unavailable, actor, "store-a", id), unavailable);
   const outside = { ...value, status: "UNSERVICEABLE", evidence: { ...value.evidence, distanceMetres: 30001 } };
   assert.deepEqual(parseDeliveryServiceability(outside, actor, "store-a", id), outside);
+  for (const bad of [
+    { ...outside, distanceFeeEstimate }, { ...unavailable, distanceFeeEstimate },
+    ...[{ policyVersion: 3 }, { distanceMetres: 29999 }, { feeYer: "9.5" }].map(change =>
+      ({ ...value, distanceFeeEstimate: { ...distanceFeeEstimate, ...change } })),
+  ]) assert.throws(() => parseDeliveryServiceability(bad, actor, "store-a", id), invalid);
   await assert.rejects(evaluateDeliveryServiceability(origin, bearer, actor, "store-a", "invalid"), { code: "INVALID_REQUEST" });
   assert.equal(calls, 1);
 });

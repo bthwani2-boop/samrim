@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -261,11 +262,15 @@ func writeCategoryFailure(w http.ResponseWriter, err error) {
 	writeFailure(w, err)
 }
 
+type catalogCategoryRoute struct {
+	vertical, id string
+}
+
 func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *PostgresStoreGrants) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		vertical, id := r.PathValue("verticalID"), r.PathValue("categoryID")
-		if !publicid.Valid(vertical) || r.URL.ForceQuery {
+		route := catalogCategoryRoute{vertical: r.PathValue("verticalID"), id: r.PathValue("categoryID")}
+		if !publicid.Valid(route.vertical) || r.URL.ForceQuery {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
@@ -278,49 +283,77 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 		defer cancel()
 		switch r.Method {
 		case http.MethodGet:
-			after, ok := publicationReviewCursor(r.URL.RawQuery)
-			if !ok || id != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-				writeFailure(w, ErrInvalidChange)
-				return
-			}
-			actor, err := currentCatalogOperator(ctx, identity, token)
-			if err != nil {
-				writeFailure(w, err)
-				return
-			}
-			page, readErr := grants.listCatalogCategories(ctx, actor, vertical, after)
-			if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
-				writeFailure(w, err)
-				return
-			}
-			if readErr != nil {
-				writeFailure(w, readErr)
-				return
-			}
-			writeJSON(w, http.StatusOK, page)
+			readOperatorCatalogCategories(ctx, w, r, identity, grants, token, route)
 		case http.MethodPut:
-			var change catalogCategoryChange
-			if !publicid.Valid(id) || r.URL.RawQuery != "" ||
-				decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid(id) {
-				writeFailure(w, ErrInvalidChange)
-				return
-			}
-			actor, err := currentCatalogOperator(ctx, identity, token)
-			if err != nil {
-				writeFailure(w, err)
-				return
-			}
-			result, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (catalogCategoryReceipt, error) {
-				return grants.changeCatalogCategoryInTransaction(ctx, tx, actor, vertical, id, change)
-			})
-			if err != nil {
-				writeCategoryFailure(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, result)
+			writeOperatorCatalogCategory(ctx, w, r, identity, grants, token, route)
 		default:
 			w.Header().Set("Allow", "GET, PUT")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	})
+}
+
+// Read and mutation have distinct admission and receipt rules.
+func readOperatorCatalogCategories(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, token string, route catalogCategoryRoute) {
+	after, ok := catalogListAfter(r.URL.RawQuery)
+	if !ok || route.id != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		writeFailure(w, ErrInvalidChange)
+		return
+	}
+	actor, err := currentCatalogOperator(ctx, identity, token)
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	page, readErr := grants.listCatalogCategories(ctx, actor, route.vertical, after)
+	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+		writeFailure(w, err)
+		return
+	}
+	if readErr != nil {
+		writeFailure(w, readErr)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func writeOperatorCatalogCategory(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, token string, route catalogCategoryRoute) {
+	var change catalogCategoryChange
+	if !publicid.Valid(route.id) || r.URL.RawQuery != "" ||
+		decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid(route.id) {
+		writeFailure(w, ErrInvalidChange)
+		return
+	}
+	actor, err := currentCatalogOperator(ctx, identity, token)
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	result, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (catalogCategoryReceipt, error) {
+		return grants.changeCatalogCategoryInTransaction(ctx, tx, actor, route.vertical, route.id, change)
+	})
+	if err != nil {
+		writeCategoryFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// Catalog category and vertical lists accept a public ID as their starting point.
+func catalogListAfter(raw string) (string, bool) {
+	if raw == "" {
+		return "", true
+	}
+	if strings.Contains(raw, "&") {
+		return "", false
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q) != 1 {
+		return "", false
+	}
+	values := q["after"]
+	if len(values) != 1 || !publicid.Valid(values[0]) {
+		return "", false
+	}
+	return values[0], true
 }

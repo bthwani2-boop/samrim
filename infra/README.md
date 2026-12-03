@@ -160,7 +160,7 @@ requires owner contract and test changes. Do not expose resolved secret
 values through config output or inspect/log dumps.
 
 Before admitting a new image, verify the actual platform, immutable
-manifest/config, build inputs, source revision, base image and native
+manifest/config, effective local build inputs, base image and native
 HIGH/CRITICAL vulnerability scan using current advisory data. An official
 image is not automatically safe; a scan finding is not proof of exploitability.
 Evaluate affected packages, vendor fixes, reachability and risk within the
@@ -377,29 +377,13 @@ revision in the same transaction.
 | Base image or shared inputs | Rebuild only actual consumers |
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-For independent exact-commit image evidence, use the original Dockerfile's
-committed target and native Git archive plus Docker BuildKit, not a second
-daily runtime. Verify the full commit, regular committed build inputs,
-target context and existing tag before building; never overwrite an
-existing immutable tag. Example for DSH, using PowerShell 7.4+ native
-byte-stream piping:
-
-```powershell
-$sha = git rev-parse --verify HEAD
-git archive --format=tar "${sha}:services/dsh" |
-    docker --context bthwani-lenovo build --check -f backend/Dockerfile --build-arg "BTHWANI_BUILD_SHA=$sha" -
-git archive --format=tar "${sha}:services/dsh" |
-    docker --context bthwani-lenovo build -f backend/Dockerfile --build-arg "BTHWANI_BUILD_SHA=$sha" -t "bthwani/dsh:$sha" -
-```
-
-Check each native exit status, actual image ID, both source labels and
-immutable tag, applicable tests, and image security evidence. Use the
-respective owner context and Dockerfile for Identity/WLT; Payment Mock
-uses the committed `tests/infra/payment-mock` context and its Dockerfile.
-Only an admitted Payment Mock fixture image may be selected by its
-existing `:dev` tag. That fixture is not another development project.
-No committed-image selection procedure replaces a live service; committed
-image evidence and release admission remain independent of daily development.
+Live Development is the only image-build path in the current phase. Use
+native Compose Watch or the service-scoped build above when effective inputs
+change; verify actual build inputs and image ID, then the authorized running
+container's image/configuration and behavior. A tag mismatch alone neither
+proves outdated code nor requires a build. Do not create separate SHA-tagged
+images for development or acceptance. Git delivery and CI remain exact-candidate
+source checks. Production release construction is a separate future decision.
 
 ## Retained data, interruption and recovery
 
@@ -448,15 +432,20 @@ Reuse WireMock when a new external HTTP contract needs local simulation. Keep
 each provider's mappings and test state separate. Add provider scenarios as
 their contracts become available.
 
-Use the existing Payment Mock probe from Surface with the exact admitted
-image reference already on Lenovo:
+Use the existing Payment Mock probe from Surface with the admitted local
+fixture image `bthwani/payment-mock:dev` already on Lenovo. When its effective
+inputs change, build that same local fixture tag from Surface, then verify it
+before any authorized replacement:
 
 ```powershell
-node tests/infra/payment-mock/smoke.mjs --image bthwani/payment-mock:<verified-source-sha>
+# Only when fixture build inputs change:
+docker --context bthwani-lenovo build -t bthwani/payment-mock:dev tests/infra/payment-mock
+node tests/infra/payment-mock/smoke.mjs
 ```
 
 The probe uses native curl and Docker exec in a disposable network-none
-container. It checks nine synthetic cases, rejection, connected timeout
+container. It checks the exact image ID, admitted local fixture bytes and
+source stability, nine synthetic cases, rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner
@@ -530,7 +519,7 @@ scoped.
 
 | Claim | Required actual evidence |
 | --- | --- |
-| Image matches source | Verified immutable build inputs, platform, actual image ID and source provenance |
+| Image matches source | Verified effective local build inputs, platform, actual image ID and source correspondence |
 | Container matches image/configuration | Native inspect/readback, effective settings, unchanged unaffected owners |
 | Fresh database ready | Exact owner schema/grants, restricted operations and denials, restore proof |
 | Serving owner ready | Actual startup, current health and owner-backed behavior |

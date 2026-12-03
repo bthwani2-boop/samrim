@@ -38,6 +38,16 @@ function isScope(city: unknown, relation: unknown): boolean {
   return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
 }
 
+export function publicationReviewCursorStoreId(
+  cursor: unknown, city: string, relation: StoreRegistrationRelation,
+): string | undefined {
+  if (typeof cursor !== "string" || !isScope(city, relation)) return;
+  const prefix = `${city}.${relation}.`;
+  if (!cursor.startsWith(prefix)) return;
+  const storeId = cursor.slice(prefix.length);
+  return isPublicId(storeId) ? storeId : undefined;
+}
+
 function isName(value: unknown): value is string {
   // Store creation uses Go Unicode whitespace, rune length and control checks.
   // BOM is not whitespace in Go; unpaired JS surrogates are not Unicode scalars.
@@ -57,27 +67,28 @@ function isReviewItem(value: unknown, previous: string): value is PublicationRev
 export function isPublicationReviewPage(
   value: unknown, city: string, relation: StoreRegistrationRelation, after = "",
 ): value is PublicationReviewPage {
-  if (!isScope(city, relation) || (after !== "" && !isPublicId(after))
+  const afterStoreId = after === "" ? "" : publicationReviewCursorStoreId(after, city, relation);
+  if (!isScope(city, relation) || afterStoreId === undefined
     || !isRecord(value) || !onlyKeys(value, ["cityId", "relation", "items", "nextCursor"])
     || value.cityId !== city || value.relation !== relation
     || !Array.isArray(value.items) || value.items.length > pageLimit) return false;
 
   // IDs are ASCII and the owner uses PostgreSQL C collation. The exclusive
   // cursor and strictly increasing row IDs must agree with that order.
-  let previous = after;
+  let previous = afterStoreId;
   for (const item of value.items) {
     if (!isReviewItem(item, previous)) return false;
     previous = item.id;
   }
   return value.nextCursor === undefined
-    || (value.items.length === pageLimit && value.nextCursor === previous);
+    || (value.items.length === pageLimit && publicationReviewCursorStoreId(value.nextCursor, city, relation) === previous);
 }
 
 export async function listOperatorStorePublicationReview(
   origin: string, city: string, relation: StoreRegistrationRelation, bearer: string,
   after?: string, signal?: AbortSignal,
 ): Promise<PublicationReviewPage> {
-  if (!isScope(city, relation) || (after !== undefined && !isPublicId(after))) {
+  if (!isScope(city, relation) || (after !== undefined && !publicationReviewCursorStoreId(after, city, relation))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (!isIdentityCredential(bearer)) {

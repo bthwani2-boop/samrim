@@ -165,7 +165,7 @@ components:
       pattern: '^(?:[1-9][0-9]{0,27}|1[0-8][0-9]{27}|19[0-7][0-9]{26}|1980[0-6][0-9]{24}|198070[0-3][0-9]{22}|19807040[0-5][0-9]{20}|1980704060[0-9]{19}|1980704061[0-8][0-9]{18}|19807040619[0-2][0-9]{17}|198070406193[0-3][0-9]{16}|1980704061934[0-1][0-9]{15}|19807040619342[0-6][0-9]{14}|1980704061934270[0-9]{13}|1980704061934271[0-1][0-9]{12}|19807040619342712[0-2][0-9]{11}|198070406193427123[0-4][0-9]{10}|1980704061934271235[0-8][0-9]{9}|19807040619342712359[0-2][0-9]{8}|198070406193427123593[0-7][0-9]{7}|1980704061934271235938[0-2][0-9]{6}|19807040619342712359383[0-6][0-9]{5}|198070406193427123593837[0-1][0-9]{4}|1980704061934271235938372[0-7][0-9]{3}|198070406193427123593837280[0-9]{2}|198070406193427123593837281[0-1][0-9]|1980704061934271235938372812[0-8]|19807040619342712359383728129)$'
     AdvisoryDistanceFeeYer:
       type: string
-      description: Canonical nonnegative advisory whole-YER fee; bounded by signed-int32 distance in metres times the maximum 100000 YER per metre. This is not a payment allocation.
+      description: Canonical advisory whole-YER fee. For the associated integer distance in metres, the fee is between ceil(distanceMetres / 1000) and distanceMetres times 100000, inclusive; zero distance requires zero fee. These contextual bounds are enforced by consumers in addition to this scalar schema. This is not a payment allocation.
       pattern: '^(?:0|[1-9][0-9]{0,13}|1[0-9]{14}|20[0-9]{13}|21[0-3][0-9]{12}|214[0-6][0-9]{11}|2147[0-3][0-9]{10}|21474[0-7][0-9]{9}|214748[0-2][0-9]{8}|2147483[0-5][0-9]{7}|21474836[0-3][0-9]{6}|214748364[0-6][0-9]{5}|214748364700000)$'
     MerchantStoreProfile:
       type: object
@@ -419,6 +419,15 @@ components:
           maxItems: 50
           items: { $ref: '#/components/schemas/MerchantCatalogOffer' }
         nextCursor: { $ref: '#/components/schemas/PublicId' }
+    CustomerDistanceFeeEstimate:
+      description: Advisory distance-band estimate from the same DSH policy snapshot as geographic eligibility.
+      type: object
+      additionalProperties: false
+      required: [policyVersion, distanceMetres, feeYer]
+      properties:
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
+        feeYer: { $ref: '#/components/schemas/AdvisoryDistanceFeeYer' }
     CustomerDeliveryServiceability:
       type: object
       additionalProperties: false
@@ -428,6 +437,7 @@ components:
         storeId: { $ref: '#/components/schemas/PublicId' }
         addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
         status: { type: string, enum: [SERVICEABLE, UNSERVICEABLE, UNAVAILABLE] }
+        distanceFeeEstimate: { $ref: '#/components/schemas/CustomerDistanceFeeEstimate' }
         evidence:
           type: object
           additionalProperties: false
@@ -439,6 +449,11 @@ components:
             policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
             radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
             distanceMetres: { type: number, minimum: 0 }
+      dependentSchemas:
+        distanceFeeEstimate:
+          required: [evidence]
+          properties:
+            status: { const: SERVICEABLE }
     CustomerAddress:
       type: object
       additionalProperties: false
@@ -615,16 +630,12 @@ components:
         recipientPurpose: { type: string, enum: [SELF, OTHER] }
         fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
         merchandise: { $ref: '#/components/schemas/CustomerCartMerchandiseEstimate' }
-        delivery: { $ref: '#/components/schemas/CustomerDeliveryServiceability' }
+        delivery:
+          $ref: '#/components/schemas/CustomerDeliveryServiceability'
+          not: { required: [distanceFeeEstimate] }
         distanceFeeEstimate:
           description: Non-payable DSH cumulative distance-band estimate from the same serviceability policy version; absent for pickup, unavailable tariff or ineligible address. No WLT allocation or payable quote.
-          type: object
-          additionalProperties: false
-          required: [policyVersion, distanceMetres, feeYer]
-          properties:
-            policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-            distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
-            feeYer: { $ref: '#/components/schemas/AdvisoryDistanceFeeYer' }
+          $ref: '#/components/schemas/CustomerDistanceFeeEstimate'
         storeSchedule:
           type: object
           additionalProperties: false
@@ -703,6 +714,11 @@ components:
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
         name: { type: string, minLength: 1, maxLength: 120 }
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Public Store profile description, present only in an opted-in detail read.
         cityId: { $ref: '#/components/schemas/PublicId' }
         verticalId: { $ref: '#/components/schemas/PublicId' }
         orderabilityStatus:
@@ -724,6 +740,11 @@ components:
         registrationTermsRecorded: { type: boolean }
         weeklyHoursRecorded: { type: boolean }
         catalogRecorded: { type: boolean }
+    PublicationReviewCursor:
+      type: string
+      description: Exclusive Store-ID pagination cursor bound to the issuing city and Store relation.
+      pattern: '^[a-z0-9-]{1,64}\.(DIRECT|MARKETPLACE)\.[a-z0-9-]{1,64}$'
+      maxLength: 141
     PublicationReviewPage:
       type: object
       additionalProperties: false
@@ -735,7 +756,7 @@ components:
           type: array
           maxItems: 20
           items: { $ref: '#/components/schemas/PublicationReviewItem' }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+        nextCursor: { $ref: '#/components/schemas/PublicationReviewCursor' }
     StoreRegistrationPolicy:
       type: object
       additionalProperties: false
@@ -1106,7 +1127,9 @@ components:
         items:
           type: array
           maxItems: 50
-          items: { $ref: '#/components/schemas/PublicStore' }
+          items:
+            $ref: '#/components/schemas/PublicStore'
+            not: { required: [description] }
         revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
     MarketplaceOffer:

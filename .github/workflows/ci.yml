@@ -2,7 +2,25 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/**']
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Full CI or a scoped development check (not merge acceptance)
+        required: true
+        type: choice
+        default: full
+        options:
+          - full
+          - validation
+          - quality
+          - typescript-tests
+          - backend
+          - race-all
+          - race-identity
+          - race-dsh
+          - race-wlt
+          - security
   pull_request:
     branches: [main]
 
@@ -13,16 +31,30 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.check || 'full' }}
   cancel-in-progress: true
 
 jobs:
   workspace:
     name: Validation
-    if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'archive/') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
+      - name: Admit manual development scope
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/codex/*) ;;
+            *) echo 'Unsupported manual ref' >&2; exit 1 ;;
+          esac
+          case "$CHECK" in
+            full|validation|quality|typescript-tests|backend|race-all|race-identity|race-dsh|race-wlt|security) ;;
+            *) echo 'Unsupported manual check' >&2; exit 1 ;;
+          esac
       - &checkout
         name: Checkout candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -66,6 +98,7 @@ jobs:
   quality:
     name: TypeScript Quality & Contracts
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'quality' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -107,6 +140,7 @@ jobs:
   typescript_tests:
     name: TypeScript Tests
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'typescript-tests' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -146,6 +180,7 @@ jobs:
   backend:
     name: Go Quality & Tests
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'backend' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -185,20 +220,50 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  race_diagnostic:
+    name: Go Race (${{ inputs.check }})
+    needs: workspace
+    if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+      CGO_ENABLED: '1'
+      CC: gcc
+    steps:
+      - *checkout
+      - *node
+      - *go
+      - *source
+      - name: Execute scoped hosted Go Race
+        shell: bash
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          case "$CHECK" in
+            race-all) node tools/dev/check-go.mjs --ci ;;
+            race-identity|race-dsh|race-wlt) node tools/dev/check-go.mjs --ci "--module=${CHECK#race-}" ;;
+            *) echo 'Unsupported Race scope' >&2; exit 1 ;;
+          esac
+      - *source
+
   security:
     name: Security
     needs: workspace
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'security' }}
     uses: ./.github/workflows/security.yml
 
   sonar:
-    # Retain the exact required GitHub Actions check name.
-    name: SonarQube Cloud Quality Gate
+    # The current Cloud entitlement supports main and PR analysis, not
+    # standalone development branches. Only PRs publish the protected context.
+    name: ${{ github.event_name == 'pull_request' && 'SonarQube Cloud Quality Gate' || (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')) && 'Main SonarQube Cloud Quality Gate' || 'SonarQube Cloud (not applicable)' }}
     needs: [typescript_tests, backend]
-    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Checkout exact PR source and base history
+      - name: Checkout exact source and history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
@@ -236,15 +301,28 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   required_ci:
-    # Stable protected check context until a separately verified ruleset cutover.
-    name: fast-guard
+    # Only a PR can report the protected merge-acceptance check.
+    name: ${{ github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI' }}
     needs: [workspace, quality, typescript_tests, backend, security, sonar]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require all integration evidence
+      - name: Require exact applicable CI evidence
+        shell: bash
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            pull_request:refs/pull/*/merge|push:refs/heads/main|workflow_dispatch:refs/heads/main)
+              sonar=success ;;
+            push:refs/heads/codex/*|workflow_dispatch:refs/heads/codex/*)
+              sonar=skipped
+              echo 'SonarQube Cloud branch analysis: NOT_APPLICABLE under the current entitlement; PR/main analysis remains mandatory.' ;;
+            *) echo 'Unsupported full CI context' >&2; exit 1 ;;
+          esac
+          jq -e --arg sonar "$sonar" '
+            keys == ["backend", "quality", "security", "sonar", "typescript_tests", "workspace"]
+            and all(to_entries[]; .value.result == (if .key == "sonar" then $sonar else "success" end))
+          ' <<< "$RESULTS"

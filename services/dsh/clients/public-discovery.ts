@@ -18,6 +18,7 @@ export interface PublicStore {
   orderabilityStatus: (typeof orderabilityStates)[number];
   orderingAvailable: false;
 }
+export type PublicStoreDetail = PublicStore & { description?: string };
 export interface PublicOffer {
   id: string;
   storeId: string;
@@ -198,9 +199,14 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
 // Wire validators reject coercion and additional private fields. The owner
 // remains responsible for publication, eligibility and inventory decisions.
 function isStore(value: unknown): value is PublicStore {
+  return isStoreDetail(value, false);
+}
+function isStoreDetail(value: unknown, includeProfile: boolean): value is PublicStoreDetail {
   const v = record(value);
+  const keys = ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"];
+  if (includeProfile) keys.push("description");
   return v !== null &&
-    onlyKeys(v, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"]) &&
+    onlyKeys(v, keys) && (!Object.hasOwn(v, "description") || isPublicName(v.description, 1000)) &&
     isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
     isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
 }
@@ -339,11 +345,25 @@ export async function listMarketplaceOffers(
     item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
 
-export async function getPublicStore(baseUrl: string, storeId: string, signal?: AbortSignal): Promise<PublicStore> {
+export async function getPublicStore(
+  baseUrl: string, storeId: string, signal?: AbortSignal, options: { includeProfile?: boolean } = {},
+): Promise<PublicStoreDetail> {
   validateStoreId(storeId);
+  const includeProfile = options.includeProfile === true;
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
-  const value = await ownerRead(url, "detail", signal);
-  if (!isStore(value) || value.id !== storeId) throw invalidReceipt();
+  if (includeProfile) url.searchParams.set("profile", "1");
+  let value: unknown;
+  try {
+    value = await ownerRead(url, "detail", signal);
+  } catch (error) {
+    // Older DSH deployments reject the optional selector. Re-read the
+    // unqualified projection from the same owner under the same signal.
+    if (includeProfile && error instanceof DshPublicError && error.status === 400 && error.code === "INVALID_REQUEST") {
+      return getPublicStore(baseUrl, storeId, signal);
+    }
+    throw error;
+  }
+  if (!isStoreDetail(value, includeProfile) || value.id !== storeId) throw invalidReceipt();
   return value;
 }
 

@@ -19,17 +19,17 @@ test("publication review refuses unknown fields, approval claims and cross-scope
     { ...page, items: [{ ...item, ownerActorId: "private" }] },
     { ...page, nextCursor: "store-01" },
   ]) assert.equal(isPublicationReviewPage(value, "sanaa", "DIRECT"), false);
-  assert.equal(isPublicationReviewPage(page, "sanaa", "DIRECT", "store-01"), false);
+  assert.equal(isPublicationReviewPage(page, "sanaa", "DIRECT", "sanaa.DIRECT.store-01"), false);
 });
 test("publication review reads only the current authorized DSH scope", async t => {
   const f = t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(url.toString(), `${origin}/v1/operators/cities/sanaa/store-publication-review/DIRECT?after=store-00`);
+    assert.equal(url.toString(), `${origin}/v1/operators/cities/sanaa/store-publication-review/DIRECT?after=sanaa.DIRECT.store-00`);
     assert.equal(init.method, "GET");
     assert.equal(init.cache, "no-store");
     assert.equal(init.headers.Authorization, `Bearer ${bearer}`);
     return Response.json(page, { headers: { "Cache-Control": "no-store" } });
   });
-  assert.deepEqual(await listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer, "store-00"), page);
+  assert.deepEqual(await listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer, "sanaa.DIRECT.store-00"), page);
   await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer, "../other"), { status: 400 });
   assert.equal(f.mock.callCount(), 1);
 });
@@ -44,6 +44,9 @@ test("malformed publication scopes never dispatch or validate by coercion", asyn
     [["sanaa"], "DIRECT", undefined],
     ["sanaa", "DIRECT", ["store-00"]],
     ["sanaa", "DIRECT", "store-00\n"],
+    ["sanaa", "DIRECT", "store-00"],
+    ["sanaa", "DIRECT", "aden.DIRECT.store-00"],
+    ["sanaa", "DIRECT", "sanaa.MARKETPLACE.store-00"],
     ["sanaa", "DIRECT", ""],
     ["sanaa", "UNKNOWN", undefined],
     ["", "DIRECT", undefined],
@@ -69,15 +72,16 @@ test("projection accepts Go-valid names and refuses malformed Unicode or identif
 
 test("page cursors identify the actual final row of a strictly ordered bounded page", async t => {
   const items = Array.from({ length: 20 }, (_, n) => ({ ...item, id: "store-" + String(n + 1).padStart(2, "0") }));
-  const full = { ...page, items, nextCursor: "store-20" };
-  assert.equal(isPublicationReviewPage(full, "sanaa", "DIRECT", "store-00"), true);
-  assert.equal(isPublicationReviewPage({ ...full, nextCursor: "store-19" }, "sanaa", "DIRECT"), false);
+  const full = { ...page, items, nextCursor: "sanaa.DIRECT.store-20" };
+  assert.equal(isPublicationReviewPage(full, "sanaa", "DIRECT", "sanaa.DIRECT.store-00"), true);
+  assert.equal(isPublicationReviewPage({ ...full, nextCursor: "sanaa.DIRECT.store-19" }, "sanaa", "DIRECT"), false);
+  assert.equal(isPublicationReviewPage({ ...full, nextCursor: "aden.DIRECT.store-20" }, "sanaa", "DIRECT"), false);
   assert.equal(isPublicationReviewPage({ ...full, items: [...items, item] }, "sanaa", "DIRECT"), false);
   assert.equal(isPublicationReviewPage({ ...page, items: [] }, "sanaa", "DIRECT"), true);
   assert.equal(isPublicationReviewPage(null, "sanaa", "DIRECT"), false);
   assert.equal(isPublicationReviewPage({ ...page, items: [null] }, "sanaa", "DIRECT"), false);
   assert.equal(isPublicationReviewPage({ ...page, items: [Object.fromEntries(Object.entries(item).filter(([key]) => key !== "catalogRecorded"))] }, "sanaa", "DIRECT"), false);
-  t.mock.method(globalThis, "fetch", async () => Response.json({ ...full, nextCursor: "store-19" }, { headers: { "Cache-Control": "no-store" } }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...full, nextCursor: "sanaa.DIRECT.store-19" }, { headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", bearer), { code: "OWNER_RESPONSE_INVALID" });
 });
 

@@ -22,14 +22,15 @@ type DeliveryEvidence struct {
 	DistanceMetres float64 `json:"distanceMetres"`
 }
 type DeliveryServiceability struct {
-	ActorID   string            `json:"actorId"`
-	StoreID   string            `json:"storeId"`
-	AddressID string            `json:"addressId"`
-	Status    string            `json:"status"`
-	Evidence  *DeliveryEvidence `json:"evidence,omitempty"`
+	ActorID     string               `json:"actorId"`
+	StoreID     string               `json:"storeId"`
+	AddressID   string               `json:"addressId"`
+	Status      string               `json:"status"`
+	Evidence    *DeliveryEvidence    `json:"evidence,omitempty"`
+	DistanceFee *DistanceFeeEstimate `json:"distanceFeeEstimate,omitempty"`
 }
 
-// Geographic eligibility only. It neither quotes a fee nor admits a fulfillment mode.
+// Read geographic eligibility and its advisory fee in one owner snapshot.
 func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
@@ -53,6 +54,9 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	}
 	defer tx.Rollback()
 	result, err := h.readDeliveryServiceability(ctx, tx, actor, store, address)
+	if err == nil {
+		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, result)
+	}
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return

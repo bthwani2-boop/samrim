@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
 import { isCityDeliveryPolicyPreview } from "./city-policies.ts";
+import { isAdvisoryDistanceFee } from "./client-core.ts";
+import { parseDeliveryServiceability } from "./customer-addresses.ts";
 import { parseCustomerCart, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { validMerchantCatalogDraft } from "./merchant-catalog.ts";
 import { isPublicOfferPriceYer } from "./public-discovery.ts";
@@ -84,7 +86,9 @@ test("public price keeps canonical numeric versus string split and wider estimat
   assert.equal(subtotal.test(String(max * maxQuantity)), true);
   assert.equal(subtotal.test(String(max * maxQuantity + 1n)), false);
   assert.deepEqual(schemas.CityDeliveryPolicyPreview.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
-  assert.deepEqual(schemas.CustomerCheckoutReview.properties.distanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
+  assert.deepEqual(schemas.CustomerDistanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
+  assert.equal(schemas.CustomerCheckoutReview.properties.distanceFeeEstimate.$ref, reference("CustomerDistanceFeeEstimate").$ref);
+  assert.deepEqual(schemas.CustomerDeliveryServiceability.properties.distanceFeeEstimate, reference("CustomerDistanceFeeEstimate"));
   const fee = new RegExp(schemas.AdvisoryDistanceFeeYer.pattern, "u");
   assert.equal(fee.test("0"), true);
   assert.equal(fee.test(String(maxFee)), true);
@@ -95,4 +99,33 @@ test("public price keeps canonical numeric versus string split and wider estimat
     distanceMetres: input.distanceMetres, feeYer, payable: false });
   assert.equal(isCityDeliveryPolicyPreview(preview(String(maxFee)), "sanaa", input), true);
   assert.equal(isCityDeliveryPolicyPreview(preview(String(maxFee + 1n)), "sanaa", input), false);
+});
+
+test("all advisory fee consumers enforce the same owner distance-dependent bounds", () => {
+  const addressId = "addr-00000000000000000000000000000001";
+  const actor = "customer-a";
+  const store = "store-a";
+  for (const [distanceMetres, feeYer, valid] of [
+    [0, "0", true], [0, "1", false], [1, "0", false], [1, "1", true],
+    [1, "100000", true], [1, "100001", false],
+    [1000, "1", true], [1001, "1", false], [1001, "2", true],
+    [2147483647, "2147483", false], [2147483647, "2147484", true],
+    [2147483647, "214748364700000", true], [2147483647, "214748364700001", false],
+    [1, "01", false], [1, "1\n", false], [1, 1, false],
+  ]) {
+    const radiusMetres = 2147483647;
+    const input = { expectedVersion: 1, radiusMetres, distanceMetres,
+      distanceBands: [{ upToMeters: null, ratePerKmMinor: 1 }] };
+    const preview = { cityId: "sanaa", version: 1, radiusMetres, distanceMetres, feeYer, payable: false };
+    const receipt = { actorId: actor, storeId: store, addressId, status: "SERVICEABLE",
+      evidence: { storeCityId: "sanaa", addressCityId: "sanaa", addressVersion: 1, policyVersion: 1, radiusMetres, distanceMetres },
+      distanceFeeEstimate: { policyVersion: 1, distanceMetres, feeYer } };
+    assert.equal(isAdvisoryDistanceFee(feeYer, distanceMetres), valid);
+    assert.equal(isCityDeliveryPolicyPreview(preview, "sanaa", input), valid);
+    if (valid) assert.deepEqual(parseDeliveryServiceability(receipt, actor, store, addressId), receipt);
+    else assert.throws(() => parseDeliveryServiceability(receipt, actor, store, addressId), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+  for (const distance of [-1, 1.5, 2147483648, NaN, Infinity, "1"]) {
+    assert.equal(isAdvisoryDistanceFee("1", distance), false);
+  }
 });
