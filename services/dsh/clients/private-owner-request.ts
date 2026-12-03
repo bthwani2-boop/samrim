@@ -108,6 +108,10 @@ const failurePolicies = {
   saveCurrentCustomerAddress: { ...customerWrite, statuses: { ...customerWrite.statuses, 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
   evaluateCurrentCustomerDeliveryAddress: customerRead,
   listCurrentCustomerCarts: customerRead,
+  readOrderPreparation: { field: "error", statuses: {
+    400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 404: ["NOT_FOUND"],
+    405: ["METHOD_NOT_ALLOWED"], 503: ["OWNER_UNAVAILABLE"],
+  } },
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },

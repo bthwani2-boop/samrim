@@ -27,6 +27,7 @@ func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 		('checkout_intents','SELECT'), ('checkout_intents','INSERT'),
 		('checkout_compositions','SELECT'), ('checkout_compositions','INSERT'),
 		('checkout_composition_children','SELECT'), ('checkout_composition_children','INSERT'),
+		('orders','SELECT'), ('order_transitions','SELECT'),
 		('stores','SELECT'), ('customer_offer_states','SELECT'), ('service_cities','SELECT'), ('verticals','SELECT'),
 		('offers','SELECT'), ('products','SELECT'), ('variants','SELECT'),
 		('store_operational_availability','SELECT'), ('store_operational_weekly_hours','SELECT'),

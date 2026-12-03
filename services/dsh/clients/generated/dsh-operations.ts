@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: c0b2df65ba5864e71a9df8785a2cd1e35fa917ab7cf69e075a23d94ec637f505
+// Normalized OpenAPI SHA-256: db6d2cc0f83d5a659b82ca22ba48b22cd81340f48c85152d4ec7458032914b53
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -74,6 +74,7 @@ export const dshOperations = {
   readCurrentMerchantCatalogDraftHistory: { method: "GET", path: "/v1/stores/{storeID}/catalog/{offerID}/draft-history" },
   readCurrentMerchantInventorySummary: { method: "GET", path: "/v1/stores/{storeID}/inventory-summary" },
   readMerchantCatalogImport: { method: "GET", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
+  readOrderPreparation: { method: "GET", path: "/v1/stores/{storeID}/orders/{orderID}/preparation" },
   recordCurrentCustomerCheckoutComposition: { method: "POST", path: "/v1/customers/me/multi-store-checkouts/{operationID}" },
   recordCurrentCustomerCheckoutIntent: { method: "POST", path: "/v1/carts/{storeID}/checkout-intents/{operationID}" },
   registerCompanyEmployee: { method: "POST", path: "/v1/operators/employees" },

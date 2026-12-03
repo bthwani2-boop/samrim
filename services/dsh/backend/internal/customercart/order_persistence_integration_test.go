@@ -4,15 +4,90 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/lib/pq"
 )
+
+type orderProofIdentity func() (identityaccess.VerifiedActor, error)
+
+func (resolve orderProofIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	return resolve()
+}
+
+func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
+	t.Helper()
+	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
+	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
+	foreign := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
+	for _, tc := range []struct {
+		name, store      string
+		before, after    identityaccess.VerifiedActor
+		revoke, transfer bool
+		status           int
+		code             string
+	}{
+		{"customer", "store-a", customer, customer, false, false, 200, ""},
+		{"merchant", "store-a", merchant, merchant, false, false, 200, ""},
+		{"foreign customer", "store-a", foreign, foreign, false, false, 404, "NOT_FOUND"},
+		{"wrong Store", "store-b", merchant, merchant, false, false, 404, "NOT_FOUND"},
+		{"role changed during read", "store-a", customer, merchant, false, false, 401, "UNAUTHORIZED"},
+		{"revoked during out-of-scope read", "store-a", foreign, foreign, true, false, 401, "UNAUTHORIZED"},
+		{"Store transferred during read", "store-a", merchant, merchant, false, true, 404, "NOT_FOUND"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+				calls++
+				if calls == 1 {
+					return tc.before, nil
+				}
+				if tc.revoke {
+					return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+				}
+				if tc.transfer {
+					update := "UPDATE " + pq.QuoteIdentifier(schema) + ".stores SET owner_actor_id=$1 WHERE id='store-a'"
+					if _, err := db.ExecContext(t.Context(), update, "merchant-new"); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if _, err := db.ExecContext(context.Background(), update, merchant.Subject); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				return tc.after, nil
+			})
+			mux := http.NewServeMux()
+			mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+			request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
+			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store" || calls != 2 {
+				t.Fatalf("preparation response %d %s, verification calls %d", response.Code, response.Body, calls)
+			}
+			want := map[string]any{"error": tc.code}
+			if tc.status == http.StatusOK {
+				want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
+			}
+			var got map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("preparation payload %v, want %v (%v)", got, want, err)
+			}
+		})
+	}
+}
 
 // The disposable fixture supplies confirmation evidence only to exercise
 // persistence. This is not a checkout, quote, WLT or customer-order proof.
@@ -256,6 +331,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 			}
+			verifyPreparationHTTP(t, db, schema, orderID, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 
 			check(run("accept-proof", 1, orders.Accept, orders.AdjustmentsPending), 2, orders.MerchantAccepted, true)
 			checkError(run("repeat-ready", 4, orders.MarkReady, orders.AdjustmentsResolved), orders.ErrTransition)

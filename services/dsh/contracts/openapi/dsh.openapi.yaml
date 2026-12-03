@@ -46,6 +46,8 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents'
   /v1/carts/{storeID}/checkout-intents/{operationID}:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
+  /v1/stores/{storeID}/orders/{orderID}/preparation:
+    $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1preparation'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
   /v1/operators/verticals:

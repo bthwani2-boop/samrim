@@ -1,0 +1,62 @@
+paths:
+  /v1/stores/{storeID}/orders/{orderID}/preparation:
+    get:
+      operationId: readOrderPreparation
+      summary: Read the committed preparation stage of one Order
+      description: Isolated-development read, available to the purchasing Customer or the current owning Merchant. Unknown and out-of-scope Orders both return 404. The displayed milestone authorizes no change to the Order, custody or payment.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: orderID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/OrderId' }
+      responses:
+        '200':
+          description: Current committed preparation milestone
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Preparation' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '405': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  schemas:
+    OrderId:
+      type: string
+      pattern: '^order-[a-f0-9]{32}$'
+    Preparation:
+      type: object
+      additionalProperties: false
+      required: [orderId, storeId, fulfillmentMode, stage, version]
+      properties:
+        orderId: { $ref: '#/components/schemas/OrderId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        fulfillmentMode:
+          enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP]
+        stage:
+          enum: [CREATED, MERCHANT_ACCEPTED, PREPARING, READY_FOR_DISPATCH, READY_FOR_STORE_CAPTAIN, READY_FOR_PICKUP]
+        version: { type: integer, minimum: 1, maximum: 4 }
+  responses:
+    Error:
+      description: Request refused or owner unavailable
+      headers:
+        Cache-Control: { schema: { type: string, const: no-store } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error:
+                enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, OWNER_UNAVAILABLE]

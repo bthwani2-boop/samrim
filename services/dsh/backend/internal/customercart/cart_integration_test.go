@@ -248,6 +248,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	for _, privilege := range []string{
 		"INSERT ON dsh_test_cart_ci.checkout_compositions",
+		"SELECT ON dsh_test_cart_ci.order_transitions",
 		"SELECT ON dsh_test_cart_ci.variants",
 		"SELECT ON dsh_test_cart_ci.store_operational_weekly_hours",
 		"EXECUTE ON FUNCTION dsh_test_cart_ci.valid_actor_id(text)",
