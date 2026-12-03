@@ -4,6 +4,7 @@ import { canChangeOperatorPermissionRevision, normalizeOperatorPermissionReason,
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { type OperatorPermission, operatorPermissionLabels, operatorPermissions } from "../session/operator-permissions";
+import { readOperatorPermissionReceipt } from "./operator-permission-receipt";
 
 const choices = operatorPermissions.map(value => ({ value, label: operatorPermissionLabels[value] }));
 const unconfirmed = "تعذّر تأكيد الحفظ. أعد التحقق من الطلب نفسه قبل إجراء تعديل جديد.";
@@ -46,6 +47,8 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
     setPending(command);
     setBusy(true);
     setNotice("");
+    const expiresAt = performance.now() + 12000;
+    const lifetime = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
       const response = await fetch(
         `/api/access/operators/${encodeURIComponent(actorId)}/permissions/${command.permission}`, {
@@ -60,25 +63,22 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
             operationId: command.operationId,
             reason: command.reason,
           }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+          signal: lifetime,
         },
       );
+      const outcome = await readOperatorPermissionReceipt(response, command, lifetime, expiresAt);
       if (controller.signal.aborted) return;
-      if (response.status === 200) {
-        const result: OperatorPermissionRevision = await response.json();
-        if (!controller.signal.aborted && result?.permission === command.permission &&
-            result.state === command.state && result.version === command.expectedVersion + 1) {
-          setReviewRequired(true);
-          window.location.reload();
-          return;
-        }
+      if (lifetime.aborted || performance.now() >= expiresAt) {
         setNotice(unconfirmed);
-      } else if (response.status === 400 && !pending) {
+      } else if (outcome === "confirmed") {
+        setReviewRequired(true);
+        window.location.reload();
+      } else if (!pending && outcome === "invalid") {
         setPending(null);
         setNotice("رُفض الطلب. تحقّق من سبب التغيير وأعد المحاولة.");
-      } else if ([400, 401, 403, 404, 409].includes(response.status)) {
+      } else if (!pending && (outcome === "denied" || outcome === "conflict")) {
         setReviewRequired(true);
-        setNotice(response.status === 409
+        setNotice(outcome === "conflict"
           ? "تغيّر إصدار الصلاحية. أعد قراءتها قبل إرسال طلب جديد."
           : denied);
       } else {

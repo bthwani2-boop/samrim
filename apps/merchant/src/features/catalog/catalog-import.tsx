@@ -6,7 +6,9 @@ import { Platform, Pressable, Text, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
+import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
 type Interaction = "review" | "run" | "draft";
@@ -16,7 +18,7 @@ type PreviewRow = ReturnType<typeof previewCatalogCsv>[number];
 type ReviewSource = ReturnType<typeof createCatalogImportSource>;
 type DraftSelection = { row: PreviewRow; lease: Lease };
 
-function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
+function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: CatalogVisit; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   const { theme } = useMobileAppearance();
   const [rows, setRows] = useState<ReturnType<typeof previewCatalogCsv>>([]);
   const [page, setPage] = useState(0);
@@ -49,9 +51,9 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
   // React state projects that owner for rendering; stale callbacks cannot
   // acquire or release another operation's lease.
   function begin(kind: Interaction): Lease | null {
-    if (!mounted.current || interaction.current !== null) return null;
+    if (!visit.current() || !mounted.current || interaction.current !== null) return null;
     const lease: Lease = {
-      isCurrent: () => mounted.current && interaction.current === lease,
+      isCurrent: () => visit.current() && mounted.current && interaction.current === lease,
       release: () => {
         if (!lease.isCurrent()) return;
         interaction.current = null;
@@ -105,7 +107,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
   function startReview(): ReviewAttempt | null {
     const lease = begin("review");
     if (!lease) return null;
-    const attempt = { controller: new AbortController(), lease };
+    const attempt = { controller: visit.request(), lease };
     active.current = attempt;
     setError("");
     setNotice("");
@@ -113,15 +115,8 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     return attempt;
   }
 
-  function reviewDeadline(attempt: ReviewAttempt) {
-    setReviewController(attempt.controller);
-    return setTimeout(() => attempt.controller.abort(), 120000);
-  }
-
-  async function review(attempt: ReviewAttempt, input: ReviewSource) {
-    const { signal } = attempt.controller;
-    const reviewed = await reviewCatalogImportRows(input.rows, actorId, storeId, signal, readMerchantCatalogPage);
-    signal.throwIfAborted();
+  function publishReview(attempt: ReviewAttempt, input: ReviewSource, reviewed: PreviewRow[]) {
+    attempt.controller.signal.throwIfAborted();
     if (active.current !== attempt || !attempt.lease.isCurrent() || sourceRef.current !== input) return;
     reviewedRows.current = reviewed;
     setSourceSha256(input.sourceSha256);
@@ -146,6 +141,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     active.current = null;
     setReviewController(null);
     attempt.lease.release();
+    attempt.controller.abort();
   }
 
   async function choose() {
@@ -154,7 +150,6 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     retainSource(null);
     const { signal } = attempt.controller;
     let webUri: string | undefined;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       // Start the picker directly from the user gesture (required by Web).
       // No native cache copy or upload: only the chosen document is read.
@@ -168,25 +163,29 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       signal.throwIfAborted();
       if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
       if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
-      timeout = reviewDeadline(attempt);
-      // Verify the current Store grant before accessing any selected file content.
-      await readMerchantCatalogPage(storeId, actorId, signal, { limit: 1 });
-      signal.throwIfAborted();
-      const file = Platform.OS === "web" ? asset.file : new (await import("expo-file-system")).File(asset.uri);
-      signal.throwIfAborted();
-      if (!file) throw new Error("CSV_FORMAT");
-      const {source: inputText,bytes} = await readCatalogCsv(file, signal);
-      signal.throwIfAborted();
-      const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-      signal.throwIfAborted();
-      const input = createCatalogImportSource(inputText, sourceDigest);
-      if (active.current !== attempt || !attempt.lease.isCurrent()) return;
-      retainSource(input);
-      await review(attempt, input);
+      setReviewController(attempt.controller);
+      const result = await runCatalogRead(attempt.controller, readMerchantCatalogPage, async ({ read, check }) => {
+        // Verify the current Store grant before accessing selected file content.
+        await read(storeId, actorId, signal, { limit: 1 });
+        const fs = Platform.OS === "web" ? null : await import("expo-file-system");
+        check();
+        const file = fs ? new fs.File(asset.uri) : asset.file;
+        if (!file) throw new Error("CSV_FORMAT");
+        const { source: inputText, bytes } = await readCatalogCsv(file, signal, check);
+        check();
+        const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)), b => b.toString(16).padStart(2, "0")).join("");
+        check();
+        const input = createCatalogImportSource(inputText, sourceDigest);
+        check();
+        if (active.current !== attempt || !attempt.lease.isCurrent()) return null;
+        retainSource(input);
+        const reviewed = await reviewCatalogImportRows(input.rows, actorId, storeId, signal, read);
+        return { input, reviewed };
+      });
+      if (result) publishReview(attempt, result.input, result.reviewed);
     } catch (cause) {
       reviewFailed(attempt, cause);
     } finally {
-      if (timeout !== undefined) clearTimeout(timeout);
       try {
         if (webUri) URL.revokeObjectURL(webUri);
       } finally {
@@ -199,13 +198,14 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     if (sourceRef.current !== input) return;
     const attempt = startReview();
     if (!attempt) return;
-    const timeout = reviewDeadline(attempt);
+    setReviewController(attempt.controller);
     try {
-      await review(attempt, input);
+      const reviewed = await runCatalogRead(attempt.controller, readMerchantCatalogPage, ({ read }) =>
+        reviewCatalogImportRows(input.rows, actorId, storeId, attempt.controller.signal, read));
+      publishReview(attempt, input, reviewed);
     } catch (cause) {
       reviewFailed(attempt, cause);
     } finally {
-      clearTimeout(timeout);
       finishReview(attempt);
     }
   }
@@ -248,7 +248,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     </Pressable> : null}
     {error ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{error}</Text> : null}
     {notice ? <Text accessibilityLiveRegion="polite" style={{ color: theme.successText }}>{notice}</Text> : null}
-    <CatalogImportRun key={JSON.stringify([actorId,storeId])} actorId={actorId} storeId={storeId}
+    <CatalogImportRun visit={visit} key={JSON.stringify([actorId,storeId])} actorId={actorId} storeId={storeId}
       rows={rows} sourceSha256={sourceSha256}
       blocked={activity === "review" || activity === "draft"} running={activity === "run"}
       beginRun={() => reviewedRows.current === rows ? begin("run")?.release ?? null : null}
@@ -259,7 +259,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       return <View style={{ gap: 8 }}>
         <Text style={{ color: theme.color }}>السجل {row.row} · مراجعة العرض {row.editableDraft.id}</Text>
         <Text style={{ color: theme.colorSecondary }}>الاسم ومعرّف العرض ثابتان؛ راجع القيم قبل الحفظ. يتحقق DSH من صلاحيتك ونسخة المسودة.</Text>
-        <MerchantCatalogDraftForm key={JSON.stringify([actorId, storeId, row.editableDraft.id, row.editableDraft.draftVersion])}
+        <MerchantCatalogDraftForm visit={visit} key={JSON.stringify([actorId, storeId, row.editableDraft.id, row.editableDraft.draftVersion])}
           actorId={actorId} storeId={storeId} draft={row.editableDraft} priceStockOnly
           initialPriceStock={{ priceYer: row.priceYer, stockUnits: Number(row.stockUnits) }}
           onSaved={() => { if (selected.lease.isCurrent()) { setNotice("أكد DSH حفظ تعديل المسودة غير المنشورة. أعد التحقق من الملف نفسه لقراءة أحدث بيانات المتجر."); onChanged?.(); } }}
@@ -311,8 +311,8 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
   </View>;
 }
 
-export default function CatalogImport({ actorId, storeId, onChanged }: Readonly<{ actorId?: string; storeId?: string; onChanged?: (() => void) | undefined }> = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="استيراد الكتالوج"
+export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit?: CatalogVisit; actorId?: string; storeId?: string; onChanged?: (() => void) | undefined }> = {}) {
+  if (!visit || !actorId || !storeId) return <MerchantCapabilityScreen title="استيراد الكتالوج"
     message="افتح الكتالوج من مساحة التاجر الموثقة وحدد متجرك لفحص الملف." />;
-  return <CatalogImportPreview key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} onChanged={onChanged} />;
+  return <CatalogImportPreview visit={visit} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} onChanged={onChanged} />;
 }

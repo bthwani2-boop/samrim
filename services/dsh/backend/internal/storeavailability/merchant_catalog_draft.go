@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -54,19 +55,22 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 	return input, price, nil
 }
 
-func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID string) (MerchantCatalogOffer, error) {
+func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID, scope string) (MerchantCatalogOffer, error) {
 	var item MerchantCatalogOffer
 	item.StoreID = storeID
 	err := tx.QueryRowContext(ctx, `SELECT o.id,p.id,p.name,v.id,o.price_yer::text,
   o.stock_units,o.draft_version,p.active,v.sellable,v.required_attributes_valid,o.published,o.available
-  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
+  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.scope=o.product_scope AND p.scope_id=o.product_scope_id
   JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
-  WHERE o.store_id=$1 AND o.id=$2`, storeID, offerID).
+  WHERE o.store_id=$1 AND o.id=$2 AND o.product_scope=$3`, storeID, offerID, scope).
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
 			&item.RequiredAttributesValid, &item.Published, &item.Available)
 	if err != nil || !validCatalogDraftNumbers(item.DraftVersion, item.StockUnits) {
 		return MerchantCatalogOffer{}, ErrStoreOwnerUnavailable
+	}
+	if scope == "SHARED" {
+		item.ProductScope = scope
 	}
 	return item, nil
 }
@@ -147,15 +151,53 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 	return result, nil
 }
 
-func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+// Creation of either Product scope uses one immutable operation namespace.
+func (s *MerchantStoreRegistrar) findCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint string) (string, bool, error) {
 	var oldHash, oldStore, offerID string
-	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
-  WHERE actor_id=$1 AND operation_id=$2`, actorID, input.OperationID).Scan(&oldHash, &oldStore, &offerID)
-	if err == nil {
-		if oldHash != fingerprint || oldStore != storeID {
-			return MerchantCatalogDraftResult{}, ErrOperationConflict
-		}
-		offer, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID)
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM catalog_draft_commands
+  WHERE actor_id=$1 AND operation_id=$2`, actorID, operationID).Scan(&oldHash, &oldStore, &offerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, ErrStoreOwnerUnavailable
+	}
+	if oldHash != fingerprint || oldStore != storeID {
+		return "", false, ErrOperationConflict
+	}
+	if !publicid.Valid(offerID) {
+		return "", false, ErrStoreOwnerUnavailable
+	}
+	return offerID, true, nil
+}
+
+func (s *MerchantStoreRegistrar) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint, offerID string) error {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_draft_commands
+  (actor_id,operation_id,request_hash,store_id,offer_id) VALUES ($1,$2,$3,$4,$5)`,
+		actorID, operationID, fingerprint, storeID, offerID); err != nil {
+		return ErrUnknownResult
+	}
+	return nil
+}
+
+func catalogCreationSuffix() (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", ErrStoreOwnerUnavailable
+	}
+	return hex.EncodeToString(random[:]), nil
+}
+
+func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if err := ownerschema.BindTransaction(ctx, tx, s.grants.schema); err != nil {
+		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	}
+	offerID, replay, err := s.findCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	if replay {
+		offer, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID, "STORE_SCOPED")
 		if readErr != nil {
 			return MerchantCatalogDraftResult{}, readErr
 		}
@@ -169,14 +211,10 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 		offer.Published, offer.Available = false, false
 		return MerchantCatalogDraftResult{Offer: offer, Replay: true}, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	id, err := catalogCreationSuffix()
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
 	}
-	var random [16]byte
-	if _, err = rand.Read(random[:]); err != nil {
-		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
-	}
-	id := hex.EncodeToString(random[:])
 	productID, variantID := "p-"+id, "v-"+id
 	offerID = "of-" + id
 	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
@@ -192,10 +230,8 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 		offerID, storeID, productID, variantID, price, input.StockUnits); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
-  (actor_id,operation_id,request_hash,store_id,offer_id) VALUES ($1,$2,$3,$4,$5)`,
-		actorID, input.OperationID, fingerprint, storeID, offerID); err != nil {
-		return MerchantCatalogDraftResult{}, ErrUnknownResult
+	if err = s.recordCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint, offerID); err != nil {
+		return MerchantCatalogDraftResult{}, err
 	}
 	return MerchantCatalogDraftResult{Offer: MerchantCatalogOffer{
 		ID: offerID, StoreID: storeID, ProductID: productID, Name: input.Name,
@@ -205,7 +241,49 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 	}, Replay: false}, nil
 }
 
+type catalogCreationCommand func(context.Context, string, string) (MerchantCatalogDraftResult, error)
+type catalogCreationDecoder func(http.ResponseWriter, *http.Request) (catalogCreationCommand, error)
+
 func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+		var wire struct {
+			OperationID string `json:"operationId"`
+			Name        string `json:"name"`
+			PriceYER    string `json:"priceYer"`
+			StockUnits  *int64 `json:"stockUnits"`
+		}
+		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
+			return nil, ErrRegistrationInvalid
+		}
+		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
+		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.CreateCatalogDraft(ctx, token, store, command)
+		}, nil
+	})
+}
+
+func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+		var wire struct {
+			OperationID string `json:"operationId"`
+			VariantID   string `json:"variantId"`
+			Name        string `json:"name"`
+			PriceYER    string `json:"priceYer"`
+			StockUnits  *int64 `json:"stockUnits"`
+		}
+		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
+			return nil, ErrRegistrationInvalid
+		}
+		command := MerchantSharedOfferChange{OperationID: wire.OperationID, VariantID: wire.VariantID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
+		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.AttachSharedCatalogVariant(ctx, token, store, command)
+		}, nil
+	})
+}
+
+// One HTTP mutation boundary for both creation commands: identical current
+// bearer, origin, bounded decode, deadline, and creation/replay semantics.
+func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, decode catalogCreationDecoder) (http.Handler, error) {
 	if registrar == nil || registrar.identity == nil || registrar.grants == nil || registrar.grants.db == nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
@@ -217,8 +295,7 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !publicid.Valid(r.PathValue("storeID")) ||
-			r.URL.RawQuery != "" || r.URL.ForceQuery ||
+		if !publicid.Valid(r.PathValue("storeID")) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 			r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
@@ -228,28 +305,27 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
 		}
-		var wire struct {
-			OperationID string `json:"operationId"`
-			Name        string `json:"name"`
-			PriceYER    string `json:"priceYer"`
-			StockUnits  *int64 `json:"stockUnits"`
-		}
-		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
-			writeRegistrationFailure(w, ErrRegistrationInvalid)
-			return
-		}
-		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-		defer cancel()
-		result, err := registrar.CreateCatalogDraft(ctx, token, r.PathValue("storeID"), command)
+		command, err := decode(w, r)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return
 		}
-		status := http.StatusCreated
-		if result.Replay {
-			status = http.StatusOK
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		result, err := command(ctx, token, r.PathValue("storeID"))
+		switch {
+		case errors.Is(err, ErrSharedVariantUnavailable):
+			writeJSON(w, http.StatusConflict, map[string]string{"code": ErrSharedVariantUnavailable.Error()})
+		case errors.Is(err, ErrSharedOfferExists):
+			writeJSON(w, http.StatusConflict, map[string]string{"code": ErrSharedOfferExists.Error()})
+		case err != nil:
+			writeRegistrationFailure(w, err)
+		default:
+			status := http.StatusCreated
+			if result.Replay {
+				status = http.StatusOK
+			}
+			writeJSON(w, status, result)
 		}
-		writeJSON(w, status, result)
 	}), nil
 }

@@ -1,7 +1,7 @@
 import { getCustomerFavoriteStore, isPublicId, listCustomerFavoriteStores, setCustomerFavoriteStore } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
+import { admitsEmptyCustomerRequest, customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 const path = "/api/customer-auth/favorite-stores";
@@ -24,8 +24,7 @@ async function handle(request: Request, method: "GET" | "PUT") {
   const after = query.get("after");
   const favorite = query.get("favorite");
   const mutation = method === "PUT";
-  if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
-    request.headers.has("Transfer-Encoding") ||
+  if (!(await admitsEmptyCustomerRequest(request)) ||
     (store !== null && !isPublicId(store)) ||
     (after !== null && !isPublicId(after)) ||
     (mutation

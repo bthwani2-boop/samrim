@@ -15,7 +15,7 @@ const pendingKey = accessKey + ".pending.v1";
 const session = { actorId: "fixture-actor", role: "captain", sessionExpiresAt: "2099-01-01T00:00:00Z" };
 
 function fixture(options = {}) {
-  const stored = new Map(options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
+  const stored = new Map(options.installed ? [[accessKey, bearer], [refreshKey, refresh]] : options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
   const calls = [];
   const count = name => calls.filter(item => item === name).length;
   const issued = { accessToken: bearer, sessionExpiresAt: session.sessionExpiresAt };
@@ -25,7 +25,7 @@ function fixture(options = {}) {
       async readVerifiedIdentitySession(_origin, token) {
         if (token !== customer) options.beforeOwnerRead?.(stored);
         if (token !== customer && options.ownerError) throw options.ownerError;
-        return token === customer ? { ...session, role: "customer" } : { ...session, actorId: options.actor ?? session.actorId };
+        return token === customer ? { ...session, role: "customer" } : options.ownerSession?.() ?? { ...session, actorId: options.actor ?? session.actorId };
       },
       async admitCurrentCustomerAsCaptain() {
         calls.push("admit");
@@ -44,6 +44,7 @@ function fixture(options = {}) {
       },
       async revokePersistentIdentitySession() { calls.push("revoke-refresh"); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
+        if (options.installed) return { session, bearer };
         assert.equal(options.rotate, true);
         assert.equal(role, "captain");
         await prepare();
@@ -58,7 +59,7 @@ function fixture(options = {}) {
       async requestCaptainApplication() { throw new Error("unexpected application mutation"); },
     },
     secureStorage: {
-      async get(key) { return stored.get(key) ?? null; },
+      async get(key) { options.beforeStorageRead?.(key); return stored.get(key) ?? null; },
       async put(key, value) { stored.set(key, value); },
       async remove(key) {
         if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
@@ -479,4 +480,94 @@ test("Captain acknowledgement with uncertain result is never reported as confirm
     h.stored.set(pendingKey, "sign-out");
     return { actorId: session.actorId };
   }), { code: "OPERATION_RESULT_UNKNOWN" });
+});
+
+test("Captain admission revalidates Identity after the DSH standing receipt", async t => {
+  for (const scenario of ["current", "revoked", "foreign", "unavailable"]) {
+    await t.test(scenario, async child => {
+      const token = Buffer.alloc(32, 21).toString("base64url");
+      const grant = Buffer.alloc(32, 22).toString("base64url");
+      const actorId = "fixture-revalidated-captain";
+      const current = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+      const standing = { actorId, status: "APPROVED", version: 2 };
+      let afterStanding = false;
+      const reads = [];
+      const identityOrigin = await listen(child, (req, res) => {
+        if (req.method !== "GET" || req.url !== "/v1/sessions/current" || req.headers.authorization !== "Bearer " + token) {
+          return reply(res, 400, { error: "INVALID_REQUEST" });
+        }
+        reads.push(afterStanding);
+        if (afterStanding && scenario === "revoked") {
+          res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+          return reply(res, 401, { error: "UNAUTHORIZED" });
+        }
+        if (afterStanding && scenario === "unavailable") return reply(res, 503, { error: "OWNER_UNAVAILABLE" });
+        return reply(res, 200, afterStanding && scenario === "foreign" ? { ...current, actorId: "foreign-captain" } : current);
+      });
+      const dshOrigin = await listen(child, (req, res) => {
+        if (req.method !== "GET" || req.url !== "/v1/captains/me/standing" || req.headers.authorization !== "Bearer " + token) {
+          return reply(res, 400, { error: "INVALID_REQUEST" });
+        }
+        afterStanding = true;
+        return reply(res, 200, standing);
+      });
+      const stored = new Map([[accessKey, token], [refreshKey, grant]]);
+      const before = [...stored];
+      const api = createCaptainAdmission({
+        platform: "android", identityOrigin, dshOrigin, identity, dsh,
+        secureStorage: {
+          async get(key) { return stored.get(key) ?? null; },
+          async put(key, value) { stored.set(key, value); },
+          async remove(key) { stored.delete(key); },
+        },
+      });
+      const read = () => api.readCaptainAdmission(AbortSignal.timeout(8000));
+      if (scenario === "current") {
+        assert.deepEqual(await read(), {
+          enabled: true, standingReady: true, recoveryRequired: false, session: current, standing,
+        });
+      } else {
+        await assert.rejects(read, { code: scenario === "revoked" ? "UNAUTHORIZED" :
+          scenario === "foreign" ? "OWNER_RESPONSE_STALE" : "OWNER_UNAVAILABLE" });
+      }
+      assert.deepEqual(reads, [false, true]);
+      assert.deepEqual([...stored], before);
+    });
+  }
+});
+
+test("Captain owner receipt expires or cancels during asynchronous storage readback", async t => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  for (const scenario of ["before-abort", "after-abort", "after-expiry", "mutation-abort", "mutation-expiry"]) {
+    await t.test(scenario, async child => {
+      let now = Date.parse("2026-12-03T00:00:00Z");
+      child.mock.method(Date, "now", () => now);
+      const controller = new AbortController();
+      let dispatched = false;
+      let arm = false;
+      const latest = { ...session, sessionExpiresAt: new Date(now + 1000).toISOString() };
+      const h = fixture({
+        installed: true,
+        standing: () => {
+          if (scenario === "before-abort" && !dispatched) arm = true;
+          return standing;
+        },
+        ownerSession: () => { arm = true; return latest; },
+        beforeStorageRead: key => {
+          if (!arm || key !== accessKey) return;
+          arm = false;
+          if (scenario.endsWith("expiry")) now += 1001;
+          else controller.abort();
+        },
+      });
+      const before = [...h.stored];
+      const mutation = scenario.startsWith("mutation");
+      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, mutation, async () => {
+        dispatched = true;
+        return { actorId: session.actorId };
+      }), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
+      assert.equal(dispatched, scenario !== "before-abort");
+      assert.deepEqual([...h.stored], before);
+    });
+  }
 });

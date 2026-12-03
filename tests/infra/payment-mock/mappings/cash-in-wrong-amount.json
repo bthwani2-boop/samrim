@@ -15,6 +15,7 @@
       "reference": "cash-in-wrong-amount",
       "actorId": "wallet-two",
       "amountYer": "12",
+      "feeYer": "0",
       "currency": "YER",
       "status": "SUCCEEDED"
     }

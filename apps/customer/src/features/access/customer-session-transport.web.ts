@@ -16,40 +16,71 @@ function customer(value: unknown): VerifiedIdentitySession {
 async function webRequest(method: "GET" | "POST" | "DELETE", status: number, signal: AbortSignal, data?: object, expectedActorId?: string) {
   const mutation = method !== "GET";
   const invalid = () => new IdentityClientError(502, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
+  const interrupted = () => new IdentityClientError(0, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
   signal.throwIfAborted();
-  // Once dispatched, credential mutations settle under the browser lock even
-  // if a view disappears; the next read must resolve the actual cookie state.
-  const lifetime = mutation ? AbortSignal.timeout(15000) : AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-  let reply: Response;
+  // Dispatched credential changes retain the existing exclusive browser lock
+  // until settlement or timeout, even when their initiating view disappears.
+  const budget = new AbortController();
+  const cutoff = performance.now() + 15000;
+  const lifetime = mutation ? budget.signal : AbortSignal.any([signal, budget.signal]);
+  const current = () => {
+    if (performance.now() >= cutoff) budget.abort();
+    if (lifetime.aborted) throw interrupted();
+  };
+  const timer = setTimeout(() => budget.abort(), 15000);
+  let reply: Response | undefined;
+  let stop!: () => void;
+  const stopped = new Promise<undefined>(resolve => {
+    stop = () => resolve(undefined);
+    lifetime.addEventListener("abort", stop, { once: true });
+  });
   try {
-    reply = await fetch("/api/customer-auth", {
-      method, signal: lifetime, credentials: "same-origin", redirect: "error", cache: "no-store",
-      headers: {
-        ...(data === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(expectedActorId === undefined ? {} : { "X-Customer-Context": encodeURIComponent(expectedActorId) }),
-      },
-      ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-    });
-  } catch { throw new IdentityClientError(0, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE"); }
-  try {
-    if (!mutation) signal.throwIfAborted();
+    current();
+    try {
+      const pending = fetch("/api/customer-auth", {
+        method, signal: lifetime, credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: {
+          ...(data === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(expectedActorId === undefined ? {} : { "X-Customer-Context": encodeURIComponent(expectedActorId) }),
+        },
+        ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+      }).then(response => {
+        if (lifetime.aborted || performance.now() >= cutoff) {
+          discardResponse(response);
+          current();
+        }
+        return response;
+      });
+      reply = await Promise.race([pending, stopped]);
+    } catch { throw interrupted(); }
+    current();
+    if (!reply) throw interrupted();
     if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store" ||
       (reply.ok && reply.status !== status)) throw invalid();
     if (reply.status === 204) {
       if (status !== 204 || reply.body !== null || ![null, "0"].includes(reply.headers.get("Content-Length")) ||
         reply.headers.has("Transfer-Encoding")) throw invalid();
+      current();
       return undefined;
     }
     if (mutation && reply.status >= 500) throw invalid();
     const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 16384, timeoutMs: 2000 });
-    if (body === null || lifetime.aborted) throw invalid();
+    current();
+    if (body === null) throw invalid();
     if (!reply.ok) {
       const value = record(body);
       if (Object.keys(value).length !== 1 || typeof value.code !== "string" || !/^[A-Z0-9_]{1,64}$/.test(value.code)) throw invalid();
       throw new IdentityClientError(reply.status, value.code, reply.headers.get("Retry-After"));
     }
     return body;
-  } finally { discardResponse(reply); }
+  } catch (cause) {
+    current();
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+    lifetime.removeEventListener("abort", stop);
+    if (reply) discardResponse(reply);
+  }
 }
 function parseState(value: unknown): State & { renewalRequired: boolean } {
   const body = record(value);

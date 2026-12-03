@@ -319,7 +319,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
               {staffStore ? <EmployeesScreen access={access} key={JSON.stringify([actorId, staffStore.id])} actorId={actorId} storeId={staffStore.id} /> : null}
             </View>
           ) : section === "insights" ? (
-            <InsightsScreen key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
+            <InsightsScreen access={access} key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
               initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
           ) : section === "wallet" ? (
             <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />

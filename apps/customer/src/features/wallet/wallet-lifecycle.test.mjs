@@ -400,6 +400,19 @@ test("accumulated owner history rejects conflicting or missing originals across 
   assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...first.history.items.map(item => item.fundingId), "funding-original"]);
 });
 
+test("an empty continuation cannot erase the owner's confirmed older funding history", async t => {
+  const h = harness(t);
+  h.histories.push(history([]), history(["funding-0002"]));
+  await h.refresh();
+  await h.more();
+  assert.equal(h.view().moreError, true);
+  assert.deepEqual(h.view().history.history, firstPage);
+  await h.more();
+  assert.equal(h.view().moreError, false);
+  assert.deepEqual(h.historyCalls.slice(1).map(call => call.cursor), [firstCursor, firstCursor]);
+  assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), [...firstIds, "funding-0002"]);
+});
+
 test("a newer continuation is rejected without losing the confirmed prefix", async t => {
   const h = harness(t);
   const newer = history(["funding-newer"]);

@@ -142,10 +142,6 @@ function propertyName(node) {
 	if (node?.type !== "ObjectProperty" || node.computed) return undefined;
 	return node.key.type === "Identifier" ? node.key.name : node.key.value;
 }
-function literal(node) {
-	return node?.type === "TSAsExpression" ? node.expression : node;
-}
-
 function verifyAppConfig(source, name, slug) {
 	const body = statements(source);
 	assert.equal(body.length, 2, name + " app config must contain only its owner import and default export");
@@ -154,39 +150,7 @@ function verifyAppConfig(source, name, slug) {
 		"../../tools/mobile/define-bthwani-expo-app.cjs",
 		"defineBthwaniExpoApp",
 	);
-	const config = defaultExport(body);
-	let call = config;
-	if (name !== "captain") {
-		assert.ok(
-			config?.type === "ObjectExpression",
-			name + " native config must export the approved Web composition",
-		);
-		const [spread, web] = config.properties;
-		assert.ok(
-			config.properties.length === 2 &&
-				spread?.type === "SpreadElement" &&
-				propertyName(web) === "web" &&
-				web.value.type === "ObjectExpression",
-			name +
-				" native config must use its registered owner and explicit Web renderer",
-		);
-		call = spread.argument;
-		const properties = web.value.properties;
-		assert.equal(properties.length, 2, name + " Expo Web renderer keys drift");
-		assert.ok(
-			properties.some(
-				(property) =>
-					propertyName(property) === "bundler" &&
-					isString(literal(property.value), "metro"),
-			) &&
-				properties.some(
-					(property) =>
-						propertyName(property) === "output" &&
-						isString(literal(property.value), "server"),
-				),
-			name + " lost Expo Web SSR",
-		);
-	}
+	const call = defaultExport(body);
 	assert.ok(
 		isCall(call, binding) &&
 			call.arguments.length === 2 &&
@@ -496,8 +460,14 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   require(exactJson(config.runtimeVersion, { policy: "appVersion" }), "EAS update runtime policy drift");
   const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
-  if (name === "captain") require(config.web?.output !== "server", "Captain must not start an unapproved Expo Web host");
-  else require(config.web?.bundler === "metro" && config.web?.output === "server", "Expo Web must retain the approved server renderer");
+  if (name === "captain") {
+    require(config.web === undefined, "Captain must not start an unapproved Expo Web host");
+  } else {
+    require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
+      config.web.bundler === "metro" && config.web.output === "server", "Expo Web must retain the approved server renderer");
+    require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
+      "Expo Web favicon must use the registered app icon");
+  }
   verifyLocalization(config, report);
   return issues;
 }

@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Binding = Readonly<{
   platform: string;
@@ -194,13 +194,28 @@ export function createCaptainAdmission(binding: Binding) {
     if (!dshOrigin) return entryGuest(false);
     const current = await currentCredential(signal);
     if (!current || signal.aborted) return entryGuest(true);
-    const session = current.session;
-    const standing = await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", session.actorId, signal);
+
+    const { bearer, session } = current;
+    const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw stale();
+    const standing = await readApprovedCaptainStanding(dshOrigin, bearer, "captain", session.actorId, signal);
+
+    // DSH's standing is not a fresh Identity receipt. Revalidate the same
+    // bearer after the peer request without rotating or enrolling credentials.
+    const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
+    if (latest.role !== "captain" || latest.actorId !== session.actorId) throw stale();
+    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
+    if (latestExpiry === null) throw stale();
+    const verified = latestExpiry < initialExpiry ? latest : session;
+    const expiry = Math.min(initialExpiry, latestExpiry);
+
     return storage.run(async () => {
+      const marker = await get(pendingKey);
+      const installedBearer = await get(accessKey);
       const stillCurrent = !signal.aborted && !admissionBusy &&
-        !await get(pendingKey) && await get(accessKey) === current.bearer;
+        !marker && installedBearer === bearer && expiry > Date.now();
       return stillCurrent
-        ? { enabled: true, standingReady: true, recoveryRequired: false, session, standing }
+        ? { enabled: true, standingReady: true, recoveryRequired: false, session: verified, standing }
         : guest(true, true, await hasLocalCredentials());
     });
   }
@@ -379,27 +394,36 @@ export function createCaptainAdmission(binding: Binding) {
         expected.status !== "APPROVED" || !Number.isSafeInteger(expected.version) || expected.version < 1) throw stale();
     const bearer = current.bearer;
     const version = expected.version;
-    const firstExpiry = Date.parse(current.session.sessionExpiresAt);
+    const firstExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
+    if (firstExpiry === null) throw stale();
     const matches = (standing: CaptainStanding) => standing.actorId === actor &&
       standing.status === "APPROVED" && standing.version === version;
-    async function requireCurrent() {
+    function requireLifetime(expiry: number) {
+      if (signal.aborted || admissionBusy || expiry <= Date.now()) throw stale();
+    }
+    async function requireCurrent(expiry: number) {
+      requireLifetime(expiry);
       await storage.run(async () => {
-        if (signal.aborted || admissionBusy || await get(pendingKey) ||
-            await get(accessKey) !== bearer || firstExpiry <= Date.now() ||
-            !Number.isFinite(firstExpiry)) throw stale();
+        const marker = await get(pendingKey);
+        const installedBearer = await get(accessKey);
+        if (marker || installedBearer !== bearer) throw stale();
+        requireLifetime(expiry);
       });
     }
+
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
-    await requireCurrent();
+    await requireCurrent(firstExpiry);
+    requireLifetime(firstExpiry);
     try {
       const value = await action(dshOrigin, bearer, actor, signal);
       if (value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
       const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
-      if (latest.role !== "captain" || latest.actorId !== actor) throw stale();
-      const expiresAt = Math.min(firstExpiry, Date.parse(latest.sessionExpiresAt));
-      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw stale();
-      await requireCurrent();
+      const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
+      if (latest.role !== "captain" || latest.actorId !== actor || latestExpiry === null) throw stale();
+      const expiresAt = Math.min(firstExpiry, latestExpiry);
+      await requireCurrent(expiresAt);
+      requireLifetime(expiresAt);
       return { value, expiresAt };
     } catch (error) {
       // Once dispatched, an interruption or lost/rejected receipt does not

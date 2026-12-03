@@ -7,6 +7,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-import-transport";
+import type { CatalogVisit } from "./catalog-visit";
 
 const digest=(value:string)=>digestStringAsync(CryptoDigestAlgorithm.SHA256,value);
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
@@ -27,8 +28,8 @@ async function write(key:string,a:Attempt|null){
 }
 type Rows=ReturnType<typeof previewCatalogCsv>;
 const reasons:Record<string,string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
-export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onChanged,blocked,running,beginRun}:Readonly<{
-  actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
+export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha256,onChanged,blocked,running,beginRun}:Readonly<{
+  visit:CatalogVisit;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
 }>){
   const {theme}=useMobileAppearance();
   const [recovery,setRecovery]=useState<{key:string;attempt:Attempt|null}|null>(null);
@@ -39,18 +40,19 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
   const active=useRef<AbortController|null>(null);
   const scope=useRef<AbortController|null>(null);
   useLayoutEffect(()=>{
-    const controller=new AbortController();scope.current=controller;
+    const controller=visit.request();scope.current=controller;
+    if(controller.signal.aborted||!visit.current())return;
     void (async()=>{
       try{
         const key="bthwani.merchant.import."+await digest(JSON.stringify([actorId,storeId]));
         const attempt=await read(key);
-        if(controller.signal.aborted)return;
+        if(controller.signal.aborted||!visit.current())return;
         setRecovery({key,attempt});
         if(attempt)setMessage("توجد دفعة محفوظة. اقرأ نتيجتها أو أعد اختيار الملف نفسه عند الحاجة.");
-      }catch{if(!controller.signal.aborted)setMessage("تعذرت قراءة معرّف دفعة الاستيراد.");}
+      }catch{if(visit.current()&&!controller.signal.aborted)setMessage("تعذرت قراءة معرّف دفعة الاستيراد.");}
     })();
     return()=>{controller.abort();active.current?.abort();active.current=null;};
-  },[actorId,storeId]);
+  },[actorId,storeId,visit]);
   const [selectionPage,setSelectionPage]=useState(0);
   const selectionSource=useRef({sourceSha256,rows,selected});
   useLayoutEffect(()=>{
@@ -66,12 +68,13 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
   const currentStart=()=>canStart&&selectionSource.current.sourceSha256===sourceSha256&&
     selectionSource.current.rows===rows&&selectionSource.current.selected===selected;
   async function execute(action:"start"|"read"|"advance"|"finish",offset=0){
-    if(!recovery||active.current||!scope.current||scope.current.signal.aborted||(action==="start"&&!currentStart()))return;
+    if(!visit.current()||!recovery||active.current||!scope.current||scope.current.signal.aborted||(action==="start"&&!currentStart()))return;
     if(blocked)return;
     const release=beginRun();
     if(!release)return;
-    const controller=new AbortController();active.current=controller;
+    const controller=visit.request();if(controller.signal.aborted){release();return;}active.current=controller;
     const signal=controller.signal;
+    const check=()=>{signal.throwIfAborted();if(!visit.current())throw new Error("CATALOG_VISIT_RETIRED");};
     setMessage("");
     try{
       const attempt=recovery.attempt;
@@ -80,9 +83,9 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
         const fingerprint=await digest(JSON.stringify(manifest));
         if(!currentStart())return;
         const confirmed=await withMutationRecoveryLock(Platform.OS,key,async()=>{
-          signal.throwIfAborted();
+          check();
           const previous=await read(key);
-          signal.throwIfAborted();
+          check();
           if(!currentStart())throw new Error("SELECTION_CHANGED");
           if(previous&&previous.fingerprint!==fingerprint)throw new Error("MANIFEST_CHANGED");
           if(!previous&&recovery.attempt)throw new Error("RECOVERY_CHANGED");
@@ -95,41 +98,41 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
             if(signal.aborted||!currentStart()){
               await write(key,null);
               if(!signal.aborted)setRecovery({key,attempt:null});
-              signal.throwIfAborted();
+              check();
               throw new Error("SELECTION_CHANGED");
             }
           }
-          signal.throwIfAborted();
+          check();
           if(!currentStart())throw new Error("SELECTION_CHANGED");
           setRecovery({key,attempt:registered});
           return requestCatalogImport(actorId,storeId,registered.runId,"PUT",signal,manifest);
         });
-        signal.throwIfAborted();setResult(confirmed);
+        check();setResult(confirmed);
         setMessage("أكد DSH تسجيل الدفعة. اختر تنفيذ الصفوف المعتمدة.");
       }else if(attempt){
         const recover=async()=>{
-          signal.throwIfAborted();
+          check();
           const stored=await read(key);
-          signal.throwIfAborted();
+          check();
           if(stored?.runId!==attempt.runId||stored.fingerprint!==attempt.fingerprint)throw new Error("RECOVERY_CHANGED");
           if(action==="finish"){
             const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal);
-            signal.throwIfAborted();
+            check();
             if(current.processed!==current.total)throw new Error("INCOMPLETE");
             await write(key,null);
-            signal.throwIfAborted();setRecovery({key,attempt:null});setResult(null);setSelected(new Set());
+            check();setRecovery({key,attempt:null});setResult(null);setSelected(new Set());
             setMessage("تم إغلاق متابعة الدفعة المكتملة. أعد التحقق من الملف أو اختر ملفًا قبل أي تعديل آخر.");onChanged?.();
           }else if(action==="read"){
             const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,offset);
-            signal.throwIfAborted();setResult(current);
+            check();setResult(current);
           }else{
             // Hold the same recovery claim during resume and completion.
             // A competing tab cannot retire the attempt between read and write.
             let current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal);
-            signal.throwIfAborted();setResult(current);
+            check();setResult(current);
             while(current.processed<current.total){
               const next=await requestCatalogImport(actorId,storeId,attempt.runId,"PATCH",signal);
-              signal.throwIfAborted();
+              check();
               if(next.total!==current.total||next.sourceSha256!==current.sourceSha256||next.processed<=current.processed||next.accepted<current.accepted||next.held<current.held||next.failed<current.failed)throw new Error("PROGRESS_INVALID");
               current=next;setResult(current);
             }
@@ -140,14 +143,14 @@ export default function CatalogImportRun({actorId,storeId,rows,sourceSha256,onCh
         else await withMutationRecoveryLock(Platform.OS,key,recover);
       }
     }catch(error){
-      if(signal.aborted)return;
+      if(signal.aborted||!visit.current())return;
       const code=error instanceof Error?error.message:"";
       if(code!=="MUTATION_RECOVERY_LOCK_UNAVAILABLE")setResult(null);
       setMessage(code==="MUTATION_RECOVERY_LOCK_UNAVAILABLE"?"تعذر تأمين الاسترداد بين تبويبات المتصفح. استخدم متصفحًا يدعم Web Locks قبل تعديل الدفعة.":code==="MANIFEST_CHANGED"?"الملف أو الاختيارات لا تطابق المحاولة المحفوظة. أعد اختيار القيم نفسها أو اقرأ الدفعة الموجودة.":
         code==="SELECTION_CHANGED"?"تغيرت المعاينة أو الاختيارات. راجعها وأكد الدفعة الحالية.":
         code==="RECOVERY_CHANGED"?"تغيرت متابعة الدفعة في نافذة أخرى. أعد فتح الكتالوج.":
         "تعذر التأكيد لدى DSH. معرّف الدفعة محفوظ؛ اقرأ حالتها قبل إعادة التنفيذ.");
-    }finally{if(active.current===controller)active.current=null;release();}
+    }finally{controller.abort();if(active.current===controller)active.current=null;release();}
   }
   const button={minHeight:44,borderWidth:1,borderColor:theme.borderColor,borderRadius:10,padding:10};
   return <View testID="merchant-catalog-import-run" style={{gap:8}}>

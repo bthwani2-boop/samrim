@@ -79,12 +79,12 @@ func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPee
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (AgreementProposalReceipt, error) {
 		var receipt AgreementProposalReceipt
-		err := tx.QueryRowContext(ctx, `SELECT version,replay FROM
-			wlt.append_commercial_agreement_proposal($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			proposal.StoreID, proposal.ExpectedVersion, proposal.OperationID, standing.Relation,
-			proposal.FeeModel, proposal.Collector, proposal.CommissionBasisPoints, proposal.SubscriptionAmountYER,
-			proposal.SubscriptionPeriodDays, pq.Array(proposal.FulfillmentModes), proposal.ProposedEffectiveAt,
-			actor.ActorID, proposal.Reason).Scan(&receipt.Version, &receipt.Replay)
+		err := scanUniqueOwnerRow(ctx, tx, `SELECT version,replay FROM
+			wlt.append_commercial_agreement_proposal($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) LIMIT 2`,
+			[]any{proposal.StoreID, proposal.ExpectedVersion, proposal.OperationID, standing.Relation,
+				proposal.FeeModel, proposal.Collector, proposal.CommissionBasisPoints, proposal.SubscriptionAmountYER,
+				proposal.SubscriptionPeriodDays, pq.Array(proposal.FulfillmentModes), proposal.ProposedEffectiveAt,
+				actor.ActorID, proposal.Reason}, &receipt.Version, &receipt.Replay)
 		if err != nil {
 			return AgreementProposalReceipt{}, agreementWriteError(err)
 		}

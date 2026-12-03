@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
+import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport.web.ts";
+import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
+
+const actor = "customer-a", store = "store-a", operation = "intent-operation";
+const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
+const receipt = { checkoutId: "checkout-0123456789abcdef0123456789abcdef", operationId: operation, actorId: actor,
+  storeId: store, cartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP", status: "INTENT_RECORDED" };
+const signal = () => new AbortController().signal;
+const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+test("core retains submitted selection and never invents operation identity", async () => {
+  const command = { ...input };
+  const expiresAt = Date.now() + 30000;
+  const api = createCheckoutIntentTransport(async (a, s, op, submitted, _signal, dispatch) => {
+    assert.deepEqual([a, s, op, submitted], [actor, store, operation, input]);
+    assert.equal(Object.isFrozen(submitted), true);
+    command.expectedCartVersion = 5;
+    dispatch();
+    return { outcome: { kind: "recorded", receipt }, expiresAt };
+  });
+  assert.deepEqual(await api.recordCheckoutIntent(actor, store, operation, command, signal()), { kind: "recorded", receipt, expiresAt });
+  const invalid = createCheckoutIntentTransport(async () => assert.fail("invalid input dispatched"));
+  for (const op of ["short", "invalid/operation", "a".repeat(129), null]) {
+    assert.deepEqual(await invalid.readCheckoutIntent(actor, store, op, signal()), { kind: "unavailable" });
+  }
+  for (const [a, s, data] of [["", store, input], [actor, "bad/store", input], [actor, store, { ...input, totalYer: 1 }]]) {
+    assert.deepEqual(await invalid.recordCheckoutIntent(a, s, operation, data, signal()), { kind: "unavailable" });
+  }
+  assert.deepEqual(await invalid.readCheckoutIntent(actor, store, operation, AbortSignal.abort()), { kind: "unavailable" });
+});
+
+test("write loss after dispatch, late results, and wrong receipt remain uncertain", async () => {
+  for (const outcome of [{ kind: "signed-out" }, { kind: "unavailable" },
+    { outcome: { kind: "recorded", receipt: { ...receipt, actorId: "other" } }, expiresAt: Date.now() + 30000 },
+    { outcome: { kind: "recorded", receipt }, expiresAt: Date.now() - 1 },
+    { outcome: { kind: "recorded", receipt }, expiresAt: NaN },
+    { outcome: { kind: "not-found" }, expiresAt: Date.now() + 30000 },
+    { outcome: { kind: "unavailable" }, expiresAt: Date.now() + 30000 }]) {
+    const api = createCheckoutIntentTransport(async (_a, _s, _op, _input, _signal, dispatch) => { dispatch(); return outcome; });
+    assert.deepEqual(await api.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "unknown" });
+  }
+  const controller = new AbortController();
+  let finish;
+  const api = createCheckoutIntentTransport(async (_a, _s, _op, _input, _signal, dispatch) => {
+    dispatch();
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = api.recordCheckoutIntent(actor, store, operation, input, controller.signal);
+  controller.abort();
+  assert.deepEqual(await pending, { kind: "unknown" });
+  finish({ outcome: { kind: "recorded", receipt }, expiresAt: Date.now() + 30000 });
+  const before = createCheckoutIntentTransport(async () => { throw Error("offline"); });
+  assert.deepEqual(await before.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "unavailable" });
+});
+
+test("only exact operation conflict and readback absence are admitted", async () => {
+  const expiresAt = Date.now() + 30000;
+  for (const [status, code, kind] of [[409, "CHECKOUT_INTENT_CONFLICT", "conflict"], [404, "CHECKOUT_INTENT_NOT_FOUND", "not-found"],
+    [409, "CART_VERSION_CONFLICT", "unavailable"], [503, "OPERATION_RESULT_UNKNOWN", "unavailable"]]) {
+    assert.deepEqual(intentFailure(new DshPublicError(status, code)), { kind });
+  }
+  assert.deepEqual(intentFailure(Error("network")), { kind: "unavailable" });
+  const api = createCheckoutIntentTransport(async (_a, _s, _op, data, _signal, dispatch) => {
+    if (data) dispatch();
+    return { outcome: { kind: data ? "conflict" : "not-found" }, expiresAt };
+  });
+  assert.deepEqual(await api.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "conflict", expiresAt });
+  assert.deepEqual(await api.readCheckoutIntent(actor, store, operation, signal()), { kind: "not-found", expiresAt });
+  const denied = createCheckoutIntentTransport(async () => ({ kind: "signed-out" }));
+  assert.deepEqual(await denied.readCheckoutIntent(actor, store, operation, signal()), { kind: "signed-out" });
+});
+
+test("browser uses current session before and after original POST and GET", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const expiresAt = Date.now() + 30000;
+  let calls = 0, swap = false, enabled = true, currentActor = actor, response = () => json(receipt);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return json({ enabled, renewalRequired: false, session: enabled
+      ? { actorId: swap && calls > 0 ? "customer-b" : currentActor, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } : null });
+    assert.equal(url, "/api/customer-auth/checkout-intent?storeId=store-a&operationId=intent-operation");
+    assert.equal(init.credentials, "same-origin");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers["X-Customer-Context"], actor);
+    assert.equal(init.headers.Authorization, undefined);
+    if (init.method === "POST") assert.deepEqual(JSON.parse(init.body), input);
+    else { assert.equal(init.method, "GET"); assert.equal(init.body, undefined); }
+    calls++;
+    return response();
+  });
+  const write = () => recordCheckoutIntent(actor, store, operation, input, signal());
+  const read = () => readCheckoutIntent(actor, store, operation, signal());
+  assert.deepEqual(await write(), { kind: "recorded", receipt, expiresAt });
+  assert.deepEqual(await read(), { kind: "recorded", receipt, expiresAt });
+  response = () => json({ error: "CHECKOUT_INTENT_NOT_FOUND" }, 404);
+  assert.deepEqual(await read(), { kind: "not-found", expiresAt });
+  response = () => json({ error: "CHECKOUT_INTENT_CONFLICT" }, 409);
+  assert.deepEqual(await write(), { kind: "conflict", expiresAt });
+  for (const next of [() => json({ error: "OPERATION_RESULT_UNKNOWN" }, 503),
+    () => json({ ...receipt, cartVersion: 5 }), () => json({ ...receipt, operationId: "other-operation" }),
+    () => Response.json(receipt), () => json({ error: "CHECKOUT_INTENT_CONFLICT", extra: true }, 409),
+    () => { throw Error("lost response"); }]) {
+    response = next;
+    assert.deepEqual(await write(), { kind: "unknown" });
+  }
+  response = () => json(receipt);
+  calls = 0; swap = true;
+  assert.deepEqual(await write(), { kind: "unknown" });
+  calls = 0;
+  assert.deepEqual(await read(), { kind: "signed-out" });
+  swap = false; currentActor = "customer-b";
+  assert.deepEqual(await write(), { kind: "signed-out" });
+  enabled = false;
+  assert.deepEqual(await write(), { kind: "unavailable" });
+});
+
+test("capture rejects accessor input without invoking it", async () => {
+  const api = createCheckoutIntentTransport(async () => assert.fail("accessor dispatched"));
+  const command = { ...input };
+  Object.defineProperty(command, "expectedCartVersion", { enumerable: true, get: () => assert.fail("accessor executed") });
+  assert.deepEqual(await api.recordCheckoutIntent(actor, store, operation, command, signal()), { kind: "unavailable" });
+});
+
+test("monotonic cutoff prevents dispatch or admission after delayed timers", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const late = createCheckoutIntentTransport(async (_a, _s, _op, _data, _lifetime, dispatch) => {
+    now += 12001;
+    dispatch();
+    assert.fail("late dispatch admitted");
+  });
+  assert.deepEqual(await late.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "unavailable" });
+  const accepted = createCheckoutIntentTransport(async (_a, _s, _op, _data, _lifetime, dispatch) => {
+    dispatch();
+    now += 12001;
+    return { outcome: { kind: "recorded", receipt }, expiresAt: Date.now() + 30000 };
+  });
+  assert.deepEqual(await accepted.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "unknown" });
+});
+
+test("directory scope and exact receipt are separate read-only outcomes", async () => {
+  const expiresAt = Date.now() + 30000;
+  const page = { actorId: actor, storeId: store, intents: [receipt] };
+  const api = createCheckoutIntentTransport(async (a, s, op, data, _signal, _dispatch, directory) => {
+    assert.deepEqual([a, s, op, data, directory], [actor, store, "", undefined, { after: undefined }]);
+    return { outcome: { kind: "directory", page }, expiresAt };
+  });
+  assert.deepEqual(await api.listCheckoutIntents(actor, store, undefined, signal()), { kind: "directory", page, expiresAt });
+  const invalid = createCheckoutIntentTransport(async () => assert.fail("invalid directory dispatched"));
+  for (const cursor of ["short", "invalid/cursor", null]) {
+    assert.deepEqual(await invalid.listCheckoutIntents(actor, store, cursor, signal()), { kind: "unavailable" });
+  }
+  for (const outcome of [{ kind: "recorded", receipt }, { kind: "not-found" },
+    { kind: "directory", page: { ...page, storeId: "other" } }]) {
+    const mismatch = createCheckoutIntentTransport(async () => ({ outcome, expiresAt }));
+    assert.deepEqual(await mismatch.listCheckoutIntents(actor, store, undefined, signal()), { kind: "unavailable" });
+  }
+  const denied = createCheckoutIntentTransport(async () => ({ kind: "signed-out" }));
+  assert.deepEqual(await denied.listCheckoutIntents(actor, store, undefined, signal()), { kind: "signed-out" });
+  const controller = new AbortController();
+  let complete;
+  const delayed = createCheckoutIntentTransport(async () => new Promise(resolve => { complete = resolve; }));
+  const pending = delayed.listCheckoutIntents(actor, store, undefined, controller.signal);
+  controller.abort();
+  assert.deepEqual(await pending, { kind: "unavailable" });
+  complete({ outcome: { kind: "directory", page }, expiresAt });
+});
+test("browser directory reads verified actor and exact Store before and after", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const expiresAt = Date.now() + 30000;
+  const page = { actorId: actor, storeId: store, intents: [] };
+  let calls = 0, swapped = false, response = () => json(page);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false,
+      session: { actorId: swapped && calls > 0 ? "other" : actor, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } });
+    assert.equal(url, "/api/customer-auth/checkout-intent?storeId=store-a&after=intent-operation");
+    assert.equal(init.method, "GET");
+    assert.equal(init.body, undefined);
+    calls++;
+    return response();
+  });
+  const read = () => listCheckoutIntents(actor, store, operation, signal());
+  assert.deepEqual(await read(), { kind: "directory", page, expiresAt });
+  response = () => json({ ...page, actorId: "other" });
+  assert.deepEqual(await read(), { kind: "unavailable" });
+  response = () => json(page);
+  calls = 0; swapped = true;
+  assert.deepEqual(await read(), { kind: "signed-out" });
+});

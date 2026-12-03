@@ -52,6 +52,14 @@ func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
 			if got := w.Header().Get("Cache-Control"); got != "no-store" {
 				t.Errorf("expected no-store, got %q", got)
 			}
+			challenges := w.Header().Values("WWW-Authenticate")
+			if tc.want == http.StatusUnauthorized {
+				if len(challenges) != 1 || challenges[0] != `Bearer realm="dsh"` {
+					t.Errorf("expected exactly the DSH challenge, got %q", challenges)
+				}
+			} else if len(challenges) != 0 {
+				t.Errorf("non-401 response advertised authentication: %q", challenges)
+			}
 		})
 	}
 	if count != 0 {

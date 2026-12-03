@@ -1,3 +1,4 @@
+import { readBoundedBody } from "@bthwani/http-json";
 import { IdentityClientError, isIdentityActorId, readVerifiedIdentitySession } from "@bthwani/identity";
 
 export type CustomerWebConfig = Readonly<{ browser: string; owner: string }>;
@@ -53,4 +54,28 @@ export async function readCurrentCustomer(target: CustomerWebConfig, bearer: str
   if (session.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");
   signal.throwIfAborted();
   return session;
+}
+
+// Expo Web supplies a stream for non-GET requests even when the wire carries
+// no content. Admit only an empty representation before dispatching to owners.
+export async function admitsEmptyCustomerRequest(request: Request): Promise<boolean> {
+  try {
+    await readBoundedBody(request, {
+      mode: "empty",
+      maxBytes: 0,
+      timeoutMs: 2000,
+      signal: request.signal,
+      requireNullBody: request.method === "GET",
+      canonicalEmptyLength: true,
+      discardUnacquired: false,
+      admitHeaders(headers) {
+        if (["Content-Encoding", "Content-Type", "Trailer"].some(name => headers.has(name))) {
+          throw new Error("Unexpected bodyless Customer request representation");
+        }
+      },
+    }, () => undefined);
+    return true;
+  } catch {
+    return false;
+  }
 }

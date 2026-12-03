@@ -248,9 +248,7 @@ function assertOutputUnchanged(filename, prior) {
 // exclusive new inode; rename replaces the name rather than following a
 // substituted link. Creation uses an exclusive link, so it cannot overwrite a
 // concurrently appearing destination. The checkout still requires one writer.
-function publishOutput(filename, expected, output) {
-  const bytes = Buffer.from(expected, "utf8");
-  assert.ok(bytes.length <= 4 * 1024 * 1024, "Generated output exceeds admitted bound");
+function publishOutput(filename, bytes, output) {
   assertOutputDirectory(output);
   assertOutputUnchanged(filename, output.prior);
   if (output.prior?.bytes.equals(bytes)) return;
@@ -292,28 +290,32 @@ function publishOutput(filename, expected, output) {
     "Published generated output differs");
 }
 
-function run() {
-  const args = process.argv.slice(2);
+function runGeneratedOperations(args, base) {
   const check = args[0] === "--check";
   const selected = check ? args.slice(1) : args;
   assert.ok(selected.every(owner => owners.includes(owner)) && new Set(selected).size === selected.length,
     "Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
   // Admit every selected contract and destination before publishing anything.
   const candidates = (selected.length ? selected : owners).map(owner => {
-    const contract = readOwnerContract(owner, root);
-    return { owner, expected: render(owner, contract), count: contract.rows.length, filename: generatedOperationsPath(owner) };
+    const contract = readOwnerContract(owner, base);
+    const expected = Buffer.from(render(owner, contract), "utf8");
+    assert.ok(expected.length <= 4 * 1024 * 1024, "Generated output exceeds admitted bound");
+    return { owner, expected, count: contract.rows.length, filename: generatedOperationsPath(owner, base) };
   });
   const outputs = check ? [] : candidates.map(({ filename }) => admitOutput(filename));
   for (const [index, { owner, expected, count, filename }] of candidates.entries()) {
     if (check) {
-      assert.equal(decoder.decode(readVerifiedFile(filename, 4 * 1024 * 1024).bytes), expected, "GENERATED_OWNER_OPERATIONS_DRIFT: " + owner);
+      assert.ok(readVerifiedFile(filename, 4 * 1024 * 1024).bytes.equals(expected), "GENERATED_OWNER_OPERATIONS_DRIFT: " + owner);
     } else {
       publishOutput(filename, expected, outputs[index]);
     }
     console.log("GENERATED_OWNER_OPERATIONS_" + (check ? "PASS" : "WRITE") + " owner=" + owner + " operations=" + count);
   }
 }
+export function main(args, base) {
+  try { runGeneratedOperations(args, base); return 0; }
+  catch (error) { console.error(error.message); return 2; }
+}
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  try { run(); }
-  catch (error) { console.error(error.message); process.exitCode = 2; }
+  process.exitCode = main(process.argv.slice(2), root);
 }

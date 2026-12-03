@@ -87,13 +87,13 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
-	command := "SELECT wlt.post_sandbox_customer_funding('denied-command', 'wallet-two', 9)"
+	command := "SELECT wlt.post_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer')"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
 	sandbox := openTestDB(t, sandboxDSN)
-	_, err = sandbox.ExecContext(ctx, "SELECT provider_reference FROM wlt.customer_funding_journal")
+	_, err = sandbox.ExecContext(ctx, "SELECT provider_reference FROM wlt.wallet_funding_journal")
 	assertSQLState(t, err, "42501")
-	_, err = sandbox.ExecContext(ctx, "UPDATE wlt.customer_funding_journal SET amount_yer = 9")
+	_, err = sandbox.ExecContext(ctx, "UPDATE wlt.wallet_funding_journal SET amount_yer = 9")
 	assertSQLState(t, err, "42501")
 
 	// A valid Customer session cannot excuse an invalid owner catalog.
@@ -104,7 +104,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 			t.Fatalf("command accepted catalog drift or failed for another reason: %v", err)
 		}
 		var count int
-		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("denied sandbox command changed the journal: count=%d err=%v", count, err)
 		}
 	}
@@ -120,8 +120,8 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	})
 	t.Run("sandbox requires immutable journal", func(t *testing.T) {
-		executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal DISABLE TRIGGER customer_funding_immutable")
-		defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.customer_funding_journal ENABLE TRIGGER customer_funding_immutable")
+		executeFixture(t, ctx, owner, "ALTER TABLE wlt.wallet_funding_journal DISABLE TRIGGER wallet_funding_immutable")
+		defer executeFixture(t, ctx, owner, "ALTER TABLE wlt.wallet_funding_journal ENABLE TRIGGER wallet_funding_immutable")
 		assertDeniedWithoutPosting(t, "sandbox-disabled-guard")
 	})
 
@@ -176,7 +176,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 		remove()
 		var count int
-		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("in-flight catalog drift changed the journal: count=%d err=%v", count, err)
 		}
 		if err := checkDatabase(ctx, reader); err != nil {
@@ -188,8 +188,8 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	// session and DSN are valid. Only the disposable fixture owner changes ACLs.
 	for _, tc := range []struct{ name, grant, revoke string }{
 		{"private journal read",
-			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_sandbox",
-			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_sandbox"},
+			"GRANT SELECT (provider_reference) ON wlt.wallet_funding_journal TO bthwani_wlt_sandbox",
+			"REVOKE SELECT (provider_reference) ON wlt.wallet_funding_journal FROM bthwani_wlt_sandbox"},
 		{"unrelated allocation command",
 			"GRANT EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) TO bthwani_wlt_sandbox",
 			"REVOKE EXECUTE ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint) FROM bthwani_wlt_sandbox"},
@@ -250,15 +250,15 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 
 	// A current session must be rechecked even on a business denial, and a
 	// committed posting must not release its receipt after session loss.
-	fault("post-sandbox-funding", []string{"concurrent-credit", "8"}, 2, http.StatusUnauthorized, false, "current Customer session")
-	fault("reverse-sandbox-funding", []string{"missing-credit"}, 2, http.StatusUnauthorized, false, "current Customer session")
-	fault("post-sandbox-funding", []string{"revoked-before-post", "9"}, 2, http.StatusUnauthorized, false, "current Customer session")
+	fault("post-sandbox-funding", []string{"concurrent-credit", "8"}, 2, http.StatusUnauthorized, false, "current session for the requested wallet role")
+	fault("reverse-sandbox-funding", []string{"missing-credit"}, 2, http.StatusUnauthorized, false, "current session for the requested wallet role")
+	fault("post-sandbox-funding", []string{"revoked-before-post", "9"}, 2, http.StatusUnauthorized, false, "current session for the requested wallet role")
 	var authorityCount int
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference='revoked-before-post'").Scan(&authorityCount); err != nil || authorityCount != 0 {
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference='revoked-before-post'").Scan(&authorityCount); err != nil || authorityCount != 0 {
 		t.Fatalf("revoked precommit changed durable journal: %d %v", authorityCount, err)
 	}
 	fault("post-sandbox-funding", []string{"interrupted-credit", "9"}, 3, http.StatusUnauthorized, false, "unconfirmed")
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='sandbox-interrupted-credit' AND actor_id='wallet-two' AND amount_yer=9").Scan(&authorityCount); err != nil || authorityCount != 1 {
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='sandbox-interrupted-credit' AND actor_id='wallet-two' AND amount_yer=9").Scan(&authorityCount); err != nil || authorityCount != 1 {
 		t.Fatalf("postcommit unknown must preserve one credit: %d %v", authorityCount, err)
 	}
 	fault("post-sandbox-funding", []string{"interrupted-credit", "9"}, 3, http.StatusOK, true, "unconfirmed")
@@ -291,7 +291,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Fatal("another Customer received sandbox postings")
 	}
 
-	_, err = reader.ExecContext(ctx, "SELECT wlt.reverse_sandbox_customer_funding('interrupted-credit', 'wallet-two')")
+	_, err = reader.ExecContext(ctx, "SELECT wlt.reverse_sandbox_wallet_funding('interrupted-credit', 'wallet-two', 'customer')")
 	assertSQLState(t, err, "42501")
 	for _, invalid := range []struct{ token, reference string }{
 		{other, "interrupted-credit"}, {merchant, "interrupted-credit"}, {revoked, "interrupted-credit"},
@@ -302,9 +302,9 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
-	_, err = owner.ExecContext(ctx, `INSERT INTO wlt.customer_funding_journal
-		(funding_id, actor_id, provider_id, provider_reference, amount_yer, reverses_funding_id)
-		VALUES ('reversal-invalid', 'wallet-two', 'sandbox-reversal', 'interrupted-credit', 8, 'sandbox-interrupted-credit')`)
+	_, err = owner.ExecContext(ctx, `INSERT INTO wlt.wallet_funding_journal
+		(funding_id, actor_id, beneficiary_role, provider_id, provider_reference, amount_yer, provider_fee_yer, reverses_funding_id)
+		VALUES ('reversal-invalid', 'wallet-two', 'customer', 'sandbox-reversal', 'interrupted-credit', 8, 0, 'sandbox-interrupted-credit')`)
 	assertSQLState(t, err, "23514")
 
 	// A real existing sandbox credit must not be reversed while its balance is held.
@@ -350,7 +350,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Fatalf("released funds must be available again: %s", body)
 	}
 	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusUnauthorized, false, "unconfirmed")
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='sandbox_reversal-interrupted-credit' AND reverses_funding_id='sandbox-interrupted-credit'").Scan(&authorityCount); err != nil || authorityCount != 1 {
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='sandbox_reversal-interrupted-credit' AND reverses_funding_id='sandbox-interrupted-credit'").Scan(&authorityCount); err != nil || authorityCount != 1 {
 		t.Fatalf("postcommit unknown must preserve one reversal: %d %v", authorityCount, err)
 	}
 	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusOK, true, "unconfirmed")
@@ -406,7 +406,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Fatal("another Customer received the sandbox reversal")
 	}
 	var reversedEntries int
-	if err := owner.QueryRowContext(ctx, `SELECT count(*) FROM wlt.customer_funding_entries
+	if err := owner.QueryRowContext(ctx, `SELECT count(*) FROM wlt.wallet_funding_entries
 		WHERE funding_id = 'sandbox_reversal-interrupted-credit' AND amount_yer = 9 AND currency = 'YER'
 		  AND ((account = 'customer_wallet_liability' AND side = 'debit')
 		    OR (account = 'funding_clearing' AND side = 'credit'))`).Scan(&reversedEntries); err != nil || reversedEntries != 2 {
@@ -420,10 +420,10 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	defer lock.Rollback()
 	// SHARE permits the catalog's AccessShareLock but blocks the actual
 	// INSERT's RowExclusiveLock, so revocation follows the admitted write wait.
-	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.customer_funding_journal IN SHARE MODE"); err != nil {
+	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.wallet_funding_journal IN SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	done := blockedWalletOperation(t, ctx, sandbox, lock, "wlt.post_sandbox_customer_funding", func(operationCtx context.Context) error {
+	done := blockedWalletOperation(t, ctx, sandbox, lock, "wlt.post_sandbox_wallet_funding", func(operationCtx context.Context) error {
 		return runSandboxFunding(operationCtx, "post-sandbox-funding", []string{"revoked-in-flight", "9"}, strings.NewReader(other+"\r\n"), io.Discard,
 			func(key string) string { return env[key] })
 	})
@@ -441,7 +441,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	}
 	var posted bool
 	if err := owner.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM wlt.customer_funding_journal WHERE funding_id='sandbox-revoked-in-flight')`).Scan(&posted); err != nil || posted {
+		SELECT 1 FROM wlt.wallet_funding_journal WHERE funding_id='sandbox-revoked-in-flight')`).Scan(&posted); err != nil || posted {
 		t.Fatalf("in-flight revocation did not prevent durable credit: %t %v", posted, err)
 	}
 	t.Run("confirmed synthetic provider funding only", func(t *testing.T) {
@@ -458,3 +458,114 @@ func (shortSandboxConfirmation) Write(p []byte) (int, error) { return len(p) - 1
 type lostConfirmation struct{}
 
 func (lostConfirmation) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, reader *sql.DB, sandboxDSN, identityOrigin, walletOrigin, customer, captain string) {
+	t.Helper()
+	env := map[string]string{
+		"BTHWANI_ISOLATED_TEST_MODE": "true",
+		"WLT_SANDBOX_DATABASE_URL":   sandboxDSN,
+		"WLT_IDENTITY_ORIGIN":        identityOrigin,
+	}
+	run := func(command, token string, args ...string) (string, error) {
+		var out strings.Builder
+		err := runSandboxFunding(ctx, command, args, strings.NewReader(token+"\n"), &out,
+			func(key string) string { return env[key] })
+		return strings.TrimSpace(out.String()), err
+	}
+	before := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me", 200))
+	beforeHistory := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me/transactions", 200))
+	readWallet(t, ctx, walletOrigin, captain, "/v1/wallets/me", 403)
+	const ref = "captain-personal-proof"
+	for _, denied := range []struct{ command, token string }{
+		{"post-sandbox-captain-funding", customer},
+		{"post-sandbox-funding", captain},
+	} {
+		if got, err := run(denied.command, denied.token, ref, "100"); err == nil || got != "" {
+			t.Fatalf("wrong role obtained a funding receipt: %q %v", got, err)
+		}
+	}
+	const attempts = 4
+	results := make(chan string, attempts)
+	var group sync.WaitGroup
+	for range attempts {
+		group.Go(func() {
+			got, err := run("post-sandbox-captain-funding", captain, ref, "100")
+			if err != nil {
+				t.Errorf("concurrent Captain posting: %v", err)
+			}
+			results <- got
+		})
+	}
+	group.Wait()
+	close(results)
+	posted := 0
+	for got := range results {
+		switch got {
+		case "POSTED":
+			posted++
+		case "REPLAYED":
+		default:
+			t.Errorf("unexpected Captain posting outcome %q", got)
+		}
+	}
+	if posted != 1 {
+		t.Fatalf("Captain posting winners=%d", posted)
+	}
+	checkBalance := func(want string) {
+		t.Helper()
+		var balance string
+		if err := owner.QueryRowContext(ctx, "SELECT balance_yer::text FROM wlt.captain_personal_funding_balances WHERE actor_id='wallet-two'").Scan(&balance); err != nil || balance != want {
+			t.Fatalf("Captain personal balance=%q want=%s err=%v", balance, want, err)
+		}
+	}
+	checkBalance("100")
+	var legs string
+	if err := owner.QueryRowContext(ctx, `SELECT string_agg(account||':'||side||':'||amount_yer, ',' ORDER BY account)
+		FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-captain-personal-proof'`).Scan(&legs); err != nil ||
+		legs != "captain_personal_funding_liability:credit:100,funding_clearing:debit:100" {
+		t.Fatalf("Captain funding legs=%q err=%v", legs, err)
+	}
+	for _, denied := range []struct {
+		command, token string
+		args           []string
+	}{
+		{"post-sandbox-funding", customer, []string{ref, "100"}},
+		{"post-sandbox-captain-funding", captain, []string{ref, "101"}},
+		{"reverse-sandbox-funding", customer, []string{ref}},
+		{"reverse-sandbox-captain-funding", captain, []string{"cash-in-accepted-01"}},
+	} {
+		if got, err := run(denied.command, denied.token, denied.args...); err == nil || got != "" {
+			t.Fatalf("cross-role or mismatched command obtained a receipt: %q %v", got, err)
+		}
+	}
+	// Exercise the actual core trigger: even the fixture owner cannot reverse
+	// the Captain posting into the same actor's Customer liability.
+	_, err := owner.ExecContext(ctx, `INSERT INTO wlt.wallet_funding_journal
+		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,reverses_funding_id)
+		VALUES ('wrong-role-reversal','wallet-two','customer','sandbox-reversal','captain-personal-proof',100,0,'sandbox-captain-personal-proof')`)
+	assertSQLState(t, err, "23514")
+	for _, want := range []string{"REVERSED", "REPLAYED"} {
+		if got, err := run("reverse-sandbox-captain-funding", captain, ref); err != nil || got != want {
+			t.Fatalf("Captain reversal=%q want=%q err=%v", got, want, err)
+		}
+	}
+	checkBalance("0")
+	if got, err := run("post-sandbox-captain-funding", captain, "captain-personal-retained", "29"); err != nil || got != "POSTED" {
+		t.Fatalf("second Captain posting=%q err=%v", got, err)
+	}
+	checkBalance("29")
+	_, err = reader.ExecContext(ctx, "SELECT * FROM wlt.captain_personal_funding_balances")
+	assertSQLState(t, err, "42501")
+	var count, unbalanced int
+	if err := owner.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE legs<>2 OR net<>0)
+		FROM (SELECT funding_id,count(*) AS legs,sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END) AS net
+		FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain' GROUP BY funding_id) AS postings`).Scan(&count, &unbalanced); err != nil || count != 3 || unbalanced != 0 {
+		t.Fatalf("Captain immutable postings=%d unbalanced=%d err=%v", count, unbalanced, err)
+	}
+	after := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me", 200))
+	afterHistory := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me/transactions", 200))
+	if before != after || beforeHistory != afterHistory || strings.Contains(afterHistory, ref) {
+		t.Fatal("Captain funding changed the same actor's Customer readback")
+	}
+	t.Log("WLT_CAPTAIN_PERSONAL_FUNDING_PASS shared_journal=true exact_role=true cross_role_denied=true replay=true reversal=true no_earnings=true customer_unchanged=true")
+}

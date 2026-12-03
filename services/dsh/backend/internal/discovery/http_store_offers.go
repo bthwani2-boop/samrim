@@ -63,30 +63,21 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	jsonResponse(w, 200, detail)
 }
 
-// All public Offer reads use the same Store and catalog eligibility predicate.
-// Store-specific reads separately distinguish withdrawn Stores from empty pages.
-func (s *Server) publicEligibleOffersSQL() string {
-	return ` FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.offers o
-		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
-		JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.stores s ON s.id=o.store_id
-        JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.service_cities c ON c.id=s.city_id
-        JOIN ` + pq.QuoteIdentifier(s.Owner.Schema) + `.verticals sv ON sv.id=s.vertical_id
-        WHERE s.published AND c.active AND sv.active AND p.active AND v.sellable AND v.required_attributes_valid
-			AND o.published AND o.available AND o.price_yer>0 AND o.stock_units>0`
+func (s *Server) visibleOffersFromSQL() string {
+	return ` FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.customer_offer_states o WHERE o.eligible`
 }
 
 func (s *Server) publicOfferProjectionSQL() string {
-	return `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer` + s.publicEligibleOffersSQL() + " AND o.store_id=$1"
+	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer` + s.visibleOffersFromSQL() + " AND o.store_id=$1"
 }
 
 // The list projection also supplies the zero-row readiness probe.
 func (s *Server) publicOffersSQL() string {
-	return `SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer,s.name,s.city_id,s.vertical_id` + s.publicEligibleOffersSQL() + `
-            AND (($1<>'' AND o.store_id=$1) OR ($1='' AND s.relation='MARKETPLACE'
-                AND s.city_id=$7 AND ($8='' OR s.vertical_id=$8)))
+	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer,o.store_name,o.city_id,o.vertical_id` + s.visibleOffersFromSQL() + `
+            AND (($1<>'' AND o.store_id=$1) OR ($1='' AND o.relation='MARKETPLACE'
+                AND o.city_id=$7 AND ($8='' OR o.vertical_id=$8)))
             AND o.id>$2
-			AND ($4='' OR strpos(translate(lower(normalize(p.name)), $5, $6),
+			AND ($4='' OR strpos(translate(lower(normalize(o.name)), $5, $6),
 				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
 		ORDER BY o.id LIMIT $3`
 }

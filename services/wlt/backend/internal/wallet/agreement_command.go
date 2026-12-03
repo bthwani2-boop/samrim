@@ -205,6 +205,8 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	if err != nil {
 		return empty, err
 	}
+	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return empty, ErrAgreementUnconfirmed
@@ -222,12 +224,8 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
 		return empty, outcome
 	}
-	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome, func() error {
-		if err := confirmAgreementRuntime(ctx, tx); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
+	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome,
+		func(ctx context.Context) error { return confirmAgreementRuntime(ctx, tx) }, tx.Commit)
 }
 
 // Proposal, consent and Finance review share one receipt boundary. Before
@@ -236,7 +234,7 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 // assert a definite rejection. Recovery retains the original operation ID.
 func completeAgreementCommand[T any](ctx context.Context,
 	observe func(context.Context) (principal, financialStanding, error),
-	actor principal, standing financialStanding, result T, outcome error, commit func() error) (T, error) {
+	actor principal, standing financialStanding, result T, outcome error, verify func(context.Context) error, commit func() error) (T, error) {
 	var empty T
 	confirm := func() error {
 		current, currentStanding, err := observe(ctx)
@@ -259,7 +257,7 @@ func completeAgreementCommand[T any](ctx context.Context,
 	if outcome != nil {
 		return empty, outcome
 	}
-	if ctx.Err() != nil || commit() != nil {
+	if commitFinancialTransaction(ctx, actor, verify, commit) != nil {
 		return empty, ErrAgreementUnconfirmed
 	}
 	if err := confirm(); err != nil {
@@ -285,8 +283,13 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 		return "", err
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (string, error) {
-		var storedRelation string
-		err := tx.QueryRowContext(ctx, "SELECT store_relation FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1", d.StoreID).Scan(&storedRelation)
+		// Under the same Store lock as the decision writer, reconcile the
+		// current owner with the immutable consent on the pending proposal.
+		// Completed decisions are historical; SQL alone admits exact replays.
+		var version int64
+		var storedRelation, reviewState string
+		var consentActor sql.NullString
+		err := scanUniqueOwnerRow(ctx, tx, "SELECT version,store_relation,review_state,merchant_consent_actor_id FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1 LIMIT 2", []any{d.StoreID}, &version, &storedRelation, &reviewState, &consentActor)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrAgreementConflict
 		}
@@ -295,6 +298,14 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 		}
 		if storedRelation != standing.Relation {
 			return "", ErrAgreementForbidden
+		}
+		if stage == financeStage && version == d.Version && reviewState == "AWAITING_FINANCE_REVIEW" {
+			if !consentActor.Valid || consentActor.String == "" {
+				return "", ErrAgreementUnconfirmed
+			}
+			if consentActor.String != standing.OwnerActorID {
+				return "", ErrAgreementForbidden
+			}
 		}
 		var state string
 		err = tx.QueryRowContext(ctx, "SELECT wlt.record_commercial_agreement_decision($1,$2,$3,$4,$5,$6,$7)", d.StoreID, d.Version, d.ProposalOperationID, d.OperationID, d.Decision, actor.ActorID, d.Reason).Scan(&state)

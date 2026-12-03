@@ -115,6 +115,17 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 			t.Fatalf("canonical development runtime ACL: %v", err)
 		}
 		checkExecute(true)
+		// Orders are not writable by the serving role until the actual
+		// checkout and preparation command admission is implemented.
+		for _, relation := range []string{"orders", "order_transitions"} {
+			for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"} {
+				var allowed bool
+				err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,$3)", storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+"."+relation, privilege).Scan(&allowed)
+				if err != nil || allowed != (privilege == "SELECT") {
+					t.Fatalf("unexpected Order runtime %s %s = %t, error %v", relation, privilege, allowed, err)
+				}
+			}
+		}
 		var canDelete bool
 		if err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,'DELETE')",
 			storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".store_registration_policy_commands").Scan(&canDelete); err != nil || canDelete {

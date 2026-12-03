@@ -1,5 +1,6 @@
 import {
   IdentityClientError,
+  identitySessionExpiryMilliseconds,
   isIdentityCredential,
   type OperatorPermissionRevision,
   readEffectiveOperatorPermission,
@@ -34,7 +35,8 @@ export async function readOperatorAccessState(
   if (!isIdentityCredential(accessToken)) return { status: "signed-out" };
   try {
     const principal = await readVerifiedIdentitySession(config.identityOrigin, accessToken, AbortSignal.timeout(5000));
-    if (principal.role !== "operator" || cookieLifetimeSeconds(principal.sessionExpiresAt) <= 0) {
+    const initialExpiry = identitySessionExpiryMilliseconds(principal.sessionExpiresAt);
+    if (principal.role !== "operator" || initialExpiry === null || cookieLifetimeSeconds(principal.sessionExpiresAt) <= 0) {
       return { status: "signed-out" };
     }
     const signal = AbortSignal.timeout(5000);
@@ -50,11 +52,21 @@ export async function readOperatorAccessState(
       return { status: "signed-out" };
     }
     if (outcomes.includes("unavailable")) return { status: "unavailable" };
+
+    // Permission changes invalidate the affected Identity session. Admit the
+    // collected grants only after a fresh read of the same bearer and principal.
+    const latest = await readVerifiedIdentitySession(config.identityOrigin, accessToken, AbortSignal.timeout(5000));
+    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
+    if (latest.actorId !== principal.actorId || latest.role !== principal.role || latestExpiry === null) {
+      return { status: "unavailable" };
+    }
+    const sessionExpiresAt = latestExpiry < initialExpiry ? latest.sessionExpiresAt : principal.sessionExpiresAt;
+    if (cookieLifetimeSeconds(sessionExpiresAt) <= 0) return { status: "signed-out" };
     return {
       status: "verified",
       access: {
         actorId: principal.actorId,
-        sessionExpiresAt: principal.sessionExpiresAt,
+        sessionExpiresAt,
         grants: operatorPermissions.filter((_, index) => outcomes[index] === "granted"),
       },
     };

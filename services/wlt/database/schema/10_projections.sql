@@ -1,4 +1,4 @@
--- Current read projections and reversal accounting.
+-- One role-scoped funding projection, derived solely from immutable facts.
 DO $isolation$
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
@@ -7,20 +7,42 @@ BEGIN
 END;
 $isolation$;
 
-CREATE OR REPLACE VIEW wlt.customer_funding_entries AS
-SELECT funding_id, actor_id, 'funding_clearing'::text AS account,
-       CASE WHEN reverses_funding_id IS NULL THEN 'debit' ELSE 'credit' END AS side, amount_yer, currency
-FROM wlt.customer_funding_journal
-UNION ALL
-SELECT funding_id, actor_id, 'customer_wallet_liability'::text,
-       CASE WHEN reverses_funding_id IS NULL THEN 'credit' ELSE 'debit' END, amount_yer, currency
-FROM wlt.customer_funding_journal;
+-- Personal funding is a liability to the beneficiary in the admitted role,
+-- never earned income. A single actor may have both Customer and Captain
+-- rights; neither wallet may spend or reverse the other's funding.
+CREATE VIEW wlt.wallet_funding_entries AS
+SELECT j.funding_id, j.actor_id, entry.account,
+       CASE WHEN j.reverses_funding_id IS NULL THEN entry.side
+            WHEN entry.side = 'debit' THEN 'credit' ELSE 'debit' END AS side,
+       entry.amount_yer, j.currency, j.beneficiary_role
+FROM wlt.wallet_funding_journal j
+CROSS JOIN LATERAL (VALUES
+    ('funding_clearing'::text, 'debit'::text, j.amount_yer-j.provider_fee_yer),
+    ('platform_cash_in_provider_fee_expense', 'debit', j.provider_fee_yer),
+    (CASE j.beneficiary_role WHEN 'customer' THEN 'customer_wallet_liability'
+                            WHEN 'captain' THEN 'captain_personal_funding_liability' END,
+        'credit', j.amount_yer)
+) AS entry(account,side,amount_yer)
+WHERE entry.amount_yer > 0;
 
-CREATE OR REPLACE VIEW wlt.customer_wallet_balances AS
-SELECT actor_id, sum(CASE side WHEN 'credit' THEN amount_yer ELSE -amount_yer END) AS balance_yer
-FROM wlt.customer_funding_entries WHERE account = 'customer_wallet_liability'
-GROUP BY actor_id;
+CREATE VIEW wlt.wallet_funding_balances AS
+SELECT beneficiary_role, actor_id,
+       sum(CASE side WHEN 'credit' THEN amount_yer ELSE -amount_yer END) AS balance_yer
+FROM wlt.wallet_funding_entries
+WHERE account IN ('customer_wallet_liability','captain_personal_funding_liability')
+GROUP BY beneficiary_role, actor_id;
 
-CREATE OR REPLACE VIEW wlt.customer_funding_history WITH (security_barrier = true) AS
+CREATE VIEW wlt.customer_wallet_balances AS
+SELECT actor_id, balance_yer FROM wlt.wallet_funding_balances
+WHERE beneficiary_role='customer';
+
+-- Private owner projection; not a payout entitlement or spendable COD cover.
+-- A serving contract and the complete hold/consumption model are separate.
+CREATE VIEW wlt.captain_personal_funding_balances AS
+SELECT actor_id, balance_yer FROM wlt.wallet_funding_balances
+WHERE beneficiary_role='captain';
+
+CREATE VIEW wlt.customer_funding_history WITH (security_barrier = true) AS
 SELECT actor_id, funding_id, amount_yer, posted_at, reverses_funding_id
-FROM wlt.customer_funding_journal;
+FROM wlt.wallet_funding_journal
+WHERE beneficiary_role='customer';

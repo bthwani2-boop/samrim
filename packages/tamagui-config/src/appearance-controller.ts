@@ -21,6 +21,10 @@ export type AppearanceStorage = {
 };
 
 type SaveState = "idle" | "saving" | "unconfirmed" | "failed";
+type StorageKnowledge =
+  | { kind: "unknown" }
+  | { kind: "confirmed"; preference: ThemePreference }
+  | { kind: "uncertain"; fallback: ThemePreference | undefined };
 const storageDeadlineMs = 20_000;
 
 export type MobileAppearanceSnapshot = {
@@ -33,9 +37,19 @@ export type MobileAppearanceSnapshot = {
 
 export type MobileAppearanceController = ReturnType<typeof createMobileAppearanceController>;
 
-// App-scoped durable state and write ownership survive preference surface navigation.
-export function createMobileAppearanceController({ storage, key, appearance }: { storage: AppearanceStorage; key: string; appearance: AppearancePort }) {
+// App-scoped storage authority and the native write queue outlive preference screens.
+export function createMobileAppearanceController({ storage, key, appearance }: {
+  storage: AppearanceStorage;
+  key: string;
+  appearance: AppearancePort;
+}) {
   let systemScheme = appearance.getColorScheme();
+  let knowledge: StorageKnowledge = { kind: "unknown" };
+  let observation: Promise<ThemePreference | undefined> | undefined;
+  let writeTail: Promise<void> = Promise.resolve();
+  let pendingWrite: Promise<void> | undefined;
+  let revision = 0;
+  let mounted: object | undefined;
   const listeners = new Set<() => void>();
 
   function snapshotFor(preference: ThemePreference, ready: boolean, saveState: SaveState): MobileAppearanceSnapshot {
@@ -44,12 +58,6 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   let snapshot = snapshotFor("system", false, "idle");
-  let confirmedPreference: ThemePreference | undefined;
-  let baselineRead: Promise<ThemePreference | undefined> | undefined;
-  let mounted: object | undefined;
-  let revision = 0;
-  let writeTail: Promise<void> = Promise.resolve();
-  let pendingWrite: Promise<void> | undefined;
 
   function publish(preference: ThemePreference, ready: boolean, saveState: SaveState, applyNative = false) {
     snapshot = snapshotFor(preference, ready, saveState);
@@ -58,15 +66,22 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
     for (const listener of listeners) listener();
   }
 
+  function fallbackPreference(): ThemePreference | undefined {
+    switch (knowledge.kind) {
+      case "confirmed": return knowledge.preference;
+      case "uncertain": return knowledge.fallback;
+      case "unknown": return undefined;
+    }
+  }
+
   async function observePreference(): Promise<ThemePreference | undefined> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const expires = performance.now() + storageDeadlineMs;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const expired = new Promise<undefined>(resolve => {
+      const timeout = new Promise<undefined>(resolve => {
         timer = setTimeout(() => resolve(undefined), storageDeadlineMs);
       });
-      const stored = await Promise.race([expired, storage.getItem(key)]);
-      // A retired observation cannot confirm the default or update a later intent.
+      const stored = await Promise.race([timeout, storage.getItem(key)]);
       if (stored === undefined || performance.now() >= expires) return undefined;
       return isThemePreference(stored) ? stored : "system";
     } catch {
@@ -76,45 +91,57 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
     }
   }
 
-  function readBaseline(): Promise<ThemePreference | undefined> {
-    if (confirmedPreference !== undefined) return Promise.resolve(confirmedPreference);
-    baselineRead ??= observePreference().then(preference => {
-      confirmedPreference ??= preference;
-      return confirmedPreference;
+  // A read may provide a presentation fallback, but cannot certify a failed
+  // native write. Android SharedPreferences may expose a changed in-memory
+  // value before disk persistence and may report failure after a successful write.
+  function readFallback(): Promise<ThemePreference | undefined> {
+    const known = fallbackPreference();
+    if (known !== undefined) return Promise.resolve(known);
+    observation ??= observePreference().then(preference => {
+      if (preference !== undefined && fallbackPreference() === undefined) {
+        knowledge = knowledge.kind === "uncertain"
+          ? { kind: "uncertain", fallback: preference }
+          : { kind: "confirmed", preference };
+      }
+      return fallbackPreference();
     }).finally(() => {
-      baselineRead = undefined;
+      observation = undefined;
     });
-    return baselineRead;
+    return observation;
   }
 
   async function restore() {
     if (!mounted || snapshot.ready) return;
-    const preference = await readBaseline();
+    const preference = await readFallback();
     if (!mounted || snapshot.ready) return;
     publish(preference ?? "system", true, "idle", true);
   }
 
   async function settleWrite(write: Promise<void>, intent: number, preference: ThemePreference) {
-    // Native storage cannot be cancelled. The deadline changes presentation only,
-    // never releases the writer or implies that the attempted mutation failed.
+    // A timeout changes presentation, not physical write ownership. The queue
+    // remains exclusive until the native promise actually settles.
     const timer = setTimeout(() => {
       if (intent === revision) publish(preference, true, "unconfirmed");
     }, storageDeadlineMs);
     try {
       try {
         await write;
-        confirmedPreference = preference;
       } catch (error) {
+        // Preserve the last known presentation but retire its persistence
+        // receipt. Even a selection of that same value must now write again.
+        knowledge = { kind: "uncertain", fallback: fallbackPreference() };
         if (intent === revision) {
-          const baseline = await readBaseline();
+          const fallback = await readFallback();
           if (intent === revision) {
             pendingWrite = undefined;
-            publish(baseline ?? "system", true, "failed", true);
+            publish(fallback ?? "system", true, "failed", true);
           }
         }
         throw error;
       }
 
+      // Only a successful native write restores a retired persistence receipt.
+      knowledge = { kind: "confirmed", preference };
       if (intent === revision) {
         pendingWrite = undefined;
         publish(preference, true, "idle");
@@ -127,8 +154,10 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   async function setPreference(preference: ThemePreference) {
     if (!mounted) throw new Error("Appearance controller not mounted");
     if (!isThemePreference(preference)) throw new Error("Invalid theme preference");
-    if (snapshot.ready && snapshot.preference === preference &&
-        (pendingWrite || confirmedPreference === preference)) return pendingWrite;
+    if (snapshot.ready && snapshot.preference === preference) {
+      if (pendingWrite) return pendingWrite;
+      if (knowledge.kind === "confirmed" && knowledge.preference === preference) return;
+    }
 
     const intent = ++revision;
     const write = writeTail.then(() => storage.setItem(key, preference));

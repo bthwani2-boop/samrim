@@ -8,14 +8,19 @@ const rowLimit = 5000;
 export async function readCatalogCsv(
   file: Pick<Blob, "size" | "stream">,
   signal: AbortSignal,
+  checkpoint?: () => void,
 ): Promise<{ source: string; bytes: Uint8Array<ArrayBuffer> }> {
+  const current = () => {
+    signal.throwIfAborted();
+    checkpoint?.();
+  };
   const size = file.size;
   if (!Number.isSafeInteger(size) || size <= 0 || size > csvPreviewByteLimit) {
     throw new Error("CSV_LIMIT");
   }
-  signal.throwIfAborted();
-  // Native File.slice reads the complete file synchronously; use one bounded
-  // stream instead. The caller owns the review deadline.
+  current();
+  // Use one bounded stream. The enclosing review owns the budget; check it
+  // during file reads too, not only after a stream finally reaches EOF.
   const reader = file.stream().getReader();
   let completed = false;
   let cancellationStarted = false;
@@ -30,9 +35,9 @@ export async function readCatalogCsv(
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (;;) {
-      signal.throwIfAborted();
+      current();
       const chunk = await reader.read();
-      signal.throwIfAborted();
+      current();
       if (chunk.done) {
         completed = true;
         break;
@@ -42,14 +47,16 @@ export async function readCatalogCsv(
       offset += chunk.value.byteLength;
     }
     if (offset !== size) throw new Error("CSV_FORMAT");
+    let source: string;
     try {
       // Preserve the decoded code points and original bytes. CSV framing,
       // including its single optional leading BOM, belongs to the parser.
-      const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      return { source, bytes };
+      source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
       throw new Error("CSV_FORMAT");
     }
+    current();
+    return { source, bytes };
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -65,13 +72,18 @@ type PreviewRow = Readonly<{
   editableDraft?: MerchantCatalogOffer;
 }>;
 
+export function trimCatalogLookupName(name: string): string {
+  // DSH looks up names with PostgreSQL btrim, which removes only spaces.
+  return name.replace(/^ +| +$/gu, "");
+}
+
 export function catalogImportNameKey(name: string): string {
-  return name.trim().normalize("NFC").toLowerCase();
+  return trimCatalogLookupName(name).normalize("NFC").toLowerCase();
 }
 
 export function previewCatalogCsv(input: string): PreviewRow[] {
   if (input.length > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
-  if (input.includes("\u0000") || input.includes("\uFFFD")) throw new Error("CSV_FORMAT");
+  if (input.includes("\u0000")) throw new Error("CSV_FORMAT");
 
   const rows: string[][] = [];
   let row: string[] = [];
@@ -136,7 +148,7 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
     if (key) names.set(key, (names.get(key) ?? 0) + 1);
   }
   return records.map(([rawName = "", rawPrice = "", rawStock = ""], i) => {
-    const name = rawName.trim();
+    const name = trimCatalogLookupName(rawName);
     const priceYer = rawPrice.trim();
     const stockUnits = rawStock.trim();
     const valid = records[i]?.length === 3 && /^[0-9]{1,10}$/.test(stockUnits) &&
@@ -159,8 +171,8 @@ export function createCatalogImportSource(input: string, sourceSha256: string) {
   });
 }
 
-export function isCatalogImportDraft(offer: MerchantCatalogOffer): boolean {
-  return offer.published === false && offer.available === false && offer.productActive === false &&
+export function isEditableCatalogDraft(offer: MerchantCatalogOffer): boolean {
+  return offer.productScope !== "SHARED" && offer.published === false && offer.available === false && offer.productActive === false &&
     offer.variantSellable === false && offer.requiredAttributesValid === false &&
     Number.isSafeInteger(offer.draftVersion) && offer.draftVersion >= 1 &&
     offer.draftVersion < Number.MAX_SAFE_INTEGER;
@@ -178,7 +190,7 @@ export async function reviewCatalogImportRows(
     const previous = existing.get(name);
     existing.set(name, previous ? { count: previous.count + 1 } : {
       count: 1, priceYer: offer.priceYer, stockUnits: offer.stockUnits, published: offer.published,
-      ...(isCatalogImportDraft(offer) ? { draft: offer } : {}),
+      ...(isEditableCatalogDraft(offer) ? { draft: offer } : {}),
     });
   }
   return rows.map(row => {

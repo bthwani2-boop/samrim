@@ -648,3 +648,65 @@ test("failed save recovery cannot wait forever for an unavailable baseline", asy
     unmount();
   }
 });
+
+test("a rejected native write invalidates the prior persistence receipt; selecting the restored choice must write again", async () => {
+  for (const persistedDespiteRejection of [false, true]) {
+    let stored = "light";
+    let visible = stored;
+    const writes = [];
+    const { controller, unmount } = harness({
+      getItem: () => visible,
+      setItem(_, value) {
+        writes.push(value);
+        visible = value;
+        if (value === "dark") {
+          if (persistedDespiteRejection) stored = value;
+          throw new Error("native commit outcome uncertain");
+        }
+        stored = value;
+      },
+    });
+    try {
+      await controller.restore();
+      await assert.rejects(controller.setPreference("dark"), /outcome uncertain/);
+      assert.equal(controller.getSnapshot().preference, "light");
+      assert.equal(controller.getSnapshot().saveState, "failed");
+      assert.equal(controller.canSelectPreference(), true);
+      await controller.setPreference("light");
+      assert.deepEqual(writes, ["dark", "light"]);
+      assert.equal(visible, "light");
+      assert.equal(stored, "light");
+      assert.equal(controller.getSnapshot().saveState, "idle");
+      await controller.setPreference("light");
+      assert.deepEqual(writes, ["dark", "light"], "confirmed no-op must still avoid a redundant write");
+    } finally {
+      unmount();
+    }
+  }
+});
+
+test("readback after an uncertain first write is a fallback, not a persistence receipt", async () => {
+  let stored = "light";
+  let visible = stored;
+  let writes = 0;
+  const { controller, unmount } = harness({
+    getItem: () => visible,
+    setItem(_, value) {
+      visible = value;
+      if (++writes === 1) throw new Error("uncertain first write");
+      stored = value;
+    },
+  });
+  try {
+    await assert.rejects(controller.setPreference("dark"), /uncertain first write/);
+    assert.equal(controller.getSnapshot().preference, "dark");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.equal(stored, "light");
+    await controller.setPreference("dark");
+    assert.equal(stored, "dark");
+    assert.equal(writes, 2);
+    assert.equal(controller.getSnapshot().saveState, "idle");
+  } finally {
+    unmount();
+  }
+});

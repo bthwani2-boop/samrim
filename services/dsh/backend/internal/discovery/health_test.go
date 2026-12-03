@@ -179,7 +179,7 @@ func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 	if !ok || len(items) != 0 || body["revision"] != float64(0) {
 		t.Fatalf("fresh empty owner projection changed: %v", body)
 	}
-	for _, relation := range []string{"service_cities", "verticals", "stores", "products", "variants", "offers",
+	for _, relation := range []string{"service_cities", "verticals", "stores", "customer_offer_states",
 		"store_operational_availability", "store_operational_weekly_hours"} {
 		t.Run("missing-"+relation, func(t *testing.T) {
 			if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+"."+relation+" RENAME TO health_missing"); err != nil {
@@ -203,13 +203,13 @@ func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 		assertHealth(t, scheduled, http.StatusOK)
 	}
 	t.Run("missing-projection-column", func(t *testing.T) {
-		if _, err := owner.DB.ExecContext(ctx, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN price_yer TO health_missing_price"); err != nil {
+		if _, err := owner.DB.ExecContext(ctx, "ALTER VIEW "+owner.Schema+".customer_offer_states RENAME COLUMN price_yer TO health_missing_price"); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
 			restore, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if _, err := owner.DB.ExecContext(restore, "ALTER TABLE "+owner.Schema+".offers RENAME COLUMN health_missing_price TO price_yer"); err != nil {
+			if _, err := owner.DB.ExecContext(restore, "ALTER VIEW "+owner.Schema+".customer_offer_states RENAME COLUMN health_missing_price TO price_yer"); err != nil {
 				t.Fatal(err)
 			}
 		})

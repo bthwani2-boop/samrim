@@ -32,16 +32,13 @@ BEGIN
                 AND pg_catalog.has_database_privilege(peer.oid, current_database(), 'CONNECT'))
         OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'S')
+            WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
                 AND (c.relowner <> current_user::regrole OR
                     CASE WHEN c.relkind = 'S'
                         THEN pg_catalog.has_sequence_privilege('bthwani_dsh_runtime', c.oid, 'USAGE,SELECT,UPDATE')
                         ELSE pg_catalog.has_table_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                         OR pg_catalog.has_any_column_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
                     END))
-        OR (SELECT count(*) FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = '__SCHEMA__' AND c.relkind = 'r') <> 42
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -66,7 +63,8 @@ GRANT SELECT ON
     __SCHEMA__.service_city_delivery_policies, __SCHEMA__.service_city_delivery_policy_commands,
     __SCHEMA__.verticals, __SCHEMA__.stores, __SCHEMA__.customer_favorite_stores,
     __SCHEMA__.store_profile_commands, __SCHEMA__.products, __SCHEMA__.variants,
-    __SCHEMA__.offers, __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
+    __SCHEMA__.offers, __SCHEMA__.customer_offer_states,
+    __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands, __SCHEMA__.catalog_shared_product_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
     __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands, __SCHEMA__.catalog_vertical_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
@@ -75,12 +73,15 @@ GRANT SELECT ON
     __SCHEMA__.store_operational_policy_commands, __SCHEMA__.city_fulfillment_policy_versions,
     __SCHEMA__.store_registration_terms, __SCHEMA__.store_registration_policies,
     __SCHEMA__.store_registration_commands, __SCHEMA__.store_registration_policy_commands,
-    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
+    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands, __SCHEMA__.checkout_intents, __SCHEMA__.checkout_compositions, __SCHEMA__.checkout_composition_children,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
     __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
     __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit,
     __SCHEMA__.employee_profile_changes
 TO bthwani_dsh_runtime;
+
+-- Confirmed Order records and transitions are read-only until the real owner command is admitted.
+GRANT SELECT ON __SCHEMA__.orders, __SCHEMA__.order_transitions TO bthwani_dsh_runtime;
 
 -- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
 GRANT INSERT ON
@@ -88,7 +89,7 @@ GRANT INSERT ON
     __SCHEMA__.service_city_delivery_policy_commands, __SCHEMA__.verticals,
     __SCHEMA__.stores, __SCHEMA__.customer_favorite_stores, __SCHEMA__.store_profile_commands,
     __SCHEMA__.products, __SCHEMA__.variants, __SCHEMA__.offers,
-    __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands,
+    __SCHEMA__.catalog_draft_commands, __SCHEMA__.catalog_draft_edit_commands, __SCHEMA__.catalog_shared_product_commands,
     __SCHEMA__.catalog_import_runs, __SCHEMA__.catalog_import_outcomes,
     __SCHEMA__.catalog_categories, __SCHEMA__.catalog_category_commands, __SCHEMA__.catalog_vertical_commands,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_weekly_hours,
@@ -97,7 +98,7 @@ GRANT INSERT ON
     __SCHEMA__.store_operational_policy_commands, __SCHEMA__.city_fulfillment_policy_versions,
     __SCHEMA__.store_registration_terms, __SCHEMA__.store_registration_policies,
     __SCHEMA__.store_registration_commands, __SCHEMA__.store_registration_policy_commands,
-    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands,
+    __SCHEMA__.customer_carts, __SCHEMA__.customer_cart_lines, __SCHEMA__.customer_cart_commands, __SCHEMA__.checkout_intents, __SCHEMA__.checkout_compositions, __SCHEMA__.checkout_composition_children,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
     __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
     __SCHEMA__.captain_interest, __SCHEMA__.employee_registration_audit,
@@ -110,7 +111,7 @@ ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 -- Mutable owner state. Command and audit rows remain append-only.
 GRANT UPDATE ON
     __SCHEMA__.public_revision, __SCHEMA__.service_city_delivery_policies,
-    __SCHEMA__.stores, __SCHEMA__.products, __SCHEMA__.offers,
+    __SCHEMA__.stores,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_limits,
     __SCHEMA__.store_registration_policies, __SCHEMA__.customer_carts,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing, __SCHEMA__.captain_interest
@@ -119,6 +120,8 @@ TO bthwani_dsh_runtime;
 -- Row locks require UPDATE on at least one column.
 GRANT UPDATE (active) ON __SCHEMA__.service_cities, __SCHEMA__.verticals TO bthwani_dsh_runtime;
 GRANT UPDATE (sellable) ON __SCHEMA__.variants TO bthwani_dsh_runtime;
+GRANT UPDATE (name,active) ON __SCHEMA__.products TO bthwani_dsh_runtime;
+GRANT UPDATE (published,available,price_yer,stock_units,draft_version) ON __SCHEMA__.offers TO bthwani_dsh_runtime;
 GRANT UPDATE (version) ON __SCHEMA__.store_registration_terms TO bthwani_dsh_runtime;
 GRANT UPDATE (display_name, department, job_title, profile_version) ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 
@@ -127,3 +130,16 @@ GRANT UPDATE (name,active,version) ON __SCHEMA__.catalog_categories TO bthwani_d
 -- Only replaceable relationship collections may be deleted.
 GRANT DELETE ON __SCHEMA__.customer_favorite_stores, __SCHEMA__.customer_cart_lines,
     __SCHEMA__.store_operational_weekly_hours TO bthwani_dsh_runtime;
+
+-- Explicit grants above define the serving inventory. A missing named relation
+-- fails its GRANT, and an unexpected readable relation must not be provisioned.
+DO $coverage$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
+            AND NOT pg_catalog.has_table_privilege('bthwani_dsh_runtime', c.oid, 'SELECT')) THEN
+        RAISE EXCEPTION 'DSH runtime read grants do not cover the canonical serving relations';
+    END IF;
+END;
+$coverage$;

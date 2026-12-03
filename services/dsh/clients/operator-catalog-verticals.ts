@@ -1,7 +1,8 @@
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
+import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
+import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CatalogVertical { id: string; active: boolean; version: number }
@@ -19,18 +20,8 @@ export function parseCatalogVerticalPage(value: unknown, actor: string, after = 
   const v = ownerRecord(value);
   if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) ||
       !v || !exactOwnerKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) || v.actorId !== actor) return;
-  const list = ownerList(v.items, 20);
-  if (!list) return;
-  const items: CatalogVertical[] = [];
-  let previous = after;
-  for (const raw of list) {
-    const item = parseVertical(raw);
-    if (!item || item.id <= previous) return;
-    items.push(item);
-    previous = item.id;
-  }
-  if (Object.hasOwn(v, "nextCursor") && (items.length !== 20 || v.nextCursor !== previous)) return;
-  return { actorId: actor, items, ...(typeof v.nextCursor === "string" ? { nextCursor: v.nextCursor } : {}) };
+  const page = catalogPageItems(v, after, parseVertical);
+  return page && { actorId: actor, ...page };
 }
 export function prepareCatalogVerticalChange(id: string, input: unknown): CatalogVerticalChange | undefined {
   const v = ownerRecord(input);
@@ -38,8 +29,7 @@ export function prepareCatalogVerticalChange(id: string, input: unknown): Catalo
       typeof v.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(v.operationId) ||
       typeof v.expectedVersion !== "number" || !Number.isSafeInteger(v.expectedVersion) || v.expectedVersion < 0 ||
       v.expectedVersion >= Number.MAX_SAFE_INTEGER || typeof v.active !== "boolean" ||
-      typeof v.reason !== "string" || v.reason.length === 0 || [...v.reason].length > 500 ||
-      /^[\p{White_Space}]|[\p{White_Space}]$|[\p{Cc}\p{Cs}]/u.test(v.reason)) return;
+      !catalogText(v.reason, 500)) return;
   return { operationId: v.operationId, expectedVersion: v.expectedVersion, active: v.active, reason: v.reason };
 }
 export function parseCatalogVerticalReceipt(value: unknown, actor: string, id: string, input: CatalogVerticalChange): CatalogVerticalReceipt | undefined {

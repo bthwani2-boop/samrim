@@ -17,13 +17,15 @@ const apps = [
 
 for (const [key, slug, packageName, easId] of apps) {
   test(`${key} uses its registered native and EAS identity without mock APIs`, () => {
-    const value = defineBthwaniExpoApp(key, { web: true });
+    const web = key !== "app-captain";
+    const value = defineBthwaniExpoApp(key, { web });
     assert.equal(value.slug, slug);
     assert.equal(value.android.package, packageName);
     assert.equal(value.ios.bundleIdentifier, packageName);
     assert.equal(value.extra.eas.projectId, easId);
     assert.equal(value.extra.sourceRepo, "samrim");
-    assert.deepEqual(value.platforms, ["ios", "android", "web"]);
+    assert.deepEqual(value.platforms, web ? ["ios", "android", "web"] : ["ios", "android"]);
+    assert.deepEqual(value.web, web ? { bundler: "metro", output: "server", favicon: value.icon } : undefined);
     assert.equal(value.updates.url, `https://u.expo.dev/${easId}`);
     assert.equal(value.runtimeVersion.policy, "appVersion");
     assert.ok(!Object.hasOwn(value, "entryPoint"), "package main is the only Expo entry owner");

@@ -86,20 +86,37 @@ function validReason(value: unknown): value is string {
     !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
 }
 
+const decisionFields = ["version", "proposalOperationId", "decision", "reason"] as const;
+
+function admitDecisionTerms<D extends Decision>(fields: Record<string, unknown>, choices: readonly D[]): Omit<AgreementDecisionInput<D>, "operationId"> {
+  const { version, proposalOperationId, decision, reason } = fields;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
+      !fundingIdValid(proposalOperationId) || !agreementMember(decision, choices) || !validReason(reason)) {
+    throw new WltDecisionError("NOT_SENT", 400);
+  }
+  return Object.freeze({ version, proposalOperationId, decision, reason });
+}
+
 function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
-    const { version, proposalOperationId, operationId, decision, reason } = exactRecord(
-      input, ["version", "proposalOperationId", "operationId", "decision", "reason"],
-    );
-    if (typeof version === "number" && Number.isSafeInteger(version) && version >= 1 &&
-      fundingIdValid(proposalOperationId) && fundingIdValid(operationId) &&
-      agreementMember(decision, choices) && validReason(reason)) {
-      return { version, proposalOperationId, operationId, decision, reason };
-    }
+    const fields = exactRecord(input, [...decisionFields, "operationId"]);
+    const terms = admitDecisionTerms(fields, choices);
+    const { operationId } = fields;
+    if (!fundingIdValid(operationId)) throw new WltDecisionError("NOT_SENT", 400);
+    return Object.freeze({ ...terms, operationId });
   } catch {
-    // A rejected field is never serialized or sent.
+    throw new WltDecisionError("NOT_SENT", 400);
   }
-  throw new WltDecisionError("NOT_SENT", 400);
+}
+
+// Freeze the admitted decision before asynchronous recovery can compute its
+// fingerprint or resolve the operation ID of an interrupted command.
+export function prepareMerchantAgreementDecisionDraft(input: unknown): Omit<AgreementDecisionInput<MerchantDecision>, "operationId"> {
+  try {
+    return admitDecisionTerms(exactRecord(input, decisionFields), ["ACCEPTED", "DECLINED"]);
+  } catch {
+    throw new WltDecisionError("NOT_SENT", 400);
+  }
 }
 
 export function prepareMerchantAgreementDecision(input: unknown): AgreementDecisionInput<MerchantDecision> {

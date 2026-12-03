@@ -2,7 +2,7 @@
 
 import { Button } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { notifyOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
+import { notifyOperatorSessionChanged, readLockedOperatorBrowserSession, withOperatorBrowserSession } from "../session/operator-browser-session";
 
 type PasskeyOptions = {
   ceremonyId: string;
@@ -38,19 +38,7 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
     setBusy(true);
     setMessage("");
     try {
-      const response = await withOperatorBrowserSession(() => fetch("/api/auth/session", {
-        method: "GET", credentials: "same-origin", cache: "no-store",
-      }));
-      if (response.status === 401) {
-        // The session endpoint has confirmed denial. Re-evaluate the entry on the server.
-        window.location.replace("/");
-        return;
-      }
-      if (!response.ok) throw new Error("تعذّر تأكيد استعادة الجلسة لدى Identity. لا تبدأ دخولًا جديدًا قبل التحقق.");
-      const session = await response.json() as { authenticated?: boolean; role?: string };
-      if (session.authenticated !== true || session.role !== "operator") {
-        throw new Error("الجلسة غير مخوّلة لدور المشغّل.");
-      }
+      await withOperatorBrowserSession(readLockedOperatorBrowserSession);
       // Server-rendered entry still checks every current workspace permission.
       window.location.replace("/");
     } catch (error) {
@@ -121,14 +109,7 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
           throw new Error("لم تتمكن Identity من إكمال التحقق الآمن. الجلسة غير مفعّلة.");
         }
         if (!resultResponse.ok) throw new Error("فشل إثبات مفتاح المرور المسجّل للمشغّل.");
-        const readback = await fetch("/api/auth/session", {
-          method: "GET",
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        if (!readback.ok) throw new Error("تعذر التحقق من استمرار الجلسة لدى Identity.");
-        const session = await readback.json() as { authenticated?: boolean; role?: string };
-        if (session.authenticated !== true || session.role !== "operator") {
+        if (!await readLockedOperatorBrowserSession()) {
           throw new Error("الجلسة غير مخوّلة لدور المشغّل.");
         }
         // A new document request resolves the current server-side workspace grants.

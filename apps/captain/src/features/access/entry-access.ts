@@ -13,10 +13,14 @@ type Port = Readonly<{
   verify: typeof verifyCaptainCode;
   leave: typeof leaveCaptainAdmission;
 }>;
+type EntryOperation = "read" | "request" | "verify" | "leave";
+type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |
+  Readonly<{ kind: "operation"; operation: EntryOperation; cause: unknown }>;
+
 export type EntryAccess = Readonly<{
   admission: Admission | null;
   busy: boolean;
-  error: unknown;
+  error: EntryFailure | null;
   phone: string;
   ticket: string;
   code: string;
@@ -29,6 +33,39 @@ const disabled: EntryAccess = Object.freeze({
   ...initial, admission: Object.freeze({ enabled: false, standingReady: false, recoveryRequired: false, session: null }),
 });
 type Outcome = { change: Partial<EntryAccess>; expiresAt?: number; reconcile?: { actor?: string } };
+
+export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
+  if (!error) return "";
+  if (error.kind === "input") return error.field === "phone"
+    ? "أدخل رقم هاتف يمنيًا صالحًا."
+    : "أدخل رمز التحقق المكوّن من ستة أرقام.";
+  const { cause, operation } = error;
+  if (cause instanceof IdentityClientError) {
+    switch (cause.code) {
+      case "CAPTAIN_NOT_APPROVED": return "أهلية الكابتن غير معتمدة لدى بثواني.";
+      case "CAPTAIN_NOT_ACTIVE": return "حساب الكابتن موقوف أو غير نشط.";
+      case "VERIFICATION_REQUIRED": return "يلزم التحقق من الهوية أولًا.";
+      case "PHONE_CHALLENGE_LIMIT": return cause.retryAfterSeconds === undefined
+        ? "انتظر قليلًا قبل طلب رمز آخر."
+        : `يمكنك طلب رمز جديد بعد ${cause.retryAfterSeconds} ثانية.`;
+      case "OPERATION_RESULT_UNKNOWN": return "نتيجة العملية غير مؤكدة. تحقق من حالة الحساب قبل إعادة المحاولة.";
+      case "PHONE_CHALLENGE_CONSUMED": return "استخدمت خدمة الهوية الرمز بالفعل، لكن تعذّر إكمال دخول الكابتن. اطلب رمزًا جديدًا.";
+      case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة أو تحقق غير مكتمل. سجّل الخروج أو أعد التحقق من حالة الحساب قبل طلب رمز آخر.";
+      case "CAPTAIN_CONTEXT_CHANGED": return "تغيّرت جلسة الكابتن. أعد التحقق من الحساب الحالي قبل أي إجراء.";
+      case "UNAUTHORIZED": return operation === "verify"
+        ? "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا."
+        : "انتهت الجلسة أو لم يتم التحقق منها.";
+      case "INVALID_REQUEST": return operation === "request" ? "تحقّق من رقم الهاتف وأعد المحاولة."
+        : operation === "verify" ? "تحقّق من رمز التحقق وأعد المحاولة."
+        : "تعذّر قبول طلب الجلسة. أعد التحقق من حالة الحساب.";
+    }
+  }
+  if (cause instanceof CaptainStandingError) {
+    if (cause.code === "OPERATION_RESULT_UNKNOWN") return "نتيجة تسجيل طلب الكابتن غير مؤكدة؛ قد يكون DSH حفظه. تحقق من حالة الطلب لدى المشغّل قبل إعادة التقديم.";
+    if (cause.code === "CAPTAIN_NOT_ELIGIBLE") return "طلب الكابتن غير معتمد أو تم تعليق الأهلية.";
+  }
+  return "تعذّر التحقق من حساب الكابتن. أعد المحاولة عند استقرار الاتصال.";
+}
 
 // Entry owns the unsubmitted phone form and presentation, not credentials.
 export function createCaptainEntryAccess(port: Port, native: boolean) {
@@ -77,7 +114,7 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
       ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code);
   }
 
-  function run(visit: object, kind: "read" | "request" | "verify" | "leave",
+  function run(visit: object, kind: EntryOperation,
     task: (signal: AbortSignal) => Promise<Outcome>, withdraw = false, resetForm = false) {
     return lifetime.run(visit, {
       timeout: 20_000,
@@ -96,7 +133,7 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
         const next = { ...snapshot, ...change, busy: false };
         if (expiresAt !== undefined) {
           if (expiresAt <= Date.now()) {
-            publish({ ...initial, error: new IdentityClientError(401, "UNAUTHORIZED") });
+            publish({ ...initial, error: { kind: "operation", operation: kind, cause: new IdentityClientError(401, "UNAUTHORIZED") } });
             return;
           }
           lifetime.scheduleExpiry(visit, expiresAt, () => {
@@ -108,15 +145,15 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
       failure(error) {
         if (kind === "read" || kind === "leave" || consumed(error)) {
           lifetime.clearExpiry();
-          update({ admission: null, ticket: "", code: "", pending: false, busy: false, error });
+          update({ admission: null, ticket: "", code: "", pending: false, busy: false, error: { kind: "operation", operation: kind, cause: error } });
         } else {
-          update({ busy: false, error });
+          update({ busy: false, error: { kind: "operation", operation: kind, cause: error } });
         }
       },
       timeoutReached() {
         lifetime.clearExpiry();
-        publish({ ...initial, error: new IdentityClientError(0,
-          kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") });
+        publish({ ...initial, error: { kind: "operation", operation: kind, cause: new IdentityClientError(0,
+          kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") } });
       },
     });
   }
@@ -155,27 +192,28 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
       if (visit && !lifetime.busy() && getSnapshot() === expected) void read(visit);
     },
     setPhone(expected: EntryAccess, value: string) {
-      if (lifetime.capture() && !lifetime.busy() && isGuest(snapshot) && snapshot.admission === expected.admission && !snapshot.ticket) update({ phone: value });
+      if (lifetime.capture() && !lifetime.busy() && isGuest(snapshot) && snapshot.admission === expected.admission && !snapshot.ticket) update({ phone: value, error: snapshot.error?.kind === "input" ? null : snapshot.error });
     },
     setCode(expected: EntryAccess, value: string) {
       if (lifetime.capture() && !lifetime.busy() && isGuest(snapshot) && snapshot.admission === expected.admission &&
-        snapshot.ticket && snapshot.ticket === expected.ticket) update({ code: value });
+        snapshot.ticket && snapshot.ticket === expected.ticket) update({ code: value, error: snapshot.error?.kind === "input" ? null : snapshot.error });
     },
     editPhone(expected: EntryAccess) {
-      if (canAct(expected) && isGuest(expected) && expected.ticket) update({ ticket: "", code: "" });
+      if (canAct(expected) && isGuest(expected) && expected.ticket) update({ ticket: "", code: "", error: null });
     },
     requestCode(expected: EntryAccess) {
       const visit = canAct(expected);
       if (!visit || !isGuest(expected) || !expected.admission?.standingReady || expected.ticket) return;
       const phone = normalizeYemeniMobile(expected.phone);
-      if (!phone) return;
+      if (!phone) { update({ error: { kind: "input", field: "phone" } }); return; }
       void run(visit, "request", async signal => ({ change: {
         ticket: await port.requestCode(phone, signal), code: "", pending: false,
       } }));
     },
     verify(expected: EntryAccess) {
       const visit = canAct(expected);
-      if (!visit || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket || !/^\d{6}$/.test(expected.code)) return;
+      if (!visit || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket) return;
+      if (!/^\d{6}$/.test(expected.code)) { update({ error: { kind: "input", field: "code" } }); return; }
       void run(visit, "verify", async signal => {
         const result = await port.verify(expected.ticket, expected.code, signal);
         if (result.state === "pending") return { change: { ticket: "", code: "", pending: true } };

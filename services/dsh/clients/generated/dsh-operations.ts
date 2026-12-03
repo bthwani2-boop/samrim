@@ -1,10 +1,11 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: a78ea9b1e40d909c584675e1425749b941fafa3f4d8fd457df704fe7dc354b9c
+// Normalized OpenAPI SHA-256: c0b2df65ba5864e71a9df8785a2cd1e35fa917ab7cf69e075a23d94ec637f505
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
+  attachCurrentMerchantSharedVariant: { method: "POST", path: "/v1/stores/{storeID}/catalog/shared-offers" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
   changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
   changeMerchantEmployeeProfile: { method: "PATCH", path: "/v1/stores/{storeID}/employees/{id}" },
@@ -13,6 +14,7 @@ export const dshOperations = {
   changeOperatorCatalogVertical: { method: "PUT", path: "/v1/operators/verticals/{verticalID}" },
   changeOperatorStoreRegistrationPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
   createCurrentMerchantCatalogDraft: { method: "POST", path: "/v1/stores/{storeID}/catalog" },
+  createOperatorSharedCatalogDraft: { method: "POST", path: "/v1/operators/verticals/{verticalID}/shared-products" },
   dshHealth: { method: "GET", path: "/health" },
   estimateCurrentCustomerCartMerchandise: { method: "GET", path: "/v1/carts/{storeID}/merchandise-estimate" },
   estimatePublicOffer: { method: "GET", path: "/v1/public/stores/{id}/offers/{offerId}/estimate" },
@@ -45,7 +47,9 @@ export const dshOperations = {
   listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
   listCurrentCustomerCarts: { method: "GET", path: "/v1/carts" },
+  listCurrentCustomerCheckoutIntents: { method: "GET", path: "/v1/carts/{storeID}/checkout-intents" },
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
+  listCurrentMerchantSharedVariants: { method: "GET", path: "/v1/stores/{storeID}/catalog/shared-variants" },
   listCurrentMerchantStoreCatalog: { method: "GET", path: "/v1/stores/{storeID}/catalog" },
   listCurrentMerchantStores: { method: "GET", path: "/v1/stores/mine" },
   listMarketplaceOffers: { method: "GET", path: "/v1/public/offers" },
@@ -55,6 +59,7 @@ export const dshOperations = {
   listOperatorCaptainStandings: { method: "GET", path: "/v1/operators/captains" },
   listOperatorCatalogCategories: { method: "GET", path: "/v1/operators/verticals/{verticalID}/categories" },
   listOperatorCatalogVerticals: { method: "GET", path: "/v1/operators/verticals" },
+  listOperatorSharedCatalogProducts: { method: "GET", path: "/v1/operators/verticals/{verticalID}/shared-products" },
   listOperatorStorePublicationReview: { method: "GET", path: "/v1/operators/cities/{cityID}/store-publication-review/{relation}" },
   listOperatorStoreRegistrationPolicyHistory: { method: "GET", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history" },
   listPublicCities: { method: "GET", path: "/v1/public/cities" },
@@ -64,9 +69,13 @@ export const dshOperations = {
   markCurrentActorNotificationRead: { method: "POST", path: "/v1/actors/me/notifications/{eventId}/read" },
   markOperatorCaptainInterestContacted: { method: "PATCH", path: "/v1/operators/captain-interest/{id}/contact" },
   previewCityDeliveryPolicy: { method: "POST", path: "/v1/operators/cities/{cityID}/delivery-policy/preview" },
+  readCurrentCustomerCheckoutComposition: { method: "GET", path: "/v1/customers/me/multi-store-checkouts/{operationID}" },
+  readCurrentCustomerCheckoutIntent: { method: "GET", path: "/v1/carts/{storeID}/checkout-intents/{operationID}" },
   readCurrentMerchantCatalogDraftHistory: { method: "GET", path: "/v1/stores/{storeID}/catalog/{offerID}/draft-history" },
   readCurrentMerchantInventorySummary: { method: "GET", path: "/v1/stores/{storeID}/inventory-summary" },
   readMerchantCatalogImport: { method: "GET", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
+  recordCurrentCustomerCheckoutComposition: { method: "POST", path: "/v1/customers/me/multi-store-checkouts/{operationID}" },
+  recordCurrentCustomerCheckoutIntent: { method: "POST", path: "/v1/carts/{storeID}/checkout-intents/{operationID}" },
   registerCompanyEmployee: { method: "POST", path: "/v1/operators/employees" },
   registerMerchantEmployee: { method: "POST", path: "/v1/stores/{storeID}/employees" },
   registerMerchantStore: { method: "POST", path: "/v1/stores" },

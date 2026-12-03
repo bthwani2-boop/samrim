@@ -18,6 +18,13 @@ test("private draft is visible only in its exact owner actor and Store scope", (
   assert.throws(() => parseMerchantCatalogPage(clone(page), "merchant-a", "store-b"), { message: "OWNER_RESPONSE_INVALID" });
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, storeId: "store-b" }] }, "merchant-a", "store-a"));
 });
+test("private catalog distinguishes shared identity without admitting a foreign Store offer", () => {
+  const shared = { ...offer, productScope: "SHARED" };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [shared] }, "merchant-a", "store-a").items, [shared]);
+  for (const item of [{ ...shared, productScope: "GLOBAL" }, { ...shared, storeId: "store-b" }]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [item] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  }
+});
 test("private catalog rejects invalid amounts, duplicate ids, broken cursor and unknown fields", () => {
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, priceYer: "9223372036854775808" }] }, "merchant-a", "store-a"));
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, priceYer: "001" }] }, "merchant-a", "store-a"));
@@ -157,6 +164,30 @@ const edited = {
 };
 const editedOffer = { ...draftOffer, name: edited.name, priceYer: edited.priceYer,
   stockUnits: edited.stockUnits, draftVersion: 2 };
+
+test("draft create and edit bind receipts to the owner's Unicode whitespace rules", async t => {
+  const name = "قهوة\uFEFF";
+  const inputName = `\u0085${name}\u2003`;
+  const endpoint = "http://127.0.0.1:3202";
+  const request = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(JSON.parse(init.body).name, inputName);
+    const create = init.method === "POST";
+    return Response.json({ offer: { ...(create ? draftOffer : editedOffer), name }, replay: false }, {
+      status: create ? 201 : 200, headers: { "Cache-Control": "no-store" },
+    });
+  });
+  assert.equal((await createMerchantCatalogDraft(endpoint, "store-a", fixtureBearer, { ...draftCommand, name: inputName })).offer.name, name);
+  assert.equal((await updateMerchantCatalogDraft(endpoint, "store-a", "of-new", fixtureBearer, { ...edited, name: inputName })).offer.name, name);
+  for (const invalid of ["\u0085", "ق\u0081هوة", "قهوة\uD800"]) {
+    const create = { ...draftCommand, name: invalid };
+    const edit = { ...edited, name: invalid };
+    assert.equal(validMerchantCatalogDraft(create), false);
+    assert.equal(validMerchantCatalogDraftEdit(edit), false);
+    await assert.rejects(createMerchantCatalogDraft(endpoint, "store-a", fixtureBearer, create), { code: "INVALID_STORE_DRAFT" });
+    await assert.rejects(updateMerchantCatalogDraft(endpoint, "store-a", "of-new", fixtureBearer, edit), { code: "INVALID_STORE_DRAFT" });
+  }
+  assert.equal(request.mock.callCount(), 2);
+});
 test("private merchant draft edit targets exact Store/Offer with CAS and authenticated bearer", async t => {
   let calls = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -441,4 +472,178 @@ test("catalog owner projection admits only exact database stock and revision dom
   }
   const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [terminal] }, "merchant-a", "store-a").items, [terminal]);
+});
+
+test("catalog history rejects sparse arrays instead of reporting incomplete owner history as valid", () => {
+  const history = { actorId: "merchant-a", storeId: "store-a", offerId: "of-a", entries: Array(1) };
+  assert.throws(() => parseMerchantCatalogDraftHistory(history, "merchant-a", "store-a", "of-a"), { code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("merchant catalog wire admission never invokes accessors or accepts changing owner fields", () => {
+  let reads = 0;
+  const row = { ...offer, get storeId() { reads++; return "store-a"; } };
+  assert.throws(() => parseMerchantCatalogPage({ ...page, items: [row] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(reads, 0);
+  const raw = clone(page);
+  const admitted = parseMerchantCatalogPage(raw, "merchant-a", "store-a");
+  raw.items[0].storeId = "store-b";
+  assert.equal(admitted.items[0].storeId, "store-a");
+});
+
+test("draft writers reject accessor and extra-field inputs without dispatch", async t => {
+  let reads = 0;
+  const input = { ...draftCommand, get name() { reads++; return draftCommand.name; } };
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid wire input dispatched"));
+  for (const bad of [input, { ...draftCommand, actorId: "foreign" }]) {
+    assert.equal(validMerchantCatalogDraft(bad), false);
+    await assert.rejects(createMerchantCatalogDraft("http://127.0.0.1:3202", "store-a", fixtureBearer, bad), { code: "INVALID_STORE_DRAFT" });
+  }
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("catalog read binds receipt to dispatched selectors despite caller mutation", async t => {
+  const options = { limit: 20, status: "published" };
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+    assert.match(url, /status=published/);
+    options.status = "unpublished";
+    return Response.json(page, { headers: { "Cache-Control": "no-store" } });
+  });
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, options), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+test("catalog read rejects accessor selectors without evaluating or dispatching them", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid selector dispatched"));
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, {
+    get status() { reads++; return "unpublished"; },
+  }), { code: "INVALID_REQUEST" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("prepared catalog selectors and draft commands retain the admitted request across session waits", async () => {
+  const { prepareMerchantCatalogPage, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit,
+    parseMerchantCatalogDraftResult, parseMerchantCatalogDraftEditResult } = await import("./merchant-catalog.ts");
+  const options = { status: "published", limit: 20 };
+  const create = { ...draftCommand };
+  const edit = { ...edited };
+  const captured = prepareMerchantCatalogPage("merchant-a", "store-a", options);
+  const createCommand = prepareMerchantCatalogDraft(create);
+  const editCommand = prepareMerchantCatalogDraftEdit(edit);
+  options.status = "unpublished";
+  create.priceYer = "999";
+  edit.expectedVersion = 9;
+  assert.ok(Object.isFrozen(captured) && Object.isFrozen(createCommand) && Object.isFrozen(editCommand));
+  assert.throws(() => parseMerchantCatalogPage(page, "merchant-a", "store-a", captured), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(parseMerchantCatalogDraftResult({ offer: draftOffer, replay: false }, "store-a", createCommand), { offer: draftOffer, replay: false });
+  assert.deepEqual(parseMerchantCatalogDraftEditResult({ offer: editedOffer, replay: false }, "store-a", "of-new", editCommand), { offer: editedOffer, replay: false });
+  assert.throws(() => prepareMerchantCatalogDraft({ ...create, unexpected: true }), { code: "INVALID_STORE_DRAFT" });
+  assert.throws(() => prepareMerchantCatalogDraftEdit({ ...edit, expectedVersion: 0 }), { code: "INVALID_STORE_DRAFT" });
+});
+test("catalog history rejects changing or unexpected options before owner dispatch", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid history options dispatched"));
+  for (const options of [{ get limit() { reads++; return 20; } }, { actorId: "merchant-b" }]) {
+    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", "merchant-a", fixtureBearer, options), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("catalog search preserves every admitted raw selector for DSH normalization", async t => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    seen.push(new URL(url).searchParams.get("q"));
+    return Response.json(page, { headers: { "Cache-Control": "no-store" } });
+  });
+  const terms = ["\uFEFF", "\uFEFFقهوة\uFEFF", "\u0085\u2003", " \u{1F600}%_ ", ""];
+  for (const query of terms) {
+    await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, { query });
+  }
+  await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer);
+  assert.deepEqual(seen, [...terms, null]);
+});
+
+test("draft creation rejects contradictory HTTP success receipts without retry", async t => {
+  let status = 200;
+  let replay = false;
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), draftCommand);
+    return Response.json({ offer: draftOffer, replay }, { status, headers: { "Cache-Control": "no-store" } });
+  });
+  const create = () => createMerchantCatalogDraft("http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand);
+  await assert.rejects(create, { code: "OPERATION_RESULT_UNKNOWN" });
+  status = 201; replay = true;
+  await assert.rejects(create, { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("shared variants use owner-bound keyset, never a Store peer's offer", async t => {
+  const { listMerchantSharedVariants, parseMerchantSharedCatalogPage } = await import("./merchant-catalog.ts");
+  const row = { productId:"shared-a", variantId:"variant-a", name:"Rice", offerId:null };
+  const first = { actorId:"merchant-a",storeId:"store-a",items:[row],nextCursor:"variant-a" };
+  const parse = (value,options={limit:1}) => parseMerchantSharedCatalogPage(value,"merchant-a","store-a",options);
+  const parsed = parse(first);
+  assert.deepEqual(parsed,first);
+  row.name="changed after read";
+  assert.equal(parsed.items[0].name,"Rice");
+  row.name="Rice";
+  for (const invalid of [
+    {...first,actorId:"merchant-b"}, {...first,storeId:"store-b"}, {...first,nextCursor:"other"},
+    {...first,items:[{...row,offerId:"../bad"}]}, {...first,items:[{...row,priceYer:"100"}]},
+    {...first,items:[{...row,variantId:"INVALID"}]}, {...first,items:[{...row,name:" Rice"}]},
+    {...first,items:[{...row,productId:""}]},
+    {...first,items:[{...row,offerId:"offer-a"},{...row,variantId:"variant-b",offerId:"offer-a"}],nextCursor:"variant-b"},
+  ]) assert.throws(()=>parse(invalid,{limit:invalid.items.length}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(first,{limit:1,cursor:"variant-a"}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(first,{limit:1,status:"published"}),{code:"OWNER_RESPONSE_INVALID"});
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    calls++;
+    assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-variants");
+    assert.equal(new URL(url).searchParams.get("q"),"Rice%_");
+    assert.equal(init.credentials,"omit");
+    return Response.json(first,{headers:{"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{query:"Rice%_",limit:1}),first);
+  await assert.rejects(()=>listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{status:"published"}),{code:"INVALID_REQUEST"});
+  assert.equal(calls,1);
+});
+
+test("shared attachment accepts only the original owner receipt and exact status",async t=>{
+  const {attachMerchantSharedVariant,parseMerchantSharedOfferResult,prepareMerchantSharedOffer}=await import("./merchant-catalog.ts");
+  const command={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
+  const item={...offer,productId:"shared-a",variantId:command.variantId,name:command.name,priceYer:command.priceYer,
+    stockUnits:command.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+  const body={offer:item,replay:false};
+  const parse=(v)=>parseMerchantSharedOfferResult(v,"store-a",command);
+  assert.deepEqual(parse(body),body);
+  for (const changed of [{productScope:"STORE_SCOPED"},{storeId:"store-b"},{variantId:"other"},{name:"Other"},{priceYer:"101"},
+    {stockUnits:8},{draftVersion:2},{published:true},{available:true},{productActive:false},{variantSellable:false},
+    {requiredAttributesValid:false},{productId:"INVALID"}]){
+    assert.throws(()=>parse({...body,offer:{...item,...changed}}),{code:"OPERATION_RESULT_UNKNOWN"});
+  }
+  for(const invalid of [{...command,variantId:"../x"},{...command,name:" Rice"},{...command,priceYer:"0"},{...command,extra:true}]){
+    assert.throws(()=>prepareMerchantSharedOffer(invalid),{code:"INVALID_STORE_DRAFT"});
+  }
+  let status=201,replay=false,calls=0;
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    calls++;
+    assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-offers");
+    assert.equal(init.method,"POST");
+    assert.deepEqual(JSON.parse(init.body),command);
+    return Response.json(status===409?{code:"SHARED_OFFER_EXISTS"}:{offer:item,replay},{status,headers:{"Cache-Control":"no-store"}});
+  });
+  const send=()=>attachMerchantSharedVariant("http://127.0.0.1:3202","store-a",fixtureBearer,command);
+  assert.deepEqual(await send(),body);
+  status=200;
+  await assert.rejects(send,{code:"OPERATION_RESULT_UNKNOWN"});
+  replay=true;
+  assert.deepEqual(await send(),{offer:item,replay:true});
+  status=201;
+  await assert.rejects(send,{code:"OPERATION_RESULT_UNKNOWN"});
+  status=409;
+  await assert.rejects(send,{code:"SHARED_OFFER_EXISTS"});
+  assert.equal(calls,5);
 });

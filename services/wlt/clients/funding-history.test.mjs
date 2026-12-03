@@ -221,5 +221,7 @@ test("funding accumulation rejects forged continuation boundaries and repeated k
   const good = parseCustomerFundingHistory(page([older]), nextCursor);
   assert.throws(() => mergeCustomerFundingHistory({ ...first, nextCursor: cursor }, good), { status: 502 });
   assert.throws(() => mergeCustomerFundingHistory(first, page([items[0]])), { status: 502 });
-  assert.deepEqual(mergeCustomerFundingHistory(first, page([])), page(items));
+  // The owner asserted that at least one older immutable entry exists.
+  // An empty response cannot complete this known continuation.
+  assert.throws(() => mergeCustomerFundingHistory(first, page([])), { status: 502 });
 });

@@ -2,6 +2,7 @@ import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/ds
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
+const requestBudgetMs = 20000;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type OwnerRequest = Readonly<{
   query: URLSearchParams;
@@ -54,14 +55,17 @@ async function request(method: Method, query: string, encodedActor: string | und
   const stale = () => error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
   if (signal.aborted) throw stale();
   const budget = new AbortController();
+  const cutoff = performance.now() + requestBudgetMs;
+  const expire = () => budget.abort();
   const lifetime = auth && writing ? budget.signal : AbortSignal.any([signal, budget.signal]);
-  const timer = setTimeout(() => budget.abort(), 20000);
+  const timer = setTimeout(expire, requestBudgetMs);
   let reply: Response | null = null;
   let stop!: () => void;
   const interrupted = new Promise<null>(resolve => { stop = () => resolve(null); });
   lifetime.addEventListener("abort", stop, { once: true });
   const current = () => {
     if (signal.aborted && !(auth && writing)) throw stale();
+    if (!budget.signal.aborted && performance.now() >= cutoff) expire();
     if (budget.signal.aborted) throw error(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
   };
   try {
@@ -101,6 +105,11 @@ async function request(method: Method, query: string, encodedActor: string | und
     }
     if (!value) throw invalid();
     return { status: reply.status, document: value };
+  } catch (failure) {
+    // A body read or parser may reject before returning control to current().
+    // Do not publish a concrete owner decision past the dispatch lifetime.
+    current();
+    throw failure;
   } finally {
     clearTimeout(timer);
     lifetime.removeEventListener("abort", stop);
@@ -111,13 +120,8 @@ async function request(method: Method, query: string, encodedActor: string | und
 export async function requestMerchantOwnerDocument({
   query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024, admit,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
-  if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-  let encodedActor: string;
-  try {
-    encodedActor = encodeURIComponent(actorId);
-  } catch {
-    throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-  }
+  if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  const encodedActor = encodeURIComponent(actorId);
   // Capture the wire request before waiting for another tab's credential change.
   const selector = query.toString();
   const data = change === undefined ? undefined : JSON.stringify(change);

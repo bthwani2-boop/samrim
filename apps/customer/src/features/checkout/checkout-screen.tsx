@@ -11,6 +11,7 @@ import { type CartReadState, type MerchandiseEstimateReadState, readVerifiedCart
 import { useCartForeground } from "../cart/use-cart-foreground";
 import { readCheckoutFunding } from "./checkout-funding";
 import type { CheckoutFundingState } from "./checkout-funding-state";
+import CheckoutIntentControl from "./checkout-intent-control";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
 
@@ -304,6 +305,7 @@ export default function CheckoutScreen() {
                 onDraftChange={rememberDraft} />
             ) : (
               <>
+                {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} input={null} /> : null}
                 {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>

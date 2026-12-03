@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { createCaptainEntryAccess } from "./entry-access.ts";
+import { captainEntryErrorMessage, createCaptainEntryAccess } from "./entry-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
 const guest = Object.freeze({ enabled: true, standingReady: true, recoveryRequired: false, session: null });
@@ -94,7 +94,7 @@ test("verified logout captures actor; a stale action cannot revoke replacement c
   assert.equal(h.state().admission, null);
   h.leaves[0].reject(new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED"));
   await settle();
-  assert.equal(h.state().error.code, "CAPTAIN_CONTEXT_CHANGED");
+  assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
   assert.equal(h.state().admission, null);
   h.owner.refresh(h.state());
   await h.answer(approved("captain-c"));
@@ -157,6 +157,34 @@ test("a phone proof belongs only to its focused visit and an approved receipt re
   assert.equal(h.state().phone, "");
 });
 
+test("local validation identifies phone and code errors without dispatch and clears on correction", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  h.owner.setPhone(h.state(), "bad");
+  h.owner.requestCode(h.state());
+  assert.equal(h.codes.length, 0);
+  assert.deepEqual(h.state().error, { kind: "input", field: "phone" });
+  assert.equal(captainEntryErrorMessage(h.state().error), "أدخل رقم هاتف يمنيًا صالحًا.");
+  h.owner.setPhone(h.state(), "771234567");
+  assert.equal(h.state().error, null);
+  await h.enterCode();
+  h.owner.setCode(h.state(), "bad");
+  h.owner.verify(h.state());
+  assert.equal(h.verifies.length, 0);
+  assert.deepEqual(h.state().error, { kind: "input", field: "code" });
+  assert.equal(captainEntryErrorMessage(h.state().error), "أدخل رمز التحقق المكوّن من ستة أرقام.");
+  h.owner.setCode(h.state(), "123456");
+  assert.equal(h.state().error, null);
+  h.owner.verify(h.state());
+  h.verifies[0].reject(new IdentityClientError(401, "UNAUTHORIZED"));
+  await settle();
+  assert.equal(h.state().error.kind, "operation");
+  assert.equal(h.state().error.operation, "verify");
+  assert.equal(h.state().error.cause.code, "UNAUTHORIZED");
+  assert.match(captainEntryErrorMessage(h.state().error), /الرمز غير صالح/);
+  assert.equal(h.state().ticket, "ticket");
+});
+
 test("pending application retains phone for a new proof; editing and definite code rejection stay bounded", async t => {
   const h = harness(t);
   await h.answer(guest);
@@ -186,14 +214,14 @@ test("pending application retains phone for a new proof; editing and definite co
   await settle();
   assert.equal(h.state().admission, null);
   assert.equal(h.state().ticket, "");
-  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(h.state().error.cause.code, "OPERATION_RESULT_UNKNOWN");
 });
 
 test("deadline and lost logout do not replay commands, late replies cannot revive entry", async t => {
   const h = harness(t);
   t.mock.timers.tick(20_000);
   assert.equal(h.reads[0].signal.aborted, true);
-  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().error.cause.code, "OWNER_UNAVAILABLE");
   h.reads[0].resolve(approved());
   await settle();
   assert.equal(h.state().admission, null);
@@ -202,7 +230,7 @@ test("deadline and lost logout do not replay commands, late replies cannot reviv
   h.owner.signOut(h.state());
   t.mock.timers.tick(20_000);
   assert.equal(h.leaves[0].signal.aborted, true);
-  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(h.state().error.cause.code, "OPERATION_RESULT_UNKNOWN");
   t.mock.timers.tick(30_000);
   assert.equal(h.leaves.length, 1);
   h.leaves[0].resolve();
@@ -222,7 +250,7 @@ test("read expiration and polling withdraw old actor; invalid standing or role c
   assert.equal(h.leaves.length, 0);
   await h.answer({ ...approved(), standing: { actorId: "foreign", status: "APPROVED", version: 1 } });
   assert.equal(h.state().admission, null);
-  assert.equal(h.state().error.code, "OWNER_RESPONSE_INVALID");
+  assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
   h.owner.refresh(h.state());
   await h.answer({ ...approved(), session: { ...approved().session, role: "merchant" } });
   assert.equal(h.state().admission, null);
@@ -293,7 +321,7 @@ test("interrupted phone issue, verified logout success and definite owner failur
   h.owner.requestCode(h.state());
   h.codes[1].reject(new IdentityClientError(429, "PHONE_CHALLENGE_LIMIT"));
   await settle();
-  assert.equal(h.state().error.code, "PHONE_CHALLENGE_LIMIT");
+  assert.equal(h.state().error.cause.code, "PHONE_CHALLENGE_LIMIT");
   assert.equal(h.state().phone, "771234567");
   h.owner.refresh(h.state());
   await h.answer(approved("captain-b"));
@@ -325,7 +353,7 @@ test("verification readback refuses a substituted actor; stale input events cann
   await settle();
   await h.answer(approved("captain-b"));
   assert.equal(h.state().admission, null);
-  assert.equal(h.state().error.code, "CAPTAIN_CONTEXT_CHANGED");
+  assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
   h.owner.refresh(h.state());
   await h.answer(approved("captain-b"));
   assert.equal(h.state().admission.session.actorId, "captain-b");
@@ -340,7 +368,7 @@ test("an invalid issued session consumes the proof but cannot trigger unbound re
   await settle();
   assert.equal(h.state().admission, null);
   assert.equal(h.state().ticket, "");
-  assert.equal(h.state().error.code, "PHONE_CHALLENGE_CONSUMED");
+  assert.equal(h.state().error.cause.code, "PHONE_CHALLENGE_CONSUMED");
   assert.equal(h.reads.length, 1);
 });
 
@@ -351,7 +379,7 @@ test("entry refuses an elapsed owner read and phone receipt before timer deliver
   clock = 20000;
   await h.answer(approved());
   assert.equal(h.state().admission, null);
-  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().error.cause.code, "OWNER_UNAVAILABLE");
   h.owner.refresh(h.state());
   await h.answer(guest);
   h.owner.setPhone(h.state(), "771234567");
@@ -360,7 +388,7 @@ test("entry refuses an elapsed owner read and phone receipt before timer deliver
   h.codes[0].resolve("late");
   await settle();
   assert.equal(h.state().ticket, "");
-  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(h.state().error.cause.code, "OPERATION_RESULT_UNKNOWN");
 });
 
 test("entry publication losing focus cannot dispatch an obsolete logout", async t => {
@@ -390,7 +418,7 @@ test("late verification cannot reconcile into an expired visit", async t => {
   await settle();
   assert.equal(h.reads.length, 1);
   assert.equal(h.state().ticket, "");
-  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(h.state().error.cause.code, "OPERATION_RESULT_UNKNOWN");
 });
 
 test("verification reconciliation reserves the matching actor before publishing a refreshable state", async t => {
@@ -408,5 +436,5 @@ test("verification reconciliation reserves the matching actor before publishing 
   assert.equal(h.reads.length, 2);
   await h.answer(approved("captain-b"));
   assert.equal(h.state().admission, null);
-  assert.equal(h.state().error.code, "CAPTAIN_CONTEXT_CHANGED");
+  assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
 });

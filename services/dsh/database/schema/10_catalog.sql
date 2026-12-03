@@ -2,11 +2,16 @@
 -- __SCHEMA__ requires a validated isolated test schema; never overlay retained data.
 CREATE TABLE __SCHEMA__.products (
     id text PRIMARY KEY,
-    store_id text NOT NULL REFERENCES __SCHEMA__.stores(id),
+    store_id text REFERENCES __SCHEMA__.stores(id),
+    shared_vertical_id text REFERENCES __SCHEMA__.verticals(id),
+    scope text GENERATED ALWAYS AS (CASE WHEN store_id IS NULL THEN 'SHARED' ELSE 'STORE_SCOPED' END) STORED,
+    scope_id text GENERATED ALWAYS AS (coalesce(store_id,shared_vertical_id)) STORED,
     name text NOT NULL CHECK (char_length(trim(name)) BETWEEN 1 AND 160),
     active boolean NOT NULL DEFAULT false,
-    UNIQUE (id,store_id)
+    CHECK ((store_id IS NULL) <> (shared_vertical_id IS NULL)),
+    UNIQUE (id,scope,scope_id)
 );
+CREATE INDEX idx_shared_product_vertical ON __SCHEMA__.products(shared_vertical_id,id COLLATE "C") WHERE shared_vertical_id IS NOT NULL;
 CREATE TABLE __SCHEMA__.variants (
     id text PRIMARY KEY,
     product_id text NOT NULL REFERENCES __SCHEMA__.products(id),
@@ -19,18 +24,43 @@ CREATE TABLE __SCHEMA__.offers (
     store_id text NOT NULL,
     product_id text NOT NULL,
     variant_id text NOT NULL,
+    product_scope text NOT NULL DEFAULT 'STORE_SCOPED',
+    shared_vertical_id text,
+    product_scope_id text GENERATED ALWAYS AS (coalesce(shared_vertical_id,store_id)) STORED,
     published boolean NOT NULL DEFAULT false,
     available boolean NOT NULL DEFAULT false,
     price_yer bigint NOT NULL CHECK (price_yer >= 0),
     stock_units integer NOT NULL CHECK (stock_units >= 0),
     draft_version bigint NOT NULL DEFAULT 1 CHECK (draft_version BETWEEN 1 AND 9007199254740991),
-    FOREIGN KEY (product_id,store_id) REFERENCES __SCHEMA__.products(id,store_id),
-    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id)
+    CHECK ((product_scope='STORE_SCOPED' AND shared_vertical_id IS NULL)
+        OR (product_scope='SHARED' AND shared_vertical_id IS NOT NULL)),
+    FOREIGN KEY (product_id,product_scope,product_scope_id) REFERENCES __SCHEMA__.products(id,scope,scope_id),
+    FOREIGN KEY (store_id,shared_vertical_id) REFERENCES __SCHEMA__.stores(id,vertical_id),
+    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id),
+    CONSTRAINT offers_store_variant_unique UNIQUE (store_id,variant_id)
 );
 CREATE INDEX idx_public_offers ON __SCHEMA__.offers(store_id,id) WHERE published AND available;
 
 CREATE UNIQUE INDEX customer_cart_offer_store_reference
     ON __SCHEMA__.offers(id, store_id);
+
+-- Customer discovery and cart use this decision from their own transactions.
+-- Keep ineligible rows so an existing cart can still show and remove them.
+CREATE VIEW __SCHEMA__.customer_offer_states WITH (security_invoker=true) AS
+SELECT o.id,o.store_id,p.name,o.product_id,o.product_scope,o.variant_id,o.price_yer,o.stock_units,
+    o.draft_version,o.published,o.available,p.active AS product_active,v.sellable AS variant_sellable,
+    v.required_attributes_valid,s.name AS store_name,s.city_id,s.vertical_id,s.relation,
+    readiness.offer_eligible,(readiness.offer_eligible AND s.published AND c.active AND sv.active) AS eligible
+FROM __SCHEMA__.offers o
+JOIN __SCHEMA__.products p ON p.id=o.product_id
+JOIN __SCHEMA__.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
+JOIN __SCHEMA__.stores s ON s.id=o.store_id
+JOIN __SCHEMA__.service_cities c ON c.id=s.city_id
+JOIN __SCHEMA__.verticals sv ON sv.id=s.vertical_id
+CROSS JOIN LATERAL (
+    SELECT (p.active AND v.sellable AND v.required_attributes_valid AND o.published
+        AND o.available AND o.price_yer > 0 AND o.stock_units > 0) AS offer_eligible
+) readiness;
 
 
 CREATE TABLE __SCHEMA__.catalog_draft_commands (
@@ -38,9 +68,10 @@ CREATE TABLE __SCHEMA__.catalog_draft_commands (
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
-    offer_id text NOT NULL UNIQUE REFERENCES __SCHEMA__.offers(id) ON DELETE RESTRICT,
+    offer_id text NOT NULL UNIQUE,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (actor_id,operation_id)
+    PRIMARY KEY (actor_id,operation_id),
+    CONSTRAINT catalog_draft_offer_store_fk FOREIGN KEY (offer_id,store_id) REFERENCES __SCHEMA__.offers(id,store_id) ON DELETE RESTRICT
 );
 CREATE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite()
 RETURNS trigger LANGUAGE plpgsql AS $$
@@ -50,6 +81,25 @@ END
 $$;
 CREATE TRIGGER trg_catalog_draft_commands_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_draft_commands
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
+
+CREATE TABLE __SCHEMA__.catalog_shared_product_commands (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    request_hash text NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+    vertical_id text NOT NULL,
+    product_id text NOT NULL UNIQUE,
+    product_scope text GENERATED ALWAYS AS ('SHARED'::text) STORED,
+    variant_id text NOT NULL,
+    name text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(name,1,160)),
+    reason text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(reason,1,500)),
+    created_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (actor_id,operation_id),
+    FOREIGN KEY (product_id,product_scope,vertical_id) REFERENCES __SCHEMA__.products(id,scope,scope_id),
+    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id)
+);
+CREATE TRIGGER trg_catalog_shared_product_command_immutable
+BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_shared_product_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
 
 CREATE TABLE __SCHEMA__.catalog_draft_edit_commands (

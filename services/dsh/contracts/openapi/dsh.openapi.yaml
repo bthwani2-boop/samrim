@@ -40,6 +40,12 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1merchandise-estimate'
   /v1/carts/{storeID}/checkout-review:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
+  /v1/customers/me/multi-store-checkouts/{operationID}:
+    $ref: './paths/cart.yaml#/paths/~1v1~1customers~1me~1multi-store-checkouts~1{operationID}'
+  /v1/carts/{storeID}/checkout-intents:
+    $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents'
+  /v1/carts/{storeID}/checkout-intents/{operationID}:
+    $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
   /v1/operators/verticals:
@@ -50,10 +56,16 @@ paths:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
   /v1/operators/verticals/{verticalID}/categories/{categoryID}:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
+  /v1/operators/verticals/{verticalID}/shared-products:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1shared-products'
   /v1/stores/{storeID}/catalog:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog'
   /v1/stores/{storeID}/catalog/{offerID}:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog~1{offerID}'
+  /v1/stores/{storeID}/catalog/shared-variants:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog~1shared-variants'
+  /v1/stores/{storeID}/catalog/shared-offers:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog~1shared-offers'
   /v1/stores/{storeID}/catalog-imports/{runID}:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog-imports~1{runID}'
   /v1/stores/{storeID}/catalog/{offerID}/draft-history:
@@ -311,6 +323,10 @@ components:
         id: { $ref: '#/components/schemas/PublicId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         productId: { type: string, minLength: 1, maxLength: 128 }
+        productScope:
+          type: string
+          enum: [SHARED, STORE_SCOPED]
+          description: Scope of the Product identity. Omitted for backward-compatible Store-scoped catalog rows.
         name: { type: string, minLength: 1, maxLength: 160 }
         variantId: { type: string, minLength: 1, maxLength: 128 }
         priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
@@ -378,6 +394,45 @@ components:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         vertical: { $ref: '#/components/schemas/CatalogVertical' }
         replay: { type: boolean }
+    SharedCatalogDraftChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, name, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    SharedCatalogDraftReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, operationId, productId, variantId, name, replay]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        productId: { $ref: '#/components/schemas/PublicId' }
+        variantId: { $ref: '#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        replay: { type: boolean }
+    SharedCatalogProductPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        items:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, active]
+            properties:
+              id: { $ref: '#/components/schemas/PublicId' }
+              name: { type: string, minLength: 1, maxLength: 160 }
+              active: { type: boolean }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
     CatalogCategoryPage:
       type: object
       additionalProperties: false
@@ -407,6 +462,43 @@ components:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         category: { $ref: '#/components/schemas/CatalogCategory' }
         replay: { type: boolean }
+    MerchantSharedCatalogVariant:
+      type: object
+      additionalProperties: false
+      required: [productId, variantId, name, offerId]
+      properties:
+        productId: { $ref: '#/components/schemas/PublicId' }
+        variantId: { $ref: '#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        offerId:
+          description: The existing Offer for this exact Store and Variant, or null if none. Never a peer Store Offer.
+          anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }]
+    MerchantSharedCatalogPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '#/components/schemas/PublicId' }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MerchantSharedCatalogVariant' }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
+    MerchantSharedOfferChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, variantId, name, priceYer, stockUnits]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        variantId: { $ref: '#/components/schemas/PublicId' }
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Exact selected Product name, not a rename instruction. A changed name requires a fresh selection.
+        priceYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
     MerchantCatalogPage:
       type: object
       additionalProperties: false
@@ -618,6 +710,66 @@ components:
                 - required: [deliveryInstructions]
           else:
             required: [addressId, expectedAddressVersion]
+    CustomerCheckoutIntentPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, intents]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '#/components/schemas/PublicId' }
+        intents:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
+        nextCursor: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutCompositionInput:
+      type: object
+      additionalProperties: false
+      required: [children]
+      properties:
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          description: Store IDs and operation IDs must each be distinct.
+          items:
+            type: object
+            additionalProperties: false
+            required: [storeId, operationId]
+            properties:
+              storeId: { $ref: '#/components/schemas/PublicId' }
+              operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutComposition:
+      type: object
+      additionalProperties: false
+      required: [parentCheckoutId, actorId, operationId, children, status]
+      properties:
+        parentCheckoutId: { type: string, pattern: '^multi-checkout-[a-f0-9]{32}$' }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
+        status: { type: string, const: COMPOSITION_RECORDED }
+
+    CustomerCheckoutIntentReceipt:
+      type: object
+      additionalProperties: false
+      required: [checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status]
+      properties:
+        checkoutId: { type: string, pattern: '^checkout-[a-f0-9]{32}$' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '#/components/schemas/PublicId' }
+        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
+        recipientPurpose: { type: string, enum: [SELF, OTHER] }
+        fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
+        status: { type: string, const: INTENT_RECORDED }
     CustomerCheckoutReview:
       type: object
       additionalProperties: false
@@ -1088,7 +1240,7 @@ components:
       properties:
         code:
           type: string
-          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, CATALOG_VERTICAL_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
+          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, CATALOG_VERTICAL_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_REGISTRATION, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
     PublicVertical:
       type: object
       additionalProperties: false
@@ -1442,6 +1594,59 @@ components:
             required: [error]
             properties:
               error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerCheckoutCompositionConflict:
+      description: Changed composition or unavailable child intent
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_CONFLICT }
+    CustomerCheckoutCompositionNotFound:
+      description: Composition absent in verified Customer scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_NOT_FOUND }
+
+    CustomerCheckoutIntentConflict:
+      description: Original intent identity or canonical pre-quote selection conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CHECKOUT_INTENT_CONFLICT, CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, ADDRESS_UNSERVICEABLE, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerCheckoutIntentNotFound:
+      description: Intent absent in the current Customer and Store scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_INTENT_NOT_FOUND }
     CustomerAddressNotFound:
       description: Address absent in verified Customer scope
       headers:
@@ -1522,6 +1727,8 @@ components:
           schema: { $ref: '#/components/schemas/StoreOperationalError' }
     StoreUnauthorized:
       description: Missing, invalid, expired or revoked Identity bearer
+      headers:
+        WWW-Authenticate: { required: true, schema: { type: string, const: 'Bearer realm="dsh"' } }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/StoreOperationalError' }

@@ -184,3 +184,43 @@ test("standing snapshots reject foreign properties and return independent data",
   original.version = 9;
   assert.deepEqual(result, { items: [row] });
 });
+
+test("operator binding uses canonical Identity actor IDs before dispatch", async t => {
+  const invalid = ["", " a", "a ", "a\n", "a\u0000", "a\u0085b", "\ud800", "ت".repeat(65), "x".repeat(129)];
+  const fetch = t.mock.method(globalThis, "fetch", async (_path, init) =>
+    reply(page(), 200, { "X-BThwani-Operator": init.headers["X-BThwani-Operator"] }));
+  for (const id of invalid) await assert.rejects(readCaptainPage("PENDING", undefined, id, signal()), undefined, JSON.stringify(id));
+  assert.equal(fetch.mock.callCount(), 0);
+  for (const id of ["operator", "a b", "\ufeffa", "ت".repeat(64), "😀".repeat(32), "a/b"]) {
+    assert.deepEqual(await readCaptainPage("PENDING", undefined, id, signal()), page());
+    assert.equal(fetch.mock.calls.at(-1).arguments[1].headers["X-BThwani-Operator"], encodeURIComponent(id));
+  }
+});
+test("the total receipt budget rejects late bodies even before its timer fires", async t => {
+  for (const scenario of ["page", "detail", "confirmed", "denial"]) {
+    await t.test(scenario, async st => {
+      let now = 0;
+      st.mock.method(performance, "now", () => now);
+      const value = scenario === "page" ? page() : scenario === "detail" ? row :
+        scenario === "confirmed" ? receipt : { code: "FORBIDDEN" };
+      const bytes = new TextEncoder().encode(JSON.stringify(value));
+      const fetch = st.mock.method(globalThis, "fetch", async () => {
+        now = 9000;
+        return new Response(new ReadableStream({
+          pull(controller) {
+            now = 10000;
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }, { highWaterMark: 0 }), {
+          status: scenario === "denial" ? 403 : 200,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "X-BThwani-Operator": operator },
+        });
+      });
+      if (scenario === "page") await assert.rejects(read());
+      else if (scenario === "detail") await assert.rejects(readCaptainStanding(actor, operator, signal()));
+      else assert.deepEqual(await submit(), { status: "unknown" });
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+});

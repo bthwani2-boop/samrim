@@ -25,6 +25,7 @@ type MerchantCatalogOffer struct {
 	ID                      string `json:"id"`
 	StoreID                 string `json:"storeId"`
 	ProductID               string `json:"productId"`
+	ProductScope            string `json:"productScope,omitempty"`
 	Name                    string `json:"name"`
 	VariantID               string `json:"variantId"`
 	PriceYER                string `json:"priceYer"`
@@ -78,6 +79,7 @@ const (
 	merchantCatalogPageRead merchantCatalogReadKind = iota
 	merchantInventoryRead
 	merchantDraftHistoryRead
+	merchantSharedVariantRead
 )
 
 func NewMerchantCatalogHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
@@ -90,6 +92,10 @@ func NewMerchantInventorySummaryHandler(identity IdentitySessions, db *sql.DB, s
 
 func NewMerchantCatalogDraftHistoryHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
 	return newMerchantCatalogReadHandler(identity, db, schema, merchantDraftHistoryRead)
+}
+
+func NewMerchantSharedCatalogHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
+	return newMerchantCatalogReadHandler(identity, db, schema, merchantSharedVariantRead)
 }
 
 func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema string, kind merchantCatalogReadKind) (http.Handler, error) {
@@ -120,7 +126,8 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 				before <= maxCatalogVersion
 		} else {
 			limit, cursor, query, status, valid = merchantCatalogPageParameters(r)
-			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "")
+			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "") &&
+				(kind != merchantSharedVariantRead || status == "")
 		}
 		if !valid {
 			writeFailure(w, ErrInvalidChange)
@@ -146,6 +153,8 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 			result, err = readMerchantInventorySummary(ctx, db, schema, actor.Subject, r.PathValue("storeID"))
 		case merchantDraftHistoryRead:
 			result, err = readMerchantCatalogDraftHistory(ctx, db, schema, actor.Subject, r.PathValue("storeID"), r.PathValue("offerID"), limit, before)
+		case merchantSharedVariantRead:
+			result, err = readMerchantSharedCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query)
 		default:
 			result, err = readMerchantCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
 		}
@@ -236,15 +245,11 @@ func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, acto
 	}
 	var projection []byte
 	err = tx.QueryRowContext(ctx, `WITH catalog AS NOT MATERIALIZED (
-		SELECT o.id, p.id AS product_id, p.name, v.id AS variant_id,
-			o.price_yer::text AS price_yer, o.stock_units, o.draft_version,
-			p.active AS product_active, v.sellable AS variant_sellable,
-			v.required_attributes_valid, o.published, o.available,
-			(o.published AND o.available AND p.active AND v.sellable
-				AND v.required_attributes_valid AND o.price_yer>0 AND o.stock_units>0) AS eligible
-		FROM `+pq.QuoteIdentifier(schema)+`.offers o
-		JOIN `+pq.QuoteIdentifier(schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
-		JOIN `+pq.QuoteIdentifier(schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
+		SELECT o.id,o.product_id,o.product_scope,o.name,o.variant_id,
+			o.price_yer::text AS price_yer,o.stock_units,o.draft_version,
+			o.product_active,o.variant_sellable,o.required_attributes_valid,
+			o.published,o.available,o.offer_eligible AS eligible
+		FROM `+pq.QuoteIdentifier(schema)+`.customer_offer_states o
 		WHERE o.store_id=$1
 	)
 	SELECT CASE WHEN $6::boolean THEN (
@@ -262,7 +267,8 @@ func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, acto
 			'productActive', product_active, 'variantSellable', variant_sellable,
 			'requiredAttributesValid', required_attributes_valid,
 			'published', published, 'available', available
-		) ORDER BY id COLLATE "C"), '[]'::jsonb)
+		) || CASE WHEN product_scope='SHARED' THEN jsonb_build_object('productScope',product_scope) ELSE '{}'::jsonb END
+		ORDER BY id COLLATE "C"), '[]'::jsonb)
 		FROM (
 			SELECT * FROM catalog
 			WHERE id COLLATE "C" > $2

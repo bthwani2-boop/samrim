@@ -111,25 +111,39 @@ Only a separately authorized synthetic exercise may use the optional
 [database/sandbox](../database/sandbox/) SQL and [sandbox CLI](cmd/wlt/sandbox.go).
 These are not serving write routes. The CLI requires isolated test mode,
 WLT_SANDBOX_DATABASE_URL with the dedicated bthwani_wlt_sandbox role on
-loopback, and the admitted WLT_IDENTITY_ORIGIN. Supply the synthetic
-Customer bearer through standard input, never arguments or logs.
+loopback, and the admitted WLT_IDENTITY_ORIGIN. Supply the current synthetic
+Customer or Captain bearer for the selected command through standard input,
+never arguments or logs.
 
 | Command | Scope |
 | --- | --- |
 | post-sandbox-funding | Reference and positive whole-YER amount; synthetic journal posting |
 | verify-sandbox-provider-funding | Same arguments; fixed synthetic provider evidence before posting |
-| reverse-sandbox-funding | Original reference; offsetting entry without deleting the original |
+| reverse-sandbox-funding | Original Customer reference; offsetting entry without deleting the original |
+| post-sandbox-captain-funding | Reference and positive whole-YER amount; personal Captain funding only |
+| reverse-sandbox-captain-funding | Original Captain reference; exact offsetting entry |
 
-Provider verification requires an explicit admitted loopback
+Customer-only provider verification requires an explicit admitted loopback
 WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
-Unknown, pending, failed, mismatched, redirected, malformed, oversized
-or unreachable evidence is rejected. This is not real-provider admission.
+Successful evidence includes exact decimal whole-YER gross and fee amounts;
+the fee must be explicit, nonnegative and no greater than the gross in this
+isolated model. Unknown, pending, failed, mismatched, redirected, malformed,
+oversized or unreachable evidence is rejected. This is not real-provider
+admission.
+
+The immutable journal records gross and fee together. Its positive legs
+debit net clearing and provider fee expense, and credit the full gross
+role-scoped Customer wallet or Captain personal funding liability. Zero-value
+legs are omitted. Both roles use one journal and one balance derivation;
+Captain personal funding is neither earnings nor admitted cash cover. Direct synthetic funding
+explicitly supplies zero fee; a missing provider fee is never treated as zero.
+Reversal copies and reverses all original legs without rewriting them.
 
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
 After uncertainty, reconcile with the original owner and preserve the same
-authorized operation identity, actor and amount (original reference and
-actor for reversal). A changed actor or amount is denied. Session validity
-is rechecked before commit. Verify the durable balance and linked history
+authorized operation identity, actor, beneficiary role, gross and evidenced
+fee (original reference, actor and role for reversal). A changed actor,
+role, amount or fee is denied. Session validity is rechecked before commit. Verify the durable balance and linked history
 through owner reads.
 
 The canonical handler in the disposable fixture mounts the explicit Finance proposal,

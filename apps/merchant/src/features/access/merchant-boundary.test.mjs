@@ -43,7 +43,7 @@ async function listen(t, handler) {
 }
 async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
-  let availabilityReceipt;
+  let availabilityReceipt, catalogDraftReply, onPeer, onVerified;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
@@ -70,7 +70,7 @@ async function fixture(t, activeActor = actor) {
           customerLive = false; return empty(res);
         }
         if (bearer !== live || !live) return denied();
-        if (req.method === "GET") return json(res, 200, verified);
+        if (req.method === "GET") { onVerified?.(); return json(res, 200, verified); }
         if (accessRevoke === 503) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         live = null; return empty(res);
       case ids.admitVerifiedCurrentCustomerAsMerchant.path:
@@ -98,6 +98,7 @@ async function fixture(t, activeActor = actor) {
   const dsh = await listen(t, async (req, res) => {
     for await (const _ of req) { /* drain the actual request */ }
     commerce.push({ path: req.url, method: req.method, bearer: req.headers.authorization?.slice(7) });
+    onPeer?.();
     if (revokeAfter) live = null;
     if (denyCommerce) return json(res, 403, { code: "STORE_OPERATION_FORBIDDEN" });
     if (req.url === ops.updateStoreOperationalAvailability.path.replace("{storeID}", "store-a") && req.method === "PATCH" && availabilityReceipt) return json(res, 200, availabilityReceipt);
@@ -109,6 +110,7 @@ async function fixture(t, activeActor = actor) {
       return json(res, 200, { actorId: activeActor, storeId: "store-a", name: "Store", description: "", version: 1, published: true });
     }
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
+      if (req.method === "POST" && catalogDraftReply) return json(res, catalogDraftReply.status, catalogDraftReply.body);
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
     }
     return json(res, 404, { code: "NOT_FOUND" });
@@ -118,7 +120,7 @@ async function fixture(t, activeActor = actor) {
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
-  return { origin, dsh, calls, commerce, availabilityReceipt: value => { availabilityReceipt = value; }, admission: v => { admission = v; },
+  return { origin, dsh, calls, commerce, onPeer: fn => { onPeer = fn; }, onVerified: fn => { onVerified = fn; }, availabilityReceipt: value => { availabilityReceipt = value; }, catalogDraftReply: value => { catalogDraftReply = value; }, admission: v => { admission = v; },
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
@@ -961,4 +963,95 @@ test("legacy and foreign environment cookie names never reach the current mercha
   assert.equal(result.headers.getSetCookie().length, 0);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.commerce, []);
+});
+
+test("Merchant private receipts cannot extend the original session lifetime", async t => {
+  for (const writing of [false, true]) {
+    await t.test(writing ? "write uncertainty" : "read rejection", async child => {
+      let now = Date.now();
+      child.mock.method(Date, "now", () => now);
+      const f = await fixture(child);
+      const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+      const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+      let dispatched = 0;
+      await assert.rejects(native.withSession(signal(), async () => {
+        dispatched++;
+        now += 600000;
+        // A contradictory later owner receipt cannot extend a prior operation.
+        f.short();
+        return { actorId: actor };
+      }, actor, writing), { code: writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
+      assert.equal(dispatched, 1);
+      assert.equal(saved.values.get(key), access);
+      assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+    });
+  }
+});
+
+test("Merchant native private receipts reject storage changes during final owner readback", async t => {
+  for (const writing of [false, true]) {
+    await t.test(writing ? "write uncertainty" : "read rejection", async child => {
+      const f = await fixture(child);
+      const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+      const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+      await assert.rejects(native.withSession(signal(), async () => {
+        f.onVerified(() => saved.values.set(key, nextAccess));
+        return { actorId: actor };
+      }, actor, writing), { code: writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
+      assert.equal(saved.values.get(key), nextAccess);
+      assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+    });
+  }
+});
+
+test("Merchant browser private receipts cannot extend the original session lifetime", async t => {
+  for (const writing of [false, true]) {
+    await t.test(writing ? "write uncertainty" : "read rejection", async child => {
+      let now = Date.now();
+      child.mock.method(Date, "now", () => now);
+      const f = await fixture(child);
+      f.onPeer(() => { now += 600000; f.short(); });
+      const change = { operationId: "fixture-expiry-receipt", expectedVersion: 1,
+        weekly: [{ weekday: 0, opens: 480, closes: 1020 }], pausedUntil: null, preparationMinutes: 10, reason: "schedule" };
+      f.availabilityReceipt({ availability: { storeId: "store-a", timezone: "Asia/Aden", weekly: change.weekly,
+        preparationMinutes: change.preparationMinutes, version: 2, actingActorId: actor, reason: change.reason }, replay: false });
+      const response = writing
+        ? await PATCH(request("PATCH", "availability=store-a", change, pair(f.origin), actor))
+        : await GET(request("GET", "stores=mine", undefined, pair(f.origin), actor));
+      assert.equal(response.status, writing ? 503 : 401);
+      assert.deepEqual(await response.json(), { code: writing ? "OPERATION_RESULT_UNKNOWN" : "UNAUTHORIZED" });
+      assert.equal(f.commerce.length, 1);
+      assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
+    });
+  }
+});
+
+test("browser catalog preserves the admitted raw search selector to the DSH owner", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const terms = ["\uFEFF", "\uFEFFقهوة\uFEFF", "\u0085\u2003", " \u{1F600}%_ ", ""];
+  for (const q of terms) {
+    const response = await GET(request("GET", new URLSearchParams({ catalog: "store-a", q }).toString(), undefined, saved, actor));
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(f.commerce.map(c => new URL(c.path, f.dsh).searchParams.get("q")), terms);
+});
+
+test("browser cannot convert a contradictory DSH creation receipt into success", async t => {
+  const f = await fixture(t);
+  const command = { operationId: "create-draft-0001", name: "Draft", priceYer: "100", stockUnits: 2 };
+  const offer = { id: "of-new", storeId: "store-a", productId: "p-new", variantId: "v-new",
+    name: command.name, priceYer: command.priceYer, stockUnits: command.stockUnits, draftVersion: 1,
+    productActive: false, variantSellable: false, requiredAttributesValid: false, published: false, available: false };
+  for (const [status, replay, expected] of [[200, false, 503], [201, true, 503], [201, false, 201], [200, true, 200]]) {
+    f.catalogDraftReply({ status, body: { offer, replay } });
+    const response = await POST(request("POST", "catalog=store-a", command, pair(f.origin), actor));
+    assert.equal(response.status, expected);
+    const body = await response.json();
+    if (expected === 503) assert.deepEqual(body, { code: "OPERATION_RESULT_UNKNOWN" });
+    else assert.deepEqual(body, { draft: { offer, replay } });
+  }
+  assert.equal(f.commerce.length, 4);
 });

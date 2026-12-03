@@ -94,9 +94,12 @@ function Assert-Pg([string]$Database,[string]$Role,[string]$Sql,[string]$Expecte
     if ((Invoke-Pg $Database $Role $Sql) -cne $Expected) { throw "Unexpected readback: $Database / $Role" }
 }
 function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
+    Assert-PgError $Database $Role $Sql '42501'
+}
+function Assert-PgError([string]$Database,[string]$Role,[string]$Sql,[string]$State) {
     $result = & docker --context $DockerContext exec $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
-    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch '\b42501\b') {
-        throw "Expected insufficient privilege (42501): $Database / $Role / $Sql / observed exit=$LASTEXITCODE; $($result | Out-String)"
+    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch "\b$State\b") {
+        throw "Expected PostgreSQL error $State in $Database for $Role using $Sql. Output: $($result | Out-String)"
     }
 }
 function Assert-FreshAccessRejectsCrossOwnerGrant([string]$Owner,[string]$Acl) {
@@ -215,6 +218,20 @@ function Assert-DshReadback([string]$Database) {
     Assert-OwnerAccess $Database 'bthwani_dsh_reader' $dshSchema "SELECT revision FROM $dshSchema.public_revision;" '7'
     Assert-Denied $Database 'bthwani_dsh_reader' "UPDATE $dshSchema.public_revision SET revision=8;"
     Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
+    Assert-DshCategoryHierarchy $Database $admin
+    Assert-DshSharedCatalog $Database $admin
+}
+function Assert-DshCategoryHierarchy([string]$Database,[string]$Role) {
+    Assert-Pg $Database $Role @"
+SELECT string_agg(concat_ws(':', id, coalesce(parent_id,'root'), name, active, version), ',' ORDER BY id)
+FROM $dshSchema.catalog_categories WHERE vertical_id='restore-vertical';
+"@ 'restore-child:restore-parent:Child:t:2,restore-leaf:restore-child:Leaf:f:1,restore-parent:root:Parent:t:1'
+}
+function Assert-DshSharedCatalog([string]$Database,[string]$Role) {
+    Assert-Pg $Database $Role @"
+SELECT string_agg(concat_ws(':', store_id, product_id, product_scope, variant_id, price_yer, stock_units), ',' ORDER BY store_id,product_id,id)
+FROM $dshSchema.customer_offer_states WHERE store_id IN ('restore-store-a','restore-store-b');
+"@ 'restore-store-a:restore-local:STORE_SCOPED:restore-local-variant:50:2,restore-store-a:restore-shared:SHARED:restore-variant:275:9,restore-store-b:restore-shared:SHARED:restore-variant:300:0'
 }
 
 Push-Location $root
@@ -362,6 +379,23 @@ try {
     $null = Invoke-Pg $sourceDb $admin @"
 SET ROLE bthwani_dsh_owner;
 INSERT INTO $dshSchema.service_cities(id,active,timezone_name) VALUES ('preserved-city',true,'Asia/Aden');
+INSERT INTO $dshSchema.verticals(id,active) VALUES ('restore-vertical',true),('restore-other',true);
+INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,version) VALUES
+    ('restore-parent','restore-vertical',NULL,'Parent',true,1),
+    ('restore-child','restore-vertical','restore-parent','Initial',true,1),
+    ('restore-leaf','restore-vertical','restore-child','Leaf',false,1);
+UPDATE $dshSchema.catalog_categories SET name='Child',version=2 WHERE id='restore-child';
+INSERT INTO $dshSchema.stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES
+    ('restore-store-a','restore-merchant-a','preserved-city','restore-vertical','MARKETPLACE','Store A'),
+    ('restore-store-b','restore-merchant-b','preserved-city','restore-vertical','DIRECT','Store B');
+INSERT INTO $dshSchema.products(id,store_id,shared_vertical_id,name) VALUES
+    ('restore-local','restore-store-a',NULL,'Local'),('restore-shared',NULL,'restore-vertical','Shared');
+INSERT INTO $dshSchema.variants(id,product_id) VALUES
+    ('restore-local-variant','restore-local'),('restore-variant','restore-shared');
+INSERT INTO $dshSchema.offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES
+    ('restore-offer-local','restore-store-a','restore-local','restore-local-variant','STORE_SCOPED',NULL,50,2),
+    ('restore-offer-a','restore-store-a','restore-shared','restore-variant','SHARED','restore-vertical',275,9),
+    ('restore-offer-b','restore-store-b','restore-shared','restore-variant','SHARED','restore-vertical',300,0);
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
 GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 -- Runtime access is installed from the owner ACL only in the restored dedicated database.
@@ -387,9 +421,35 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     $acl = Read-Baseline 'dsh' 'access' $dshSchema
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     Assert-FreshAccessRejectsCrossOwnerGrant 'dsh' $acl
-    Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    foreach ($fault in @(
+        @{ Ddl="CREATE TABLE $dshSchema.unregistered_serving_relation(id integer);"; State='P0001'; Detail='DSH runtime read grants do not cover' },
+        @{ Ddl="ALTER TABLE $dshSchema.catalog_shared_product_commands RENAME TO missing_serving_relation;"; State='42P01'; Detail='catalog_shared_product_commands' }
+    )) {
+        $sql = "SET ROLE bthwani_dsh_owner; $($fault.Ddl)" + [Environment]::NewLine + $acl
+        $result = $sql | & docker --context $DockerContext exec -i $container psql -X -qAt -h 127.0.0.1 -U $admin -d $dshDb -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -f - 2>&1
+        $output = $result | Out-String
+        if ($LASTEXITCODE -eq 0 -or $output -notmatch "\b$($fault.State)\b" -or $output -notmatch $fault.Detail) {
+            throw "DSH ACL admitted invalid serving inventory or rejected it for the wrong reason: $output"
+        }
+        Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    }
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
     $withRuntimeAccess = Read-DshSnapshot $dshDb
+    Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET active=false,version=2 WHERE id='restore-parent';" '23514'
+    Assert-PgError $dshDb 'bthwani_dsh_runtime' "INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,version) VALUES ('restore-wrong-parent','restore-other','restore-parent','Invalid',true,1);" '23514'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET parent_id=NULL WHERE id='restore-child';"
+    Assert-DshCategoryHierarchy $dshDb 'bthwani_dsh_runtime'
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.catalog_categories WHERE vertical_id='restore-other';" '0'
+    Write-Output 'PG_DSH_CATEGORY_RESTORE_PASS depth=3 invalid_writes_rejected=3'
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.customer_offer_states WHERE eligible;" '0'
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT has_table_privilege('$dshSchema.customer_offer_states','UPDATE')::text;" 'false'
+    Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.customer_offer_states SET price_yer=1 WHERE false;" '55000'
+    Assert-DshSharedCatalog $dshDb 'bthwani_dsh_runtime'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.products SET store_id='restore-store-a' WHERE id='restore-shared';"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.offers SET product_id='restore-shared' WHERE id='restore-offer-local';"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_shared_product_commands SET reason='changed' WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.catalog_shared_product_commands WHERE false;"
+    Write-Output 'PG_DSH_SHARED_CATALOG_RESTORE_PASS stores=2 shared_variant=1 private_offer=1 immutable_bindings=yes'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"
@@ -450,9 +510,9 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Pg $wltDb $admin "SELECT (NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname LIKE 'postgis%'))::text;" 'true'
     Install-Baseline $wltDb 'wlt' 'bthwani_wlt_owner' 'wlt' $true
     Assert-OwnerAccess $wltDb 'bthwani_wlt_runtime' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
-    Assert-Denied $wltDb 'bthwani_wlt_runtime' 'SELECT * FROM wlt.customer_funding_journal;'
+    Assert-Denied $wltDb 'bthwani_wlt_runtime' 'SELECT * FROM wlt.wallet_funding_journal;'
     Assert-Pg $wltDb $admin "SELECT (has_function_privilege('bthwani_wlt_runtime','wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE') AND has_function_privilege('bthwani_wlt_runtime','wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE') AND NOT has_function_privilege('bthwani_wlt_runtime','wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE'))::text;" 'true'
-    Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_customer_funding('fixture-denied','fixture-actor',1);"
+    Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_wallet_funding('fixture-denied','fixture-actor',1,0,'customer');"
     Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
     Assert-ScramAuthentication $wltDb 'bthwani_wlt_runtime'
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")

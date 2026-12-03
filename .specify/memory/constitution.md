@@ -11,7 +11,7 @@ The live repository owners govern every applicable Spec Kit phase:
 
 - [Agent execution law](../../AGENTS.md): scope, authorization, tool applicability, concurrency, proof, review and delivery.
 - [Repository structure](../../REPOSITORY-STRUCTURE.md): placement, ownership and consumer cutover.
-- [Governance index](../../governance/README.md): each decision belongs to its named domain owner.
+- [Governance index](../../governance/README.md): each decision belongs to its named domain owner; [architecture](../../governance/architecture.md#one-author-one-engine-one-effective-truth) owns canonical responsibility and authority.
 - [Engineering law](../../governance/engineering.md#mandatory-removal-and-clean-refoundation): mandatory whole-foundation deletion and reconstruction for authorized remediation, no individual finding or line repair, no executor-created exceptions, protected-state boundaries and whole-scope proof.
 
 Resolve conflicts at the canonical owner. This project-authored constitution routes to those owners; it grants no additional authority. Preserve historical evidence as history.

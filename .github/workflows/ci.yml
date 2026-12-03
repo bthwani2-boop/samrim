@@ -1,4 +1,5 @@
 name: CI
+run-name: CI / ${{ github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation' }} / ${{ github.head_ref || github.ref_name }}
 
 on:
   push:
@@ -9,8 +10,10 @@ on:
         description: Full CI or a scoped development check (not merge acceptance)
         required: true
         type: choice
-        default: full
+        default: affected
         options:
+          - affected
+          - shared-tests
           - full
           - validation
           - quality
@@ -21,6 +24,10 @@ on:
           - race-dsh
           - race-wlt
           - security
+      comparison_base:
+        description: Optional ancestor SHA for affected checks (otherwise merge base with main)
+        required: false
+        type: string
   pull_request:
     branches: [main]
 
@@ -31,7 +38,7 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.check || 'full' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'automatic' }}-${{ inputs.comparison_base || 'default' }}
   cancel-in-progress: true
 
 jobs:
@@ -46,21 +53,27 @@ jobs:
         shell: bash
         env:
           CHECK: ${{ inputs.check }}
+          REQUESTED_BASE: ${{ inputs.comparison_base }}
         run: |
           case "$GITHUB_REF" in
             refs/heads/main|refs/heads/codex/*) ;;
             *) echo 'Unsupported manual ref' >&2; exit 1 ;;
           esac
           case "$CHECK" in
-            full|validation|quality|typescript-tests|backend|race-all|race-identity|race-dsh|race-wlt|security) ;;
+            full|affected|shared-tests|validation|quality|typescript-tests|backend|race-all|race-identity|race-dsh|race-wlt|security) ;;
             *) echo 'Unsupported manual check' >&2; exit 1 ;;
           esac
+          if [[ -n "$REQUESTED_BASE" ]]; then
+            [[ "$CHECK" == affected && "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]] || {
+              echo 'Comparison base requires affected and a full lowercase commit SHA' >&2; exit 1;
+            }
+          fi
       - &checkout
         name: Checkout candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
-          fetch-depth: 1
+          fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') && 2 || 1 }}
           persist-credentials: false
       - &node
         name: Set up pinned Node
@@ -82,8 +95,19 @@ jobs:
           test -z "$status"
       - name: Validate GitHub Actions definitions with checksum-pinned Actionlint
         shell: bash
+        env:
+          DEV_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          # Skip only when the actual push comparison proves workflow inputs unchanged.
+          # New branches, multi-commit pushes without local history, and diff errors lint safely.
+          if [[ "$DEV_PUSH" == true ]] && [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] &&
+             git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" "$CI_SOURCE_SHA" -- .github/workflows .github/actions .github/actionlint.yaml .github/actionlint.yml; then
+            echo 'Workflow inputs unchanged; Actionlint not applicable to this push.'
+            exit 0
+          fi
           dir="$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXX")"
           trap 'rm -rf -- "$dir"' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 \
@@ -98,7 +122,7 @@ jobs:
   quality:
     name: TypeScript Quality & Contracts
     needs: workspace
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'quality' }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == 'quality') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -140,7 +164,7 @@ jobs:
   typescript_tests:
     name: TypeScript Tests
     needs: workspace
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'typescript-tests' }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == 'typescript-tests') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -157,7 +181,8 @@ jobs:
           go-version-file: .go-version
           check-latest: false
           cache: false
-      - name: Export absolute pinned Go executable
+      - &go_executable
+        name: Export absolute pinned Go executable
         shell: bash
         run: |
           set -euo pipefail
@@ -180,7 +205,7 @@ jobs:
   backend:
     name: Go Quality & Tests
     needs: workspace
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'backend' }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == 'backend') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -220,6 +245,72 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  affected:
+    name: Development diagnostics
+    needs: workspace
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NX_DAEMON: 'false'
+      GOTOOLCHAIN: local
+      GOWORK: 'off'
+    steps:
+      - name: Checkout candidate and comparison history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.CI_SOURCE_SHA }}
+          fetch-depth: ${{ inputs.check == 'shared-tests' && 1 || 0 }}
+          persist-credentials: false
+      - *node
+      - *pnpm
+      - *store
+      - *install
+      - *go
+      - *go_executable
+      - *source
+      - name: Run native affected project checks
+        if: ${{ inputs.check == 'affected' }}
+        shell: bash
+        env:
+          REQUESTED_BASE: ${{ inputs.comparison_base }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_BASE" ]]; then
+            [[ "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            git merge-base --is-ancestor "$REQUESTED_BASE" "$CI_SOURCE_SHA"
+            base="$REQUESTED_BASE"
+          else
+            base="$(git merge-base refs/remotes/origin/main "$CI_SOURCE_SHA")"
+          fi
+          test -n "$base"
+          printf 'Affected diagnostic: %s -> %s\n' "$base" "$CI_SOURCE_SHA"
+          source_changed() {
+            local result=0
+            git diff --quiet "$base" "$CI_SOURCE_SHA" -- "$@" || result=$?
+            case "$result" in
+              0) return 1 ;;
+              1) return 0 ;;
+              *) exit "$result" ;;
+            esac
+          }
+          # App identity, RTL and boundary guards span the workspace.
+          if source_changed apps packages ':(glob)services/*/package.json' ':(glob)services/*/clients/**' \
+            tools/mobile tools/security/verify-secrets.mjs governance/platform.md \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version patches; then
+            pnpm check:apps:source
+          fi
+          pnpm exec nx affected -t typecheck,test --base="$base" --head="$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache
+          # Shared source suites have a canonical inventory outside the Nx projects.
+          if source_changed .github tools tests infra .specify governance AGENTS.md REPOSITORY-STRUCTURE.md \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml nx.json tsconfig.base.json .node-version .go-version patches; then
+            node tools/dev/run-coverage.mjs --shared
+          fi
+      - name: Run shared source tests
+        if: ${{ inputs.check == 'shared-tests' }}
+        run: node tools/dev/run-coverage.mjs --shared
+      - *source
+
   race_diagnostic:
     name: Go Race (${{ inputs.check }})
     needs: workspace
@@ -251,7 +342,7 @@ jobs:
   security:
     name: Security
     needs: workspace
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == 'security' }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == 'security') }}
     uses: ./.github/workflows/security.yml
 
   sonar:
@@ -304,7 +395,7 @@ jobs:
     # Only a PR can report the protected merge-acceptance check.
     name: ${{ github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI' }}
     needs: [workspace, quality, typescript_tests, backend, security, sonar]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full') }}
+    if: ${{ always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -317,7 +408,7 @@ jobs:
           case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
             pull_request:refs/pull/*/merge|push:refs/heads/main|workflow_dispatch:refs/heads/main)
               sonar=success ;;
-            push:refs/heads/codex/*|workflow_dispatch:refs/heads/codex/*)
+            workflow_dispatch:refs/heads/codex/*)
               sonar=skipped
               echo 'SonarQube Cloud branch analysis: NOT_APPLICABLE under the current entitlement; PR/main analysis remains mandatory.' ;;
             *) echo 'Unsupported full CI context' >&2; exit 1 ;;

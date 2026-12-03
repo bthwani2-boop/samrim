@@ -17,8 +17,8 @@ const hosts = [
     name: "customer",
     pages: [
       { route: "/", body: "جميع المتاجر", title: "بثواني — الرئيسية" },
-      { route: "/stores", body: "متاجر بثواني" },
-      { route: "/wallet", body: "جارٍ التحقق من الرصيد…" },
+      { route: "/stores", body: "متاجر بثواني", title: "بثواني — المتاجر" },
+      { route: "/wallet", body: "جارٍ التحقق من الرصيد…", title: "بثواني — المحفظة" },
     ],
   },
   {

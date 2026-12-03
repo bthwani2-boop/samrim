@@ -10,7 +10,62 @@ import (
 
 const balanceSQL = `SELECT COALESCE(b.balance_yer,0)::text,COALESCE(b.available_yer,0)::text
 	FROM (SELECT $1::text AS actor_id) a
-	LEFT JOIN wlt.customer_wallet_availability b ON b.actor_id=a.actor_id`
+	LEFT JOIN wlt.customer_wallet_availability b ON b.actor_id=a.actor_id
+	LIMIT 2`
+
+// Singleton owner facts and table-valued command receipts must not select
+// an arbitrary first row. The caller bounds the query to two rows; the
+// second row is evidence of an invalid owner result, never a fallback.
+func scanUniqueOwnerRow(ctx context.Context, tx *sql.Tx, query string, args []any, dest ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	if err := rows.Scan(dest...); err != nil {
+		return err
+	}
+	if rows.Next() {
+		return errors.New("ambiguous WLT owner result")
+	}
+	return rows.Err()
+}
+
+// Financial writes may commit only within the narrowest observed authority
+// lifetime. The transaction itself is bound to the first observation; a
+// later, shorter observation also bounds the final owner-catalog check.
+// This is admission before dispatch, not atomic cross-owner revocation.
+// Once COMMIT is dispatched, an uncertain result requires owner readback.
+func commitFinancialTransaction(ctx context.Context, actor principal, verify func(context.Context) error, commit func() error) error {
+	bounded, cancel := context.WithDeadline(ctx, actor.Expires)
+	defer cancel()
+	deadline, _ := bounded.Deadline()
+	current := func() error {
+		if err := bounded.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	if err := current(); err != nil {
+		return err
+	}
+	if err := verify(bounded); err != nil {
+		return err
+	}
+	if err := current(); err != nil {
+		return err
+	}
+	return commit()
+}
 
 // Financial instants must be exact PostgreSQL microseconds and nonzero
 // UTC RFC 3339 dates. Rounding changes replay and keyset identity.
@@ -94,7 +149,7 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 	return newHandlerWithHistoryMode(identityOrigin, func(ctx context.Context, actorID string) (walletAmounts, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
 			var balance walletAmounts
-			err := tx.QueryRowContext(ctx, balanceSQL, actorID).Scan(&balance.Posted, &balance.Available)
+			err := scanUniqueOwnerRow(ctx, tx, balanceSQL, []any{actorID}, &balance.Posted, &balance.Available)
 			return balance, err
 		})
 	}, func(ctx context.Context, actorID string, cursor *historyCursor) (fundingHistory, error) {

@@ -35,26 +35,37 @@ func TestFreshRejectsMalformedSourceBeforeDatabase(t *testing.T) {
 func TestPrepareFixtureReadsBothCanonicalOwners(t *testing.T) {
 	for _, tc := range []struct {
 		owner, path string
-		count       int
 	}{
-		{"dsh", "../../../database/schema", 9},
-		{"identity", "../../../../identity/database/schema", 5},
+		{"dsh", "../../../database/schema"},
+		{"identity", "../../../../identity/database/schema"},
 	} {
 		t.Run(tc.owner, func(t *testing.T) {
 			schema := tc.owner + "_test_fixture"
+			entries, err := os.ReadDir(tc.path)
+			if err != nil || len(entries) == 0 {
+				t.Fatalf("canonical baseline inventory unavailable: %v", err)
+			}
 			files, err := prepareFixture(tc.owner, schema, tc.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(files) != tc.count {
-				t.Fatalf("unexpected baseline length %d", len(files))
+			if len(files) != len(entries) {
+				t.Fatalf("incomplete canonical baseline: %d of %d", len(files), len(entries))
 			}
 			if !strings.Contains(files[0].sql, "CREATE SCHEMA "+schema+";") {
 				t.Fatal("missing strict namespace creation")
 			}
-			for _, file := range files {
-				if strings.Contains(file.sql, "__SCHEMA__") || strings.Contains(file.sql, "CREATE SCHEMA IF NOT EXISTS") {
-					t.Fatalf("unscoped or overlay source %s", file.name)
+			for i, file := range files {
+				if file.name != entries[i].Name() {
+					t.Fatalf("missing or reordered canonical entry: %s, want %s", file.name, entries[i].Name())
+				}
+				source, err := os.ReadFile(filepath.Join(tc.path, entries[i].Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if file.sql != strings.ReplaceAll(string(source), "__SCHEMA__", schema) ||
+					strings.Contains(file.sql, "__SCHEMA__") || strings.Contains(file.sql, "CREATE SCHEMA IF NOT EXISTS") {
+					t.Fatalf("altered, unscoped or overlay source %s", file.name)
 				}
 			}
 		})

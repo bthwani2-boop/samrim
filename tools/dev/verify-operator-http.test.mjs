@@ -84,7 +84,7 @@ test("accepts ASCII HTTP whitespace and reordered sources without weakening the 
 const script = '<script nonce="' + nonce + '" src="/_next/static/chunk.js"></script>';
 const robots = '<meta name="robots" content="noindex,nofollow">';
 const html = (content, head = robots, attrs = 'lang="ar" dir="rtl"') =>
-  '<html ' + attrs + '><head>' + head + '</head><body>' + content + '</body></html>';
+  '<html ' + attrs + '><head><title>Operator</title>' + head + '</head><body>' + content + '</body></html>';
 const expected = { route, body, expectedStatus: 200, nonce };
 
 test("actual executable elements and rendered product text establish SSR proof", () => {

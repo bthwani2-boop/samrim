@@ -500,3 +500,101 @@ test("browser reads a full bounded directory without widening its row domain", a
   body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
   await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
 });
+
+test("browser does not read owner headers received at the elapsed cart deadline", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let admissions = 0;
+  let cancelled = false;
+  const reply = new Response(new ReadableStream({ pull(controller) { controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), {
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
+  });
+  const getReader = t.mock.method(ReadableStream.prototype, "getReader");
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      admissions++;
+      return state.state();
+    }
+    elapsed = 12000;
+    return reply;
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.ok(!getReader.mock.calls.some(call => call.this === reply.body));
+  assert.equal(cancelled, true);
+  assert.equal(admissions, 1);
+});
+
+test("browser discards a verified cart page when same-actor readback outlives its budget", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  let admissions = 0;
+  let late = true;
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url !== "/api/customer-auth") return json(page);
+    if (++admissions === 2 && late) elapsed = 12001;
+    return state.state();
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  late = false;
+  elapsed = 0;
+  assert.deepEqual((await readVerifiedCartDirectory(signal())).value, page);
+});
+
+
+for (const [stage, advance, ownerReads, identityReads] of [
+  ["initial Identity", f => [f.identity, 1], 0, 1],
+  ["DSH", f => [f.owner, 1], 1, 1],
+  ["Identity readback", f => [f.identity, 2], 1, 2],
+]) {
+  test(`directory route rejects elapsed ${stage} without starting a later stage`, async t => {
+    const f = await owners(t);
+    const [endpoint, hit] = advance(f);
+    let elapsed = 0;
+    let matches = 0;
+    t.mock.method(performance, "now", () => elapsed);
+    const fetchOwner = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const reply = await fetchOwner(url, init);
+      if (new URL(url).origin === endpoint && ++matches === hit) elapsed = 10000;
+      return reply;
+    });
+    const reply = await GET(request());
+    assert.deepEqual([reply.status, f.calls.length, f.identityCalls.length], [503, ownerReads, identityReads]);
+    assert.deepEqual(await reply.json(), { error: "OWNER_UNAVAILABLE" });
+  });
+}
+
+
+test("directory session poll rejects a reply at the five-second visibility deadline", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let late = true;
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url, "/api/customer-auth");
+    if (late) elapsed = 5000;
+    return state.state();
+  });
+  await assert.rejects(verifyCartDirectorySession(new AbortController().signal, actorId), { code: "OWNER_UNAVAILABLE" });
+  late = false;
+  elapsed = 0;
+  assert.equal((await verifyCartDirectorySession(new AbortController().signal, actorId)).actorId, actorId);
+});
+
+test("directory session poll settles a stalled Identity response at five seconds", async t => {
+  const state = browserSession(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release;
+  t.mock.method(globalThis, "fetch", async () => new Promise(resolve => { release = resolve; }));
+  const caller = new AbortController();
+  const verification = verifyCartDirectorySession(caller.signal, actorId);
+  const rejected = assert.rejects(verification, { code: "OWNER_UNAVAILABLE" });
+  t.mock.timers.tick(5000);
+  // Release after ticking even on the old implementation; the test fails promptly
+  // if the expired poll still admits this successful response.
+  release(state.state());
+  await rejected;
+  assert.equal(caller.signal.aborted, false);
+});

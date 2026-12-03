@@ -51,8 +51,8 @@ test("package-store admission rejects command failure and empty output", () => {
 test("CI separates integration acceptance from development and requires the exact applicable evidence", () => {
   const guard = workflow.jobs.required_ci;
   assert.equal(guard.name, expression("github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI'"));
-  assert.equal(guard.if, expression("always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')"));
-  const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic"].includes(name)).sort();
+  assert.equal(guard.if, expression("always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full'))"));
+  const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic", "affected"].includes(name)).sort();
   assert.deepEqual([...guard.needs].sort(), expected);
   const [check] = guard.steps;
   assert.equal(check.env.RESULTS, expression("toJSON(needs)"));
@@ -61,7 +61,6 @@ test("CI separates integration acceptance from development and requires the exac
     ["pull_request", "refs/pull/203/merge", "success"],
     ["push", "refs/heads/main", "success"],
     ["workflow_dispatch", "refs/heads/main", "success"],
-    ["push", "refs/heads/codex/development", "skipped"],
     ["workflow_dispatch", "refs/heads/codex/development", "skipped"],
   ];
   const shell = (event, ref, value) => run("", check.run, {
@@ -83,7 +82,7 @@ test("CI separates integration acceptance from development and requires the exac
       assert.notEqual(shell(event, ref, missing).status, 0, ref + ":missing:" + name);
     }
   }
-  for (const [event, ref] of [["push", "refs/heads/unknown"], ["workflow_dispatch", "refs/tags/v1"], ["schedule", "refs/heads/main"], ["pull_request", "refs/heads/main"]]) {
+  for (const [event, ref] of [["push", "refs/heads/unknown"], ["push", "refs/heads/codex/development"], ["workflow_dispatch", "refs/tags/v1"], ["schedule", "refs/heads/main"], ["pull_request", "refs/heads/main"]]) {
     assert.notEqual(shell(event, ref, results).status, 0, event + ":" + ref);
   }
 });
@@ -158,7 +157,7 @@ test("hosted PostgreSQL owner integration does not build development images", ()
   }
 });
 
-test("disposable PostgreSQL stages receive only their native owner workspace", () => {
+test("disposable PostgreSQL stages receive only their required owner workspace", () => {
   const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const stages = [...runner.matchAll(/^start_stage (\S+) \S+ \S+ (\S+)$/gm)].map(match => [match[1], match[2]]);
   assert.deepEqual(stages, [
@@ -173,36 +172,59 @@ test("disposable PostgreSQL stages receive only their native owner workspace", (
   ]);
   const identity = "services/identity/database/schema";
   const dsh = "services/dsh/database/schema";
+  // The explicit stage contract admits binaries and owner SQL only.
+  // Backend paths are empty working directories, never copied source trees.
   const expected = {
-    identity: ["bin/identity-session.test", identity],
-    discovery: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
-      "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-    orderability: ["bin/identity", "bin/dsh-storeavailability.test", identity, dsh],
-    captain: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
-    merchant: ["bin/dsh-storeavailability.test", dsh],
-    wallet: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
-      "services/wlt/database/schema", "services/wlt/database/sandbox"],
+    identity: {
+      copies: ["bin/identity-session.test", identity],
+      directories: ["services/identity/backend/internal/session"],
+    },
+    discovery: {
+      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+        "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+    },
+    orderability: {
+      copies: ["bin/identity", "bin/dsh-storeavailability.test", "bin/dsh-customercart.test", identity, dsh],
+      directories: ["services/dsh/backend/internal/storeavailability", "services/dsh/backend/internal/customercart"],
+    },
+    captain: {
+      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
+      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding"],
+    },
+    merchant: {
+      copies: ["bin/dsh-storeavailability.test", dsh],
+      directories: ["services/dsh/backend/internal/storeavailability"],
+    },
+    wallet: {
+      copies: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
+        "services/wlt/database/schema", "services/wlt/database/sandbox"],
+      directories: [],
+    },
   };
-  // This isolates file-copy orchestration, not database/owner acceptance.
-  const fixture = (kind, fail = "") => run(
+  // Native Bash control flow, synthetic Docker command boundary; not owner acceptance.
+  const fixture = (kind, fail = 0) => run(
     'source tests/infra/verify-owner-postgres-ci.sh\n' +
-    'current=fixture; scratch=/scratch\n' +
-    'docker() { case "$1" in exec) [[ "$2" == fixture && "$3" == mkdir && "$4" == -p ]];; ' +
-    'cp) printf "%s\\n" "$3"; [[ "$3" != "$FAIL_DEST" ]];; *) return 90;; esac; }',
-    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_DEST: fail } });
-  for (const [kind, files] of Object.entries(expected)) {
-    const destinations = files.map(file => "fixture:/agent02/" + file);
+    'current=fixture; scratch=/scratch; calls=0\n' +
+    'docker() { calls=$((calls + 1)); printf "%s\\n" "$*"; [[ "$calls" != "$FAIL_CALL" ]]; }',
+    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_CALL: String(fail) } });
+  for (const [kind, { copies, directories }] of Object.entries(expected)) {
+    const commands = copies.flatMap(file => [
+      "exec fixture mkdir -p /agent02/" + file.slice(0, file.lastIndexOf("/")),
+      "cp " + (file.startsWith("bin/") ? "/scratch/" + file.slice(4) : file) + " fixture:/agent02/" + file,
+    ]).concat(directories.map(file => "exec fixture mkdir -p /agent02/" + file));
     const success = fixture(kind);
     assert.equal(success.status, 0, kind);
-    assert.deepEqual(success.output.trim().split("\n"), destinations, kind);
-    for (const destination of destinations) {
-      const failure = fixture(kind, destination);
-      assert.notEqual(failure.status, 0, destination);
-      assert.deepEqual(failure.output.trim().split("\n"), destinations.slice(0, destinations.indexOf(destination) + 1));
+    assert.deepEqual(success.output.trim().split("\n"), commands, kind);
+    for (let index = 0; index < commands.length; index++) {
+      const failure = fixture(kind, index + 1);
+      assert.notEqual(failure.status, 0, kind + ":" + commands[index]);
+      assert.deepEqual(failure.output.trim().split("\n"), commands.slice(0, index + 1), kind);
     }
   }
-  assert.notEqual(fixture("unknown").status, 0);
-  assert.equal(fixture("unknown").output, "");
+  const unknown = fixture("unknown");
+  assert.notEqual(unknown.status, 0);
+  assert.equal(unknown.output, "");
 });
 
 test("every disposable database is provisioned through a closed owner ACL", () => {
@@ -396,12 +418,13 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     push: { branches: ["main", "codex/**"] },
     workflow_dispatch: { inputs: { check: {
       description: "Full CI or a scoped development check (not merge acceptance)", required: true,
-      type: "choice", default: "full", options: ["full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
-    } } },
+      type: "choice", default: "affected", options: ["affected","shared-tests","full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
+    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("inputs.check || 'full'"));
+  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -410,7 +433,7 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
 
 test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {
   const check = step("workspace", "Admit manual development scope");
-  const admit = (ref, scope) => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope } });
+  const admit = (ref, scope, base = "") => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope, REQUESTED_BASE: base } });
   const choices = workflow.on.workflow_dispatch.inputs.check.options;
   for (const ref of ["refs/heads/main", "refs/heads/codex/development"]) {
     for (const scope of choices) assert.equal(admit(ref, scope).status, 0);
@@ -421,8 +444,14 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   for (const scope of ["", "unknown", "race-arbitrary", "full; exit 0"]) {
     assert.notEqual(admit("refs/heads/codex/development", scope).status, 0);
   }
+  const base = "a".repeat(40);
+  assert.equal(admit("refs/heads/codex/development", "affected", base).status, 0);
+  for (const scope of choices.filter(scope => scope !== "affected")) assert.notEqual(admit("refs/heads/codex/development", scope, base).status, 0);
+  for (const invalid of ["HEAD", "a".repeat(39), "A".repeat(40), "x; exit 0"]) {
+    assert.notEqual(admit("refs/heads/codex/development", "affected", invalid).status, 0);
+  }
   for (const [job, scope] of [["quality", "quality"], ["typescript_tests", "typescript-tests"], ["backend", "backend"], ["security", "security"]]) {
-    assert.equal(workflow.jobs[job].if, expression("github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == '" + scope + "'"));
+    assert.equal(workflow.jobs[job].if, expression("github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == '" + scope + "')"));
     assert.deepEqual(workflow.jobs[job].needs, "workspace");
   }
   const race = workflow.jobs.race_diagnostic;
@@ -452,13 +481,77 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   assert.equal(run('node() { return 19; }', command, { env: { ...process.env, CHECK: "race-dsh" } }).status, 19);
 });
 
+test("development push stays dependency-free and lints workflow inputs only when necessary", () => {
+  const workspace = workflow.jobs.workspace;
+  const checkout = workspace.steps.find(item => item.name === "Checkout candidate");
+  assert.equal(checkout.with["fetch-depth"], expression("github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') && 2 || 1"));
+  assert.ok(workspace.steps.every(item => !/pnpm install|nx affected|check-go|check:coverage/.test(item.run ?? "")));
+  const lint = workspace.steps.find(item => item.name === "Validate GitHub Actions definitions with checksum-pinned Actionlint");
+  assert.equal(lint.env.DEV_PUSH, expression("github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')"));
+  assert.equal(lint.env.BEFORE, expression("github.event.before"));
+  const candidate = "b".repeat(40);
+  const before = "a".repeat(40);
+  const fixture = (development, previous, present, diff) => run(
+    'git() { case "$1" in cat-file) return "$PRESENT";; diff) printf "%s\\n" "$*"; return "$DIFF";; *) return 99;; esac; }\n' +
+    'mktemp() { echo LINT_REQUIRED >&2; return 73; }',
+    lint.run, { env: { ...process.env, DEV_PUSH: development, BEFORE: previous,
+      CI_SOURCE_SHA: candidate, PRESENT: String(present), DIFF: String(diff), RUNNER_TEMP: "/tmp" } });
+  const unchanged = fixture("true", before, 0, 0);
+  assert.equal(unchanged.status, 0);
+  assert.match(unchanged.output, /Workflow inputs unchanged/);
+  assert.match(unchanged.output, /\.github\/workflows \.github\/actions \.github\/actionlint\.yaml \.github\/actionlint\.yml/);
+  for (const args of [["true", before, 0, 1], ["true", before, 0, 2], ["true", before, 1, 0],
+    ["true", "0".repeat(40), 1, 0], ["true", "", 0, 0], ["false", before, 0, 0]]) {
+    assert.equal(fixture(...args).status, 73);
+  }
+});
+
+test("manual affected scope uses native Nx without merge acceptance", () => {
+  const affected = workflow.jobs.affected;
+  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests')"));
+  assert.equal(affected.needs, "workspace");
+  assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
+  assert.equal(affected.steps[0].with["fetch-depth"], expression("inputs.check == 'shared-tests' && 1 || 0"));
+  assert.equal(affected.steps[0].with["persist-credentials"], false);
+  assert.equal(affected.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
+  assert.ok(!workflow.jobs.required_ci.needs.includes("affected"));
+  assert.ok(affected.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
+  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("inputs.check == 'affected'"));
+  const shared = affected.steps.find(item => item.name === "Run shared source tests");
+  assert.equal(shared.if, expression("inputs.check == 'shared-tests'"));
+  assert.equal(shared.run, "node tools/dev/run-coverage.mjs --shared");
+  const command = step("affected", "Run native affected project checks");
+  assert.match(command, /git merge-base refs\/remotes\/origin\/main "\$CI_SOURCE_SHA"/);
+  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache/);
+  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "") => run(
+    'git() { case "$1" in merge-base) if [ "$2" = "--is-ancestor" ]; then return "$BASE_EXIT"; fi; printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
+    'pnpm() { printf "nx %s\\n" "$*"; return "$NX_EXIT"; }\n' +
+    'node() { printf "tests %s\\n" "$*"; return "$TEST_EXIT"; }',
+    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
+      DIFF_EXIT: String(diffExit), TEST_EXIT: String(testExit) } });
+  assert.equal(fixture(0, 0, 0, 0).status, 0);
+  assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
+  assert.match(fixture(0, 0, 1, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
+  assert.equal(fixture(0, 0, 1, 0).status, 0);
+  const base = "a".repeat(40);
+  const explicit = fixture(0, 0, 0, 0, base);
+  assert.equal(explicit.status, 0);
+  assert.match(explicit.output, new RegExp("--base=" + base));
+  assert.notEqual(fixture(1, 0, 0, 0, base).status, 0);
+  assert.notEqual(fixture(0, 0, 0, 0, "HEAD").status, 0);
+  for (const failure of [[1,0,0,0],[0,1,0,0],[0,0,2,0],[0,0,1,1]]) {
+    assert.notEqual(fixture(...failure).status, 0);
+  }
+});
+
 test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
   const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
-  assert.deepEqual(codeql.on.push.branches, ["main", "codex/**"]);
+  assert.deepEqual(codeql.on.push.branches, ["main"]);
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
   assert.equal(codeql.on.workflow_dispatch, null);
-  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref"));
+  assert.equal(codeql["run-name"], "CodeQL / " + expression("github.event_name") + " / " + expression("github.head_ref || github.ref_name"));
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name"));
   assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
@@ -498,4 +591,21 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   });
   assert.equal(Object.hasOwn(scan, "continue-on-error"), false);
   assert.ok(scan.steps.every(item => !Object.hasOwn(item, "continue-on-error")));
+});
+
+test("affected development preserves the canonical application source check when its inputs change", () => {
+  const command = step("affected", "Run native affected project checks");
+  const fixture = (appDiff, check) => run(
+    'git() { case "$1" in merge-base) echo base;; diff) case " $* " in *" -- apps packages "*) return "$APP_DIFF";; *) return 0;; esac;; *) return 99;; esac; }\n' +
+    'pnpm() { printf "%s\\n" "$*"; if [ "$1" = "check:apps:source" ]; then return "$APP_CHECK"; fi; }\n' +
+    'node() { return 97; }', command,
+    { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: "", APP_DIFF: String(appDiff), APP_CHECK: String(check) } });
+  assert.equal(fixture(0, 0).status, 0);
+  assert.doesNotMatch(fixture(0, 0).output, /check:apps:source/);
+  assert.equal(fixture(1, 0).status, 0);
+  assert.match(fixture(1, 0).output, /^check:apps:source$/m);
+  assert.equal(fixture(2, 0).status, 2);
+  const failure = fixture(1, 19);
+  assert.equal(failure.status, 19);
+  assert.doesNotMatch(failure.output, /exec nx affected/);
 });

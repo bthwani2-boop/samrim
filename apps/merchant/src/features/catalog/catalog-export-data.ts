@@ -1,5 +1,5 @@
 import { validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { catalogImportNameKey, isCatalogImportDraft } from "./catalog-import-data.ts";
+import { catalogImportNameKey, isEditableCatalogDraft, trimCatalogLookupName } from "./catalog-import-data.ts";
 import { type CatalogReader, type CatalogSelectors, collectMerchantCatalogOffers } from "./catalog-pages.ts";
 
 // Treat spreadsheet formula prefixes as text; quoting alone does not prevent
@@ -29,21 +29,21 @@ export async function collectCatalogExport(
       const key = catalogImportNameKey(offer.name);
       names.set(key, (names.get(key) ?? 0) + 1);
     }
-    const drafts = offers.filter(offer => isCatalogImportDraft(offer) &&
-      names.get(catalogImportNameKey(offer.name)) === 1 && offer.name === offer.name.trim() &&
-      !formulaLike(offer.name) && !offer.name.includes("\uFFFD") &&
+    const drafts = offers.filter(offer => isEditableCatalogDraft(offer) &&
+      names.get(catalogImportNameKey(offer.name)) === 1 && offer.name === trimCatalogLookupName(offer.name) &&
+      !formulaLike(offer.name) &&
       validMerchantCatalogDraftEdit({ operationId: "draft-export-0001", name: offer.name,
         priceYer: offer.priceYer, stockUnits: offer.stockUnits, expectedVersion: offer.draftVersion }));
     if (drafts.length === 0) throw new Error("CATALOG_IMPORT_TEMPLATE_EMPTY");
     const rows = ["name,price_yer,stock_units", ...drafts.map(offer => [offer.name, offer.priceYer, offer.stockUnits].map(cell).join(","))];
     return { csv: "\uFEFF" + rows.join("\r\n") + "\r\n", count: drafts.length, excluded: offers.length - drafts.length };
   }
-  const rows = ["offer_id,store_id,product_id,variant_id,name,price_yer,stock_units,draft_version,product_active,variant_sellable,required_attributes_valid,published,available"];
+  const rows = ["offer_id,store_id,product_id,variant_id,name,price_yer,stock_units,draft_version,product_active,variant_sellable,required_attributes_valid,published,available,product_scope"];
   for (const item of offers) {
     rows.push([
       item.id, item.storeId, item.productId, item.variantId, item.name, item.priceYer,
       item.stockUnits, item.draftVersion, item.productActive, item.variantSellable,
-      item.requiredAttributesValid, item.published, item.available,
+      item.requiredAttributesValid, item.published, item.available, item.productScope ?? "STORE_SCOPED",
     ].map(cell).join(","));
   }
   return { csv: "\uFEFF" + rows.join("\r\n") + "\r\n", count: offers.length };

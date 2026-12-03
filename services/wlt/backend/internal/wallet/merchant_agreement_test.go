@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -217,7 +218,7 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 					}
 					return current, scope, tc.after
 				}
-				got, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func() error {
+				got, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func(context.Context) error { return nil }, func() error {
 					commits++
 					if tc.cancelAfter {
 						cancel()
@@ -235,6 +236,28 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAgreementCommandCannotCommitAfterObservedExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		actor := principal{ActorID: "actor-one", Role: "operator", Expires: time.Now().Add(time.Hour)}
+		standing := financialStanding{ActorID: actor.ActorID, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"}
+		current := actor
+		current.Expires = time.Now().Add(time.Second)
+		commits := 0
+		got, err := completeAgreementCommand(t.Context(), func(context.Context) (principal, financialStanding, error) {
+			return current, standing, nil
+		}, actor, standing, "RECORDED", nil, func(context.Context) error {
+			time.Sleep(2 * time.Second) // final database admission delay
+			return nil
+		}, func() error {
+			commits++
+			return nil
+		})
+		if got != "" || err != ErrAgreementUnconfirmed || commits != 0 {
+			t.Fatalf("expired authority: receipt=%q err=%v commits=%d", got, err, commits)
+		}
+	})
 }
 
 func validAgreementReadFixture() *agreementProposal {

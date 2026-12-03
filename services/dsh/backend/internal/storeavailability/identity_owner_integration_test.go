@@ -660,7 +660,12 @@ func verifyFinancialStanding(t *testing.T, ctx context.Context, db, identityDB *
 
 func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *sql.DB, identity IdentitySessions, grants *PostgresStoreGrants, identitySchema, dshSchema, operator, tokenOperator, tokenMerchant, tokenCustomer string) {
 	t.Helper()
-	server := httptest.NewServer(verticalMux(identity, grants))
+	routes := http.NewServeMux()
+	routes.Handle("/", verticalMux(identity, grants))
+	shared := NewOperatorSharedCatalogHandler(identity, grants)
+	routes.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", shared)
+	routes.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", shared)
+	server := httptest.NewServer(routes)
 	defer server.Close()
 	exec := func(query string, args ...any) {
 		t.Helper()
@@ -687,13 +692,16 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 		defer resp.Body.Close()
 		data, err := io.ReadAll(resp.Body)
 		if err != nil || resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("vertical registry %s %s got %d want %d body=%s err=%v", method, path, resp.StatusCode, want, data, err)
+			t.Fatalf("catalog registry %s %s got %d want %d body=%s err=%v", method, path, resp.StatusCode, want, data, err)
 		}
 		return data
 	}
 	path := "/v1/operators/verticals"
 	id := "joined-catalog"
 	item := path + "/" + id
+	sharedPath := item + "/shared-products"
+	const draft = `{"operationId":"joined-shared-create","name":"منتج مشترك تجريبي","reason":"إثبات المالك"}`
+	const secondDraft = `{"operationId":"joined-shared-new","name":"مسودة أخرى","reason":"إثبات الرفض"}`
 	create := verticalCommand("joined-vertical-create", 0, true)
 	disable := verticalCommand("joined-vertical-disable", 1, false)
 	var before int64
@@ -704,6 +712,8 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 	for _, token := range []string{tokenMerchant, tokenCustomer, tokenOperator} {
 		request(http.MethodGet, path, token, "", 403)
 		request(http.MethodPut, item, token, create, 403)
+		request(http.MethodGet, sharedPath, token, "", 403)
+		request(http.MethodPost, sharedPath, token, draft, 403)
 	}
 	exec("INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'catalog')", operator)
 	request(http.MethodGet, path, tokenOperator, "", 200)
@@ -716,7 +726,25 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 		}
 	}
 	receipt(create, 1, true, false)
+	var sharedDraft sharedCatalogDraftReceipt
+	if err := json.Unmarshal(request(http.MethodPost, sharedPath, tokenOperator, draft, 200), &sharedDraft); err != nil ||
+		sharedDraft.ActorID != operator || sharedDraft.VerticalID != id || sharedDraft.OperationID != "joined-shared-create" ||
+		sharedDraft.ProductID == "" || sharedDraft.VariantID == "" || sharedDraft.Replay {
+		t.Fatalf("shared draft receipt: %+v %v", sharedDraft, err)
+	}
+	var sharedPage sharedCatalogProductPage
+	if err := json.Unmarshal(request(http.MethodGet, sharedPath, tokenOperator, "", 200), &sharedPage); err != nil ||
+		sharedPage.ActorID != operator || sharedPage.VerticalID != id || len(sharedPage.Items) != 1 ||
+		sharedPage.Items[0] != (sharedCatalogProduct{ID: sharedDraft.ProductID, Name: sharedDraft.Name, Active: false}) {
+		t.Fatalf("current Operator did not read the durable inactive Product: %+v %v", sharedPage, err)
+	}
 	receipt(disable, 2, false, false)
+	request(http.MethodPost, sharedPath, tokenOperator, secondDraft, 409)
+	var replayed sharedCatalogDraftReceipt
+	sharedDraft.Replay = true
+	if err := json.Unmarshal(request(http.MethodPost, sharedPath, tokenOperator, draft, 200), &replayed); err != nil || replayed != sharedDraft {
+		t.Fatalf("disabled vertical changed replay: %+v %v", replayed, err)
+	}
 	receipt(create, 1, true, true)
 	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-stale", 1, true), 409)
 	var page catalogVerticalPage
@@ -734,6 +762,9 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 	request(http.MethodGet, path, tokenOperator, "", 403)
 	request(http.MethodPut, item, tokenOperator, create, 403)
 	request(http.MethodPut, item, tokenOperator, verticalCommand("joined-vertical-denied", 2, true), 403)
+	request(http.MethodGet, sharedPath, tokenOperator, "", 403)
+	request(http.MethodPost, sharedPath, tokenOperator, draft, 403)
+	request(http.MethodPost, sharedPath, tokenOperator, secondDraft, 403)
 	var version, revision, receipts int64
 	var active bool
 	if err := db.QueryRowContext(ctx, "SELECT version,active FROM "+dshSchema+".verticals WHERE id=$1", id).Scan(&version, &active); err != nil {
@@ -748,5 +779,17 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 	if version != 2 || active || revision != before+2 || receipts != 2 {
 		t.Fatalf("vertical durable readback version=%d active=%t revision=%d receipts=%d", version, active, revision, receipts)
 	}
+	var sharedReceipts, sharedProducts, defaultVariants, linkedOffers int
+	if err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM `+dshSchema+`.catalog_shared_product_commands WHERE vertical_id=$1 AND actor_id=$2),
+		(SELECT count(*) FROM `+dshSchema+`.products WHERE shared_vertical_id=$1 AND id=$3 AND scope='SHARED' AND NOT active),
+		(SELECT count(*) FROM `+dshSchema+`.variants WHERE product_id=$3 AND id=$4 AND NOT sellable AND NOT required_attributes_valid),
+		(SELECT count(*) FROM `+dshSchema+`.offers WHERE product_id=$3)`, id, operator, sharedDraft.ProductID, sharedDraft.VariantID).
+		Scan(&sharedReceipts, &sharedProducts, &defaultVariants, &linkedOffers); err != nil ||
+		sharedReceipts != 1 || sharedProducts != 1 || defaultVariants != 1 || linkedOffers != 0 {
+		t.Fatalf("shared draft durable readback receipts=%d products=%d variants=%d offers=%d err=%v",
+			sharedReceipts, sharedProducts, defaultVariants, linkedOffers, err)
+	}
+	t.Log("DSH_SHARED_CATALOG_AUTHORITY_PASS real_identity=true real_postgres=true inactive_product=yes replay=yes revoked_read_and_write_denied=yes")
 	t.Log("DSH_VERTICAL_LIFECYCLE_PASS real_identity=true real_postgres=true exact_replay=true permission_revocation=true")
 }

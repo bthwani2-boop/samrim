@@ -58,9 +58,9 @@ stage_workspace() {
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
-      paths=(bin/identity bin/dsh-storeavailability.test
+      paths=(bin/identity bin/dsh-storeavailability.test bin/dsh-customercart.test
         services/identity/database/schema services/dsh/database/schema
-        services/dsh/backend/internal/storeavailability)
+        services/dsh/backend/internal/storeavailability services/dsh/backend/internal/customercart)
       ;;
     captain)
       paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
@@ -249,9 +249,19 @@ finish_stage() {
   ci_password=""
 }
 
-# The tracked WireMock mappings and the local Dockerfile's upstream pin
-# own the provider fixture. CI runs that native upstream image directly;
-# development image builds and admission remain local obligations.
+# Select the isolated hosted fixture for the same WireMock release.
+payment_provider_ci_image() {
+  local base="$1" release ci_base
+  [[ "$base" =~ ^wiremock/wiremock:([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-alpine@sha256:[a-f0-9]{64}$ ]] || return 1
+  release="${BASH_REMATCH[1]}"
+  ci_base="wiremock/wiremock:3.13.2-3@sha256:d737d2de3664a7e1bf96f73a7bd48a0d47d61988f7ca88a6e51ea44b8c1f687d"
+  [[ "$ci_base" == "wiremock/wiremock:$release@"* ]] || return 1
+  printf '%s\n' "${ci_base%%:*}@${ci_base#*@}"
+}
+
+# CI retains the native upstream Ubuntu test fixture; the local image uses
+# the same WireMock release on security-updated Alpine. Do not introduce the
+# known-critical raw Alpine image into CI or build a development image there.
 start_wlt_provider() {
   local fixture=tests/infra/payment-mock
   local revision base image_ref image_id namespace name dirty ignored tracked entry mapping ready=no
@@ -264,8 +274,7 @@ start_wlt_provider() {
   ignored="$(git ls-files --others --ignored --exclude-standard -- "$fixture/mappings")"
   [[ -z "$dirty" && -z "$ignored" && -d "$fixture/mappings" && ! -L "$fixture/mappings" ]] || exit 1
   base="$(awk '$1 == "FROM" { print $2 }' "$fixture/Dockerfile")"
-  [[ "$base" =~ ^wiremock/wiremock:[0-9]+\.[0-9]+\.[0-9]+-[0-9]+@sha256:[a-f0-9]{64}$ ]] || exit 1
-  image_ref="${base%%:*}@${base#*@}"
+  image_ref="$(payment_provider_ci_image "$base")" || exit 1
   tracked="$(git ls-files --stage -- "$fixture/mappings")"
   [[ -n "$tracked" ]] || exit 1
   while IFS=$'\t' read -r entry mapping; do
@@ -545,7 +554,7 @@ SQL
   fi
   local relation
   # Required owner relations must exist even if both compared databases are empty.
-  for relation in customer_funding_journal customer_funding_entries customer_wallet_balances \
+  for relation in wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
     customer_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
     order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
@@ -635,7 +644,7 @@ verify_wlt_restoration() {
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
        AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE')
        AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE')
-       AND NOT has_function_privilege('wlt.post_sandbox_customer_funding(text,text,bigint)','EXECUTE');"
+       AND NOT has_function_privilege('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
@@ -663,26 +672,34 @@ verify_wlt_restoration() {
        FROM wlt.customer_funding_history WHERE actor_id='wallet-one' AND funding_id IN ('funding-0001','funding-0003');"
     wlt_expect bthwani_wlt_runtime "$db" paging-journal '14' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE actor_id='wallet-one';"
-    wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17' \
-      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) FROM wlt.customer_funding_journal
+    wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17:3' \
+      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) || ':' || coalesce(sum(provider_fee_yer),0) FROM wlt.wallet_funding_journal
        WHERE provider_id='sandbox' AND provider_reference='cash-in-accepted-01' AND actor_id='wallet-two'
        AND amount_yer=17 AND currency='YER';"
-    wlt_expect bthwani_wlt_owner "$db" provider-journal '2:0' \
+    wlt_expect bthwani_wlt_owner "$db" provider-journal '3:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
-       FROM wlt.customer_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
+       FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
+    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'wallet-two:29' \
+      "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect bthwani_wlt_owner "$db" captain-journal '6:0' \
+      "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
+       FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
+    wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
+      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-captain-balance 'SELECT * FROM wlt.captain_personal_funding_balances;'
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.wallet_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
-       FROM wlt.customer_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
+       FROM wlt.wallet_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
        'sandbox_reversal-concurrent-credit','sandbox_reversal-interrupted-credit');"
     wlt_expect bthwani_wlt_runtime "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
       "SELECT string_agg(reverses_funding_id || ':' || amount_yer, ',' ORDER BY reverses_funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-post \
-    "SELECT wlt.post_sandbox_customer_funding('restore-denial','wallet-two',9)"
+    "SELECT wlt.post_sandbox_wallet_funding('restore-denial','wallet-two',9,0,'customer')"
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-reversal \
-    "SELECT wlt.reverse_sandbox_customer_funding('concurrent-credit','wallet-two')"
+    "SELECT wlt.reverse_sandbox_wallet_funding('concurrent-credit','wallet-two','customer')"
   capture_wlt_snapshot bthwani_wlt_restore "$restored"
   assert_wlt_snapshot_equal "$original" "$restored" denied-operations-left-state-unchanged
   echo 'WLT_DISPOSABLE_RESTORE_PASS real_postgresql=true complete_owner_snapshot=true restored_balance=true reader_scope=true'
@@ -846,6 +863,14 @@ provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
   '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestCityPolicyHistoryRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
+  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
+  -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
+  -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/customercart \
+  /agent02/bin/dsh-customercart.test '^TestIsolatedRealIdentityAndCheckoutIntent$' 'TestIsolatedRealIdentityAndCheckoutIntent' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \

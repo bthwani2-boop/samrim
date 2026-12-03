@@ -357,6 +357,18 @@ fi
 
 # Source the actual runner; importing must not start Docker, SQL or Go.
 source "$script"
+
+# The local and hosted fixture distributions differ, not the engine release.
+payment_base="$(awk '$1 == "FROM" {print $2}' tests/infra/payment-mock/Dockerfile)"
+[[ "$(payment_provider_ci_image "$payment_base")" == "wiremock/wiremock@sha256:d737d2de3664a7e1bf96f73a7bd48a0d47d61988f7ca88a6e51ea44b8c1f687d" ]]
+for invalid in "${payment_base/3.13.2/4.0.0}" "${payment_base/-alpine/}" "${payment_base/@sha256:*/}" "other/$payment_base"; do
+  if payment_provider_ci_image "$invalid" >/dev/null; then
+    echo 'PAYMENT_CI_FIXTURE_PIN admitted invalid release or distribution' >&2
+    exit 1
+  fi
+done
+echo 'PAYMENT_CI_FIXTURE_PIN_PASS positive=1 negative=4'
+
 declare -f run_test >/dev/null
 
 

@@ -19,8 +19,8 @@ import (
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
-	"00_marketplace.sql":        "eaa5d8b55516dc02a21867c1e3bcc5dd8e2ee8040f3eaf10717277d2175dbc47",
-	"10_catalog.sql":            "fab17b678e66109140789ce95b5c1ba3607921f3f471c4e38280230a1147bc09",
+	"00_marketplace.sql":        "e1533e5a9ab5b5506c041ce655572382b82533ff191637bcc5ba814630cfa93b",
+	"10_catalog.sql":            "a5d85e271e51b9d05a58b5b99fd8728ddf947646d0cdb97a03e83d6fb4f98308",
 	"20_store_operations.sql":   "a2c80fce94bfa5408761205ddc2f367d6d7bdac66cc44fb86fd747657f9d7056",
 	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
 	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",
@@ -28,6 +28,8 @@ var reviewedFreshBaseline = map[string]string{
 	"50_captains.sql":           "9f30e39044a49841fcbdfbb27d9f76602c6b02f6a7023c91335abde5538ef2b7",
 	"60_employees.sql":          "d98c969d4444dabe4e81036c28f931da7cc6dec21038ef2c245934ff3448a26b",
 	"70_notifications.sql":      "9d2b9b87e342fb25e24a9e7838ba1791e22ad8cd3f82e3d0e46569582f8e0b57",
+	"80_checkout.sql":           "9dd53eab70373f28ad76b407303f90af33bfdd09fb5a55426b75d0d9f043116d",
+	"90_orders.sql":             "204842b5c81d090ad25f014d92f31f9e2f7105907c0c148996cdc22b11778cf7",
 }
 
 type freshBaselineSource struct{ name, sql string }

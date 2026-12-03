@@ -424,24 +424,36 @@ test("native Redocly specification rules reject structurally invalid operation p
 });
 function publicationFixture(t, owner = "wlt") {
   const { base } = fixture(t, owner);
-  for (const relative of ["tools/dev/generate-openapi-operations.mjs", "tools/security/verify-secrets.mjs"]) {
-    const destination = path.join(base, relative);
-    mkdirSync(path.dirname(destination), { recursive: true });
-    cpSync(path.join(root, relative), destination);
-  }
-  symlinkSync(path.join(root, "node_modules"), path.join(base, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir");
   const target = generatedOperationsPath(owner, base);
   mkdirSync(path.dirname(target), { recursive: true });
-  const run = (...options) => {
-    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), owner], {
+  const invoke = (options, args) => {
+    // Run the canonical implementation in an independent native process.
+    // Only contracts and output live in the disposable fixture.
+    const entry = 'import { main } from ' + JSON.stringify(new URL("./generate-openapi-operations.mjs", import.meta.url).href) +
+      '; process.exitCode = main(process.argv.slice(1), process.cwd());';
+    const result = spawnSync(process.execPath, [...options, "--input-type=module", "--eval", entry, "--", ...args], {
       cwd: base, encoding: "utf8", windowsHide: true, timeout: 15000,
     });
     if (result.error) throw result.error;
     return result;
   };
-  return { base, target, run, expected: generatedOperationSource(owner, base) };
+  return { base, target, run: (...options) => invoke(options, [owner]), check: () => invoke([], ["--check", owner]), expected: generatedOperationSource(owner, base) };
 }
+
+test("native CLI verifies the canonical checkout and rejects duplicate or unknown owners", () => {
+  const script = path.join(root, "tools/dev/generate-openapi-operations.mjs");
+  const invoke = (...args) => spawnSync(process.execPath, [script, ...args], {
+    cwd: root, encoding: "utf8", windowsHide: true, timeout: 15000,
+  });
+  const checked = invoke("--check");
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  for (const owner of ["identity", "dsh", "wlt"]) assert.match(checked.stdout, new RegExp("GENERATED_OWNER_OPERATIONS_PASS owner=" + owner + " "));
+  for (const args of [["--check", "wlt", "wlt"], ["--check", "unknown"]]) {
+    const rejected = invoke(...args);
+    assert.equal(rejected.status, 2, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /Usage:/);
+  }
+});
 
 test("actual generator publishes missing and stale output without rewriting an identical projection", t => {
   const { target, run, expected } = publicationFixture(t);
@@ -458,6 +470,29 @@ test("actual generator publishes missing and stale output without rewriting an i
   assert.equal(after.ino, before.ino);
   assert.equal(after.mtimeNs, before.mtimeNs);
   assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("actual generator check admits only exact published UTF-8 bytes", t => {
+  const { target, run, check, expected } = publicationFixture(t);
+  const canonical = Buffer.from(expected, "utf8");
+  assert.equal(run().status, 0);
+  assert.equal(check().status, 0);
+  const variants = [
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), canonical]),
+    Buffer.concat([canonical, Buffer.from([0xff])]),
+    Buffer.from(expected.replaceAll("\n", "\r\n")),
+    Buffer.from(expected.trimEnd()),
+  ];
+  for (const bytes of variants) {
+    writeFileSync(target, bytes);
+    const rejected = check();
+    assert.equal(rejected.status, 2, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /GENERATED_OWNER_OPERATIONS_DRIFT/);
+    assert.deepEqual(readFileSync(target), bytes, "read-only check must not repair output");
+    assert.equal(run().status, 0);
+    assert.deepEqual(readFileSync(target), canonical);
+    assert.equal(check().status, 0);
+  }
 });
 
 test("actual generator rejects an existing hard-linked output without changing external bytes", t => {

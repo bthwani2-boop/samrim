@@ -39,8 +39,10 @@ WITH
   ),
   required_relations(name, kind, readable) AS (
     VALUES
-      ('customer_funding_journal','r',false),
-      ('customer_funding_entries','v',false),
+      ('wallet_funding_journal','r',false),
+      ('wallet_funding_entries','v',false),
+      ('wallet_funding_balances','v',false),
+      ('captain_personal_funding_balances','v',false),
       ('customer_wallet_balances','v',true),
       ('customer_wallet_availability','v',true),
       ('customer_funding_history','v',true),
@@ -75,8 +77,8 @@ WITH
   ),
   sandbox_commands AS (
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint)'),
-      to_regprocedure('wlt.reverse_sandbox_customer_funding(text,text)')
+      to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)'),
+      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)')
     )
   ),
   -- Compare ACL rows independently of effective checks. Only the owner can
@@ -123,9 +125,9 @@ WITH
   -- predicates identically on the pinned major version.
   required_triggers(relation, name, signature, event_mask, when_clause) AS (
     VALUES
-      ('customer_funding_journal','customer_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
-      ('customer_funding_journal','customer_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
-      ('customer_funding_journal','customer_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
+      ('wallet_funding_journal','wallet_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('wallet_funding_journal','wallet_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
+      ('wallet_funding_journal','wallet_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
       ('store_commercial_agreement_proposals','commercial_proposal_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('store_commercial_agreement_decisions','commercial_decision_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
@@ -136,11 +138,11 @@ WITH
   -- referenced identity and supporting immediate, valid unique index.
   required_checks(relation, names) AS (
     VALUES
-      ('customer_funding_journal', ARRAY[
-        'customer_funding_actor_domain','customer_funding_journal_amount_yer_check',
-        'customer_funding_journal_currency_check','customer_funding_journal_funding_id_check',
-        'customer_funding_journal_provider_id_check','customer_funding_journal_provider_reference_check',
-        'customer_funding_posted_at_domain','customer_funding_reversal_provider']),
+      ('wallet_funding_journal', ARRAY[
+        'wallet_funding_actor_domain','wallet_funding_role_domain','wallet_funding_fee_domain','wallet_funding_journal_amount_yer_check',
+        'wallet_funding_journal_currency_check','wallet_funding_journal_funding_id_check',
+        'wallet_funding_journal_provider_id_check','wallet_funding_journal_provider_reference_check',
+        'wallet_funding_posted_at_domain','wallet_funding_reversal_provider']),
       ('store_commercial_agreement_proposals', ARRAY[
         'commercial_proposal_actor_domain','commercial_proposal_effective_at_domain','commercial_proposal_reason_domain',
         'store_commercial_agreement_proposals_check','store_commercial_agreement_proposals_collector_check',
@@ -161,7 +163,7 @@ WITH
   ),
   required_not_null(relation, column_names) AS (
     VALUES
-      ('customer_funding_journal', ARRAY['funding_id','actor_id','provider_id','provider_reference','amount_yer','currency','posted_at']),
+      ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
       ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
       ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
       ('order_payment_allocations', ARRAY['checkout_id','actor_id','store_id','quote_digest','method','total_yer','wallet_yer','currency','recorded_at']),
@@ -169,10 +171,10 @@ WITH
   ),
   required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
     VALUES
-      ('customer_funding_journal','customer_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
-      ('customer_funding_journal','customer_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
-      ('customer_funding_journal','customer_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
-      ('customer_funding_journal','customer_funding_journal_reverses_funding_id_fkey','f',ARRAY['reverses_funding_id'],'customer_funding_journal',ARRAY['funding_id']),
+      ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
+      ('wallet_funding_journal','wallet_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
+      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
+      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_fkey','f',ARRAY['reverses_funding_id'],'wallet_funding_journal',ARRAY['funding_id']),
       ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_pkey','p',ARRAY['store_id','version'],NULL,NULL),
       ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
       ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_pkey','p',ARRAY['store_id','version','stage'],NULL,NULL),

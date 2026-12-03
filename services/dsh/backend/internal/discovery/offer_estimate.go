@@ -49,7 +49,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	// The estimate shares the same Store, product and Offer eligibility as listing.
 	query := `SELECT o.variant_id, o.price_yer::text,
 		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer` +
-		s.publicEligibleOffersSQL() + " AND o.store_id=$1 AND o.id=$2"
+		s.visibleOffersFromSQL() + " AND o.store_id=$1 AND o.id=$2"
 	if err := tx.QueryRowContext(ctx, query, storeID, offerID, quantity).
 		Scan(&result.VariantID, &result.UnitYER, &result.SubtotalYER, &available); err != nil {
 		publicOfferReadError(w, err)

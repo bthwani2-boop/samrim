@@ -78,6 +78,12 @@ function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
   if (!exactOwnerKeys(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
   return { ...common, ...recipient, addressId, expectedAddressVersion };
 }
+/** Detached exact wire fields for a purchase attempt; never invokes accessors. */
+export function captureCustomerCheckoutReviewInput(value: unknown): CustomerCheckoutReviewInput | undefined {
+  const admitted = submission(value);
+  return admitted ? Object.freeze(admitted) : undefined;
+}
+
 export function validCustomerCheckoutReviewInput(value: unknown): value is CustomerCheckoutReviewInput {
   return submission(value) !== undefined;
 }
@@ -174,4 +180,190 @@ export async function reviewCurrentCustomerCheckout(origin: string, bearer: stri
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return reviewFrom(value, storeId, actorId, submitted);
+}
+
+// An intent receipt proves only that DSH recorded the original purchase
+// selection. A quote, inventory claim, WLT allocation and Order are distinct.
+export type CustomerCheckoutIntentReceipt = Readonly<{
+  checkoutId: string; operationId: string; actorId: string; storeId: string; cartVersion: number;
+  salesChannel: CheckoutSalesChannel; recipientPurpose: CheckoutRecipientPurpose;
+  fulfillmentMode: CheckoutFulfillmentMode; status: "INTENT_RECORDED";
+}>;
+
+function intentOperation(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
+}
+
+function intentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string): CustomerCheckoutIntentReceipt {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
+    "salesChannel", "recipientPurpose", "fulfillmentMode", "status"])) invalid();
+  const { checkoutId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status } = value;
+  if (typeof checkoutId !== "string" || checkoutId.length !== 41 || !/^checkout-[a-f0-9]{32}$/.test(checkoutId) ||
+    value.actorId !== actorId || value.storeId !== storeId || value.operationId !== operationId ||
+    !version(cartVersion) || (salesChannel !== "DIRECT" && salesChannel !== "MARKETPLACE") ||
+    (recipientPurpose !== "SELF" && recipientPurpose !== "OTHER") ||
+    (fulfillmentMode !== "CUSTOMER_PICKUP" && fulfillmentMode !== "PARTNER_CAPTAIN" && fulfillmentMode !== "BTHWANI_CAPTAIN") ||
+    status !== "INTENT_RECORDED") invalid();
+  return { checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status };
+}
+
+export function parseCustomerCheckoutIntentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string,
+  input?: CustomerCheckoutReviewInput): CustomerCheckoutIntentReceipt {
+  if (!isIdentityActorId(actorId) || !isPublicId(storeId) || !intentOperation(operationId)) invalid();
+  const receipt = intentReceipt(raw, actorId, storeId, operationId);
+  if (input !== undefined) {
+    const submitted = submission(input);
+    if (!submitted || receipt.cartVersion !== submitted.expectedCartVersion || receipt.salesChannel !== submitted.salesChannel ||
+      receipt.recipientPurpose !== submitted.recipientPurpose || receipt.fulfillmentMode !== submitted.fulfillmentMode) invalid();
+  }
+  return receipt;
+}
+
+export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
+  storeId: string, operationId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
+  const submitted = submission(input);
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId) || !submitted) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.recordCurrentCustomerCheckoutIntent;
+  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
+    bearer, operation.method, submitted, signal);
+  if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
+  try {
+    return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId, submitted);
+  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+}
+
+export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
+  storeId: string, operationId: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId)) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.readCurrentCustomerCheckoutIntent;
+  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
+    bearer, operation.method, undefined, signal);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId);
+}
+
+export type CustomerCheckoutIntentPage = Readonly<{
+  actorId: string; storeId: string; intents: CustomerCheckoutIntentReceipt[]; nextCursor?: string;
+}>;
+const intentPageLimit = 20;
+export const customerCheckoutIntentPageMaxBytes = 64 * 1024;
+
+export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, storeId: string, after = ""): CustomerCheckoutIntentPage {
+  const page = ownerRecord(raw);
+  if (!page || !isIdentityActorId(actorId) || !isPublicId(storeId) || (after !== "" && !intentOperation(after))) invalid();
+  const hasCursor = Object.hasOwn(page, "nextCursor");
+  if (!exactOwnerKeys(page, hasCursor ? ["actorId", "storeId", "intents", "nextCursor"] : ["actorId", "storeId", "intents"]) ||
+      page.actorId !== actorId || page.storeId !== storeId) invalid();
+  const rows = ownerList(page.intents, intentPageLimit);
+  if (!rows) invalid();
+  let previous = after;
+  const intents: CustomerCheckoutIntentReceipt[] = [];
+  const checkoutIds = new Set<string>();
+  for (const row of rows) {
+    const value = ownerRecord(row);
+    if (!value || !intentOperation(value.operationId) || value.operationId <= previous) invalid();
+    const receipt = intentReceipt(value, actorId, storeId, value.operationId);
+    if (checkoutIds.has(receipt.checkoutId)) invalid();
+    checkoutIds.add(receipt.checkoutId);
+    intents.push(receipt);
+    previous = receipt.operationId;
+  }
+  if (!hasCursor) return { actorId, storeId, intents };
+  if (intents.length !== intentPageLimit || page.nextCursor !== previous) invalid();
+  return { actorId, storeId, intents, nextCursor: previous };
+}
+
+export async function listCurrentCustomerCheckoutIntents(origin: string, bearer: string, actorId: string,
+  storeId: string, after?: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentPage> {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || (after !== undefined && !intentOperation(after))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.listCurrentCustomerCheckoutIntents;
+  const path = operation.path.replace("{storeID}", storeId) + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
+  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCheckoutIntentPageMaxBytes);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseCustomerCheckoutIntentPage(value, actorId, storeId, after);
+}
+
+export type CheckoutCompositionChild = Readonly<{ storeId: string; operationId: string }>;
+export type CustomerCheckoutComposition = Readonly<{
+  parentCheckoutId: string; actorId: string; operationId: string;
+  children: CustomerCheckoutIntentReceipt[]; status: "COMPOSITION_RECORDED";
+}>;
+
+const compositionMaxChildren = 20;
+const compositionMaxBytes = 64 * 1024;
+
+function compositionSelectors(raw: unknown): CheckoutCompositionChild[] | undefined {
+  const list = ownerList(raw, compositionMaxChildren);
+  if (!list || list.length < 2) return undefined;
+  const operations = new Set<string>(), stores = new Set<string>();
+  const children: CheckoutCompositionChild[] = [];
+  for (const row of list) {
+    const child = ownerRecord(row);
+    if (!child || !exactOwnerKeys(child, ["storeId", "operationId"]) ||
+        !isPublicId(child.storeId) || !intentOperation(child.operationId) ||
+        stores.has(child.storeId) || operations.has(child.operationId)) return undefined;
+    stores.add(child.storeId);
+    operations.add(child.operationId);
+    children.push({ storeId: child.storeId, operationId: child.operationId });
+  }
+  return children.sort((a, b) => a.storeId < b.storeId ? -1 : a.storeId > b.storeId ? 1 : 0);
+}
+
+export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, operationId: string): CustomerCheckoutComposition {
+  const value = ownerRecord(raw);
+  if (!value || !isIdentityActorId(actorId) || !intentOperation(operationId) ||
+      !exactOwnerKeys(value, ["parentCheckoutId", "actorId", "operationId", "children", "status"]) ||
+      value.actorId !== actorId || value.operationId !== operationId || value.status !== "COMPOSITION_RECORDED" ||
+      typeof value.parentCheckoutId !== "string" || value.parentCheckoutId.length !== 47 ||
+      !/^multi-checkout-[a-f0-9]{32}$/.test(value.parentCheckoutId)) invalid();
+  const rows = ownerList(value.children, compositionMaxChildren);
+  if (!rows || rows.length < 2) invalid();
+  const children: CustomerCheckoutIntentReceipt[] = [];
+  const operations = new Set<string>(), checkouts = new Set<string>();
+  let previous = "";
+  for (const row of rows) {
+    const child = ownerRecord(row);
+    if (!child || !isPublicId(child.storeId) || !intentOperation(child.operationId) ||
+        child.storeId <= previous || operations.has(child.operationId)) invalid();
+    const receipt = intentReceipt(child, actorId, child.storeId, child.operationId);
+    if (checkouts.has(receipt.checkoutId)) invalid();
+    children.push(receipt);
+    operations.add(receipt.operationId);
+    checkouts.add(receipt.checkoutId);
+    previous = receipt.storeId;
+  }
+  return { parentCheckoutId: value.parentCheckoutId, actorId, operationId, children, status: "COMPOSITION_RECORDED" };
+}
+
+export async function recordCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
+  operationId: string, selected: readonly CheckoutCompositionChild[], signal?: AbortSignal): Promise<CustomerCheckoutComposition> {
+  const children = compositionSelectors(selected);
+  if (!isIdentityActorId(actorId) || !intentOperation(operationId) || !children) throw new DshPublicError(400, "INVALID_REQUEST");
+  const operation = dshOperations.recordCurrentCustomerCheckoutComposition;
+  const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
+    bearer, operation.method, { children }, signal, [200], compositionMaxBytes);
+  if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
+  try {
+    const result = parseCustomerCheckoutComposition(raw, actorId, operationId);
+    if (result.children.length !== children.length || children.some((child, i) =>
+        child.storeId !== result.children[i]?.storeId || child.operationId !== result.children[i]?.operationId)) invalid();
+    return result;
+  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+}
+
+export async function readCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
+  operationId: string, signal?: AbortSignal): Promise<CustomerCheckoutComposition> {
+  if (!isIdentityActorId(actorId) || !intentOperation(operationId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const operation = dshOperations.readCurrentCustomerCheckoutComposition;
+  const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
+    bearer, operation.method, undefined, signal, [200], compositionMaxBytes);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseCustomerCheckoutComposition(raw, actorId, operationId);
 }

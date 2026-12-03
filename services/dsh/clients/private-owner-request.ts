@@ -2,11 +2,12 @@ import { isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { ownerRecord } from "./owner-data.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
 type Operation = keyof typeof dshOperations;
-type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number }>;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true }>;
 
 const storeCommon = {
   401: ["UNAUTHENTICATED"],
@@ -69,6 +70,8 @@ const failurePolicies = {
   listOperatorCatalogVerticals: storeRead,
   changeOperatorCatalogVertical: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorCatalogCategories: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"] } },
+  listOperatorSharedCatalogProducts: { field: "code", statuses: { ...storeRead.statuses, 404: ["CATALOG_VERTICAL_NOT_FOUND"] } },
+  createOperatorSharedCatalogDraft: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_UNAVAILABLE", "IDEMPOTENCY_KEY_REUSED"] } },
   changeOperatorCatalogCategory: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["CATALOG_CATEGORY_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorStorePublicationReview: storeRead,
   listCurrentMerchantStores: { field: "code", statuses: {
@@ -76,7 +79,10 @@ const failurePolicies = {
     503: ["IDENTITY_OWNER_UNAVAILABLE", "STORE_OWNER_UNAVAILABLE"],
   } },
   listCurrentMerchantStoreCatalog: storeRead,
-  createCurrentMerchantCatalogDraft: catalogWrite,
+  listCurrentMerchantSharedVariants: storeRead,
+  attachCurrentMerchantSharedVariant: { ...catalogWrite, creationReplay: true,
+    statuses: { ...catalogWrite.statuses, 409: ["SHARED_VARIANT_UNAVAILABLE", "SHARED_OFFER_EXISTS", "IDEMPOTENCY_KEY_REUSED"] } },
+  createCurrentMerchantCatalogDraft: { ...catalogWrite, creationReplay: true },
   updateCurrentMerchantCatalogDraft: { field: "code", statuses: { ...catalogWrite.statuses, 409: ["CATALOG_DRAFT_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   readCurrentMerchantCatalogDraftHistory: storeRead,
   readCurrentMerchantInventorySummary: storeRead,
@@ -106,6 +112,12 @@ const failurePolicies = {
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },
   reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
+  recordCurrentCustomerCheckoutIntent: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503],
+    409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "CHECKOUT_INTENT_CONFLICT"] } },
+  recordCurrentCustomerCheckoutComposition: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503], 409: ["CHECKOUT_COMPOSITION_CONFLICT"] } },
+  readCurrentCustomerCheckoutComposition: { ...customerRead, statuses: { ...customerRead.statuses, 404: ["CHECKOUT_COMPOSITION_NOT_FOUND"] } },
+  listCurrentCustomerCheckoutIntents: customerRead,
+  readCurrentCustomerCheckoutIntent: { ...customerRead, statuses: { ...customerRead.statuses, 404: ["CHECKOUT_INTENT_NOT_FOUND"] } },
   listCurrentCustomerFavoriteStores: customerRead,
   getCurrentCustomerFavoriteStore: customerRead,
   setCurrentCustomerFavoriteStore: { field: "error", statuses: { ...customerRead.statuses, 404: ["STORE_UNAVAILABLE"], 503: customerWrite.statuses[503] } },
@@ -206,6 +218,10 @@ export async function privateOwnerRequest(
       throw invalid();
     }
     stale();
+    if (policy.creationReplay) {
+      const receipt = ownerRecord(result);
+      if (typeof receipt?.replay !== "boolean" || response.status !== (receipt.replay ? 200 : 201)) throw invalid();
+    }
     return result;
   });
 }

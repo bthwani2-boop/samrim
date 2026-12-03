@@ -90,9 +90,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	})
 	// Post only from the isolated fixture owner; the HTTP runtime cannot post synthetic funding.
 	// Preserve this exact posting while installing the separate sandbox.
-	const post = `INSERT INTO wlt.customer_funding_journal
-		(funding_id,actor_id,provider_id,provider_reference,amount_yer,currency)
-		VALUES ($1,$2,'synthetic',$3,$4,$5)`
+	const post = `INSERT INTO wlt.wallet_funding_journal
+		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency)
+		VALUES ($1,$2,'customer','synthetic',$3,$4,0,$5)`
 	executeFixture(t, ctx, owner, post, "funding-0001", "wallet-one", "synthetic-a", int64(9007199254740993), "YER")
 	var baselineBalance string
 	err := reader.QueryRowContext(ctx,
@@ -155,8 +155,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) TO bthwani_wlt_runtime WITH GRANT OPTION",
 			"REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text) FROM bthwani_wlt_runtime"},
 		{"private journal column read",
-			"GRANT SELECT (provider_reference) ON wlt.customer_funding_journal TO bthwani_wlt_runtime",
-			"REVOKE SELECT (provider_reference) ON wlt.customer_funding_journal FROM bthwani_wlt_runtime"},
+			"GRANT SELECT (provider_reference) ON wlt.wallet_funding_journal TO bthwani_wlt_runtime",
+			"REVOKE SELECT (provider_reference) ON wlt.wallet_funding_journal FROM bthwani_wlt_runtime"},
 		{"funding history write",
 			"GRANT INSERT (amount_yer) ON wlt.customer_funding_history TO bthwani_wlt_runtime",
 			"REVOKE INSERT (amount_yer) ON wlt.customer_funding_history FROM bthwani_wlt_runtime"},
@@ -164,8 +164,8 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			"GRANT CREATE ON SCHEMA wlt TO bthwani_wlt_runtime",
 			"REVOKE CREATE ON SCHEMA wlt FROM bthwani_wlt_runtime"},
 		{"sandbox reversal execution",
-			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) TO bthwani_wlt_runtime",
-			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_customer_funding(text, text) FROM bthwani_wlt_runtime"},
+			"GRANT EXECUTE ON FUNCTION wlt.reverse_sandbox_wallet_funding(text, text, text) TO bthwani_wlt_runtime",
+			"REVOKE EXECUTE ON FUNCTION wlt.reverse_sandbox_wallet_funding(text, text, text) FROM bthwani_wlt_runtime"},
 		{"public projection grant",
 			"GRANT SELECT ON wlt.customer_wallet_balances TO PUBLIC",
 			"REVOKE SELECT ON wlt.customer_wallet_balances FROM PUBLIC"},
@@ -299,7 +299,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		VALUES ('wallet-one','ACTIVE'),('wallet-two','ACTIVE'),('wallet-empty','ACTIVE')`)
 	executeFixture(t, ctx, identity, `INSERT INTO identity_test_wlt.actor_roles(actor_id,role,status)
 		VALUES ('wallet-one','customer','ACTIVE'),('wallet-two','customer','ACTIVE'),
-		('wallet-empty','customer','ACTIVE'),('wallet-one','merchant','ACTIVE')`)
+		('wallet-empty','customer','ACTIVE'),('wallet-one','merchant','ACTIVE'),('wallet-two','captain','ACTIVE')`)
 	session := func(actor, role string, marker byte) string {
 		opaque := bytes.Repeat([]byte{marker}, 32)
 		digest := sha256.Sum256(opaque)
@@ -310,6 +310,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	one, two := session("wallet-one", "customer", 1), session("wallet-two", "customer", 2)
 	empty, merchant := session("wallet-empty", "customer", 3), session("wallet-one", "merchant", 4)
+	captain := session("wallet-two", "captain", 5)
 
 	// Add postings after sandbox setup and verify they coexist with the original one.
 	executeFixture(t, ctx, owner, post, "funding-0002", "wallet-two", "synthetic-b", int64(41), "YER")
@@ -347,21 +348,21 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", amount, "YER")
 		assertSQLState(t, err, "23514")
 	}
-	_, err = owner.ExecContext(ctx, "DELETE FROM wlt.customer_funding_journal WHERE funding_id = 'funding-0001'")
+	_, err = owner.ExecContext(ctx, "DELETE FROM wlt.wallet_funding_journal WHERE funding_id = 'funding-0001'")
 	assertSQLState(t, err, "23514")
-	_, err = owner.ExecContext(ctx, "UPDATE wlt.customer_funding_journal SET amount_yer = 1")
+	_, err = owner.ExecContext(ctx, "UPDATE wlt.wallet_funding_journal SET amount_yer = 1")
 	assertSQLState(t, err, "23514")
-	_, err = owner.ExecContext(ctx, "TRUNCATE wlt.customer_funding_journal")
+	_, err = owner.ExecContext(ctx, "TRUNCATE wlt.wallet_funding_journal")
 	assertSQLState(t, err, "23514")
 	_, err = reader.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", int64(99), "YER")
 	assertSQLState(t, err, "42501")
-	_, err = reader.ExecContext(ctx, "SELECT provider_reference FROM wlt.customer_funding_journal")
+	_, err = reader.ExecContext(ctx, "SELECT provider_reference FROM wlt.wallet_funding_journal")
 	assertSQLState(t, err, "42501")
 	var journalCount, unbalanced int
 	if err = owner.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE legs <> 2 OR net <> 0)
 		FROM (SELECT funding_id, count(*) AS legs,
 		sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END) AS net
-		FROM wlt.customer_funding_entries GROUP BY funding_id) grouping`).Scan(&journalCount, &unbalanced); err != nil ||
+		FROM wlt.wallet_funding_entries GROUP BY funding_id) grouping`).Scan(&journalCount, &unbalanced); err != nil ||
 		journalCount != 3 || unbalanced != 0 {
 		t.Fatalf("journal count=%d unbalanced=%d err=%v", journalCount, unbalanced, err)
 	}
@@ -475,6 +476,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			if strings.Contains(string(body), "allocation") {
 				t.Fatalf("unavailable owner leaked allocation: %s", body)
 			}
+		})
+		t.Run("ambiguous allocation projection fails closed", func(t *testing.T) {
+			rejectDuplicateWalletProjection(t, ctx, owner, server.URL, one,
+				"customer_order_payment_readback", "actor_id='wallet-one' AND checkout_id='checkout-exact-big'", base+"checkout-exact-big")
 		})
 		// A separate session is revoked while the allocation projection is locked.
 		pendingToken := session("wallet-one", "customer", 13)
@@ -618,7 +623,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			} {
 				projection := "SELECT store_id,version,operation_id,store_relation,fee_model,collector,currency," +
 					"commission_basis_points,subscription_amount_yer,subscription_period_days,fulfillment_modes," +
-					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state FROM (" + definition + ") AS original"
+					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state,merchant_consent_actor_id FROM (" + definition + ") AS original"
 				executeFixture(t, ctx, owner, replaceView+projection)
 				body := readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
 				var failure map[string]string
@@ -629,6 +634,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			}
 		})
 		readWallet(t, ctx, server.URL, finance, path, http.StatusOK)
+		t.Run("ambiguous agreement projection fails closed", func(t *testing.T) {
+			rejectDuplicateWalletProjection(t, ctx, owner, server.URL, finance,
+				"latest_commercial_agreement_reviews", "store_id='store-a'", path)
+		})
 		// The second current-grant verification must discard a completed SQL read
 		// when Finance access was revoked while that read was blocked.
 		lock, err := owner.BeginTx(ctx, nil)
@@ -704,12 +713,17 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		}
 	}
 
+	t.Run("ambiguous balance projection fails closed", func(t *testing.T) {
+		rejectDuplicateWalletProjection(t, ctx, owner, server.URL, one,
+			"customer_wallet_availability", "actor_id='wallet-one'", "/v1/wallets/me")
+	})
+
 	// Twelve immutable postings at one exact instant exercise the SQL secondary
 	// key (funding_id DESC) across the ten-row page boundary. Without it,
 	// equal-time rows can be silently skipped on continuation.
-	const tiedPost = `INSERT INTO wlt.customer_funding_journal
-		(funding_id,actor_id,provider_id,provider_reference,amount_yer,currency,posted_at)
-		VALUES ($1,$2,'synthetic',$3,$4,$5,$6)`
+	const tiedPost = `INSERT INTO wlt.wallet_funding_journal
+		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency,posted_at)
+		VALUES ($1,$2,'customer','synthetic',$3,$4,0,$5,$6)`
 	tiedAt := time.Now().UTC().Add(time.Minute)
 	for i := range 12 {
 		id := fmt.Sprintf("funding-page-%02d", i)
@@ -848,7 +862,40 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("sandbox command posts once and recovers the same funding", func(t *testing.T) {
 		testSandboxFunding(t, ctx, reader, owner, identity, sandboxDSN, origin, server.URL, one, two, empty, merchant)
 	})
+	t.Run("captain personal funding uses the same role scoped journal", func(t *testing.T) {
+		verifyCaptainPersonalFunding(t, ctx, owner, reader, sandboxDSN, origin, server.URL, two, captain)
+	})
 	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+}
+
+// The disposable owner fixture intentionally introduces a duplicate row
+// while preserving the relation's shape and grants. A valid first row does
+// not establish uniqueness. The original owner definition is restored before
+// subsequent fixture operations.
+func withDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *sql.DB, view, predicate string, check func()) {
+	t.Helper()
+	qualified := "wlt." + view
+	var definition string
+	if err := owner.QueryRowContext(ctx, "SELECT pg_get_viewdef($1::regclass, false)", qualified).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	definition = strings.TrimSuffix(strings.TrimSpace(definition), ";")
+	replace := "CREATE OR REPLACE VIEW " + qualified + " WITH (security_barrier=true) AS "
+	executeFixture(t, ctx, owner, replace+"SELECT * FROM ("+definition+") AS original UNION ALL SELECT * FROM ("+definition+") AS duplicate WHERE "+predicate)
+	defer executeFixture(t, ctx, owner, replace+definition)
+	check()
+}
+
+func rejectDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *sql.DB, origin, token, view, predicate, target string) {
+	t.Helper()
+	withDuplicateWalletProjection(t, ctx, owner, view, predicate, func() {
+		body := readWallet(t, ctx, origin, token, target, http.StatusServiceUnavailable)
+		var failure map[string]string
+		if err := json.Unmarshal(body, &failure); err != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("ambiguous owner projection disclosed a result: %s (%v)", body, err)
+		}
+	})
+	readWallet(t, ctx, origin, token, target, http.StatusOK)
 }
 
 // Observe the actual operation waiting on the exact fixture transaction.
@@ -1112,16 +1159,16 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
-	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_customer_funding(text,text)') IS NULL").Scan(&absent); err != nil || !absent {
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
 	for _, trigger := range []struct{ relation, name string }{
-		{"customer_funding_journal", "customer_funding_immutable"},
-		{"customer_funding_journal", "customer_funding_reversal_matches_original"},
-		{"customer_funding_journal", "customer_funding_reservation_guard"},
+		{"wallet_funding_journal", "wallet_funding_immutable"},
+		{"wallet_funding_journal", "wallet_funding_reversal_matches_original"},
+		{"wallet_funding_journal", "wallet_funding_reservation_guard"},
 		{"store_commercial_agreement_proposals", "commercial_proposal_immutable"},
 		{"store_commercial_agreement_decisions", "commercial_decision_immutable"},
 		{"order_payment_allocations", "order_payment_allocations_immutable"},
@@ -1145,11 +1192,11 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		})
 	}
 	for _, trigger := range []struct{ name, function string }{
-		{"customer_funding_reversal_matches_original", "wlt.verify_funding_reversal()"},
-		{"customer_funding_reservation_guard", "wlt.guard_reserved_funding_reversal()"},
+		{"wallet_funding_reversal_matches_original", "wlt.verify_funding_reversal()"},
+		{"wallet_funding_reservation_guard", "wlt.guard_reserved_funding_reversal()"},
 	} {
 		t.Run(trigger.name+" wrong predicate", func(t *testing.T) {
-			const table = "wlt.customer_funding_journal"
+			const table = "wlt.wallet_funding_journal"
 			executeFixture(t, ctx, owner, "ALTER TRIGGER "+trigger.name+" ON "+table+" RENAME TO fixture_original_trigger")
 			defer executeFixture(t, ctx, owner, "ALTER TRIGGER fixture_original_trigger ON "+table+" RENAME TO "+trigger.name)
 			executeFixture(t, ctx, owner, "CREATE TRIGGER "+trigger.name+" BEFORE INSERT ON "+table+
@@ -1164,7 +1211,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Fatal("restored financial trigger baseline refused", err)
 	}
 	t.Run("funding timestamp domain", func(t *testing.T) {
-		const insert = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at) VALUES('core-proof-time','core-proof-time-actor','synthetic','core-proof-time',19,$1::timestamptz)"
+		const insert = "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,posted_at) VALUES('core-proof-time','core-proof-time-actor','customer','synthetic','core-proof-time',19,0,$1::timestamptz)"
 		for _, tc := range []struct {
 			name, stamp string
 			valid       bool
@@ -1193,13 +1240,13 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				var equal bool
-				if err := tx.QueryRowContext(ctx, "SELECT posted_at=$1::timestamptz FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'", tc.stamp).Scan(&equal); err != nil || !equal {
+				if err := tx.QueryRowContext(ctx, "SELECT posted_at=$1::timestamptz FROM wlt.wallet_funding_journal WHERE funding_id='core-proof-time'", tc.stamp).Scan(&equal); err != nil || !equal {
 					t.Fatalf("funding instant changed: %t %v", equal, err)
 				}
 			})
 		}
 		var retained int
-		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='core-proof-time'").Scan(&retained); err != nil || retained != 0 {
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='core-proof-time'").Scan(&retained); err != nil || retained != 0 {
 			t.Fatalf("timestamp fixture survived rollback: %d %v", retained, err)
 		}
 	})
@@ -1230,7 +1277,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 				}
 				defer tx.Rollback()
 				var actor string
-				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer) VALUES('actor-domain-check',$1,'synthetic','actor-domain-check',1) RETURNING actor_id", tc.actor).Scan(&actor)
+				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer) VALUES('actor-domain-check',$1,'customer','synthetic','actor-domain-check',1,0) RETURNING actor_id", tc.actor).Scan(&actor)
 				if !tc.valid {
 					assertSQLState(t, err, "23514")
 					return
@@ -1241,7 +1288,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			})
 		}
 		var retained int
-		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id='actor-domain-check'").Scan(&retained); err != nil || retained != 0 {
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='actor-domain-check'").Scan(&retained); err != nil || retained != 0 {
 			t.Fatalf("actor fixture survived rollback: %d %v", retained, err)
 		}
 	})
@@ -1304,8 +1351,8 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		}
 	}
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
-		const table = "wlt.customer_funding_journal"
-		const key = "customer_funding_journal_provider_id_provider_reference_key"
+		const table = "wlt.wallet_funding_journal"
+		const key = "wallet_funding_journal_provider_id_provider_reference_key"
 		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT "+key+" TO fixture_original_key")
 		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT fixture_original_key TO "+key)
 		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ADD CONSTRAINT "+key+" UNIQUE (funding_id,provider_reference)")
@@ -1315,7 +1362,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		}
 	})
 	for _, column := range []struct{ relation, name string }{
-		{"customer_funding_journal", "amount_yer"},
+		{"wallet_funding_journal", "amount_yer"},
+		{"wallet_funding_journal", "provider_fee_yer"},
+		{"wallet_funding_journal", "beneficiary_role"},
 		{"store_commercial_agreement_proposals", "change_reason"},
 		{"store_commercial_agreement_decisions", "reason"},
 		{"order_payment_allocations", "total_yer"},
@@ -1339,7 +1388,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	// Direct owner fixture writes exercise the durable constraints, not an
 	// alternate financial API. Roll back each synthetic case; no fixture
 	// posting survives this proof or changes subsequent balances.
-	const post = "INSERT INTO wlt.customer_funding_journal(funding_id,actor_id,provider_id,provider_reference,amount_yer,posted_at,reverses_funding_id) VALUES($1,$2,$3,$4,$5,$6,$7)"
+	const post = "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,posted_at,reverses_funding_id) VALUES($1,$2,'customer',$3,$4,$5,0,$6,$7)"
 	for _, tc := range []struct {
 		name, actor, provider, reference, originalProvider, originalID string
 		amount                                                         int64
@@ -1378,13 +1427,90 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			if err := tx.QueryRowContext(ctx, "SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id='core-proof-actor'").Scan(&balance); err != nil || balance != "0" {
 				t.Fatalf("core reversal balance=%s err=%v", balance, err)
 			}
-			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_entries WHERE actor_id='core-proof-actor'").Scan(&legs); err != nil || legs != 4 {
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_entries WHERE actor_id='core-proof-actor'").Scan(&legs); err != nil || legs != 4 {
 				t.Fatalf("core reversal legs=%d err=%v", legs, err)
 			}
 		})
 	}
+	t.Run("gross net fee and exact reversal", func(t *testing.T) {
+		tx, err := owner.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		const post = `INSERT INTO wlt.wallet_funding_journal
+			(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,reverses_funding_id)
+			VALUES($1,'core-fee-actor','customer',$2,'core-fee-reference',17,$3,$4)`
+		if _, err := tx.ExecContext(ctx, post, "core-fee-original", "sandbox", 3, nil); err != nil {
+			t.Fatal(err)
+		}
+		var legs string
+		const projection = `SELECT string_agg(account||':'||side||':'||amount_yer, ',' ORDER BY account)
+			FROM wlt.wallet_funding_entries WHERE funding_id=$1`
+		if err := tx.QueryRowContext(ctx, projection, "core-fee-original").Scan(&legs); err != nil ||
+			legs != "customer_wallet_liability:credit:17,funding_clearing:debit:14,platform_cash_in_provider_fee_expense:debit:3" {
+			t.Fatalf("gross/net/fee posting=%q err=%v", legs, err)
+		}
+		var posted string
+		if err := tx.QueryRowContext(ctx, "SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id='core-fee-actor'").Scan(&posted); err != nil || posted != "17" {
+			t.Fatalf("gross beneficiary credit=%s err=%v", posted, err)
+		}
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT bad_fee"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, post, "core-fee-reversal", "sandbox-reversal", 2, "core-fee-original")
+		assertSQLState(t, err, "23514")
+		if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT bad_fee"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, post, "core-fee-reversal", "sandbox-reversal", 3, "core-fee-original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRowContext(ctx, projection, "core-fee-reversal").Scan(&legs); err != nil ||
+			legs != "customer_wallet_liability:debit:17,funding_clearing:credit:14,platform_cash_in_provider_fee_expense:credit:3" {
+			t.Fatalf("exact inverse posting=%q err=%v", legs, err)
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id='core-fee-actor'").Scan(&posted); err != nil || posted != "0" {
+			t.Fatalf("reversed beneficiary balance=%s err=%v", posted, err)
+		}
+	})
+	t.Run("fee requires explicit bounded amount", func(t *testing.T) {
+		const prefix = "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer"
+		for _, tc := range []struct {
+			name, tail, state string
+			legs              string
+		}{
+			{"missing", ") VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17)", "23502", ""},
+			{"null", ",provider_fee_yer) VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17,NULL)", "23502", ""},
+			{"negative", ",provider_fee_yer) VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17,-1)", "23514", ""},
+			{"above gross", ",provider_fee_yer) VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17,18)", "23514", ""},
+			{"zero", ",provider_fee_yer) VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17,0)", "", "customer_wallet_liability:credit:17,funding_clearing:debit:17"},
+			{"entire gross", ",provider_fee_yer) VALUES('core-fee-domain','core-fee-actor','customer','synthetic','core-fee-domain',17,17)", "", "customer_wallet_liability:credit:17,platform_cash_in_provider_fee_expense:debit:17"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				_, err = tx.ExecContext(ctx, prefix+tc.tail)
+				if tc.state != "" {
+					assertSQLState(t, err, tc.state)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var legs string
+				if err := tx.QueryRowContext(ctx, `SELECT string_agg(account||':'||side||':'||amount_yer, ',' ORDER BY account)
+					FROM wlt.wallet_funding_entries WHERE funding_id='core-fee-domain'`).Scan(&legs); err != nil || legs != tc.legs {
+					t.Fatalf("boundary fee legs=%q want=%q err=%v", legs, tc.legs, err)
+				}
+			})
+		}
+	})
 	var retained int
-	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE funding_id IN ('core-proof-original','core-proof-reversal')").Scan(&retained); err != nil || retained != 0 {
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id IN ('core-proof-original','core-proof-reversal','core-fee-original','core-fee-reversal','core-fee-domain')").Scan(&retained); err != nil || retained != 0 {
 		t.Fatalf("core proof fixture survived rollback: %d %v", retained, err)
 	}
 	if !t.Failed() {

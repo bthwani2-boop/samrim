@@ -3,12 +3,15 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import CatalogExport from "../catalog/catalog-export";
+import CatalogVisitBoundary from "../catalog/catalog-visit-boundary";
 import InventorySummary from "../catalog/inventory-summary";
 
 type Selection = Readonly<{ actorId: string; storeId: string; revision: number }>;
 
-export default function InsightsScreen({ actorId = "", stores = [], initialStoreId, onOpenCatalog }: Readonly<{
+export default function InsightsScreen({ access, actorId = "", stores = [], initialStoreId, onOpenCatalog }: Readonly<{
+  access?: MerchantWorkspaceAccess;
   actorId?: string;
   stores?: readonly MerchantOwnedStore[];
   initialStoreId?: string | undefined;
@@ -61,7 +64,7 @@ export default function InsightsScreen({ actorId = "", stores = [], initialStore
         })}
       </View>
     </>}
-    {selected && selection ? <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
+    {selected && selection && access ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>{visit => <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>{selected.name}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="تحديث تقرير المخزون" style={button}
@@ -70,12 +73,12 @@ export default function InsightsScreen({ actorId = "", stores = [], initialStore
           <Text style={{ color: theme.interactiveText }}>تحديث التقرير</Text>
         </Pressable>
       </View>
-      <InventorySummary key={JSON.stringify([actorId, selected.id, selection.revision])}
+      <InventorySummary visit={visit} key={JSON.stringify([actorId, selected.id, selection.revision])}
         actorId={actorId} storeId={selected.id}
         {...(onOpenCatalog ? { onShowStatus: (status: MerchantCatalogStatus | undefined) => {
-          if (activeSelection.current === selection) onOpenCatalog(selected.id, status);
+          if (visit.current() && activeSelection.current === selection) onOpenCatalog(selected.id, status);
         } } : {})} />
-      <CatalogExport actorId={actorId} storeId={selected.id} />
-    </View> : null}
+      <CatalogExport visit={visit} actorId={actorId} storeId={selected.id} />
+    </View>}</CatalogVisitBoundary> : null}
   </View>;
 }

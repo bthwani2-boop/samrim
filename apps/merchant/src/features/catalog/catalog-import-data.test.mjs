@@ -3,6 +3,11 @@ import { test } from "node:test";
 import { csvPreviewByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data.ts";
 
 const header = "name,price_yer,stock_units\n";
+const catalogOffer = (id, name, extra = {}) => ({
+  id, name, storeId: "store-a", productId: "p-"+id, variantId: "v-"+id,
+  priceYer: "20", stockUnits: 1, draftVersion: 1, published: false, available: false,
+  productActive: false, variantSellable: false, requiredAttributesValid: false, ...extra,
+});
 test("CSV preview preserves exact integer YER, UTF-8 BOM, quoted commas and zero stock", () => {
   const rows = previewCatalogCsv("\uFEFFname,price_yer,stock_units\r\n\"شاي, \"\"عدني\"\"\",9223372036854775807,0\r\nقهوة,1000,2\r\n");
   assert.deepEqual(rows, [
@@ -67,9 +72,9 @@ test("owner comparison preserves invalid and local duplicate reasons and does no
     assert.equal(sig, signal);
     assert.deepEqual(options, {limit:50});
     return {actorId:actor,storeId:store,items:[
-      {id:"of-a",storeId:store,name:"CAFE\u0301"},
-      {id:"of-b",storeId:store,name:"قهوة"},
-      {id:"of-c",storeId:store,name:"ماء"},
+      catalogOffer("of-a","CAFE\u0301",{storeId:store}),
+      catalogOffer("of-b","قهوة",{storeId:store}),
+      catalogOffer("of-c","ماء",{storeId:store}),
     ]};
   });
   assert.deepEqual(result.map(row => row.reason),
@@ -77,18 +82,32 @@ test("owner comparison preserves invalid and local duplicate reasons and does no
   assert.equal(rows[0].reason, "owner-review");
 });
 
+test("review preserves non-ASCII name edges and cannot select a different draft by trimming them", async () => {
+  const name = "قهوة\uFEFF";
+  const signal = new AbortController().signal;
+  const csv = await readCatalogCsv(new Blob([`${header}${name},50,1\nشاي\uFFFD,60,1`]), signal);
+  const rows = previewCatalogCsv(csv.source);
+  assert.deepEqual(rows.map(row => row.name), [name, "شاي\uFFFD"]);
+  const offer = catalogOffer("of-a","قهوة",{priceYer:"25",stockUnits:0});
+  const reviewed = await reviewCatalogImportRows(rows, "merchant-a", "store-a", signal, async () => ({
+    actorId:"merchant-a",storeId:"store-a",items:[offer,{...offer,id:"of-b",name:"شاي\uFFFD"}],
+  }));
+  assert.equal(reviewed[0].editableDraft, undefined);
+  assert.equal(reviewed[1].editableDraft?.id, "of-b");
+});
+
 test("owner review rejects incomplete, foreign, repeated and aborted pagination without publishing partial matches", async () => {
   const rows = previewCatalogCsv(header + "قهوة,1,1");
   const page = (items, nextCursor) => ({actorId:"merchant-a",storeId:"store-a",items,...(nextCursor ? {nextCursor} : {})});
-  const items = Array.from({length:50},(_,i)=>({id:"of-"+String(i).padStart(2,"0"),storeId:"store-a",name:"قهوة"}));
+  const items = Array.from({length:50},(_,i)=>catalogOffer("of-"+String(i).padStart(2,"0"),"قهوة"));
   const first = page(items,"of-49");
   const run = (read, signal=new AbortController().signal) => reviewCatalogImportRows(rows,"merchant-a","store-a",signal,read);
   for (const next of [
     {...page([]),actorId:"other"},
     {...page([]),storeId:"other"},
-    page([{id:"of-49",storeId:"store-a",name:"قهوة"}]),
-    page([{id:"of-z",storeId:"other",name:"قهوة"}]),
-    page([{id:"of-z",storeId:"store-a",name:"قهوة"}],"of-z"),
+    page([catalogOffer("of-49","قهوة")]),
+    page([catalogOffer("of-z","قهوة",{storeId:"other"})]),
+    page([catalogOffer("of-z","قهوة")],"of-z"),
   ]) await assert.rejects(run(async (_s,_a,_signal,opt)=>opt.cursor ? next : first), /CATALOG_EXPORT_SCOPE/);
   await assert.rejects(run(async (_s,_a,_signal,opt)=>{
     if(opt.cursor) throw new Error("revoked");
@@ -101,7 +120,7 @@ test("owner review rejects incomplete, foreign, repeated and aborted pagination 
 
 test("conflict detail preserves exact owner price and stock only for a unique matching offer", async () => {
   const rows = previewCatalogCsv(header + "قهوة,100,2\nشاي,200,3\nماء,300,4");
-  const offer = (id, name, priceYer, stockUnits, published) => ({id,storeId:"store-a",name,priceYer,stockUnits,published});
+  const offer = (id, name, priceYer, stockUnits, published) => catalogOffer(id,name,{priceYer,stockUnits,published});
   const result = await reviewCatalogImportRows(rows,"merchant-a","store-a",new AbortController().signal,
     async () => ({actorId:"merchant-a",storeId:"store-a",items:[
       offer("of-a","قهوة","9223372036854775807",0,true),
@@ -116,7 +135,7 @@ test("conflict detail preserves exact owner price and stock only for a unique ma
 });
 
 test("only one inactive versioned draft can be selected; duplicate and active identities remain held", async () => {
-  const rows = previewCatalogCsv(header + "قهوة,100,2\nشاي,200,3\nماء,300,4\nسكر,400,5\nملح,500,6");
+  const rows = previewCatalogCsv(header + "قهوة,100,2\nشاي,200,3\nماء,300,4\nسكر,400,5\nملح,500,6\nدقيق,600,7");
   const offer = (id,name,change={}) => ({
     id, name, storeId:"store-a", productId:"pr-"+id, variantId:"va-"+id,
     priceYer:"20", stockUnits:1, draftVersion:7,
@@ -128,10 +147,10 @@ test("only one inactive versioned draft can be selected; duplicate and active id
     async () => ({actorId:"merchant-a",storeId:"store-a",items:[
       selected, offer("of-b","شاي"), offer("of-c","شاي"),
       offer("of-d","ماء",{published:true}), offer("of-e","سكر",{productActive:true}),
-      offer("of-f","ملح",{draftVersion:Number.MAX_SAFE_INTEGER}),
+      offer("of-f","ملح",{draftVersion:Number.MAX_SAFE_INTEGER}), offer("of-g","دقيق",{productScope:"SHARED"}),
     ]}));
   assert.deepEqual(result[0].editableDraft,selected);
-  assert.deepEqual(result.slice(1).map(row=>row.editableDraft),[undefined,undefined,undefined,undefined]);
+  assert.deepEqual(result.slice(1).map(row=>row.editableDraft),[undefined,undefined,undefined,undefined,undefined]);
   assert.equal(result[1].match.count,2);
   assert.equal(rows[0].editableDraft,undefined);
 });
@@ -273,7 +292,7 @@ test("re-review retains the exact local source and re-resolves all owner observa
 
 test("import preview rejects a vanished advertised continuation rather than approving incomplete identity observations", async () => {
   const rows = previewCatalogCsv(header + "قهوة,10,1");
-  const items = Array.from({ length: 50 }, (_, i) => ({ id: "of-" + String(i).padStart(2, "0"), storeId: "store-a", name: "قهوة" }));
+  const items = Array.from({ length: 50 }, (_, i) => catalogOffer("of-" + String(i).padStart(2, "0"), "قهوة"));
   const signal = new AbortController().signal;
   const read = async (_store, _actor, _signal, options) => ({
     actorId: "merchant-a", storeId: "store-a",
@@ -281,4 +300,41 @@ test("import preview rejects a vanished advertised continuation rather than appr
   });
   await assert.rejects(reviewCatalogImportRows(rows, "merchant-a", "store-a", signal, read), /CATALOG_EXPORT_SCOPE/);
   assert.equal(rows[0].reason, "owner-review");
+});
+
+test("CSV preflight stops before a further file read once the catalog deadline has elapsed", async (t) => {
+  const { runCatalogRead } = await import("./catalog-pages.ts");
+  let now = 0;
+  let pulls = 0;
+  let cancelled = 0;
+  t.mock.method(performance, "now", () => now);
+  const controller = new AbortController();
+  const file = { size: 2, stream: () => new ReadableStream({
+    pull(stream) {
+      pulls++;
+      stream.enqueue(new Uint8Array([65]));
+      if (pulls === 1) now = 120000;
+      else stream.close();
+    },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 }) };
+  await assert.rejects(runCatalogRead(controller, async () => assert.fail("unexpected owner read"),
+    ({ check }) => readCatalogCsv(file, controller.signal, check)), /CATALOG_READ_TIMEOUT/);
+  assert.equal(pulls, 1);
+  assert.equal(cancelled, 1);
+});
+
+test("owner preview rejects malformed records and does not admit a mutable draft", async () => {
+  const rows = previewCatalogCsv(header + "قهوة,100,2");
+  const first = Array.from({length:50}, (_,i) => catalogOffer("of-"+String(i).padStart(2,"0"), i===0?"قهوة":"other-"+i));
+  const run = read => reviewCatalogImportRows(rows,"merchant-a","store-a",new AbortController().signal,read);
+  const result = await run(async (_s,_a,_signal,options) => {
+    if (!options.cursor) return {actorId:"merchant-a",storeId:"store-a",items:first,nextCursor:"of-49"};
+    first[0].draftVersion = 99;
+    first[0].name = "changed";
+    return {actorId:"merchant-a",storeId:"store-a",items:[catalogOffer("of-z","other")]};
+  });
+  assert.equal(result[0].editableDraft?.id,"of-00");
+  assert.equal(result[0].editableDraft?.draftVersion,1);
+  await assert.rejects(run(async () => ({actorId:"merchant-a",storeId:"store-a",items:[{id:"of-a",storeId:"store-a",name:"قهوة"}]})), /CATALOG_EXPORT_SCOPE/);
 });

@@ -36,27 +36,31 @@ export async function GET(request: Request): Promise<Response> {
   const cookies = readCustomerCookies(request, config.owner);
   if (!cookies) return reject(400);
   if (!cookies.access) return reject(401);
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10000)]);
+  const timeoutMs = 10000;
+  const cutoff = performance.now() + timeoutMs;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]);
+  const withinBudget = () => !signal.aborted && performance.now() < cutoff;
   try {
+    if (!withinBudget()) return reject(503);
     const before = await readCurrentCustomer(config, cookies.access, signal);
+    if (!withinBudget()) return reject(503);
     if (before.actorId !== expected) return reject(403);
     const initialExpiry = identitySessionExpiryMilliseconds(before.sessionExpiresAt) ?? 0;
     if (initialExpiry <= Date.now()) return reject(401);
-    signal.throwIfAborted();
     let value: Awaited<ReturnType<typeof listCurrentCustomerCarts>> | undefined;
     try {
       value = await listCurrentCustomerCarts(origin, cookies.access, before.actorId, after ?? undefined, signal);
     } catch {
       // Only Identity can establish session loss, regardless of the owner outcome.
-      signal.throwIfAborted();
     }
+    if (!withinBudget()) return reject(503);
     const current = await readCurrentCustomer(config, cookies.access, signal);
-    signal.throwIfAborted();
+    if (!withinBudget()) return reject(503);
     if (current.actorId !== before.actorId ||
         Math.min(initialExpiry, identitySessionExpiryMilliseconds(current.sessionExpiresAt) ?? 0) <= Date.now()) return reject(401);
     if (!value) return reject(503);
     return Response.json(value, { headers });
   } catch (error) {
-    return signal.aborted ? reject(503) : identityFailure(error);
+    return withinBudget() ? identityFailure(error) : reject(503);
   }
 }

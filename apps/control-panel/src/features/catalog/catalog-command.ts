@@ -1,10 +1,10 @@
-import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, isPublicId, parseCatalogCategoryReceipt, parseCatalogVerticalReceipt, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
-import { readBoundedJSON } from "@bthwani/http-json";
+import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, consumeOwnerResponse, fetchOwnerHeaders, isPublicId, parseCatalogCategoryReceipt, parseCatalogVerticalReceipt, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
+import { decodeHTTPText, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
 
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-type Attempt<C> = Readonly<{ id: string; change: C }>;
+type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;
 type Outcome<R> = { status: "confirmed"; receipt: R } | { status: "rejected" | "denied" | "conflict" | "unknown" };
 
 function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string, input: unknown) => C | undefined,
@@ -13,13 +13,17 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
   if (!isIdentityActorId(actor)) throw new Error("INVALID_CATALOG_SCOPE");
 
   function attemptFrom(value: unknown): Attempt<C> {
-    if (!value || typeof value !== "object" || Array.isArray(value) ||
-      Object.keys(value).length !== 2 || !Object.hasOwn(value, "id") || !Object.hasOwn(value, "change")) throw new Error("INVALID_CATALOG_ATTEMPT");
-    const { id, change } = value as Record<string, unknown>;
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("INVALID_CATALOG_ATTEMPT");
+    const prototype = Object.getPrototypeOf(value);
+    const fields = Object.getOwnPropertyDescriptors(value);
+    if ((prototype !== null && prototype !== Object.prototype) || Reflect.ownKeys(fields).length !== 2 ||
+      !["id", "change"].every(key => Object.hasOwn(fields, key) && fields[key]?.enumerable &&
+        Object.hasOwn(fields[key], "value"))) throw new Error("INVALID_CATALOG_ATTEMPT");
+    const id: unknown = fields.id?.value;
     if (!isPublicId(id)) throw new Error("INVALID_CATALOG_ID");
-    const command = prepare(id, change);
+    const command = prepare(id, fields.change?.value);
     if (!command) throw new Error("INVALID_CATALOG_COMMAND");
-    return { id, change: command };
+    return Object.freeze({ id, change: Object.freeze(command) });
   }
   function read(storage: StorageAccess): Attempt<C> | null {
     const raw = storage.getItem(key);
@@ -40,25 +44,39 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
   async function reconcile(input: Attempt<C>, signal: AbortSignal): Promise<Outcome<R>> {
     try {
       const attempt = attemptFrom(input);
+      const expiresAt = performance.now() + 10_000;
       const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-      if (lifetime.aborted) return { status: "unknown" };
-      const reply = await fetch(endpoint(attempt.id), {
+      const current = () => !lifetime.aborted && performance.now() < expiresAt;
+      if (!current()) return { status: "unknown" };
+      const reply = await fetchOwnerHeaders(endpoint(attempt.id), {
         method: "PUT", credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
         headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(actor) },
         body: JSON.stringify(attempt.change),
       });
-      const data = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes: 4096, timeoutMs: 2000 });
-      if (lifetime.aborted || !reply.headers.get("Cache-Control")?.split(",").some(value => value.trim().toLowerCase() === "no-store")) return { status: "unknown" };
-      if (reply.status === 200) {
-        const receipt = parse(data, attempt.id, attempt.change);
-        return receipt ? { status: "confirmed", receipt } : { status: "unknown" };
-      }
-      if (data && typeof data === "object" && Object.keys(data).length === 1 && Object.hasOwn(data, "code")) {
-        const code = (data as { code: unknown }).code;
-        if ((reply.status === 400 && code === "INVALID_REQUEST") || (missingCode !== undefined && reply.status === 404 && code === missingCode)) return { status: "rejected" };
-        if ((reply.status === 401 && code === "UNAUTHORIZED") || (reply.status === 403 && code === "FORBIDDEN")) return { status: "denied" };
-        if (reply.status === 409 && code === conflictCode) return { status: "conflict" };
-      }
+      return await consumeOwnerResponse(reply, async (): Promise<Outcome<R>> => {
+        if (!current() || reply.redirected || ![200, 400, 401, 403, 404, 409].includes(reply.status)) return { status: "unknown" };
+        const data = await readBoundedBody(reply, {
+          mode: "json", signal: lifetime, maxBytes: 4096, timeoutMs: 2000, expiresAt, allowEncoded: true,
+          admitHeaders(headers) {
+            const directives = headers.get("Cache-Control")?.split(",").map(value => value.trim().toLowerCase());
+            if (!directives?.includes("no-store") || directives.some(value => !["private", "no-store", "max-age=0"].includes(value))) {
+              throw new Error("INVALID_CATALOG_RESPONSE");
+            }
+          },
+        }, bytes => parseJSONDocument(decodeHTTPText(bytes)));
+        if (!current()) return { status: "unknown" };
+        if (reply.status === 200) {
+          const receipt = parse(data, attempt.id, attempt.change);
+          return receipt && current() ? { status: "confirmed", receipt } : { status: "unknown" };
+        }
+        if (data && typeof data === "object" && Object.keys(data).length === 1 && Object.hasOwn(data, "code")) {
+          const code = (data as { code: unknown }).code;
+          if ((reply.status === 400 && code === "INVALID_REQUEST") || (missingCode !== undefined && reply.status === 404 && code === missingCode)) return { status: "rejected" };
+          if ((reply.status === 401 && code === "UNAUTHORIZED") || (reply.status === 403 && code === "FORBIDDEN")) return { status: "denied" };
+          if (reply.status === 409 && code === conflictCode) return { status: "conflict" };
+        }
+        return { status: "unknown" };
+      });
     } catch { /* Unknown effect: keep the original operation. */ }
     return { status: "unknown" };
   }

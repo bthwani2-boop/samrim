@@ -449,9 +449,14 @@ source stability, nine synthetic cases, rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner
-integration reuses the same upstream image pin and tracked mappings
-through the existing disposable PostgreSQL test stage; it does not build
-the local Payment Mock image or admit it for development.
+integration reuses the same WireMock release and tracked mappings through
+the existing disposable PostgreSQL test stage. The local Dockerfile uses the
+official Alpine variant, upgrades its OS packages and installs native curl
+for the probe. Hosted integration retains the pinned official Ubuntu
+variant of the same release rather than introducing the known-critical
+unupdated Alpine image. The runner rejects release drift. Its raw upstream
+fixture is isolated test-only, not security-admitted for serving; CI does
+not build or admit the local Payment Mock image.
 
 ## Local Docker verification and CI
 
@@ -492,18 +497,24 @@ same PowerShell proof in both local development and hosted CI. The local
 proof also runs the native Cart test; hosted CI executes it once in the
 measured owner integration runner.
 
-The current [GitHub CI workflow](../.github/workflows/ci.yml) runs on pushes
-to `main` and pull requests targeting `main`. In addition to source,
-contract, security and quality checks, its Go job executes the existing
-fresh baseline, restricted ACL, restore and connection matrix through
+Follow the [repository CI operating guide](../README.md) for current
+automatic and manual check scopes. A development push validates source
+only; it does not run PostgreSQL integration. Use the existing
+[CI workflow](../.github/workflows/ci.yml) with manual `backend` or
+`full` on the admitted ref to exercise the hosted database proof without
+opening a pull request. Full integration also runs on main pushes and
+integration pull requests, under the applicable acceptance rules.
+
+The hosted Go job executes the existing fresh baseline, restricted ACL,
+restore and connection matrix through
 [`verify-isolated-postgres.ps1`](../tests/infra/verify-isolated-postgres.ps1)
 and the measured PostgreSQL owner tests and WLT restore through
 [`verify-owner-postgres-ci.sh`](../tests/infra/verify-owner-postgres-ci.sh),
-using the same pinned PostGIS image. Its exact-candidate Go coverage artifact
-includes owner integration profiles for Sonar; the quick Go check alone
-still reports `database_integration=NOT_RUN`. Do not remove that coverage
-producer without an evidenced equivalent replacement. See [GitHub Actions
-workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
+using the same pinned PostGIS image. Its exact-candidate coverage artifact
+includes owner integration profiles for applicable Sonar analysis; the quick
+Go check alone still reports `database_integration=NOT_RUN`. Preserve this
+coverage producer unless an evidenced equivalent replaces it. See
+[GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
 
 Keep deployment and development image builds, image/source provenance,
 HIGH/CRITICAL image vulnerability scans, the standalone WireMock provider

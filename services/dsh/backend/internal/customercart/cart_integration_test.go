@@ -254,6 +254,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		}
 	}
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
+	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
 	sessions := &testSession{}
 	handler, err := NewHandler(db, schema, sessions)
 	if err != nil {
@@ -334,10 +335,81 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		first.Cart.Lines[0].Quantity != 2 || !first.Cart.Lines[0].PreviewAvailable {
 		t.Fatalf("invalid Cart owner result: %s", body)
 	}
+	t.Run("SharedCustomerOfferDecision", func(t *testing.T) {
+		owner, err := discovery.New(db, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		public := &discovery.Server{Owner: owner}
+		assertPublic := func(path string, want int) {
+			t.Helper()
+			request := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+			response := httptest.NewRecorder()
+			public.ServeHTTP(response, request)
+			assertCartStatus(t, response.Code, want, response.Body.Bytes())
+		}
+		const path = "/v1/public/stores/store-a/offers/offer-a"
+		assertPublic(path, http.StatusOK)
+		increase := map[string]any{"operationId": "canonical-offer-test", "expectedVersion": 1,
+			"lines": []map[string]any{{"offerId": "offer-a", "quantity": 3}}}
+		for _, condition := range []struct {
+			name, update, restore                string
+			publicStatus, estimateQuantityStatus int
+		}{
+			{"stock below requested quantity", "offers SET stock_units=1 WHERE id='offer-a'", "offers SET stock_units=10 WHERE id='offer-a'", 200, 409},
+			{"no stock", "offers SET stock_units=0 WHERE id='offer-a'", "offers SET stock_units=10 WHERE id='offer-a'", 404, 404},
+			{"missing required attributes", "variants SET required_attributes_valid=false WHERE id='variant-a'", "variants SET required_attributes_valid=true WHERE id='variant-a'", 404, 404},
+			{"inactive product", "products SET active=false WHERE id='product-a'", "products SET active=true WHERE id='product-a'", 404, 404},
+			{"zero price", "offers SET price_yer=0 WHERE id='offer-a'", "offers SET price_yer=550 WHERE id='offer-a'", 404, 404},
+		} {
+			t.Run(condition.name, func(t *testing.T) {
+				if _, err := db.ExecContext(ctx, "UPDATE "+schema+"."+condition.update); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if _, err := db.ExecContext(ctx, "UPDATE "+schema+"."+condition.restore); err != nil {
+						t.Error(err)
+					}
+				})
+				assertPublic(path, condition.publicStatus)
+				assertPublic(path+"/estimate?quantity=2", condition.estimateQuantityStatus)
+				code, body := runCart(t, handler, "GET", "store-a", "customer-a", nil)
+				assertCartStatus(t, code, http.StatusOK, body)
+				var cart Snapshot
+				if err := json.Unmarshal(body, &cart); err != nil || cart.Version != 1 || len(cart.Lines) != 1 || cart.Lines[0].PreviewAvailable {
+					t.Fatalf("ineligible cart line must remain for recovery without offering purchase: %s", body)
+				}
+				code, body = runCart(t, handler, "PUT", "store-a", "customer-a", increase)
+				assertCartStatus(t, code, http.StatusNotFound, body)
+			})
+		}
+		assertPublic(path+"/estimate?quantity=2", http.StatusOK)
+		var changes int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".customer_cart_commands WHERE operation_id='canonical-offer-test'").Scan(&changes); err != nil || changes != 0 {
+			t.Fatalf("ineligible increases changed durable command history: %d %v", changes, err)
+		}
+		if _, err := db.ExecContext(ctx, "ALTER VIEW "+schema+".customer_offer_states RENAME TO unavailable_offer_states"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(ctx, "ALTER VIEW "+schema+".unavailable_offer_states RENAME TO customer_offer_states"); err != nil {
+				t.Error(err)
+			}
+		})
+		assertPublic(path, http.StatusServiceUnavailable)
+		code, body := runCart(t, handler, "GET", "store-a", "customer-a", nil)
+		assertCartStatus(t, code, http.StatusServiceUnavailable, body)
+		code, body = runCart(t, handler, "PUT", "store-a", "customer-a", increase)
+		assertCartStatus(t, code, http.StatusServiceUnavailable, body)
+	})
 	// Review the exact same owner cart, recipient purpose and owned address.
 	t.Run("CartDirectoryOwnerReadback", func(t *testing.T) {
 		verifyCartDirectoryOnPostgres(t, ctx, db, schema, handler)
 	})
+	t.Run("CheckoutIntentOwnerReadback", func(t *testing.T) {
+		verifyCheckoutIntentOnPostgres(t, ctx, db, schema, handler)
+	})
+	t.Run("CheckoutCompositionOwnerReadback", func(t *testing.T) { verifyCheckoutComposition(t, ctx, db, schema) })
 	t.Run("CheckoutReviewOwnerReadback", func(t *testing.T) {
 		verifyCheckoutReviewOnPostgres(t, ctx, db, schema, handler)
 	})
@@ -448,6 +520,14 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	assertCartStatus(t, status, 404, body)
 	if err = db.QueryRowContext(ctx, "SELECT version FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-a'").Scan(&version); err != nil || version != 2 {
 		t.Fatalf("stock denial still changed durable Cart version=%d err=%v", version, err)
+	}
+	// A recorded intent is historical evidence: a changed cart and depleted
+	// stock must not erase its identity or allow a replacement stale intent.
+	if rec := intentRequest(handler, "POST", "store-a", "checkout-intent-proof-01", "customer-a", intentSelection); rec.Code != 200 {
+		t.Fatalf("intent recovery after cart/stock change: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := intentRequest(handler, "POST", "store-a", "checkout-intent-new-stock", "customer-a", strings.Replace(intentSelection, "Version\":1", "Version\":2", 1)); rec.Code != 409 {
+		t.Fatalf("new intent admitted unavailable stock: %d %s", rec.Code, rec.Body.String())
 	}
 	// The owner may commit even when the network drops the acknowledgement.
 	// Exactly the same operation must then replay, never post a second Cart change.

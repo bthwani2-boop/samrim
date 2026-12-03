@@ -5,6 +5,7 @@ import {
   operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
   readBoundedOwnerJSON,
 } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 
 export const captainStatusLabels: Readonly<Record<CaptainStandingStatus, string>> = {
   PENDING: "بانتظار المراجعة",
@@ -30,8 +31,8 @@ function refusalMatches(document: unknown, status: RefusalStatus): boolean {
     Object.keys(document).length === 1 && "code" in document && document.code === refusalCodes[status];
 }
 function bindingFor(operatorId: string): string {
-  if (typeof operatorId !== "string" || !operatorId) throw invalidScope();
-  try { return encodeURIComponent(operatorId); } catch { throw invalidScope(); }
+  if (!isIdentityActorId(operatorId)) throw invalidScope();
+  return encodeURIComponent(operatorId);
 }
 export function captainProfilePath(actorId: unknown): string | undefined {
   return isCaptainStandingActorId(actorId) ? `/captains/${encodeURIComponent(actorId)}` : undefined;
@@ -47,12 +48,18 @@ function admitsPrivateJSON(response: Response): boolean {
     response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json";
 }
 
-async function exchange(
-  path: string, operatorId: string, signal: AbortSignal, change?: OperatorCaptainStandingChange,
-): Promise<PrivateReply> {
+async function exchange<T>(
+  path: string, operatorId: string, signal: AbortSignal, project: (reply: PrivateReply) => T,
+  change?: OperatorCaptainStandingChange,
+): Promise<T> {
   const binding = bindingFor(operatorId);
+  const expiresAt = performance.now() + 10000;
   const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-  lifetime.throwIfAborted();
+  function requireCurrent() {
+    lifetime.throwIfAborted();
+    if (performance.now() >= expiresAt) throw unavailable();
+  }
+  requireCurrent();
   const response = await fetchOwnerHeaders(path, {
     method: change === undefined ? "GET" : "PATCH",
     credentials: "same-origin", cache: "no-store", redirect: "error", signal: lifetime,
@@ -62,17 +69,19 @@ async function exchange(
     },
     ...(change === undefined ? {} : { body: JSON.stringify(change) }),
   });
-  return consumeOwnerResponse<PrivateReply>(response, async () => {
-    lifetime.throwIfAborted();
+  const result = await consumeOwnerResponse<T>(response, async () => {
+    requireCurrent();
     const status = response.status;
     if (!admitsPrivateJSON(response) || (status !== 200 && !isRefusal(status)) ||
       (status === 200 && response.headers.get("X-BThwani-Operator") !== binding)) throw unavailable();
     const document = await readBoundedOwnerJSON(response, replyLimit, replyLimit, lifetime);
-    lifetime.throwIfAborted();
-    if (status === 200) return { status, document };
+    requireCurrent();
+    if (status === 200) return project({ status, document });
     if (!isRefusal(status) || !refusalMatches(document, status)) throw unavailable();
-    return { status, document: null };
+    return project({ status, document: null });
   });
+  requireCurrent();
+  return result;
 }
 function readDocument(reply: PrivateReply): unknown {
   if (reply.status === 200) return reply.document;
@@ -87,20 +96,20 @@ export async function readCaptainPage(
   if (!captainStandingStatuses.includes(status) || (cursor !== undefined && !isOperatorCaptainCursor(cursor, status))) throw invalidScope();
   const query = new URLSearchParams({ status, limit: String(pageLimit) });
   if (cursor !== undefined) query.set("cursor", cursor);
-  const document = readDocument(await exchange("/api/captains?" + query, operatorId, signal));
-  const page = operatorCaptainStandingPageFrom(document, status, pageLimit, cursor);
-  if (!page) throw unavailable();
-  signal.throwIfAborted();
-  return page;
+  return exchange("/api/captains?" + query, operatorId, signal, reply => {
+    const page = operatorCaptainStandingPageFrom(readDocument(reply), status, pageLimit, cursor);
+    if (!page) throw unavailable();
+    return page;
+  });
 }
 export async function readCaptainStanding(
   actorId: string, operatorId: string, signal: AbortSignal,
 ): Promise<OperatorCaptainStanding> {
-  const document = readDocument(await exchange(detailPath(actorId), operatorId, signal));
-  const standing = operatorCaptainStandingFrom(document);
-  if (!standing || standing.actorId !== actorId) throw unavailable();
-  signal.throwIfAborted();
-  return standing;
+  return exchange(detailPath(actorId), operatorId, signal, reply => {
+    const standing = operatorCaptainStandingFrom(readDocument(reply));
+    if (!standing || standing.actorId !== actorId) throw unavailable();
+    return standing;
+  });
 }
 
 type CaptainReviewOutcome =
@@ -114,13 +123,14 @@ export async function submitCaptainStanding(
   const submitted = operatorCaptainStandingChangeFrom(change);
   if (!isCaptainStandingActorId(actorId) || !submitted) return { status: "rejected" };
   try {
-    const reply = await exchange(detailPath(actorId), operatorId, signal, submitted);
-    if (reply.status === 401 || reply.status === 403) return { status: "denied", httpStatus: reply.status };
-    if (reply.status === 400) return { status: "rejected" };
-    if (reply.status === 409) return { status: "conflict" };
-    const standing = reply.status === 200 ? operatorCaptainStandingFrom(reply.document) : undefined;
-    if (!standing || standing.actorId !== actorId || standing.status !== submitted.status ||
-      standing.version !== submitted.expectedVersion + 1 || signal.aborted) return { status: "unknown" };
-    return { status: "confirmed", standing };
+    return await exchange<CaptainReviewOutcome>(detailPath(actorId), operatorId, signal, reply => {
+      if (reply.status === 401 || reply.status === 403) return { status: "denied", httpStatus: reply.status };
+      if (reply.status === 400) return { status: "rejected" };
+      if (reply.status === 409) return { status: "conflict" };
+      const standing = reply.status === 200 ? operatorCaptainStandingFrom(reply.document) : undefined;
+      if (!standing || standing.actorId !== actorId || standing.status !== submitted.status ||
+        standing.version !== submitted.expectedVersion + 1) return { status: "unknown" };
+      return { status: "confirmed", standing };
+    }, submitted);
   } catch { return { status: "unknown" }; }
 }

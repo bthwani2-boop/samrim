@@ -21,14 +21,17 @@ and [SDK guide](clients/README.md) identify their admission boundaries.
   approval/rejection. One restricted runtime principal reads projections and
   executes only the two admitted transactional functions. Approval is not
   effective-agreement activation.
-- The [SQL baseline](database/schema/) owns immutable funding records,
-  balanced ledger projections, commercial agreement proposals/decisions and
+- The [SQL baseline](database/schema/) owns one immutable role-scoped
+  Customer/Captain personal funding journal and derived balances,
+  commercial agreement proposals/decisions and
   order payment allocations/releases. Posted and available whole YER are
   exact decimal text. Allocation readback is not a captured payment or a
   confirmed Order.
 - Synthetic funding/reversal and fixed provider-evidence verification use
   the separately scoped [sandbox](database/sandbox/) and explicit CLI
-  commands documented in the [runtime guide](backend/README.md).
+  commands documented in the [runtime guide](backend/README.md). Captain
+  personal funding is currently synthetic-only, privately projected, and
+  separate from Customer funds, earnings, COD coverage and payout rights.
 
 The fresh baseline and runtime implement the scoped read/write target.
 A retained deployment requires separately authorized permission transition

@@ -5,6 +5,7 @@ import {
   type CustomerAddress,
   type CustomerCheckoutReview,
   type CustomerCheckoutReviewInput,
+  captureCustomerCheckoutReviewInput,
   DshPublicError,
   validCustomerCheckoutReviewInput,
 } from "@bthwani/dsh";
@@ -15,6 +16,7 @@ import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { verifyAddressSession } from "../addresses/address-transport";
 import { type CartDisplayScope, createCartDisplayLifetime } from "../cart/cart-session";
+import CheckoutIntentControl from "./checkout-intent-control";
 import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
 import { readCheckoutReview } from "./checkout-review-transport";
 import DeliveryAddressReview from "./delivery-address-review";
@@ -29,7 +31,7 @@ export type CheckoutInputDraft = Readonly<{
   salesChannel: CheckoutSalesChannel | null;
 }>;
 type ReviewState = { kind: "idle" } | { kind: "pending" } |
-  { kind: "ready"; result: CustomerCheckoutReview } | { kind: "failed"; message: string } |
+  { kind: "ready"; result: CustomerCheckoutReview; submitted: CustomerCheckoutReviewInput } | { kind: "failed"; message: string } |
   { kind: "conflict"; code: CheckoutReviewConflict };
 
 const channels: readonly (readonly [CheckoutSalesChannel, string])[] = [
@@ -161,12 +163,13 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
   const busy = state.kind === "pending";
   async function submitReview() {
     const entry = admission.current;
-    if (!entry?.isCurrent() || !valid || !input || active.current) return;
+    const submitted = captureCustomerCheckoutReviewInput(input);
+    if (!entry?.isCurrent() || !valid || !submitted || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setState({ kind: "pending" });
     try {
-      const read = await readCheckoutReview(actorId, storeId, input, controller.signal);
+      const read = await readCheckoutReview(actorId, storeId, submitted, controller.signal);
       if (admission.current !== entry || !entry.isCurrent() || controller.signal.aborted || active.current !== controller) return;
       if ((read.kind === "ready" || read.kind === "conflict") && !entry.admitExpiry(read.expiresAt)) {
         conceal();
@@ -176,7 +179,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         discard();
         setState({ kind: "failed", message: "انتهت جلسة العميل. أعد فتح المراجعة." });
       } else if (read.kind === "ready") {
-        setState({ kind: "ready", result: read.review });
+        setState({ kind: "ready", result: read.review, submitted });
       } else if (read.kind === "conflict") {
         setState(read);
       } else {
@@ -209,6 +212,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     }
     return (
       <View testID="checkout-review-conflict" style={{ gap: 8 }}>
+        {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} input={null} /> : null}
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{recovery.message}</Text>
         {recovery.target === "cart" ? (
           <Link href={{ pathname: "/cart/[storeId]", params: { storeId } }}
@@ -258,6 +262,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         onPress={() => void submitReview()}>
         <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ التحقق..." : "مراجعة البيانات لدى DSH"}</Text>
       </Pressable>
+      {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} input={state.kind === "ready" && valid ? state.submitted : null} /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{error}</Text> : null}
       {result ? (
         <View testID="checkout-owner-input-review" style={{ gap: 8 }}>

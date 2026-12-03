@@ -5,7 +5,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { capturePaymentProof, requestFunding, verifyProvider } from "./smoke.mjs";
+import { capturePaymentProof, requestFunding, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+
+test("image admission preserves upstream ancestry and requires exactly the package and fixture layers", () => {
+  const base = { Os: "linux", Architecture: "amd64", RootFS: { Layers: ["a", "b"] },
+    Config: { Entrypoint: ["/docker-entrypoint.sh"], Cmd: null, Healthcheck: { Test: ["CMD", "wget"] } } };
+  const candidate = structuredClone(base);
+  candidate.RootFS.Layers.push("package-upgrade", "fixture-copy");
+  candidate.Config.User = "1000:1000";
+  candidate.Config.Labels = { "com.bthwani.source-mode": "local-worktree",
+    "com.bthwani.source-sha": "", "org.opencontainers.image.revision": "" };
+  verifyPaymentImage(candidate, base);
+  for (const mutate of [
+    image => image.RootFS.Layers.splice(2, 1),
+    image => image.RootFS.Layers.push("unexpected"),
+    image => { image.RootFS.Layers[0] = "different-base"; },
+    image => { image.Config.User = "0:0"; },
+    image => { image.Config.Entrypoint = ["/unexpected"]; },
+    image => { image.Config.Healthcheck = null; },
+    image => { image.Config.Labels["com.bthwani.source-mode"] = "unknown"; },
+  ]) {
+    const altered = structuredClone(candidate);
+    mutate(altered);
+    assert.throws(() => verifyPaymentImage(altered, base), /PAYMENT_IMAGE_/);
+  }
+});
+
 
 async function localServer(t, handler) {
   const server = createServer(handler);

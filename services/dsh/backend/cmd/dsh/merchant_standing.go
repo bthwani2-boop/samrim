@@ -48,6 +48,16 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/catalog", catalog)
+	sharedVariants, err := storeavailability.NewMerchantSharedCatalogHandler(identity, db, schema)
+	if err != nil {
+		return nil, err
+	}
+	routes.Handle("GET /v1/stores/{storeID}/catalog/shared-variants", sharedVariants)
+	sharedOffer, err := storeavailability.NewMerchantSharedOfferHandler(registrar)
+	if err != nil {
+		return nil, err
+	}
+	routes.Handle("POST /v1/stores/{storeID}/catalog/shared-offers", sharedOffer)
 	inventory, err := storeavailability.NewMerchantInventorySummaryHandler(identity, db, schema)
 	if err != nil {
 		return nil, err
@@ -83,6 +93,9 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	categories := storeavailability.NewOperatorCatalogCategoriesHandler(identity, reader)
 	routes.Handle("GET /v1/operators/verticals/{verticalID}/categories", categories)
 	routes.Handle("PUT /v1/operators/verticals/{verticalID}/categories/{categoryID}", categories)
+	sharedCatalog := storeavailability.NewOperatorSharedCatalogHandler(identity, reader)
+	routes.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", sharedCatalog)
+	routes.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", sharedCatalog)
 	routes.Handle("GET /v1/operators/cities/{cityID}/store-publication-review/{relation}", storeavailability.NewOperatorPublicationReviewHandler(identity, reader))
 	operatorRegistrationPolicy, err := storeavailability.NewStoreRegistrationPolicyHandler(registrar)
 	if err != nil {

@@ -129,7 +129,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	assertJournal := func(want int) {
 		t.Helper()
 		var count int
-		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal WHERE provider_reference LIKE 'cash-in-%'").Scan(&count); err != nil || count != want {
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference LIKE 'cash-in-%'").Scan(&count); err != nil || count != want {
 			t.Fatalf("provider journal count=%d want=%d err=%v", count, want, err)
 		}
 	}
@@ -191,6 +191,48 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	}
 	assertJournal(1)
 	assertBalance("58")
+	// The existing immutable reference must bind the fee as well as the gross.
+	// Only the disposable sandbox principal can attempt this owner command.
+	sandbox := openTestDB(t, sandboxDSN)
+	var changedFeeOutcome string
+	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.post_sandbox_wallet_funding($1,$2,$3,$4,'customer')", reference, "wallet-two", 17, 4).Scan(&changedFeeOutcome); err != nil || changedFeeOutcome != "CONFLICT" {
+		t.Fatalf("changed fee replay outcome=%q err=%v", changedFeeOutcome, err)
+	}
+	var legs string
+	if err := owner.QueryRowContext(ctx, `SELECT string_agg(account||':'||side||':'||amount_yer, ',' ORDER BY account)
+		FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01'`).Scan(&legs); err != nil ||
+		legs != "customer_wallet_liability:credit:17,funding_clearing:debit:14,platform_cash_in_provider_fee_expense:debit:3" {
+		t.Fatalf("provider gross/net/fee posting=%q err=%v", legs, err)
+	}
+	assertJournal(1)
+	assertBalance("58")
+	t.Run("sandbox fee posting and reversal command", func(t *testing.T) {
+		tx, err := sandbox.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		const ref = "fee-reversal-proof"
+		for _, step := range []struct{ query, want string }{
+			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer')", "POSTED"},
+			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer')", "REPLAYED"},
+			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,4,'customer')", "CONFLICT"},
+			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REVERSED"},
+			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REPLAYED"},
+		} {
+			var state string
+			if err := tx.QueryRowContext(ctx, step.query).Scan(&state); err != nil || state != step.want {
+				t.Fatalf("fee command outcome=%q want=%q err=%v", state, step.want, err)
+			}
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference=$1", ref).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("fee proof fixture survived rollback: %d %v", count, err)
+		}
+	})
 
 	// Outage after a committed but lost receipt must neither invent success
 	// nor create another journal when the original provider becomes available.
@@ -256,7 +298,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			}
 			return env[key]
 		})
-		if err == nil || !strings.Contains(err.Error(), "current Customer session") || output.Len() != 0 || calls.Load() != 2 {
+		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 2 {
 			t.Errorf("provider refusal escaped current authority: calls=%d output=%q err=%v", calls.Load(), output.String(), err)
 		}
 		assertJournal(1)
@@ -279,7 +321,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			}
 			return env[key]
 		})
-		if err == nil || !strings.Contains(err.Error(), "current Customer session") || output.Len() != 0 || calls.Load() != 2 {
+		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 2 {
 			t.Errorf("provider extended original session lifetime: calls=%d output=%q err=%v", calls.Load(), output.String(), err)
 		}
 		assertJournal(1)
@@ -287,12 +329,12 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 
 	var count, unbalanced int
 	if err := owner.QueryRowContext(ctx, `SELECT count(*),
-		count(*) FILTER (WHERE legs <> 2 OR net <> 0)
+		count(*) FILTER (WHERE legs <> 3 OR net <> 0)
 		FROM (
 			SELECT j.funding_id, count(e.*) AS legs,
 				sum(CASE e.side WHEN 'debit' THEN e.amount_yer ELSE -e.amount_yer END) AS net
-			FROM wlt.customer_funding_journal j
-			JOIN wlt.customer_funding_entries e ON e.funding_id=j.funding_id
+			FROM wlt.wallet_funding_journal j
+			JOIN wlt.wallet_funding_entries e ON e.funding_id=j.funding_id
 			WHERE j.provider_reference LIKE 'cash-in-%'
 			GROUP BY j.funding_id
 		) checks`).Scan(&count, &unbalanced); err != nil || count != 1 || unbalanced != 0 {

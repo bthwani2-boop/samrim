@@ -21,6 +21,50 @@ const proposal = Object.freeze({
 });
 const proposed = { storeId: store, version: 1, operationId: proposal.operationId, state: "RECORDED" };
 
+test("shared agreement recovery accepts only exact SHA256 and UUIDv4 records, never replaces an existing identity", () => {
+  const fingerprint = "a".repeat(64), previous = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const create = () => assert.fail("must not allocate");
+  for (const invalid of [null, 7, "", "a".repeat(63), "a".repeat(65), "A".repeat(64), fingerprint + "\n"]) {
+    assert.equal(sdk.isAgreementRecoveryFingerprint(invalid), false);
+    assert.equal(sdk.resolveAgreementRecovery(null, [invalid], create), null);
+  }
+  assert.equal(sdk.resolveAgreementRecovery(null, [], create), null);
+  assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint, "bad"], create), null);
+  for (const invalid of [undefined, 7, {}, "", `${fingerprint}:${id}\n`, `${"c".repeat(64)}:${id}`, `${fingerprint}:------------------------------------`]) {
+    assert.equal(sdk.resolveAgreementRecovery(invalid, [fingerprint, previous], create), null);
+  }
+  assert.deepEqual(sdk.resolveAgreementRecovery(`${previous}:${id}`, [fingerprint, previous], create), { operationId: id, record: null });
+  for (const invalid of [null, 7, {}, id + "\n", "------------------------------------"]) {
+    assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint], () => invalid), null);
+  }
+  assert.deepEqual(sdk.resolveAgreementRecovery(null, [fingerprint, previous], () => id), { operationId: id, record: `${fingerprint}:${id}` });
+});
+
+test("Merchant decision draft is detached, immutable and rejects noncanonical fields before recovery", () => {
+  const { operationId, ...draft } = input;
+  const frozen = sdk.prepareMerchantAgreementDecisionDraft(draft);
+  assert.deepEqual(frozen, draft);
+  assert.ok(Object.isFrozen(frozen));
+  draft.reason = "different terms";
+  assert.equal(frozen.reason, input.reason);
+  const command = sdk.prepareMerchantAgreementDecision({ ...frozen, operationId });
+  assert.deepEqual(command, input);
+  assert.ok(Object.isFrozen(command));
+  const invalid = [
+    { ...frozen, operationId }, { ...frozen, version: 0 },
+    { ...frozen, decision: "FINANCE_APPROVED" },
+    { ...frozen, proposalOperationId: "short" }, { ...frozen, reason: " leading" },
+    Object.assign(Object.create({ version: frozen.version }), {
+      proposalOperationId: frozen.proposalOperationId, decision: frozen.decision, reason: frozen.reason,
+    }),
+  ];
+  let invoked = 0;
+  invalid.push(Object.defineProperty({ ...frozen }, "reason", { enumerable: true, get() { invoked++; return frozen.reason; } }));
+  for (const value of invalid) assert.throws(() => sdk.prepareMerchantAgreementDecisionDraft(value), { outcome: "NOT_SENT", status: 400 });
+  assert.equal(invoked, 0);
+});
+
 test("Finance proposal sends exact terms and verifies receipt against the next version", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => reply(proposed));
   const signal = new AbortController().signal;

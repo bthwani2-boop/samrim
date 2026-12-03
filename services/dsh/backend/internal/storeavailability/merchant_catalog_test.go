@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -243,6 +244,88 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 }
 
 func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
+	t.Run("SharedVariantAttachment", testMerchantSharedCatalogRealPostgres)
+	t.Run("OneOfferPerStoreVariant", func(t *testing.T) {
+		db, ctx, schema, _ := orderabilityFixture(t, "offer_unique", 30*time.Second)
+		for _, q := range []string{
+			"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
+			"INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',true)",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('unique-a','merchant-a','sanaa','grocery','MARKETPLACE','First',false),('unique-b','merchant-b','sanaa','grocery','DIRECT','Second',false)",
+			"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES('shared-p','grocery','Shared',true)",
+			"INSERT INTO " + schema + ".products(id,store_id,name,active) VALUES('private-p','unique-a','Private',true)",
+			"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('shared-v','shared-p',true,true),('shared-v2','shared-p',true,true),('private-v','private-p',true,true)",
+		} {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		insert := func(id, store, product, variant, scope string, vertical any, price, stock int) error {
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", id, store, product, variant, scope, vertical, price, stock)
+			return err
+		}
+		isDuplicate := func(err error) bool {
+			var pg *pq.Error
+			return errors.As(err, &pg) && pg.Code == "23505" && pg.Constraint == "offers_store_variant_unique"
+		}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, id := range []string{"shared-first", "shared-second"} {
+			go func(id string) {
+				<-start
+				results <- insert(id, "unique-a", "shared-p", "shared-v", "SHARED", "grocery", 100, 5)
+			}(id)
+		}
+		close(start)
+		successes, duplicates := 0, 0
+		for range 2 {
+			err := <-results
+			switch {
+			case err == nil:
+				successes++
+			case isDuplicate(err):
+				duplicates++
+			default:
+				t.Fatalf("unexpected offer insert result: %v", err)
+			}
+		}
+		if successes != 1 || duplicates != 1 {
+			t.Fatalf("concurrent same-store variant writes: successes=%d duplicates=%d; want 1 each", successes, duplicates)
+		}
+		if err := insert("shared-other-store", "unique-b", "shared-p", "shared-v", "SHARED", "grocery", 250, 9); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("shared-other-variant", "unique-a", "shared-p", "shared-v2", "SHARED", "grocery", 300, 6); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("private-first", "unique-a", "private-p", "private-v", "STORE_SCOPED", nil, 90, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("private-duplicate", "unique-a", "private-p", "private-v", "STORE_SCOPED", nil, 91, 3); !isDuplicate(err) {
+			t.Fatalf("same-store private variant duplicate: %v", err)
+		}
+		var count, price, stock int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".offers").Scan(&count); err != nil || count != 4 {
+			t.Fatalf("durable offer count=%d err=%v", count, err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT price_yer,stock_units FROM "+schema+".offers WHERE store_id='unique-b' AND variant_id='shared-v'").Scan(&price, &stock); err != nil || price != 250 || stock != 9 {
+			t.Fatalf("independent store terms: price=%d stock=%d err=%v", price, stock, err)
+		}
+		// Creation receipts must bind one actual StoreOffer pair.
+		insertReceipt := func(store, operation string) error {
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".catalog_draft_commands(actor_id,operation_id,request_hash,store_id,offer_id) VALUES('merchant-a',$1,repeat('a',64),$2,'private-first')", operation, store)
+			return err
+		}
+		var mismatch *pq.Error
+		if err := insertReceipt("unique-b", "wrong-store-0001"); !errors.As(err, &mismatch) || mismatch.Code != "23503" || mismatch.Constraint != "catalog_draft_offer_store_fk" {
+			t.Fatalf("cross-Store creation receipt: %v", err)
+		}
+		if err := insertReceipt("unique-a", "valid-store-0001"); err != nil {
+			t.Fatalf("valid creation receipt: %v", err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_commands").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("durable receipt count=%d err=%v", count, err)
+		}
+	})
 	db, ctx, schema, dsn := orderabilityFixture(t, "catalog", 30*time.Second)
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
@@ -533,12 +616,20 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	newHTTP := command
 	newHTTP.OperationID = "create-draft-http-0002"
-	newHTTP.Name = "HTTP draft"
+	const httpDraftName = "قهوة\uFEFF"
+	newHTTP.Name = "\u0085" + httpDraftName + "\u2003"
 	payloadHTTP, _ := json.Marshal(newHTTP)
 	if code, created := post(string(payloadHTTP)); code != 201 || created.Replay ||
-		created.Offer.StoreID != "catalog-a" || created.Offer.Name != "HTTP draft" ||
+		created.Offer.StoreID != "catalog-a" || created.Offer.Name != httpDraftName ||
 		created.Offer.Published || created.Offer.Available {
 		t.Fatalf("HTTP did not create one unpublished DSH draft: code=%d result=%+v", code, created)
+	}
+	// DSH alone trims Unicode whitespace. FEFF is a literal searchable rune.
+	if code, page := get(handler, "/v1/stores/catalog-a/catalog?q="+url.QueryEscape("\uFEFF")); code != 200 || len(page.Items) != 1 || page.Items[0].Name != httpDraftName {
+		t.Fatalf("literal FEFF search: %d %+v", code, page)
+	}
+	if code, page := get(handler, "/v1/stores/catalog-a/catalog?q="+url.QueryEscape("\u0085\u2003")); code != 200 || len(page.Items) != 4 {
+		t.Fatalf("owner whitespace-only search: %d %+v", code, page)
 	}
 	var records, offers, products, variants int
 	for _, check := range []struct {
@@ -627,11 +718,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, malformed); !errors.Is(e, ErrOperationConflict) {
 		t.Fatalf("same edit operation mutated on retry: %v", e)
 	}
+	const nextName = "مرحلة ثالثة\uFEFF"
 	next := MerchantCatalogDraftEditChange{
-		OperationID: "edit-draft-0003", ExpectedVersion: 2, Name: "مرحلة ثالثة", PriceYER: "3000", StockUnits: 2,
+		OperationID: "edit-draft-0003", ExpectedVersion: 2, Name: "\u0085" + nextName + "\u2003", PriceYER: "3000", StockUnits: 2,
 	}
 	third, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, next)
-	if e != nil || third.Replay || third.Offer.DraftVersion != 3 {
+	if e != nil || third.Replay || third.Offer.DraftVersion != 3 || third.Offer.Name != nextName {
 		t.Fatalf("second versioned edit not durable: %+v err=%v", third, e)
 	}
 	replay, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, winning)
@@ -649,7 +741,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	e = independent.QueryRowContext(ctx, `SELECT p.name,o.price_yer::text,o.stock_units,o.draft_version
 	 FROM `+schema+`.offers o JOIN `+schema+`.products p ON p.id=o.product_id
 	 WHERE o.id=$1`, draftOfferID).Scan(&durableName, &durablePrice, &durableStock, &durableVersion)
-	if e != nil || durableName != next.Name || durablePrice != next.PriceYER ||
+	if e != nil || durableName != nextName || durablePrice != next.PriceYER ||
 		durableStock != next.StockUnits || durableVersion != 3 {
 		t.Fatalf("independent DSH current edit readback failed: name=%s price=%s stock=%d version=%d err=%v", durableName, durablePrice, durableStock, durableVersion, e)
 	}
@@ -711,11 +803,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	// Verify both historical transitions independently, including the old values
 	// from the locked version rather than a later read of the current Offer.
 	for _, entry := range []struct {
-		before MerchantCatalogDraftChange
-		after  MerchantCatalogDraftEditChange
+		before    MerchantCatalogDraftChange
+		after     MerchantCatalogDraftEditChange
+		afterName string
 	}{
-		{command, winning},
-		{MerchantCatalogDraftChange{Name: winning.Name, PriceYER: winning.PriceYER, StockUnits: winning.StockUnits}, next},
+		{command, winning, winning.Name},
+		{MerchantCatalogDraftChange{Name: winning.Name, PriceYER: winning.PriceYER, StockUnits: winning.StockUnits}, next, nextName},
 	} {
 		var oldName, oldPrice, newName, newPrice, auditStore, auditOffer string
 		var oldStock, newStock, expectedVersion, resultVersion int64
@@ -727,7 +820,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		if e != nil || auditStore != "catalog-a" || auditOffer != draftOfferID ||
 			expectedVersion != entry.after.ExpectedVersion || resultVersion != expectedVersion+1 ||
 			oldName != strings.TrimSpace(entry.before.Name) || oldPrice != entry.before.PriceYER ||
-			oldStock != entry.before.StockUnits || newName != entry.after.Name ||
+			oldStock != entry.before.StockUnits || newName != entry.afterName ||
 			newPrice != entry.after.PriceYER || newStock != entry.after.StockUnits {
 			t.Fatalf("durable audit transition mismatch for %s: %v", entry.after.OperationID, e)
 		}
@@ -774,7 +867,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		return result.Code, value
 	}
 	editBody, _ := json.Marshal(next)
-	if status, retried := patch("/v1/stores/catalog-a/catalog/"+draftOfferID, string(editBody)); status != 200 || !retried.Replay || retried.Offer.DraftVersion != 3 {
+	if status, retried := patch("/v1/stores/catalog-a/catalog/"+draftOfferID, string(editBody)); status != 200 || !retried.Replay || retried.Offer.DraftVersion != 3 || retried.Offer.Name != nextName {
 		t.Fatalf("HTTP edit retry failed: status=%d result=%+v", status, retried)
 	}
 	if status, _ := patch("/v1/stores/catalog-a/catalog/"+draftOfferID,
@@ -831,6 +924,78 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 			t.Fatalf("filtered count %s=%d, summary=%d", tc.selector, count, tc.want)
 		}
 	}
+	t.Run("SharedProductOwnOffers", func(t *testing.T) {
+		for _, statement := range []string{
+			"INSERT INTO " + schema + ".verticals(id,active) VALUES('pharmacy',true)",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES ('catalog-c','merchant-c','sanaa','pharmacy','DIRECT','Different vertical'),('catalog-d','merchant-d','sanaa','grocery','DIRECT','Reference probe')",
+			"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES('shared-p','grocery','دقيق مشترك',true)",
+			"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('shared-v','shared-p',true,true)",
+			"INSERT INTO " + schema + ".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units) VALUES ('shared-a','catalog-a','shared-p','shared-v','SHARED','grocery',true,true,275,9),('shared-b','catalog-b','shared-p','shared-v','SHARED','grocery',true,true,300,0)",
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Probe each owner reference with an unused Store/Variant pair, so a
+		// unique-identity rejection cannot conceal a broken foreign key.
+		for _, denied := range []struct {
+			caseName, store, product, variant, scope, constraint string
+			vertical                                             any
+		}{
+			{"wrong vertical", "catalog-c", "shared-p", "shared-v", "SHARED", "offers_store_id_shared_vertical_id_fkey", "grocery"},
+			{"wrong variant", "catalog-d", "shared-p", "v-a", "SHARED", "offers_variant_id_product_id_fkey", "grocery"},
+			{"wrong private owner", "catalog-d", "p-a", "v-a", "STORE_SCOPED", "offers_product_id_product_scope_product_scope_id_fkey", nil},
+			{"wrong product scope", "catalog-d", "shared-p", "shared-v", "STORE_SCOPED", "offers_product_id_product_scope_product_scope_id_fkey", nil},
+		} {
+			t.Run(denied.caseName, func(t *testing.T) {
+				_, e := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES('invalid-shared',$1,$2,$3,$4,$5,1,0)",
+					denied.store, denied.product, denied.variant, denied.scope, denied.vertical)
+				var violation *pq.Error
+				if !errors.As(e, &violation) || violation.Code != "23503" || violation.Constraint != denied.constraint {
+					t.Fatalf("expected foreign key %s: %v", denied.constraint, e)
+				}
+			})
+		}
+		var invalidCount int
+		if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".offers WHERE id='invalid-shared' OR store_id='catalog-d'").Scan(&invalidCount); e != nil || invalidCount != 0 {
+			t.Fatalf("rejected offers persisted: %d %v", invalidCount, e)
+		}
+		for _, tc := range []struct {
+			store, actor, offer, price string
+			stock                      int64
+		}{
+			{"catalog-a", "merchant-a", "shared-a", "275", 9},
+			{"catalog-b", "merchant-b", "shared-b", "300", 0},
+		} {
+			reader, e := NewMerchantCatalogHandler(catalogTestIdentity{actor: VerifiedActor{Subject: tc.actor, Role: MerchantRole}}, db, schema)
+			if e != nil {
+				t.Fatal(e)
+			}
+			code, result := get(reader, "/v1/stores/"+tc.store+"/catalog?q="+url.QueryEscape("دقيق مشترك"))
+			if code != 200 || len(result.Items) != 1 {
+				t.Fatalf("shared Offer readback for %s: %d %+v", tc.store, code, result)
+			}
+			row := result.Items[0]
+			if row.ProductID != "shared-p" || row.VariantID != "shared-v" || row.ProductScope != "SHARED" || row.ID != tc.offer || row.StoreID != tc.store || row.PriceYER != tc.price || row.StockUnits != tc.stock {
+				t.Fatalf("shared identity or independent price/stock changed: %+v", row)
+			}
+		}
+		if code, _ := get(handler, "/v1/stores/catalog-b/catalog"); code != http.StatusForbidden {
+			t.Fatalf("shared Product allowed foreign inventory read: %d", code)
+		}
+		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", winning); !errors.Is(e, ErrOperationConflict) {
+			t.Fatalf("conflicting prior key crossed Offer scope: %v", e)
+		}
+		attempt := winning
+		attempt.OperationID = "shared-forbidden-rename"
+		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", attempt); !errors.Is(e, ErrForbidden) {
+			t.Fatalf("Store draft editor could modify a shared Product: %v", e)
+		}
+		var name string
+		if e := independent.QueryRowContext(ctx, "SELECT name FROM "+schema+".products WHERE id='shared-p'").Scan(&name); e != nil || name != "دقيق مشترك" {
+			t.Fatalf("shared Product after denied edit: %q %v", name, e)
+		}
+	})
 	t.Run("ExactActorOwnerDomain", func(t *testing.T) {
 		// Keep the real canonical SQL constraints enabled. A malformed actor
 		// must be rejected at both the persistence and owner-read boundaries.
@@ -922,6 +1087,134 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		}
 		if stored := readOwner(t); stored != originalOwner {
 			t.Fatalf("fixture owner was not restored: %q", stored)
+		}
+	})
+
+	t.Run("OperatorSharedRegistry", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `WITH registered AS (
+			INSERT INTO `+schema+`.products(id,shared_vertical_id,name,active)
+			SELECT 'shared-p-'||lpad(n::text,2,'0'),'grocery','Shared '||n,n<>20 FROM generate_series(1,21) n
+			UNION ALL SELECT 'pharmacy-shared','pharmacy','Other vertical',true
+			RETURNING id
+		) INSERT INTO `+schema+`.variants(id,product_id) SELECT id||'-variant',id FROM registered`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(identity *categoryIdentity, path, body string, auth bool, want int) sharedCatalogProductPage {
+			t.Helper()
+			mux := http.NewServeMux()
+			mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			w := categoryRequest(mux, "GET", path, body, auth)
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("registry %s: got %d, want %d: %s", path, w.Code, want, w.Body.String())
+			}
+			var page sharedCatalogProductPage
+			if w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &page) != nil {
+				t.Fatal("invalid shared catalog page")
+			}
+			return page
+		}
+		operator := &categoryIdentity{role: OperatorRole, grant: true}
+		firstPage := read(operator, "grocery/shared-products", "", true, 200)
+		if firstPage.ActorID != "operator-category" || firstPage.VerticalID != "grocery" ||
+			len(firstPage.Items) != 20 || firstPage.Items[0].ID != "shared-p" || firstPage.NextCursor != "shared-p-19" {
+			t.Fatalf("shared registry first page: %+v", firstPage)
+		}
+		tail := read(operator, "grocery/shared-products?after="+firstPage.NextCursor, "", true, 200)
+		if len(tail.Items) != 2 || tail.Items[0].ID != "shared-p-20" || tail.Items[0].Active ||
+			tail.Items[1].ID != "shared-p-21" || tail.NextCursor != "" {
+			t.Fatalf("shared registry continuation: %+v", tail)
+		}
+		other := read(operator, "pharmacy/shared-products", "", true, 200)
+		if len(other.Items) != 1 || other.Items[0].ID != "pharmacy-shared" {
+			t.Fatalf("registry vertical escape: %+v", other)
+		}
+		read(operator, "missing/shared-products", "", true, 404)
+		read(operator, "grocery/shared-products?after=x&after=y", "", true, 400)
+		read(operator, "grocery/shared-products", "body", true, 400)
+		read(operator, "grocery/shared-products", "", false, 401)
+		read(&categoryIdentity{role: MerchantRole, grant: true}, "grocery/shared-products", "", true, 403)
+		read(&categoryIdentity{role: OperatorRole}, "grocery/shared-products", "", true, 403)
+		read(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 2}, "grocery/shared-products", "", true, 403)
+	})
+	t.Run("OperatorSharedDraftCreation", func(t *testing.T) {
+		postRaw := func(identity *categoryIdentity, body string, want int) sharedCatalogDraftReceipt {
+			t.Helper()
+			mux := http.NewServeMux()
+			mux.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			w := categoryRequest(mux, "POST", "grocery/shared-products", body, true)
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("shared draft: got %d, want %d: %s", w.Code, want, w.Body.String())
+			}
+			var result sharedCatalogDraftReceipt
+			if want == 200 && json.Unmarshal(w.Body.Bytes(), &result) != nil {
+				t.Fatal("invalid shared draft receipt")
+			}
+			return result
+		}
+		post := func(identity *categoryIdentity, change sharedCatalogDraftChange, want int) sharedCatalogDraftReceipt {
+			t.Helper()
+			body, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return postRaw(identity, string(body), want)
+		}
+		operator := &categoryIdentity{role: OperatorRole, grant: true}
+		change := sharedCatalogDraftChange{OperationID: "shared-draft-001", Name: "منتج مركزي جديد", Reason: "مراجعة الكتالوج"}
+		post(&categoryIdentity{role: MerchantRole, grant: true}, change, 403)
+		post(&categoryIdentity{role: OperatorRole}, change, 403)
+		post(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 2}, change, 403)
+		created := post(operator, change, 200)
+		if created.ActorID != "operator-category" || created.VerticalID != "grocery" || created.OperationID != change.OperationID ||
+			created.Name != change.Name || created.ProductID == "" || created.VariantID == "" || created.Replay {
+			t.Fatalf("invalid initial shared draft: %+v", created)
+		}
+		conflict := change
+		conflict.Name = "اسم جديد لنفس المفتاح"
+		post(operator, conflict, 409)
+		unknown := sharedCatalogDraftChange{OperationID: "shared-draft-lost-ack", Name: "مسودة بإقرار مفقود", Reason: "إثبات إعادة القراءة"}
+		post(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 3}, unknown, 503)
+		const astral = `\ud83c\udf6f`
+		large := `{"operationId":"shared-draft-escaped","name":"` + strings.Repeat(astral, 160) + `","reason":"` + strings.Repeat(astral, 500) + `"}`
+		if got := postRaw(operator, large, 200); got.Name != strings.Repeat("🍯", 160) {
+			t.Fatal("valid escaped maximum did not preserve the name")
+		}
+		postRaw(operator, `{"operationId":"shared-draft-invalid","name":"x","reason":"y","active":true}`, 400)
+		if _, err := db.ExecContext(ctx, "UPDATE "+schema+".verticals SET active=false WHERE id='grocery'"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(ctx, "UPDATE "+schema+".verticals SET active=true WHERE id='grocery'"); err != nil {
+				t.Error(err)
+			}
+		})
+		newDraft := change
+		newDraft.OperationID = "shared-draft-002"
+		post(operator, newDraft, 409)
+		replay := post(operator, change, 200)
+		created.Replay = true
+		if replay != created {
+			t.Fatalf("shared draft replay changed identity: %+v vs %+v", replay, created)
+		}
+		recovered := post(operator, unknown, 200)
+		if !recovered.Replay || recovered.ProductID == "" || recovered.ProductID == created.ProductID || recovered.VariantID == "" {
+			t.Fatalf("unconfirmed shared draft was not recovered by its original operation: %+v", recovered)
+		}
+		var durable bool
+		err := independent.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(p.store_id IS NULL AND p.scope='SHARED' AND NOT p.active
+			AND p.shared_vertical_id='grocery' AND NOT v.sellable AND NOT v.required_attributes_valid AND NOT EXISTS (
+				SELECT 1 FROM `+schema+`.offers o WHERE o.product_id=p.id)
+			AND c.reason=$4 AND c.name=$5)
+			FROM `+schema+`.catalog_shared_product_commands c
+			JOIN `+schema+`.products p ON p.id=c.product_id JOIN `+schema+`.variants v ON v.id=c.variant_id AND v.product_id=p.id
+			WHERE c.actor_id='operator-category' AND c.operation_id=$1 AND p.id=$2 AND v.id=$3`,
+			change.OperationID, created.ProductID, created.VariantID, change.Reason, change.Name).Scan(&durable)
+		if err != nil || !durable {
+			t.Fatalf("shared draft persistence: %t %v", durable, err)
+		}
+		if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".catalog_shared_product_commands SET reason='replacement' WHERE actor_id=$1 AND operation_id=$2", created.ActorID, change.OperationID); err == nil {
+			t.Fatal("shared draft command evidence is mutable")
 		}
 	})
 

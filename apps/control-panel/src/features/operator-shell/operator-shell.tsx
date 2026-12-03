@@ -1,9 +1,10 @@
 "use client";
 
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry";
-import { endOperatorBrowserSession, notifyOperatorSessionChanged, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
+import { endOperatorBrowserSession, notifyOperatorSessionChanged, readLockedOperatorBrowserSession, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
 import { OperatorIcon, type OperatorIconName } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
@@ -62,7 +63,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
     const foreground = () => document.visibilityState !== "hidden";
     const arm = (value: string) => {
       clearTimeout(expiry);
-      const remaining = Date.parse(value) - Date.now();
+      const remaining = (identitySessionExpiryMilliseconds(value) ?? 0) - Date.now();
       if (!Number.isFinite(remaining) || remaining <= 0) { conceal(); return false; }
       expiry = setTimeout(conceal, Math.min(remaining, 2147483647));
       return true;
@@ -73,16 +74,11 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
       try {
         const decision = await withOperatorBrowserSession(async () => {
           if (!active || signingOut.current) throw new Error("Obsolete session check");
-          const reply = await fetch("/api/auth/session", {
-            method: "GET", credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(45_000),
-          });
-          if (reply.status === 401) return null;
-          if (!reply.ok) throw new Error("Identity unavailable");
-          return await reply.json() as { authenticated?: boolean; role?: string; actorId?: string; grants?: unknown; originalOperator?: boolean; sessionExpiresAt?: string };
+          return readLockedOperatorBrowserSession();
         });
         if (!active || signingOut.current) return;
         const grants = decision?.grants;
-        if (decision?.authenticated !== true || decision.role !== "operator" ||
+        if (!decision ||
             decision.actorId !== verifiedActorId || decision.originalOperator !== originalOperator || !Array.isArray(grants) ||
             !verifiedGrants || grants.length !== verifiedGrants.length ||
             !verifiedGrants.every(grant => grants.includes(grant))) {

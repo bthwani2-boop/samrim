@@ -43,7 +43,7 @@ test("synthetic payment mappings are exactly the admitted evidence fixtures", ()
     assert.deepEqual(mapping.response, {
       status,
       headers,
-      jsonBody: { reference, actorId, amountYer, currency, status: state },
+      jsonBody: { reference, actorId, amountYer, feeYer: reference === "cash-in-accepted-01" ? "3" : "0", currency, status: state },
       ...(reference === "cash-in-delayed-01" ? { fixedDelayMilliseconds: 2500 } : {}),
     });
   }
