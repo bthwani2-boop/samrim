@@ -157,7 +157,7 @@ test("hosted PostgreSQL owner integration does not build development images", ()
   }
 });
 
-test("disposable PostgreSQL stages receive only their native owner workspace", () => {
+test("disposable PostgreSQL stages receive only their required owner workspace", () => {
   const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const stages = [...runner.matchAll(/^start_stage (\S+) \S+ \S+ (\S+)$/gm)].map(match => [match[1], match[2]]);
   assert.deepEqual(stages, [
@@ -172,36 +172,59 @@ test("disposable PostgreSQL stages receive only their native owner workspace", (
   ]);
   const identity = "services/identity/database/schema";
   const dsh = "services/dsh/database/schema";
+  // The explicit stage contract admits binaries and owner SQL only.
+  // Backend paths are empty working directories, never copied source trees.
   const expected = {
-    identity: ["bin/identity-session.test", identity],
-    discovery: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
-      "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-    orderability: ["bin/identity", "bin/dsh-storeavailability.test", identity, dsh],
-    captain: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
-    merchant: ["bin/dsh-storeavailability.test", dsh],
-    wallet: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
-      "services/wlt/database/schema", "services/wlt/database/sandbox"],
+    identity: {
+      copies: ["bin/identity-session.test", identity],
+      directories: ["services/identity/backend/internal/session"],
+    },
+    discovery: {
+      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+        "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+    },
+    orderability: {
+      copies: ["bin/identity", "bin/dsh-storeavailability.test", "bin/dsh-customercart.test", identity, dsh],
+      directories: ["services/dsh/backend/internal/storeavailability", "services/dsh/backend/internal/customercart"],
+    },
+    captain: {
+      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
+      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding"],
+    },
+    merchant: {
+      copies: ["bin/dsh-storeavailability.test", dsh],
+      directories: ["services/dsh/backend/internal/storeavailability"],
+    },
+    wallet: {
+      copies: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
+        "services/wlt/database/schema", "services/wlt/database/sandbox"],
+      directories: [],
+    },
   };
-  // This isolates file-copy orchestration, not database/owner acceptance.
-  const fixture = (kind, fail = "") => run(
+  // Native Bash control flow, synthetic Docker command boundary; not owner acceptance.
+  const fixture = (kind, fail = 0) => run(
     'source tests/infra/verify-owner-postgres-ci.sh\n' +
-    'current=fixture; scratch=/scratch\n' +
-    'docker() { case "$1" in exec) [[ "$2" == fixture && "$3" == mkdir && "$4" == -p ]];; ' +
-    'cp) printf "%s\\n" "$3"; [[ "$3" != "$FAIL_DEST" ]];; *) return 90;; esac; }',
-    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_DEST: fail } });
-  for (const [kind, files] of Object.entries(expected)) {
-    const destinations = files.map(file => "fixture:/agent02/" + file);
+    'current=fixture; scratch=/scratch; calls=0\n' +
+    'docker() { calls=$((calls + 1)); printf "%s\\n" "$*"; [[ "$calls" != "$FAIL_CALL" ]]; }',
+    'stage_workspace "$KIND"', { env: { ...process.env, KIND: kind, FAIL_CALL: String(fail) } });
+  for (const [kind, { copies, directories }] of Object.entries(expected)) {
+    const commands = copies.flatMap(file => [
+      "exec fixture mkdir -p /agent02/" + file.slice(0, file.lastIndexOf("/")),
+      "cp " + (file.startsWith("bin/") ? "/scratch/" + file.slice(4) : file) + " fixture:/agent02/" + file,
+    ]).concat(directories.map(file => "exec fixture mkdir -p /agent02/" + file));
     const success = fixture(kind);
     assert.equal(success.status, 0, kind);
-    assert.deepEqual(success.output.trim().split("\n"), destinations, kind);
-    for (const destination of destinations) {
-      const failure = fixture(kind, destination);
-      assert.notEqual(failure.status, 0, destination);
-      assert.deepEqual(failure.output.trim().split("\n"), destinations.slice(0, destinations.indexOf(destination) + 1));
+    assert.deepEqual(success.output.trim().split("\n"), commands, kind);
+    for (let index = 0; index < commands.length; index++) {
+      const failure = fixture(kind, index + 1);
+      assert.notEqual(failure.status, 0, kind + ":" + commands[index]);
+      assert.deepEqual(failure.output.trim().split("\n"), commands.slice(0, index + 1), kind);
     }
   }
-  assert.notEqual(fixture("unknown").status, 0);
-  assert.equal(fixture("unknown").output, "");
+  const unknown = fixture("unknown");
+  assert.notEqual(unknown.status, 0);
+  assert.equal(unknown.output, "");
 });
 
 test("every disposable database is provisioned through a closed owner ACL", () => {
