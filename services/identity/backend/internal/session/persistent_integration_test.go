@@ -181,8 +181,14 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if opGrant.RefreshExpiresAt.Sub(time.Now()) > 13*time.Hour {
-		t.Fatal("operator persistence exceeded hard limit")
+	var operatorCreated, operatorIdle, operatorAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT created_at,idle_expires_at,absolute_expires_at FROM "+schema+".auth_session_families WHERE first_access_digest=$1", operatorDigest[:]).Scan(&operatorCreated, &operatorIdle, &operatorAbsolute); e != nil {
+		t.Fatal(e)
+	}
+	if operatorIdle.Sub(operatorCreated) < 8*time.Hour || operatorIdle.Sub(operatorCreated) > 8*time.Hour+time.Second ||
+		operatorAbsolute.Sub(operatorCreated) < 12*time.Hour || operatorAbsolute.Sub(operatorCreated) > 12*time.Hour+time.Second ||
+		!opGrant.RefreshExpiresAt.Equal(operatorIdle) {
+		t.Fatal("ordinary Operator lifetime changed")
 	}
 	opRefresh, e := bearerDigest("Bearer " + opGrant.RefreshToken)
 	if e != nil {
@@ -203,6 +209,56 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if !errors.Is(oldLookupErr(operatorCurrent), ErrUnauthorized) {
 		t.Fatal("explicit logout did not revoke current access")
 	}
+	// The immutable original-Operator marker, not a caller's role alone,
+	// admits the isolated 24-hour family. Move fixture timestamps only,
+	// never real credentials, to exercise renewal beyond the former limit.
+	_, rootDigest := issue("persistent-original-operator", "operator")
+	exec("INSERT INTO "+schema+".operator_bootstrap(singleton,actor_id,role) VALUES(true,$1,'operator')", "persistent-original-operator")
+	rootGrant, e := owner.StartPersistent(ctx, rootDigest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var rootCreated, rootIdle, rootAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT created_at,idle_expires_at,absolute_expires_at FROM "+schema+".auth_session_families WHERE first_access_digest=$1", rootDigest[:]).Scan(&rootCreated, &rootIdle, &rootAbsolute); e != nil {
+		t.Fatal(e)
+	}
+	if rootAbsolute.Sub(rootCreated) < 24*time.Hour || rootAbsolute.Sub(rootCreated) > 24*time.Hour+time.Second ||
+		!rootGrant.RefreshExpiresAt.Equal(rootIdle) || rootIdle.After(rootAbsolute) || rootIdle.Sub(rootCreated) < 24*time.Hour {
+		t.Fatal("original Operator did not receive the bounded 24-hour family")
+	}
+	exec("UPDATE "+schema+".auth_session_families SET created_at=created_at-interval '13 hours',idle_expires_at=idle_expires_at-interval '13 hours',absolute_expires_at=absolute_expires_at-interval '13 hours' WHERE first_access_digest=$1", rootDigest[:])
+	exec("UPDATE "+schema+".auth_sessions SET issued_at=issued_at-interval '13 hours',expires_at=expires_at-interval '13 hours' WHERE token_digest=$1", rootDigest[:])
+	rootRefresh, e := bearerDigest("Bearer " + rootGrant.RefreshToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rootRotated, e := owner.RotatePersistent(ctx, rootRefresh, &SessionContext{"persistent-original-operator", "operator"})
+	if e != nil {
+		t.Fatalf("original Operator renewal after former 12-hour limit failed: %v", e)
+	}
+	if !rootRotated.RefreshExpiresAt.Equal(rootAbsolute.Add(-13*time.Hour)) ||
+		rootRotated.SessionExpiresAt.Sub(time.Now()) > 5*time.Minute || rootRotated.SessionExpiresAt.After(rootRotated.RefreshExpiresAt) {
+		t.Fatal("rotation extended the absolute deadline or short access lifetime")
+	}
+	rootCurrent, e := bearerDigest("Bearer " + rootRotated.AccessToken)
+	if e != nil || oldLookupErr(rootCurrent) != nil {
+		t.Fatal("renewed original Operator access unavailable", e)
+	}
+	rootNext, e := bearerDigest("Bearer " + rootRotated.RefreshToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	exec("UPDATE "+schema+".auth_session_families SET idle_expires_at=clock_timestamp()-interval '1 second',absolute_expires_at=clock_timestamp()-interval '1 second' WHERE first_access_digest=$1", rootDigest[:])
+	if _, e = owner.RotatePersistent(ctx, rootNext, nil); !errors.Is(e, ErrUnauthorized) {
+		t.Fatalf("expired original Operator family renewed: %v", e)
+	}
+	if e = owner.EndPersistent(ctx, rootNext, &SessionContext{"persistent-original-operator", "operator"}); e != nil {
+		t.Fatal(e)
+	}
+	if !errors.Is(oldLookupErr(rootCurrent), ErrUnauthorized) {
+		t.Fatal("original Operator logout did not revoke current access")
+	}
+
 	// A role suspension or auth version change must block refresh, even if
 	// the refresh secret itself has not expired.
 	_, merchantDigest := issue("persistent-merchant", "merchant")

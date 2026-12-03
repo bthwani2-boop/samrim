@@ -153,16 +153,20 @@ func TestPersistentHTTPAdmissionAndOwnerDecisions(t *testing.T) {
 
 func TestPersistentLifetimeRoleBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		role           string
-		idle, absolute int
+		name, role       string
+		isolatedOriginal bool
+		idle, absolute   int
 	}{
-		{"customer", 30 * 24 * 60, 90 * 24 * 60},
-		{"merchant", 30 * 24 * 60, 90 * 24 * 60},
-		{"captain", 30 * 24 * 60, 90 * 24 * 60},
-		{"operator", 8 * 60, 12 * 60},
+		{"customer", "customer", false, 30 * 24 * 60, 90 * 24 * 60},
+		{"merchant", "merchant", false, 30 * 24 * 60, 90 * 24 * 60},
+		{"captain", "captain", false, 30 * 24 * 60, 90 * 24 * 60},
+		{"ordinary operator", "operator", false, 8 * 60, 12 * 60},
+		{"isolated original operator", "operator", true, 24 * 60, 24 * 60},
+		{"original actor customer role", "customer", true, 30 * 24 * 60, 90 * 24 * 60},
+		{"unknown role", "unknown", true, 0, 0},
 	} {
-		t.Run(tc.role, func(t *testing.T) {
-			idle, absolute := persistentLifetime(tc.role)
+		t.Run(tc.name, func(t *testing.T) {
+			idle, absolute := persistentLifetime(tc.role, tc.isolatedOriginal)
 			if idle != tc.idle || absolute != tc.absolute {
 				t.Fatalf("lifetime=%d/%d want=%d/%d", idle, absolute, tc.idle, tc.absolute)
 			}
