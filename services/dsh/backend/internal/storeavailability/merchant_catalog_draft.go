@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -153,7 +154,7 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 // Creation of either Product scope uses one immutable operation namespace.
 func (s *MerchantStoreRegistrar) findCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint string) (string, bool, error) {
 	var oldHash, oldStore, offerID string
-	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM catalog_draft_commands
   WHERE actor_id=$1 AND operation_id=$2`, actorID, operationID).Scan(&oldHash, &oldStore, &offerID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
@@ -171,7 +172,7 @@ func (s *MerchantStoreRegistrar) findCatalogCreation(ctx context.Context, tx *sq
 }
 
 func (s *MerchantStoreRegistrar) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint, offerID string) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands
+	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_draft_commands
   (actor_id,operation_id,request_hash,store_id,offer_id) VALUES ($1,$2,$3,$4,$5)`,
 		actorID, operationID, fingerprint, storeID, offerID); err != nil {
 		return ErrUnknownResult
@@ -188,6 +189,9 @@ func catalogCreationSuffix() (string, error) {
 }
 
 func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if err := ownerschema.BindTransaction(ctx, tx, s.grants.schema); err != nil {
+		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err

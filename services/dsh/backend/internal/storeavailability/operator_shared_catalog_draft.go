@@ -10,8 +10,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 var errSharedDraftVerticalUnavailable = errors.New("shared Product draft vertical unavailable")
@@ -43,12 +43,14 @@ func (g *PostgresStoreGrants) createSharedCatalogDraft(ctx context.Context, tx *
 	}
 	digest := sha256.Sum256(encoded)
 	fingerprint := hex.EncodeToString(digest[:])
-	ns := pq.QuoteIdentifier(g.schema)
+	if err := ownerschema.BindTransaction(ctx, tx, g.schema); err != nil {
+		return receipt, ErrStoreOwnerUnavailable
+	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84934,hashtext($1))", actor); err != nil {
 		return receipt, ErrStoreOwnerUnavailable
 	}
 	var priorHash, priorVertical, priorName string
-	err = tx.QueryRowContext(ctx, `SELECT request_hash,vertical_id,product_id,variant_id,name FROM `+ns+`.catalog_shared_product_commands
+	err = tx.QueryRowContext(ctx, `SELECT request_hash,vertical_id,product_id,variant_id,name FROM catalog_shared_product_commands
 		WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).
 		Scan(&priorHash, &priorVertical, &receipt.ProductID, &receipt.VariantID, &priorName)
 	if err == nil {
@@ -65,7 +67,7 @@ func (g *PostgresStoreGrants) createSharedCatalogDraft(ctx context.Context, tx *
 		return receipt, ErrStoreOwnerUnavailable
 	}
 	var active bool
-	err = tx.QueryRowContext(ctx, "SELECT active FROM "+ns+".verticals WHERE id=$1 FOR SHARE", vertical).Scan(&active)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM verticals WHERE id=$1 FOR SHARE", vertical).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !active) {
 		return receipt, errSharedDraftVerticalUnavailable
 	}
@@ -78,14 +80,14 @@ func (g *PostgresStoreGrants) createSharedCatalogDraft(ctx context.Context, tx *
 	}
 	suffix := hex.EncodeToString(random[:])
 	receipt.ProductID, receipt.VariantID = "p-shared-"+suffix, "v-shared-"+suffix
-	if _, err = tx.ExecContext(ctx, "INSERT INTO "+ns+".products(id,shared_vertical_id,name) VALUES($1,$2,$3)",
+	if _, err = tx.ExecContext(ctx, "INSERT INTO products(id,shared_vertical_id,name) VALUES($1,$2,$3)",
 		receipt.ProductID, vertical, change.Name); err != nil {
 		return receipt, ErrStoreOwnerUnavailable
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO "+ns+".variants(id,product_id) VALUES($1,$2)", receipt.VariantID, receipt.ProductID); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO variants(id,product_id) VALUES($1,$2)", receipt.VariantID, receipt.ProductID); err != nil {
 		return receipt, ErrStoreOwnerUnavailable
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+ns+`.catalog_shared_product_commands
+	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_shared_product_commands
 		(actor_id,operation_id,request_hash,vertical_id,product_id,variant_id,name,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
 		actor, change.OperationID, fingerprint, vertical, receipt.ProductID, receipt.VariantID, change.Name, change.Reason); err != nil {
 		return receipt, ErrStoreOwnerUnavailable

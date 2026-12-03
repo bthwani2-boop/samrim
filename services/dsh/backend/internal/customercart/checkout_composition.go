@@ -134,7 +134,7 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.beginCheckoutIntent(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -174,7 +174,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	operation := r.PathValue("operationID")
-	tx, err := h.beginAt(ctx, true, sql.LevelRepeatableRead)
+	tx, err := h.beginCheckoutIntent(ctx, true)
 	if err != nil {
 		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
 		return

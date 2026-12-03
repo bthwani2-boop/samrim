@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 // The immutable receipt identifies a purchase intent, not a payable quote,
@@ -53,8 +53,16 @@ func intentDigest(input checkoutReviewInput) ([32]byte, error) {
 	return sha256.Sum256(append([]byte("dsh-checkout-intent-v1:"), data...)), nil
 }
 
-func (h *Handler) intentTable() string {
-	return pq.QuoteIdentifier(h.schema) + ".checkout_intents"
+func (h *Handler) beginCheckoutIntent(ctx context.Context, write bool) (*sql.Tx, error) {
+	tx, err := h.beginAt(ctx, write, sql.LevelRepeatableRead)
+	if err != nil {
+		return nil, err
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, h.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
 }
 
 const intentColumns = "checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash"
@@ -78,7 +86,7 @@ func scanIntent(row interface{ Scan(...any) error }, actor string) (checkoutInte
 }
 
 func (h *Handler) readIntent(ctx context.Context, tx *sql.Tx, actor, operation string) (checkoutIntentReceipt, []byte, error) {
-	result, digest, err := scanIntent(tx.QueryRowContext(ctx, "SELECT "+intentColumns+" FROM "+h.intentTable()+" WHERE actor_id=$1 AND operation_id=$2", actor, operation), actor)
+	result, digest, err := scanIntent(tx.QueryRowContext(ctx, "SELECT "+intentColumns+" FROM checkout_intents WHERE actor_id=$1 AND operation_id=$2", actor, operation), actor)
 	if err == nil && result.OperationID != operation {
 		return checkoutIntentReceipt{}, nil, errors.New("invalid checkout operation binding")
 	}
@@ -113,14 +121,14 @@ func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.beginCheckoutIntent(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
 	after := query.Get("after")
-	rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM "+h.intentTable()+
+	rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM checkout_intents"+
 		" WHERE actor_id=$1 AND store_id=$2 AND operation_id COLLATE \"C\">$3 ORDER BY operation_id COLLATE \"C\" LIMIT $4", actor, store, after, checkoutIntentPageLimit+1)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
@@ -171,7 +179,7 @@ func (h *Handler) getCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.beginCheckoutIntent(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
@@ -221,7 +229,7 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 	// The review and identity binding use one owner snapshot. Concurrent
 	// first writes can lose a repeatable-read serialization race; an
 	// uncertain result requires reading/replaying the same operation ID.
-	tx, err := h.beginAt(ctx, true, sql.LevelRepeatableRead)
+	tx, err := h.beginCheckoutIntent(ctx, true)
 	if err != nil {
 		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
 		return
@@ -257,7 +265,7 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		checkout := "checkout-" + hex.EncodeToString(random[:])
-		_, err = tx.ExecContext(ctx, "INSERT INTO "+h.intentTable()+
+		_, err = tx.ExecContext(ctx, "INSERT INTO checkout_intents "+
 			"(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
 			checkout, operation, actor, store, input.ExpectedCartVersion, input.SalesChannel, input.RecipientPurpose, input.FulfillmentMode, digest[:])
 		if err != nil {

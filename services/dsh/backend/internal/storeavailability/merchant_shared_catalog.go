@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 // A selection candidate is a shared Variant, not an Offer or a checkout
@@ -41,9 +41,11 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 	if err := requireMerchantCatalogStore(ctx, tx, schema, actor, store); err != nil {
 		return page, err
 	}
-	ns := pq.QuoteIdentifier(schema)
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id`+sharedVariantSelection(ns)+`
-		LEFT JOIN `+ns+`.offers o ON o.store_id=s.id AND o.variant_id=v.id
+	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id`+sharedVariantSelection+`
+		LEFT JOIN offers o ON o.store_id=s.id AND o.variant_id=v.id
 		WHERE s.id=$1 AND v.id COLLATE "C">$2 COLLATE "C"
 		AND ($3='' OR strpos(lower(p.name),lower($3))>0)
 		ORDER BY v.id COLLATE "C" LIMIT $4`, store, cursor, query, limit+1)
@@ -71,12 +73,10 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 }
 
 // Shared lookup and attachment use exactly the same candidate predicate.
-func sharedVariantSelection(ns string) string {
-	return ` FROM ` + ns + `.stores s
-		JOIN ` + ns + `.verticals cv ON cv.id=s.vertical_id AND cv.active
-		JOIN ` + ns + `.products p ON p.shared_vertical_id=cv.id AND p.active
-		JOIN ` + ns + `.variants v ON v.product_id=p.id AND v.sellable AND v.required_attributes_valid`
-}
+const sharedVariantSelection = ` FROM stores s
+		JOIN verticals cv ON cv.id=s.vertical_id AND cv.active
+		JOIN products p ON p.shared_vertical_id=cv.id AND p.active
+		JOIN variants v ON v.product_id=p.id AND v.sellable AND v.required_attributes_valid`
 
 var ErrSharedVariantUnavailable = errors.New("SHARED_VARIANT_UNAVAILABLE")
 var ErrSharedOfferExists = errors.New("SHARED_OFFER_EXISTS")
@@ -140,6 +140,9 @@ func (s *MerchantStoreRegistrar) AttachSharedCatalogVariant(ctx context.Context,
 }
 
 func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *sql.Tx, actor, storeID string, input MerchantSharedOfferChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if err := ownerschema.BindTransaction(ctx, tx, s.grants.schema); err != nil {
+		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actor, storeID, input.OperationID, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
@@ -160,11 +163,10 @@ func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *
 		offer.Published, offer.Available = false, false
 		return MerchantCatalogDraftResult{Offer: offer, Replay: true}, nil
 	}
-	ns := pq.QuoteIdentifier(s.grants.schema)
 	var productID, vertical, name string
 	// Hold the same Product, Variant and vertical eligibility rows until
 	// commit so retirement cannot race the new attachment.
-	err = tx.QueryRowContext(ctx, `SELECT p.id,cv.id,p.name`+sharedVariantSelection(ns)+`
+	err = tx.QueryRowContext(ctx, `SELECT p.id,cv.id,p.name`+sharedVariantSelection+`
 		WHERE s.id=$1 AND v.id=$2 FOR SHARE OF cv,p,v`, storeID, input.VariantID).Scan(&productID, &vertical, &name)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && name != input.Name) {
 		return MerchantCatalogDraftResult{}, ErrSharedVariantUnavailable
@@ -178,7 +180,7 @@ func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *
 	}
 	offerID = "of-" + suffix
 	var inserted string
-	err = tx.QueryRowContext(ctx, `INSERT INTO `+ns+`.offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units)
+	err = tx.QueryRowContext(ctx, `INSERT INTO offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units)
 		VALUES($1,$2,$3,$4,'SHARED',$5,false,false,$6,$7)
 		ON CONFLICT ON CONSTRAINT offers_store_variant_unique DO NOTHING RETURNING id`, offerID, storeID, productID, input.VariantID, vertical, price, input.StockUnits).Scan(&inserted)
 	if errors.Is(err, sql.ErrNoRows) {

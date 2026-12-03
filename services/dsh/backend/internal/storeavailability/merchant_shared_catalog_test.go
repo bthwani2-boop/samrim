@@ -135,7 +135,7 @@ func TestMerchantSharedCatalogAdmission(t *testing.T) {
 }
 
 func testMerchantSharedCatalogRealPostgres(t *testing.T) {
-	db, ctx, schema, _ := orderabilityFixture(t, "shared_selection", 30*time.Second)
+	db, ctx, schema, dsn := orderabilityFixture(t, "shared_selection", 30*time.Second)
 	for _, q := range []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',true),('restaurant',true),('inactive',false)",
@@ -167,6 +167,33 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		return page
 	}
 	base := "/v1/stores/store-a/catalog/shared-variants"
+	t.Run("OwnerTransactionDoesNotLeakOrInheritTemporaryScope", func(t *testing.T) {
+		pool, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatal("failed to open disposable pool")
+		}
+		defer pool.Close()
+		pool.SetMaxOpenConns(1)
+		var before, after string
+		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+			t.Fatalf("owner namespace escaped the transaction: %v", err)
+		}
+		if _, err = pool.ExecContext(ctx, "CREATE TEMP TABLE owner_scope_probe (id integer)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", ""); !errors.Is(err, ErrStoreOwnerUnavailable) {
+			t.Fatalf("expected contaminated pooled connection to fail closed, got %v", err)
+		}
+		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+			t.Fatalf("rejected namespace escaped the transaction: %v", err)
+		}
+	})
 	first := get(merchant, base+"?q=rice&limit=1", 200)
 	if first.ActorID != "merchant-a" || first.StoreID != "store-a" || len(first.Items) != 1 || first.Items[0].VariantID != "variant-a" ||
 		first.Items[0].ProductID != "shared-a" || first.Items[0].OfferID == nil || *first.Items[0].OfferID != "offer-a" || first.NextCursor != "variant-a" {

@@ -1,6 +1,6 @@
-// Package ownerschema defines the exact DSH PostgreSQL namespace domain.
-// It validates names only; database, role and operation admission remain at
-// their existing owners. SQL callers must still quote identifiers and bind values.
+// Package ownerschema defines and safely selects the DSH PostgreSQL namespace.
+// Database, role and operation admission remain with their existing owners.
+// SQL callers must still bind values and quote any explicit identifiers.
 package ownerschema
 
 import "regexp"
