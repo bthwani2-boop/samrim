@@ -1,6 +1,4 @@
 import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
-import { CaptainStandingError } from "@bthwani/dsh";
-import { IdentityClientError, normalizeYemeniMobile } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -10,30 +8,7 @@ import {
   leaveCaptainAdmission, readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode,
 } from "./admission-transport";
 import { hasActiveCaptainSession } from "./captain-session";
-import { createCaptainEntryAccess } from "./entry-access";
-
-function admissionError(error: unknown) {
-  if (error instanceof IdentityClientError) {
-    switch (error.code) {
-      case "CAPTAIN_NOT_APPROVED": return "أهلية الكابتن غير معتمدة لدى بثواني.";
-      case "CAPTAIN_NOT_ACTIVE": return "حساب الكابتن موقوف أو غير نشط.";
-      case "VERIFICATION_REQUIRED": return "يلزم التحقق من الهوية أولًا.";
-      case "PHONE_CHALLENGE_LIMIT": return error.retryAfterSeconds === undefined
-        ? "انتظر قليلًا قبل طلب رمز آخر."
-        : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
-      case "OPERATION_RESULT_UNKNOWN": return "نتيجة العملية غير مؤكدة. تحقق من حالة الحساب قبل إعادة المحاولة.";
-      case "PHONE_CHALLENGE_CONSUMED": return "استخدمت خدمة الهوية الرمز بالفعل، لكن تعذّر إكمال دخول الكابتن. اطلب رمزًا جديدًا.";
-      case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة أو تحقق غير مكتمل. سجّل الخروج أو أعد التحقق من حالة الحساب قبل طلب رمز آخر.";
-      case "CAPTAIN_CONTEXT_CHANGED": return "تغيّرت جلسة الكابتن. أعد التحقق من الحساب الحالي قبل أي إجراء.";
-      case "UNAUTHORIZED": return "انتهت الجلسة أو لم يتم التحقق منها.";
-    }
-  }
-  if (error instanceof CaptainStandingError) {
-    if (error.code === "OPERATION_RESULT_UNKNOWN") return "نتيجة تسجيل طلب الكابتن غير مؤكدة؛ قد يكون DSH حفظه. تحقق من حالة الطلب لدى المشغّل قبل إعادة التقديم.";
-    if (error.code === "CAPTAIN_NOT_ELIGIBLE") return "طلب الكابتن غير معتمد أو تم تعليق الأهلية.";
-  }
-  return "تعذّر التحقق من حساب الكابتن. أعد المحاولة عند استقرار الاتصال.";
-}
+import { captainEntryErrorMessage, createCaptainEntryAccess } from "./entry-access";
 
 export default function CaptainIdentityGate() {
   const { theme } = useMobileAppearance();
@@ -49,8 +24,7 @@ export default function CaptainIdentityGate() {
   const standingReady = admission?.standingReady ?? false;
   const recoveryRequired = admission?.recoveryRequired ?? false;
   const verified = hasActiveCaptainSession(admission?.session);
-  const phoneNumber = normalizeYemeniMobile(phone);
-  const message = error ? admissionError(error) : "";
+  const message = captainEntryErrorMessage(error);
   const input = {
     color: theme.color, borderColor: theme.borderColor, borderWidth: 1,
     borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17,
@@ -77,7 +51,7 @@ export default function CaptainIdentityGate() {
             جارٍ التحقق…
           </Text> : null}
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
-          {!busy && (enabled === null || (enabled && !verified && (!standingReady || message) && !ticket))
+          {!busy && (enabled === null || (enabled && !verified && (!standingReady || error?.kind === "operation") && !ticket))
             ? button("إعادة التحقق", () => owner.refresh(access)) : null}
           {enabled === false ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تعذّر تهيئة الاتصال بخدمة الهوية في هذه البيئة.
@@ -122,7 +96,7 @@ export default function CaptainIdentityGate() {
                   maxLength={13} style={input} />
               </View>
               {button(pending ? "إرسال رمز جديد للتحقق من حالة الطلب" : "إرسال رمز التحقق",
-                () => owner.requestCode(access), busy || !phoneNumber || !standingReady, true)}
+                () => owner.requestCode(access), busy || !standingReady, true)}
             </>
           ) : null}
           {enabled && !verified && !recoveryRequired && ticket ? (
@@ -133,7 +107,7 @@ export default function CaptainIdentityGate() {
                   autoComplete="one-time-code" value={code} editable={!busy}
                   onChangeText={value => owner.setCode(access, value)} maxLength={6} style={input} />
               </View>
-              {button("التحقق من حساب الكابتن", () => owner.verify(access), busy || !/^\d{6}$/.test(code), true)}
+              {button("التحقق من حساب الكابتن", () => owner.verify(access), busy || !standingReady, true)}
               {button("تعديل رقم الهاتف", () => owner.editPhone(access))}
             </>
           ) : null}
