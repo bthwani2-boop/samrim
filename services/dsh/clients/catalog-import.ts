@@ -55,7 +55,20 @@ function manifestFrom(raw: unknown): MerchantCatalogImportChange | undefined {
     captured.push(row);
   }
   const result = Object.freeze({ sourceSha256, rows: Object.freeze(captured) });
-  return utf8Within(JSON.stringify(result), byteLimit) ? result : undefined;
+  // The DSH owner bounds its immutable encoding/json.Marshal representation,
+  // not just the incoming JSON. Go's native HTMLEscape adds five bytes for
+  // ASCII <, >, & and three for U+2028/U+2029. Account for the expansion
+  // without allocating another serialized manifest or changing its identity.
+  const wire = JSON.stringify(result);
+  let ownerBudget = byteLimit;
+  if (wire.length > ownerBudget) return undefined;
+  for (let i = 0; i < wire.length; i++) {
+    const code = wire.charCodeAt(i);
+    if (code === 0x3c || code === 0x3e || code === 0x26) ownerBudget -= 5;
+    else if (code === 0x2028 || code === 0x2029) ownerBudget -= 3;
+    if (wire.length > ownerBudget) return undefined;
+  }
+  return utf8Within(wire, ownerBudget) ? result : undefined;
 }
 export function validMerchantCatalogImportChange(input: unknown): input is MerchantCatalogImportChange {
   return manifestFrom(input) !== undefined;

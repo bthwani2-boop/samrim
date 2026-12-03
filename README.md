@@ -4,13 +4,15 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-Start all four application development servers on Surface from the repository root:
+From Surface (a supported PowerShell 7 release; launcher requires 7.2 or later for native .NET link resolution), use one daily development command:
 
     pnpm dev
 
-Customer Web is at `http://localhost:8081`, Merchant Web at `http://localhost:8082`, Captain uses Metro on port `8083`, and Operator is at `http://localhost:13000`. Start one app with `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). Customer and Merchant also support `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web`. For Android, use the installed Expo development client; Expo handles device launch when running an app interactively.
+The command reuses verified application processes, starts missing native pnpm workspaces in parallel, opens the installed Customer, Merchant and Captain development clients on the connected Android device, and opens Operator in the configured existing Google Chrome profile at `http://localhost:13000`. Metro uses ports 8081, 8082 and 8083 respectively; these are Android development servers, not a request to open Customer or Merchant Web. Web remains supported on demand through each app's existing `web` script. On one phone only one application can be foregrounded at a time.
 
-The root command uses native pnpm workspace scripts, not a custom launcher or a verification gate. Expo watches application source and shared client dependencies, resolving other modules on demand. The retired launcher remains removed. Backend readiness, credentials and protected data are separate from application startup and remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
+On Surface, configure `BTHWANI_OPERATOR_CHROME_ACCOUNT` once as a Windows user environment variable containing the account of the intended existing Chrome profile. The launcher resolves the unique profile directory from Chrome's local account metadata; it never opens an arbitrary profile or commits the account to Git. Keep the development session running for automatic restoration of the native SSH owner-API forwarding and missing ADB reverse mappings. Select the intended authorized device using `ANDROID_SERIAL` when several are connected. Missing Android, a failed native app or backend unavailability does not require stopping healthy applications. A conflicting listener or reverse mapping is reported, never overwritten. See the [connection owner](infra/README.md#connection-boundaries) for the local integration, recovery, and limitations. Native pnpm, Metro and Next.js still own application execution and Fast Refresh; Compose owns backend lifecycle. No AI agent, source synchronization, credential change, build or database reset is implicit.
+
+For independent development use `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). For explicit Web work, use `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web` without a conflicting listener. Protected data and serving operations remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
 
 ## Pinned toolchain and verification
 
@@ -120,6 +122,6 @@ The [CI workflow](.github/workflows/ci.yml) runs only exact-source, workspace an
 
 Go Race is remote-only under the engineering law. Use the existing CI workflow's `check` choice for `affected` (default), `shared-tests`, `full`, `validation`, `quality`, `typescript-tests`, `backend`, `race-all`, `race-identity`, `race-dsh`, `race-wlt` or `security`; for example, `gh workflow run ci.yml --ref <development-branch> -f check=race-dsh` after manual dispatch is available. `backend` retains real cross-owner PostgreSQL and same-candidate Go evidence; use existing `race-identity`, `race-dsh`, or `race-wlt` for isolated owner source verification, not as a replacement for cross-owner integration. Scoped checks are diagnostic, not full CI acceptance; no local race instrumentation.
 
-For changes to Windows tooling or behavior, run the Windows suite in PowerShell 7 with the pinned toolchain and locked dependencies on Surface.
+For changes to Windows tooling or behavior, run the Windows suite in a supported PowerShell 7 release (at least 7.2) with the pinned toolchain and locked dependencies on Surface.
 
     node tools/dev/run-coverage.mjs --windows-platform

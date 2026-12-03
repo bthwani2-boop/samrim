@@ -35,6 +35,75 @@ test("locked and absent bodies fail closed without stealing the reader",async()=
   finally {await reader.cancel();reader.releaseLock();}
 });
 
+test("native disturbed Request and Response bodies never admit a suffix as a complete representation", async () => {
+  for (const [mode, suffix, media] of [
+    ["json", '{"ok":true}', "application/json"],
+    ["form", "a=b", "application/x-www-form-urlencoded"],
+    ["empty", "", null],
+  ]) {
+    for (const kind of ["request", "response"]) {
+      let cancelled = 0;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode("discarded-prefix"));
+          if (suffix) controller.enqueue(encoder.encode(suffix));
+          controller.close();
+        },
+        cancel() { cancelled++; },
+      });
+      const metadata = media ? { "Content-Type": media } : {};
+      const message = kind === "request"
+        ? new Request("http://127.0.0.1/", { method: "POST", headers: metadata, body: stream, duplex: "half" })
+        : new Response(stream, { headers: metadata });
+      const previous = message.body.getReader();
+      assert.equal(new TextDecoder().decode((await previous.read()).value), "discarded-prefix");
+      previous.releaseLock();
+      assert.equal(message.bodyUsed, true);
+      assert.equal(message.body.locked, false);
+      let projected = false;
+      await assert.rejects(readBoundedBody(message, {
+        mode, maxBytes: mode === "empty" ? 0 : 64, timeoutMs: 1000,
+      }, bytes => { projected = true; return bytes; }), { kind: "stream" });
+      assert.equal(projected, false);
+      assert.equal(cancelled, 0);
+      assert.equal(message.body.locked, false);
+      const remaining = message.body.getReader();
+      try {
+        const result = await remaining.read();
+        if (suffix) assert.equal(new TextDecoder().decode(result.value), suffix);
+        else assert.equal(result.done, true);
+      } finally { remaining.releaseLock(); }
+    }
+  }
+});
+
+test("header admission cannot transfer an already disturbed native stream to the decoder", async () => {
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode("prefix"));
+      controller.enqueue(encoder.encode('{"ok":true}'));
+      controller.close();
+    },
+  }), { headers });
+  let priorRead;
+  let projected = false;
+  await assert.rejects(readBoundedBody(response, {
+    mode: "json", maxBytes: 64, timeoutMs: 1000,
+    admitHeaders() {
+      const previous = response.body.getReader();
+      priorRead = previous.read();
+      previous.releaseLock();
+    },
+  }, bytes => { projected = true; return bytes; }), { kind: "stream" });
+  assert.equal(projected, false);
+  assert.equal(new TextDecoder().decode((await priorRead).value), "prefix");
+  assert.equal(response.bodyUsed, true);
+  assert.equal(response.body.locked, false);
+  const remaining = response.body.getReader();
+  try { assert.equal(new TextDecoder().decode((await remaining.read()).value), '{"ok":true}'); }
+  finally { remaining.releaseLock(); }
+});
+
 test("valid split UTF-8 JSON and exact limit are accepted",async()=>{
   const bytes=encoder.encode('{"name":"صنعاء"}');
   const stream=new ReadableStream({start(s){s.enqueue(bytes.subarray(0,10));s.enqueue(bytes.subarray(10));s.close();}});

@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, ownerDateTimeParts, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -124,7 +124,7 @@ export function parseStoreOperationalAvailability(value: unknown, storeId: strin
 /** PostgreSQL preserves microseconds; historical receipts may contain the
  * original Go nanosecond timestamp, so do not narrow historical replay. */
 function fitsStorage(stamp: string | null | undefined): boolean {
-  return !stamp || ((stamp.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, "").length <= 6);
+  return !stamp || ownerDateTimeParts(stamp).significantFraction.length <= 6;
 }
 function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
   if (actual.length !== expected.length) return false;
@@ -139,9 +139,9 @@ function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]):
 /** Compare Go's original historical instant even when the offset differs. */
 function samePause(actual: string | undefined, expected: string | null | undefined): boolean {
   if (!actual || !expected) return actual === undefined && expected == null;
-  const fraction = (stamp: string) => (stamp.match(/\.(\d+)/)?.[1] ?? "").slice(0, 9).padEnd(9, "0");
-  return Date.parse(actual.replace(/\.\d+/, "")) === Date.parse(expected.replace(/\.\d+/, "")) &&
-    fraction(actual) === fraction(expected);
+  const a = ownerDateTimeParts(actual), b = ownerDateTimeParts(expected);
+  return Date.parse(a.wholeSecond) === Date.parse(b.wholeSecond) &&
+    a.fraction.slice(0, 9).padEnd(9, "0") === b.fraction.slice(0, 9).padEnd(9, "0");
 }
 export function confirmStoreOperationalResult(
   value: unknown, storeId: string, change: StoreOperationalChange, actorId?: string,

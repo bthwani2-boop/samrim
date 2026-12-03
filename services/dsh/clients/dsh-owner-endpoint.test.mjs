@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { listOperatorCaptainInterest } from "./captain-interest.ts";
 import { readApprovedCaptainStanding, requestCaptainApplication } from "./captain-standing.ts";
-import { DshPublicError, endpoint } from "./client-core.ts";
+import { DshPublicError, endpoint, isIsolatedDshOrigin, isolatedNativeDshOrigin } from "./client-core.ts";
 import { readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { readMerchantDSHStanding } from "./merchant-standing.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -14,6 +14,26 @@ function denied(action) {
   assert.throws(action, error => error instanceof DshPublicError &&
     error.status === 0 && error.code === "DSH_ENDPOINT_UNSAFE");
 }
+
+test("native DSH admission uses two distinct canonical emulator listeners only", () => {
+  const identity = "http://10.0.2.2:3211";
+  const owner = "http://10.0.2.2:3212";
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, owner), owner);
+  for (const address of [
+    "http://10.0.2.2:80", "http://10.0.2.2:0", "http://10.0.2.2:65536",
+    "http://10.0.2.2:03211", "http://10.0.2.2:3211/", "http://user@10.0.2.2:3211",
+    "http://127.0.0.1:3211", "http://localhost:3211", "https://10.0.2.2:3211",
+    "http://167772674:3211", "http://10.0.2.2:3211?alias", "http://10.0.2.2:3211#alias",
+  ]) {
+    assert.equal(isolatedNativeDshOrigin("android", false, address, owner), null, address);
+    assert.equal(isolatedNativeDshOrigin("android", false, identity, address), null, address);
+  }
+  for (const physical of [true, null, undefined]) {
+    assert.equal(isolatedNativeDshOrigin("android", physical, identity, owner), null);
+  }
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, identity), null);
+  assert.equal(isolatedNativeDshOrigin("ios", false, identity, owner), null);
+});
 
 test("DSH endpoint accepts only a configured HTTPS or local development origin", () => {
   for (const root of ["https://dsh.example", "https://dsh.example/",
@@ -71,6 +91,27 @@ test("unsafe DSH root never dispatches an owner authenticated GET or public disc
     { code: "DSH_ENDPOINT_UNSAFE", status: 0 },
   );
   assert.equal(calls, 0);
+});
+
+test("DSH rejects reserved destination port zero at every origin audience before dispatch", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("unexpected transport"); });
+  const bearer = Buffer.alloc(32, 7).toString("base64url");
+  for (const root of ["https://dsh.example:0", "http://localhost:0", "http://127.0.0.1:0", "http://10.0.2.2:0"]) {
+    for (const origin of [root, root + "/"]) {
+      denied(() => endpoint(origin, "/v1/public/stores"));
+      assert.equal(publicStorefrontUrl("store-a", origin), null);
+      assert.equal(isIsolatedDshOrigin(origin, "local"), false);
+      await assert.rejects(getPublicStore(origin, "store-a"), { status: 0, code: "DSH_ENDPOINT_UNSAFE" });
+      await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "GET"),
+        { status: 0, code: "DSH_ENDPOINT_UNSAFE" });
+    }
+  }
+  assert.equal(calls, 0);
+  for (const root of ["https://dsh.example", "http://localhost", "http://127.0.0.1:1", "https://dsh.example:65535"]) {
+    assert.equal(endpoint(root, "/v1/public/stores").origin, root);
+    assert.equal(publicStorefrontUrl("store-a", root), root + "/storefront/store-a");
+  }
 });
 
 test("unsafe path never dispatches even with a valid owner root and bearer", async t => {
@@ -206,4 +247,41 @@ test("real loopback HTTP preserves the selected owner route and denies undeclare
   assert.deepEqual(calls, [{
     method: "GET", target: `/v1/operators/captain-interest?${expected}`, bearer: `Bearer ${bearer}`,
   }]);
+});
+
+test("isolated owner operations reject noncanonical origins without coercion", async t => {
+  const { listCurrentCustomerCarts, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, readOrderPreparation } = await import("./index.ts");
+  let coercions = 0;
+  const object = { toString() { coercions++; return "http://127.0.0.1:3202"; } };
+  const calls = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected dispatch"); });
+  const bearer = "A".repeat(43);
+  const order = "order-00000000000000000000000000000001";
+  for (const origin of [object, ["http://127.0.0.1:3202"], "http://127.0.0.1:80", "http://10.0.2.2:65536", "http://10.0.2.2:03202", "http://localhost:3202", "http://10.0.2.2:3202/", "https://outside.invalid"]) {
+    for (const read of [
+      () => listCurrentCustomerCarts(origin, bearer, "customer-a"),
+      () => listCurrentCustomerOrders(origin, bearer, "customer-a"),
+      () => listCurrentMerchantStoreOrders(origin, bearer, "customer-a", "store-a"),
+      () => readOrderPreparation(origin, bearer, "store-a", order),
+    ]) {
+      await assert.rejects(read, { status: 503, code: "OWNER_UNAVAILABLE" });
+    }
+  }
+  assert.equal(coercions, 0);
+  assert.equal(calls.mock.callCount(), 0);
+});
+
+test("isolated DSH origin has explicit narrower wire and local device audiences", () => {
+  for (const origin of ["http://127.0.0.1:3212", "http://10.0.2.2:3212"]) {
+    assert.equal(isIsolatedDshOrigin(origin), true);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), true);
+  }
+  assert.equal(isIsolatedDshOrigin("http://localhost:3212"), false);
+  assert.equal(isIsolatedDshOrigin("http://localhost:3212", "local"), true);
+  let coercions = 0;
+  const object = { toString() { coercions++; return "http://localhost:3212"; } };
+  for (const origin of [object, [object], "https://localhost:3212", "http://localhost:0", "http://localhost:80", "http://localhost:03212", "http://localhost:3212/", "http://localhost:3212\n", "http://foreign.invalid:3212"]) {
+    assert.equal(isIsolatedDshOrigin(origin), false);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), false);
+  }
+  assert.equal(coercions, 0);
 });

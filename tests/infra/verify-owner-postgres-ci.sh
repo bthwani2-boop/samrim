@@ -6,36 +6,48 @@
 # reviewed inventory is reconciled with an independent unfiltered Go listing
 # by the existing CI gate, and the runtime requires every name to pass.
 readonly discovery_pattern='^Test'
-readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
+# Both gates admit the reviewed ASCII subset of native Go test identifiers.
+readonly owner_test_name_pattern='^Test([A-Z0-9_][A-Za-z0-9_]*)?$'
+readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
 
 
 
 # Reconcile the reviewed set with the complete native test listing.
 # Accept the optional go test package summary, not arbitrary output.
 accept_owner_inventory() {
-  LC_ALL=C awk -v expected="$1" '
+  LC_ALL=C awk -v expected="$1" -v test_name="$owner_test_name_pattern" '
+    function reject(reason) {
+      print "OWNER_TEST_INVENTORY: " reason > "/dev/stderr"
+      bad=1
+    }
     BEGIN {
       total=split(expected,names,",")
-      if (total<1) bad=1
+      if (total<1) reject("empty reviewed inventory")
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        if (names[i] !~ test_name) {
+          reject("invalid reviewed test name")
+          continue
+        }
+        if (names[i] in wanted) reject("duplicate reviewed test: " names[i])
         wanted[names[i]]=1
       }
     }
     {sub(/\r$/, "")}
-    /^Test[^[:space:],\/]+$/ {
-      if (summary || !($0 in wanted) || $0 in seen) bad=1
+    $0 ~ test_name {
+      if (summary) reject("test after package summary: " $0)
+      if (!($0 in wanted)) reject("unexpected native test: " $0)
+      if ($0 in seen) reject("duplicate native test: " $0)
       seen[$0]=1
       next
     }
     /^ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+(\.[0-9]+)?s|\(cached\))$/ {
-      if (summary) bad=1
+      if (summary) reject("duplicate package summary")
       summary=1
       next
     }
-    {bad=1}
+    {reject("invalid native listing line " NR)}
     END {
-      for (name in wanted) if (!(name in seen)) bad=1
+      for (name in wanted) if (!(name in seen)) reject("missing native test: " name)
       exit bad ? 1 : 0
     }'
 }
@@ -279,7 +291,7 @@ start_wlt_provider() {
   [[ -n "$tracked" ]] || exit 1
   while IFS=$'\t' read -r entry mapping; do
     [[ "$entry" =~ ^100644\ [a-f0-9]{40}\ 0$ ]] || exit 1
-    [[ "$mapping" =~ ^tests/infra/payment-mock/mappings/cash-in-[a-z0-9-]+\.json$ ]] || exit 1
+    [[ "$mapping" =~ ^tests/infra/payment-mock/mappings/(cash-in|receipt|statement)-[a-z0-9-]+\.json$ ]] || exit 1
     [[ -f "$mapping" && ! -L "$mapping" ]] || exit 1
   done <<< "$tracked"
 
@@ -325,7 +337,7 @@ finish_wlt_provider() {
 # Top-level selection is exact; each started subtest must also finish successfully.
 accept_owner_output() {
   local expected="$1" report="${2:-no}"
-  LC_ALL=C awk -v expected="$expected" -v report="$report" '
+  LC_ALL=C awk -v expected="$expected" -v report="$report" -v test_name="$owner_test_name_pattern" '
     function root_of(name) {
       sub(/\/.*/, "", name)
       return name
@@ -342,7 +354,7 @@ accept_owner_output() {
       total=split(expected,names,",")
       if (total<1) bad=1
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        if (names[i] !~ test_name || names[i] in wanted) bad=1
         wanted[names[i]]=1
       }
     }
@@ -686,7 +698,9 @@ verify_wlt_restoration() {
        FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
-    wlt_expect_denied bthwani_wlt_runtime "$db" private-captain-balance 'SELECT * FROM wlt.captain_personal_funding_balances;'
+    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'wallet-two:29' \
+      "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-role-balances 'SELECT * FROM wlt.wallet_funding_balances;'
     wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.wallet_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)

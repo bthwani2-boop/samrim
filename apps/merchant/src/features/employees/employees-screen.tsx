@@ -58,7 +58,7 @@ function MerchantEmployees({ access, actorId, storeId }: Readonly<{ access: Merc
     {(ready || busy) ? <View accessibilityRole="radiogroup" accessibilityLabel="تصفية سجلات الموظفين" style={{ gap: 6 }}>
       {filters.map(([value, label]) =>
         <Pressable key={value ?? "ALL"} testID={"employee-end-filter-" + (value ?? "ALL")} {...filterRadio(value)} accessibilityLabel={label} style={button}>
-          <Text style={{ color: theme.interactiveText }}>{label}</Text>
+          <Text style={{ color: theme.interactiveText }}>{filterRadio.label(value, label)}</Text>
         </Pressable>)}
     </View> : null}
     {ready ? <View style={{ gap: 10 }}>

@@ -46,7 +46,7 @@ test("valid owner Gregorian timestamps retain wire precision across the shared c
     assert.deepEqual(consumers(stamp), Array(6).fill(true), stamp);
     assert.equal(validStoreOperationalChange({ ...change, pausedUntil: stamp }), true);
     assert.equal(confirmStoreOperationalResult({ availability: availability(stamp), replay: true }, store, { ...change, pausedUntil: stamp }).availability.pausedUntil, stamp);
-    if ((stamp.match(/\.(\d+)/)?.[1] ?? "").replace(/0+$/, "").length > 6) {
+    if (stamp === valid[0] || stamp === valid.at(-1)) {
       assert.throws(() => parseStoreOperationalAvailability(availability(stamp), store), { code: "OWNER_RESPONSE_INVALID" });
       assert.throws(() => confirmStoreOperationalResult({ availability: availability(stamp), replay: false }, store, { ...change, pausedUntil: stamp }), { code: "OPERATION_RESULT_UNKNOWN" });
     } else {
@@ -75,4 +75,14 @@ test("invalid pause timestamps never dispatch a Store mutation", async t => {
       { ...change, pausedUntil: stamp }), { code: "INVALID_OPERATIONAL_CHANGE" });
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("Store availability preserves wire precision and checks storage precision without rescanning zero runs", () => {
+  const zeroes = "0".repeat(32768);
+  const stored = "2026-12-03T12:30:00.123456" + zeroes + "Z";
+  const historical = "2026-12-03T12:30:00.123456" + zeroes + "1Z";
+  assert.equal(parseStoreOperationalAvailability(availability(stored), store).pausedUntil, stored);
+  assert.equal(confirmStoreOperationalResult({ availability: availability(historical), replay: true }, store, { ...change, pausedUntil: historical }).availability.pausedUntil, historical);
+  assert.throws(() => parseStoreOperationalAvailability(availability(historical), store), { code: "OWNER_RESPONSE_INVALID" });
+  assert.throws(() => confirmStoreOperationalResult({ availability: availability(historical), replay: false }, store, { ...change, pausedUntil: historical }), { code: "OPERATION_RESULT_UNKNOWN" });
 });

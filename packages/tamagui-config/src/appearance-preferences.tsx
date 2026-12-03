@@ -44,15 +44,16 @@ export default function AppearancePreferences() {
       <View accessibilityRole="radiogroup" accessibilityLabel="مظهر التطبيق"
         style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {choices.map(([value, label]) => {
-          const selected = value === preference;
+          const option = radio(value);
+          const selected = option["aria-checked"];
           return (
-            <Pressable key={value} {...radio(value)} accessibilityLabel={label} style={{
+            <Pressable key={value} {...option} accessibilityLabel={label} style={{
                 backgroundColor: selected ? theme.actionSoft : theme.surface,
                 borderWidth: 1, borderColor: selected ? theme.interactiveText : theme.borderColor,
                 borderRadius: 10, minHeight: 48, paddingHorizontal: 14, justifyContent: "center",
                 opacity: disabled ? 0.55 : 1,
               }}>
-              <Text style={{ color: selected ? theme.interactiveText : theme.color, fontWeight: "600" }}>{label}</Text>
+              <Text style={{ color: selected ? theme.interactiveText : theme.color, fontWeight: "600" }}>{radio.label(value, label)}</Text>
             </Pressable>
           );
         })}

@@ -23,14 +23,14 @@ const PersistentRefreshPath = "/v1/sessions/refresh"
 
 var sessionContextEncoding = regexp.MustCompile(`^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$`)
 
-// The optional context constrains only refresh-family DELETE. It never
-// supplies a principal or grants authority. Decode exactly one ASCII header.
-func persistentEndContext(r *http.Request) (*SessionContext, bool) {
+// The optional context constrains refresh-family rotation and retirement.
+// It never supplies a principal or grants authority. Decode one ASCII header.
+func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
 	values := r.Header.Values("X-Session-Context")
 	if len(values) == 0 {
 		return nil, true
 	}
-	if r.URL.Path != PersistentRefreshPath || r.Method != http.MethodDelete || len(values) != 1 ||
+	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) || len(values) != 1 ||
 		len(values[0]) > 400 || strings.ContainsFunc(values[0], func(c rune) bool { return c < 33 || c > 126 }) {
 		return nil, false
 	}
@@ -64,7 +64,7 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	expected, valid := persistentEndContext(r)
+	expected, valid := persistentFamilyContext(r)
 	if !valid {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
@@ -87,7 +87,7 @@ func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		result, err = h.owner.StartPersistent(ctx, digest)
 		status = http.StatusCreated
 	case r.Method == http.MethodPost:
-		result, err = h.owner.RotatePersistent(ctx, digest)
+		result, err = h.owner.RotatePersistent(ctx, digest, expected)
 	default:
 		err = h.owner.EndPersistent(ctx, digest, expected)
 		status = http.StatusNoContent

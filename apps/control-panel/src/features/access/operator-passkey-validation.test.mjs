@@ -65,3 +65,17 @@ test('Passkey request and option boundaries preserve the current ceremony restri
  assert.deepEqual(parseInitialOperatorOptions(registration),registration);
  for(const item of [null,{}, {...registration,ceremonyId:'bad'},{...registration,options:{publicKey:{...key,challenge:'bad'}}},{...registration,options:{publicKey:{...key,rp:{id:'other'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,userVerification:'preferred'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,residentKey:'preferred'}}}},{...registration,options:{publicKey:{...key,user:{id:'bad'}}}}]) assert.equal(parseInitialOperatorOptions(item),null);
 });
+
+test("ceremony admission refuses ambiguous envelopes and noncanonical owner random values", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./operator-passkey-validation.ts');
+ const alias=token.slice(0,-1)+'B';
+ const auth={ceremonyId:token,options:{publicKey:{challenge:token,rpId:'localhost',userVerification:'required'}}};
+ const key={challenge:token,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:token}};
+ const registration={ceremonyId:token,options:{publicKey:key}};
+ for (const candidate of [{...auth,extra:true},{...auth,ceremonyId:alias},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:alias}}},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:'A'.repeat(45)}}}]) assert.equal(parsePasskeyOptions(candidate),null);
+ for (const candidate of [{...registration,extra:true},{...registration,ceremonyId:alias},{...registration,options:{publicKey:{...key,challenge:alias}}},{...registration,options:{publicKey:{...key,user:{id:alias}}}}]) assert.equal(parseInitialOperatorOptions(candidate),null);
+ const credential={type:'public-key',id:'id',rawId:'id',response:{}};
+ assert.equal(validAssertion({ceremonyId:alias,credential}),false);
+ assert.equal(validInitialOperatorPayload({proof:alias},false),false);
+ assert.equal(validInitialOperatorPayload({proof:token,ceremonyId:alias,credential},true),false);
+});

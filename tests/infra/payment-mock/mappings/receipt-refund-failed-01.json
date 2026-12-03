@@ -1,0 +1,27 @@
+{
+  "name": "sandbox receipt-refund-failed-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/receipts/receipt-refund-failed-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "receipt-refund-failed-01",
+      "operation": "CUSTOMER_REFUND",
+      "operationId": "synthetic-refund-failed-01",
+      "beneficiaryId": "customer-02",
+      "destinationId": "destination-customer-02",
+      "amountYer": "15",
+      "currency": "YER",
+      "feeYer": "0",
+      "status": "FAILED",
+      "originalReference": "synthetic-original-refund-failed-01"
+    }
+  }
+}

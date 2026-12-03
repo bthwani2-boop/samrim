@@ -1,4 +1,5 @@
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
@@ -30,10 +31,37 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   const local = root.hostname === "localhost" || root.hostname === "127.0.0.1" ||
     (audience === "owner" && root.hostname === "10.0.2.2");
   const secure = root.protocol === "https:" || (root.protocol === "http:" && local);
-  if (!secure || (value !== root.origin && value !== `${root.origin}/`)) {
+  if (!secure || root.port === "0" || (value !== root.origin && value !== `${root.origin}/`)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   return root;
+}
+
+/** Exact isolated DSH HTTP origin; never coerce or normalize an input. */
+export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local" = "ip-only"): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const root = configuredOrigin(value);
+    return value === root.origin && root.protocol === "http:" && Boolean(root.port) &&
+      (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
+        (audience === "local" && root.hostname === "localhost"));
+  } catch { return false; }
+}
+
+/** Native emulator access requires distinct, canonical Identity and DSH origins. */
+export function isolatedNativeDshOrigin(
+  platform: string,
+  physical: boolean | null | undefined,
+  identity: string | undefined,
+  owner: string | undefined,
+): string | null {
+  if (platform !== "android" || physical !== false) return null;
+  const identityOrigin = isolatedIdentityStorageOrigin(identity, "http");
+  if (identityOrigin === null || !isIsolatedDshOrigin(owner)) return null;
+  const identityAddress = new URL(identityOrigin);
+  const ownerAddress = new URL(owner);
+  return identityAddress.hostname === "10.0.2.2" && ownerAddress.hostname === "10.0.2.2" &&
+    identityAddress.port !== ownerAddress.port ? owner : null;
 }
 
 /** Compose an owner-relative path without ever resolving untrusted data as
@@ -124,6 +152,15 @@ export function isDateTime(value: unknown): value is string {
   if (!wall || match[0] !== value) return false;
   const instant = Date.parse(wall + "Z");
   return Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 19) === wall;
+}
+
+/** Split an admitted owner timestamp without backtracking or losing wire precision. */
+export function ownerDateTimeParts(stamp: string): { wholeSecond: string; fraction: string; significantFraction: string } {
+  const offset = stamp.endsWith("Z") ? "Z" : stamp.slice(-6);
+  const fraction = stamp.charAt(19) === "." ? stamp.slice(20, stamp.length - offset.length) : "";
+  let end = fraction.length;
+  while (end > 0 && fraction.charCodeAt(end - 1) === 48) end--;
+  return { wholeSecond: stamp.slice(0, 19) + offset, fraction, significantFraction: fraction.slice(0, end) };
 }
 
 const bodyDeadlineMs = 5_000;

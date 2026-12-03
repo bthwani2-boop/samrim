@@ -220,11 +220,13 @@ test("live child verification succeeds only after its owned host closes", { time
   const port = await freePort();
   const base = "http://127.0.0.1:" + port;
   const fixture = healthyHostFixture;
-  await withOperatorHost(process.execPath, ["-e", fixture, String(port)],
+  const receipt = await withOperatorHost(process.execPath, ["-e", fixture, String(port)],
     { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => {
       assert.equal(await (await requestSsr(base)).text(), "healthy");
+      return "verified routes";
     });
   await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+  assert.equal(receipt, "verified routes");
 });
 
 test("callback failure remains the original failure after clean host closure", { timeout: 15000 }, async () => {

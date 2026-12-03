@@ -1,14 +1,14 @@
 import { MerchantStandingError, readMerchantDSHStanding } from "@bthwani/dsh";
-import { bindIsolatedIdentityStorage } from "@bthwani/identity";
+import { bindIsolatedIdentityStorage, isolatedIdentityStorageOrigin } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session";
+import { createMerchantNativeSession } from "./merchant-native-session";
 import {
   readBrowserAdmission, readBrowserStanding, requestBrowserAdmissionCode,
   signOutBrowserAdmission, submitBrowserAdmissionCode,
 } from "./merchant-owner-web.ts";
 
-const identityOrigin = isolatedMerchantNativeOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+const identityOrigin = isolatedIdentityStorageOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN, "http");
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const storage = bindIsolatedIdentityStorage(identityOrigin, {
   get: key => SecureStore.getItemAsync(key, options),

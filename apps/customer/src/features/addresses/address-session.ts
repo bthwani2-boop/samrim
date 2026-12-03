@@ -1,4 +1,4 @@
-import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
+import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isolatedNativeDshOrigin, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
@@ -83,17 +83,6 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
 // Native entry binds the actual platform and existing Identity session owner.
 export function createNativeAddressTransport(binding: NativeBinding) {
   const { platform, isDevice, identityOrigin, dshOrigin, readAdmission, withRead } = binding;
-  function ownerOrigin(): string {
-    if (platform !== "android" || isDevice !== false || !identityOrigin || !dshOrigin ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identityOrigin) ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(dshOrigin)) throw addressUnavailable();
-    try {
-      const identity = new URL(identityOrigin), dsh = new URL(dshOrigin);
-      if (identity.origin === identityOrigin && dsh.origin === dshOrigin && identity.port !== dsh.port) return dshOrigin;
-    } catch { /* Reject invalid destination. */ }
-    throw addressUnavailable();
-  }
-
   function verifyAddressSession(signal: AbortSignal, actor?: string) {
     return runAddressOperation(signal, "session", lifetime => verifyAddressActor(readAdmission, lifetime, actor));
   }
@@ -101,7 +90,8 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
     operation: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
     return runAddressOperation(signal, kind, async (lifetime, dispatch) => {
-      const origin = ownerOrigin();
+      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin);
+      if (origin === null) throw addressUnavailable();
       const before = await verifyAddressActor(readAdmission, lifetime, expected);
       // The canonical native session owner revalidates even rejected callbacks.
       const result = await withRead(lifetime, bearer => {

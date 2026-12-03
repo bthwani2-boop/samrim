@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { isIdentityActorId, isIdentityCredential, identityOperations as ops } from "@bthwani/identity";
+import { isIdentityActorId, isIdentityCredential, isolatedIdentityStorageOrigin, identityOperations as ops } from "@bthwani/identity";
 import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
-import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session.ts";
+import { createCustomerNativeSession } from "./customer-native-session.ts";
 import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
 import { customerWebConfig, readCustomerContext, trustedCustomerRequest } from "./customer-web-boundary.ts";
 
@@ -68,13 +68,13 @@ async function fixture(t) {
         if (req.method === "GET") return key === live ? json(200, verified) : denied();
         if (key !== live) return denied();
         live = null; return empty();
-      case ops.rotatePersistentIdentitySession.path:
+      case ops.rotatePersistentIdentitySession.path: {
         if (key !== family) return denied();
+        const expected = req.headers["x-session-context"];
+        if (expected !== undefined && expected !== familyRole + ":" + encodeURIComponent(familyActor)) {
+          return json(409, { error: "SESSION_CONTEXT_CHANGED" });
+        }
         if (req.method === "DELETE") {
-          const expected = req.headers["x-session-context"];
-          if (expected !== undefined && expected !== familyRole + ":" + encodeURIComponent(familyActor)) {
-            return json(409, { error: "SESSION_CONTEXT_CHANGED" });
-          }
           if (revokeFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
           family = null; live = null; return empty();
         }
@@ -82,6 +82,7 @@ async function fixture(t) {
         familyActor = rotatedActor; familyRole = verified.role;
         return json(200, { accessToken: live, refreshToken: family,
           sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
+      }
       default: return json(404, { error: "NOT_FOUND" });
     }
   });
@@ -107,8 +108,8 @@ async function fixture(t) {
 }
 
 test("cookie admission rejects ambiguity and noncanonical credentials", () => {
-  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null });
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh });
+  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null, actorId: null });
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh, actorId: null });
   for (const value of [customerCookieName(cookieOwner()), customerCookieName(cookieOwner()) + "=invalid", customerCookieName(cookieOwner()) + "=" + token(1).slice(0, -1) + "B",
     cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access, cookiePair() + "; " + customerRefreshCookieName(cookieOwner()) + "=" + refresh,
     customerCookieName(cookieOwner()) + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
@@ -257,7 +258,10 @@ test("native unbound prior credentials remain untouched and never reach a differ
   assert.equal(old.values.get(refreshKey), refresh);
   assert.equal(owner.calls.length, 0);
   for (const raw of ["https://example.invalid:1234", "http://127.0.0.1", "http://127.0.0.1:8080/", "http://u@localhost:8080"]) {
-    assert.equal(isolatedCustomerNativeOrigin(raw), null);
+    assert.equal(isolatedIdentityStorageOrigin(raw), null);
+    const rejected = createCustomerNativeSession(storage().store, raw);
+    assert.deepEqual(await rejected.read(signal()), { enabled: false, session: null });
+    await assert.rejects(rejected.requestCode("+967770000001", signal()), /OWNER_UNAVAILABLE/);
   }
 });
 
@@ -367,7 +371,7 @@ test("Customer context request boundary accepts only the configured origin and p
   for (const headers of [{ Origin: "http://localhost:18103" }, { "X-Forwarded-Host": "foreign.invalid" }, { "X-Forwarded-Proto": "https" }, { "X-Role": "customer" }, { "X-Operator-Role": "operator" }]) {
     assert.equal(check(request("GET", undefined, undefined, headers)), false);
   }
-  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin]) {
+  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin, "http://localhost:" + new URL(f.origin).port, "http://localhost:0"]) {
     process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN = origin;
     assert.equal(customerWebConfig(), null);
   }
@@ -449,8 +453,8 @@ test("Identity public predicates admit exactly owner opaque credentials and UTF-
 
 test("native disabled, incomplete and foreign storage snapshots never dispatch", async t => {
   const f = await fixture(t);
-  for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedCustomerNativeOrigin(origin), null);
-  assert.equal(isolatedCustomerNativeOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
+  for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedIdentityStorageOrigin(origin), null);
+  assert.equal(isolatedIdentityStorageOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
   const disabled = createCustomerNativeSession(storage().store, null);
   assert.deepEqual(await disabled.read(signal()), {enabled:false,session:null});
   assert.deepEqual(await disabled.withRead(signal(), () => assert.fail("disabled")), {kind:"unavailable"});
@@ -732,7 +736,7 @@ test("verified browser logout transports the exact actor under the existing cred
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url !== "/api/customer-auth") return originalFetch(url, init);
     const context = new Headers(init.headers).get("X-Customer-Context");
-    assert.equal(context !== null, init.method === "DELETE");
+    assert.equal(context !== null, init.method === "DELETE" || (init.method === "POST" && JSON.parse(init.body).refresh === true));
     const input = request(init.method, init.body === undefined ? undefined : JSON.parse(init.body), cookies,
       context === null ? {} : { "X-Customer-Context": context });
     const result = await ({ GET, POST, DELETE })[init.method](input);
@@ -852,4 +856,165 @@ test("browser session lifetime bounds stalled headers and discards late bodies",
   release(new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }));
   await assert.rejects(writing, { name: "AbortError" });
   assert.equal(active, 0);
+});
+
+test("native recovery never retires another actor or role under any installed marker", async t => {
+  for (const marker of ["issuing", "refreshing", "owner-denied", "sign-out"]) {
+    for (const [id, role] of [["fixture-other", "customer"], [actor, "merchant"]]) {
+      const f = await fixture(t);
+      f.foreignFamily(id, role);
+      const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+        [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }), [pendingKey]: marker });
+      const before = [...local.values];
+      const native = createCustomerNativeSession(local.store, f.origin);
+      await assert.rejects(native.read(signal()), { code: "CUSTOMER_CONTEXT_CHANGED" });
+      assert.deepEqual([...local.values], before);
+      assert.equal(f.family(), refresh);
+      assert.equal(f.current(), access);
+      assert.equal(f.calls.filter(c => c.method === "DELETE" && c.path === ops.getVerifiedIdentitySession.path).length, 0);
+    }
+  }
+});
+
+test("native rejected rotation cannot retire a foreign family on the next passive read", async t => {
+  const f = await fixture(t);
+  f.short();
+  f.foreignFamily("fixture-other");
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+    [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+  const native = createCustomerNativeSession(local.store, f.origin);
+  await assert.rejects(native.read(signal()), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.equal(local.values.get(pendingKey), "refreshing");
+  const retained = [...local.values];
+  await assert.rejects(native.read(signal()), { code: "CUSTOMER_CONTEXT_CHANGED" });
+  assert.deepEqual([...local.values], retained);
+  assert.equal(f.family(), refresh);
+  assert.equal(f.current(), access);
+  assert.equal(f.calls.filter(c => c.method === "POST").length, 1);
+  assert.equal(f.calls.filter(c => c.method === "DELETE" && c.path === ops.getVerifiedIdentitySession.path).length, 0);
+});
+
+test("native recovery rechecks installed credentials before dispatch and before removal", async t => {
+  for (const phase of ["before dispatch", "after owner retirement"]) {
+    await t.test(phase, async st => {
+      const f = await fixture(st);
+      const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+        [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }), [pendingKey]: "refreshing" });
+      const get = local.store.get;
+      const nextBinding = JSON.stringify({ origin: f.origin, actorId: "fixture-other" });
+      let changed = false;
+      local.store.get = async key => {
+        if (!changed && (phase === "before dispatch" ? f.calls.some(c => c.method === "GET") :
+            f.calls.some(c => c.method === "DELETE"))) {
+          changed = true;
+          local.values.set(bindingKey, nextBinding);
+          local.values.set(accessKey, nextAccess);
+          local.values.set(refreshKey, nextRefresh);
+        }
+        return get(key);
+      };
+      await assert.rejects(createCustomerNativeSession(local.store, f.origin).read(signal()), { code: "OWNER_RESPONSE_STALE" });
+      assert.equal(local.values.get(bindingKey), nextBinding);
+      assert.equal(local.values.get(accessKey), nextAccess);
+      assert.equal(local.values.get(refreshKey), nextRefresh);
+      assert.equal(local.values.get(pendingKey), "refreshing");
+      assert.equal(f.calls.filter(c => c.method === "DELETE").length, phase === "before dispatch" ? 0 : 1);
+      assert.equal(f.family(), phase === "before dispatch" ? refresh : null);
+    });
+  }
+});
+
+test("native recovery retires a matching family once without a second access revocation", async t => {
+  const f = await fixture(t);
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+    [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }), [pendingKey]: "refreshing" });
+  assert.equal((await createCustomerNativeSession(local.store, f.origin).read(signal())).session, null);
+  assert.equal(local.values.size, 0);
+  assert.equal(f.family(), null);
+  assert.equal(f.current(), null);
+  const writes = f.calls.filter(c => c.method !== "GET");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, ops.revokePersistentIdentitySession.path);
+});
+
+test("Web cannot renew a legacy refresh-only family without a verified actor expectation", async t => {
+  const f = await fixture(t);
+  f.foreignFamily("fixture-other");
+  const saved = customerRefreshCookieName(cookieOwner()) + "=" + refresh;
+  const response = await POST(request("POST", { refresh: true }, saved));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
+  assert.equal(response.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("Web issued credentials retain a matching owner and actor after access expiry", async t => {
+  const f = await fixture(t);
+  const login = await POST(request("POST", { ticket, code: "123456" }));
+  assert.equal(login.status, 200);
+  const pair = login.headers.getSetCookie().map(value => value.split(";")[0]);
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, pair.join("; ")), f.origin), { access, refresh, actorId: actor });
+  const onlyRefresh = pair[1];
+  for (const [id, role] of [["fixture-other", "customer"], [actor, "merchant"]]) {
+    f.foreignFamily(id, role);
+    for (const saved of [pair.join("; "), onlyRefresh]) {
+      f.short();
+      const rejected = await POST(request("POST", { refresh: true }, saved));
+      assert.equal(rejected.status, 409);
+      assert.deepEqual(await rejected.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
+      assert.equal(rejected.headers.getSetCookie().length, 0);
+      assert.equal(f.family(), refresh);
+      assert.equal(f.current(), access);
+    }
+  }
+  f.foreignFamily(actor);
+  const renewed = await POST(request("POST", { refresh: true }, onlyRefresh));
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).session.actorId, actor);
+  assert.equal(f.family(), nextRefresh);
+  const renewedCookies = renewed.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, renewedCookies), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
+});
+
+test("Web rejects mixed installed cookie context and preserves the legacy transition", async t => {
+  const f = await fixture(t);
+  const bound = (name, token, id, origin = f.origin) => name + "=" + token + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(id);
+  const a = bound(customerCookieName(f.origin), access, actor);
+  const r = bound(customerRefreshCookieName(f.origin), refresh, actor);
+  for (const saved of [a + "; " + bound(customerRefreshCookieName(f.origin), refresh, "fixture-other"),
+    a + "; " + customerRefreshCookieName(f.origin) + "=" + refresh,
+    a + "; " + bound(customerRefreshCookieName(f.origin), refresh, actor, "http://localhost:3211"),
+    r + "; " + r]) {
+    assert.equal((await GET(request("GET", undefined, saved))).status, 400);
+    assert.equal((await POST(request("POST", { refresh: true }, saved))).status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  f.short();
+  const transition = await POST(request("POST", {refresh: true}, cookiePair()));
+  assert.equal(transition.status, 200);
+  const saved = transition.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, saved), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
+  const rejected = await DELETE(request("DELETE", undefined, saved, {"X-Customer-Context":"fixture-other"}));
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.headers.getSetCookie().length, 0);
+  assert.equal(f.family(), nextRefresh);
+});
+
+test("Web renewal retains the observed actor expectation across the credential mutation", async t => {
+  const f = await fixture(t);
+  const login = await POST(request("POST", {ticket, code: "123456"}));
+  const saved = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  f.short();
+  const prior = f.calls.length;
+  const changed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"fixture-other"}));
+  assert.equal(changed.status, 409);
+  assert.equal(changed.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.length, prior);
+  const malformed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"%61"}));
+  assert.equal(malformed.status, 400);
+  assert.equal(f.calls.length, prior);
+  const renewed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":actor}));
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).session.actorId, actor);
 });

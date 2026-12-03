@@ -105,10 +105,10 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	for _, statement := range []string{
 		"INSERT INTO " + dshSchema + ".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')",
 		"INSERT INTO " + dshSchema + ".verticals(id,active) VALUES('grocery',true)",
-		"INSERT INTO " + dshSchema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES('store-a','checkout-merchant','sanaa','grocery','MARKETPLACE','Synthetic Store',true)",
-		"INSERT INTO " + dshSchema + ".products(id,store_id,name,active) VALUES('product-a','store-a','Synthetic product',true)",
-		"INSERT INTO " + dshSchema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('variant-a','product-a',true,true)",
-		"INSERT INTO " + dshSchema + ".offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units) VALUES('offer-a','store-a','product-a','variant-a',true,true,550,10)",
+		"INSERT INTO " + dshSchema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES('store-a','checkout-merchant','sanaa','grocery','MARKETPLACE','Synthetic Store A',true),('store-b','checkout-merchant','sanaa','grocery','MARKETPLACE','Synthetic Store B',true)",
+		"INSERT INTO " + dshSchema + ".products(id,store_id,name,active) VALUES('product-a','store-a','Synthetic product A',true),('product-b','store-b','Synthetic product B',true)",
+		"INSERT INTO " + dshSchema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('variant-a','product-a',true,true),('variant-b','product-b',true,true)",
+		"INSERT INTO " + dshSchema + ".offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units) VALUES('offer-a','store-a','product-a','variant-a',true,true,550,10),('offer-b','store-b','product-b','variant-b',true,true,225,8)",
 	} {
 		seed(db, statement)
 	}
@@ -222,12 +222,40 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	}
 	request(server.URL, "GET", directory, tokenMerchant, "", 403)
 
+	const parentPath = compositionPath + "joined-composition"
+	const children = `{"children":[{"storeId":"store-b","operationId":"joined-checkout-b"},{"storeId":"store-a","operationId":"joined-checkout"}]}`
+	const secondStorePath = "/v1/carts/store-b/checkout-intents/joined-checkout-b"
+	request(server.URL, "PUT", "/v1/carts/store-b", tokenA, strings.Replace(cart, "offer-a", "offer-b", 1), 200)
+	var otherStore checkoutIntentReceipt
+	if json.Unmarshal(request(server.URL, "POST", secondStorePath, tokenA, intentSelection, 200), &otherStore) != nil ||
+		otherStore.ActorID != a || otherStore.StoreID != "store-b" || otherStore.OperationID != "joined-checkout-b" ||
+		!checkoutIDRule.MatchString(otherStore.CheckoutID) || receipt.CheckoutID == otherStore.CheckoutID {
+		t.Fatal("incorrect second Store owner receipt")
+	}
+	parentBody := request(server.URL, "POST", parentPath, tokenA, children, 200)
+	var parent checkoutComposition
+	if json.Unmarshal(parentBody, &parent) != nil || !parentCheckoutIDRule.MatchString(parent.ParentCheckoutID) ||
+		parent.ActorID != a || parent.OperationID != "joined-composition" || parent.Status != "COMPOSITION_RECORDED" ||
+		len(parent.Children) != 2 || parent.Children[0] != receipt || parent.Children[1] != otherStore {
+		t.Fatal("joined parent did not record both scoped child receipts")
+	}
+	if !bytes.Equal(parentBody, request(server.URL, "GET", parentPath, tokenA, "", 200)) {
+		t.Fatal("joined parent readback did not match its receipt")
+	}
+	request(server.URL, "GET", parentPath, tokenB, "", 404)
+
 	// Real Identity logout, not a fake verifier or manual mutation. Durable
 	// DSH state is preserved, but the old bearer can no longer read or write.
 	request(identityOrigin, "DELETE", "/v1/sessions/current", tokenA, "", 204)
 	request(server.URL, "GET", path, tokenA, "", 401)
 	request(server.URL, "GET", directory, tokenA, "", 401)
 	request(server.URL, "POST", path, tokenA, intentSelection, 401)
+	for _, attempt := range []struct{ method, body string }{{"GET", ""}, {"POST", children}} {
+		got := request(server.URL, attempt.method, parentPath, tokenA, attempt.body, 401)
+		if string(got) != "{\"error\":\"UNAUTHORIZED_OR_OWNER_UNAVAILABLE\"}\n" {
+			t.Fatal("revoked bearer received composition data")
+		}
+	}
 	var revoked bool
 	if err := identityDB.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+identitySchema+".auth_sessions WHERE token_digest=$1", digestA[:]).Scan(&revoked); err != nil || !revoked {
 		t.Fatal("Identity revocation not durable")
@@ -240,6 +268,7 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	for _, attempt := range []struct{ method, path, body string }{
 		{"GET", path, ""}, {"GET", directory, ""}, {"POST", path, intentSelection},
 		{"POST", outagePath, intentSelection},
+		{"GET", parentPath, ""}, {"POST", parentPath, children},
 	} {
 		got := request(server.URL, attempt.method, attempt.path, successor, attempt.body, 503)
 		if string(got) != "{\"error\":\"UNAUTHORIZED_OR_OWNER_UNAVAILABLE\"}\n" {
@@ -265,6 +294,13 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 			t.Fatal("same verified actor cannot recover original receipt after HTTP restart")
 		}
 	}
+	for _, attempt := range []struct{ method, body string }{{"GET", ""}, {"POST", children}} {
+		if !bytes.Equal(parentBody, request(reopened.URL, attempt.method, parentPath, successor, attempt.body, 200)) {
+			t.Fatal("successor session did not recover the original composition")
+		}
+	}
+	request(reopened.URL, "GET", parentPath, tokenA, "", 401)
+	request(reopened.URL, "POST", parentPath, tokenA, children, 401)
 	var restored checkoutIntentPage
 	if json.Unmarshal(request(reopened.URL, "GET", directory, successor, "", 200), &restored) != nil ||
 		len(restored.Intents) != 1 || restored.Intents[0] != receipt {
@@ -275,12 +311,15 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 		t.Fatal("independent DSH readback connection failed")
 	}
 	defer independent.Close()
-	var count, distinctIDs, stock int
-	if err := independent.QueryRowContext(ctx, "SELECT count(*),count(DISTINCT checkout_id) FROM "+dshSchema+".checkout_intents").Scan(&count, &distinctIDs); err != nil || count != 2 || distinctIDs != 2 {
+	var count, distinctIDs int
+	if err := independent.QueryRowContext(ctx, "SELECT count(*),count(DISTINCT checkout_id) FROM "+dshSchema+".checkout_intents").Scan(&count, &distinctIDs); err != nil || count != 3 || distinctIDs != 3 {
 		t.Fatal("DSH intent cardinality not durable")
 	}
-	if err := independent.QueryRowContext(ctx, "SELECT stock_units FROM "+dshSchema+".offers WHERE id='offer-a'").Scan(&stock); err != nil || stock != 10 {
-		t.Fatal("pre-quote intent changed inventory")
+	var parents, members, stockA, stockB int
+	err = independent.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+dshSchema+".checkout_compositions), (SELECT count(*) FROM "+dshSchema+".checkout_composition_children WHERE parent_checkout_id=$1 AND actor_id=$2), (SELECT stock_units FROM "+dshSchema+".offers WHERE id='offer-a'), (SELECT stock_units FROM "+dshSchema+".offers WHERE id='offer-b')", parent.ParentCheckoutID, a).
+		Scan(&parents, &members, &stockA, &stockB)
+	if err != nil || parents != 1 || members != 2 || stockA != 10 || stockB != 8 {
+		t.Fatal("composition changed owner cardinality or inventory")
 	}
-	t.Log("JOINED_CHECKOUT_INTENT_PASS identity_http=true logout=true identity_outage=true identity_restart=true actor_scope=true exact_recovery=true durable_count=2 stock_unchanged=true")
+	t.Log("JOINED_CHECKOUT_INTENT_PASS identity_http=true logout=true identity_outage=true identity_restart=true actor_scope=true exact_recovery=true intents=3 parents=1 children=2 stock_unchanged=true")
 }

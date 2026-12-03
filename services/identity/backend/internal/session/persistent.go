@@ -25,7 +25,7 @@ type PersistentRotation struct {
 }
 type PersistentOwner interface {
 	StartPersistent(context.Context, [32]byte) (PersistentGrant, error)
-	RotatePersistent(context.Context, [32]byte) (PersistentRotation, error)
+	RotatePersistent(context.Context, [32]byte, *SessionContext) (PersistentRotation, error)
 	EndPersistent(context.Context, [32]byte, *SessionContext) error
 }
 
@@ -51,11 +51,21 @@ func randomPersistentToken() (string, [32]byte, error) {
 	digest := sha256.Sum256(secret[:])
 	return base64.RawURLEncoding.EncodeToString(secret[:]), digest, nil
 }
-func persistentLifetime(role string) (int, int) {
-	if role == "operator" {
+
+// Lifetimes are owner policy in minutes. Only the original Operator in the
+// admitted isolated namespace receives the full development day.
+func persistentLifetime(role string, isolatedOriginal bool) (int, int) {
+	switch role {
+	case "operator":
+		if isolatedOriginal {
+			return 24 * 60, 24 * 60
+		}
 		return 8 * 60, 12 * 60
-	} // minutes: privileged Operator 8h idle / 12h absolute
-	return 30 * 24 * 60, 90 * 24 * 60 // minutes: Customer/Merchant/Captain 30d idle / 90d absolute
+	case "customer", "merchant", "captain":
+		return 30 * 24 * 60, 90 * 24 * 60
+	default:
+		return 0, 0
+	}
 }
 func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (PersistentGrant, error) {
 	tx, err := r.begin(ctx, false)
@@ -69,12 +79,15 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	var actor, role, status, roleStatus string
 	var actorVersion, roleVersion int64
 	var issued, expires, now time.Time
+	var original bool
 	err = tx.QueryRowContext(ctx, `SELECT s.actor_id,s.role,s.actor_version,s.role_version,s.issued_at,s.expires_at,
-      a.status,ar.status FROM auth_sessions s
+      a.status,ar.status,(s.role='operator' AND EXISTS
+        (SELECT 1 FROM operator_bootstrap b WHERE b.singleton AND b.actor_id=s.actor_id))
+      FROM auth_sessions s
       JOIN actors a ON a.id=s.actor_id JOIN actor_roles ar ON ar.actor_id=s.actor_id AND ar.role=s.role
       WHERE s.token_digest=$1 AND s.revoked_at IS NULL AND
         s.actor_version=a.auth_version AND s.role_version=ar.version
-      FOR UPDATE OF s FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&actor, &role, &actorVersion, &roleVersion, &issued, &expires, &status, &roleStatus)
+      FOR UPDATE OF s FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&actor, &role, &actorVersion, &roleVersion, &issued, &expires, &status, &roleStatus, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PersistentGrant{}, ErrUnauthorized
 	}
@@ -84,7 +97,7 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return PersistentGrant{}, err
 	}
-	idleMinutes, absoluteMinutes := persistentLifetime(role)
+	idleMinutes, absoluteMinutes := persistentLifetime(role, original && IsIsolatedTestSchema(r.schema))
 	if status != "ACTIVE" || roleStatus != "ACTIVE" || idleMinutes == 0 || now.Before(issued) || !now.Before(expires) {
 		return PersistentGrant{}, ErrUnauthorized
 	}
@@ -123,7 +136,10 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	return PersistentGrant{token, refreshExpiry}, nil
 }
 
-func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) (PersistentRotation, error) {
+func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
+	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return PersistentRotation{}, err
@@ -156,6 +172,7 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	}
 	var familyID string
 	var actor, role, actorStatus, roleStatus string
+	var original bool
 	var currentAccess []byte
 	var actorVersion, roleVersion, currentActorVersion, currentRoleVersion int64
 	var idleExpiry, absoluteExpiry, now time.Time
@@ -180,6 +197,11 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	if !bytes.Equal(currentAccess, observedAccess) && !consumed.Valid {
 		return PersistentRotation{}, ErrUnauthorized
 	}
+	// Check the caller's narrowing condition before consumption, issuance,
+	// or replay-driven revocation. The credential itself remains authority.
+	if !familyRevoked.Valid && expected != nil && (expected.ActorID != actor || expected.Role != role) {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
 	// A consumed refresh token is a confirmed replay. Revoke the whole family
 	// including the replacement access token; do not expose the new credential.
 	if consumed.Valid && !familyRevoked.Valid {
@@ -201,10 +223,11 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	if consumed.Valid || familyRevoked.Valid || !now.Before(idleExpiry) || !now.Before(absoluteExpiry) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	err = tx.QueryRowContext(ctx, `SELECT a.status,ar.status,a.auth_version,ar.version
+	err = tx.QueryRowContext(ctx, `SELECT a.status,ar.status,a.auth_version,ar.version,
+      ($2='operator' AND EXISTS (SELECT 1 FROM operator_bootstrap b WHERE b.singleton AND b.actor_id=a.id))
       FROM actors a JOIN actor_roles ar ON ar.actor_id=a.id AND ar.role=$2
       WHERE a.id=$1`, actor, role).
-		Scan(&actorStatus, &roleStatus, &currentActorVersion, &currentRoleVersion)
+		Scan(&actorStatus, &roleStatus, &currentActorVersion, &currentRoleVersion, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
@@ -223,7 +246,7 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	idleMinutes, _ := persistentLifetime(role)
+	idleMinutes, _ := persistentLifetime(role, original && IsIsolatedTestSchema(r.schema))
 	if idleMinutes <= 0 {
 		return PersistentRotation{}, ErrUnauthorized
 	}

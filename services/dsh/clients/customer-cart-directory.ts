@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -64,8 +64,7 @@ export async function listCurrentCustomerCarts(
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
-  const match = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!match || Number(match[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   const operation = dshOperations.listCurrentCustomerCarts;
   const path = after === undefined ? operation.path : `${operation.path}?after=${after}`;
   const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCartDirectoryMaxBytes);

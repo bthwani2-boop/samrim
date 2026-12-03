@@ -1,42 +1,18 @@
 import type { CustomerCheckoutIntentReceipt, CustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
-import { type CheckoutRecoveryPort, type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
+import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";
+import CheckoutPaymentReadback from "./checkout-payment-readback";
+import { checkoutRecoveryStorage } from "./checkout-recovery-storage";
+import { checkoutConflictRecovery } from "./checkout-review-read";
 
-const secure = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const queues = new Map<string, Promise<void>>();
-const port: CheckoutRecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secure),
-  write: async (key, value) => {
-    if (Platform.OS === "web") window.localStorage.setItem(key, value);
-    else await SecureStore.setItemAsync(key, value, secure);
-  },
-  lock: (key, signal, action) => {
-    if (Platform.OS === "web") {
-      if (!window.navigator.locks) return Promise.reject(Error("CHECKOUT_RECOVERY_LOCK_UNAVAILABLE"));
-      return window.navigator.locks.request(key, { signal }, action);
-    }
-    const result = (queues.get(key) ?? Promise.resolve()).then(() => {
-      signal.throwIfAborted();
-      return action();
-    });
-    const tail = result.then(() => undefined, () => undefined);
-    queues.set(key, tail);
-    void tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
-    return result;
-  },
-  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
-  randomUUID,
-};
-const recover = createCheckoutIntentRecovery(port, { readCheckoutIntent, recordCheckoutIntent });
+const recover = createCheckoutIntentRecovery(checkoutRecoveryStorage, { readCheckoutIntent, recordCheckoutIntent });
 
-const messages: Record<CheckoutRecoveryState["kind"], string> = {
+const messages: Record<Exclude<CheckoutRecoveryState["kind"], "selection-conflict">, string> = {
   "recorded": "سُجلت المحاولة الأصلية لدى DSH. ليست طلباً مؤكداً أو دفعاً.",
   "not-found": "لم يظهر سجل المحاولة بعد. أعد مراجعة البيانات الأصلية وحاول بالهوية نفسها.",
   "conflict": "تعارضت هوية المحاولة مع البيانات الأصلية. لم تُنشأ محاولة بديلة.",
@@ -46,6 +22,14 @@ const messages: Record<CheckoutRecoveryState["kind"], string> = {
   "no-attempt": "لا توجد هوية محاولة محفوظة على هذا الجهاز لهذا المتجر.",
   "mismatch": "توجد محاولة سابقة ببيانات مختلفة. استعد المحاولة أو أعد إدخال بياناتها الأصلية.",
 };
+
+function intentMessage(state: CheckoutRecoveryState): string {
+  if (state.kind !== "selection-conflict") return messages[state.kind];
+  const reason = state.code === "ADDRESS_UNSERVICEABLE"
+    ? "العنوان خارج نطاق التوصيل لهذا المتجر."
+    : checkoutConflictRecovery[state.code].message;
+  return `${reason} يبقى معرّف المحاولة الأصلية محفوظًا للاسترداد.`;
+}
 
 export default function CheckoutIntentControl({ actorId, storeId, input, scope }: Readonly<{
   actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: CartDisplayScope;
@@ -113,10 +97,12 @@ export default function CheckoutIntentControl({ actorId, storeId, input, scope }
       </Pressable> : null}
     </View> : null}
     {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق لدى DSH...</Text> : null}
-    {state?.kind === "recorded" && scope.isCurrent() ? <Text style={{ color: theme.colorSecondary }}>
-      {state.receipt.checkoutId} — نسخة السلة: {state.receipt.cartVersion}
-    </Text> : null}
+    {state?.kind === "recorded" && scope.isCurrent() ? <>
+      <Text style={{ color: theme.colorSecondary }}>{state.receipt.checkoutId} — نسخة السلة: {state.receipt.cartVersion}</Text>
+      <CheckoutPaymentReadback key={state.receipt.checkoutId} receipt={state.receipt} scope={scope}
+        onSignedOut={() => setDisplay({ scope, result: { kind: "signed-out" } })} />
+    </> : null}
     {state && state.kind !== "directory" && scope.isCurrent() ? <Text testID="checkout-intent-state" accessibilityLiveRegion="polite"
-      style={{ color: theme.colorSecondary }}>{messages[state.kind]}</Text> : null}
+      style={{ color: theme.colorSecondary }}>{intentMessage(state)}</Text> : null}
   </View>;
 }

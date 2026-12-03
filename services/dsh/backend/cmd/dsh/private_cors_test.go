@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -136,5 +138,53 @@ func TestPrivateOwnerCORSContract(t *testing.T) {
 				t.Error("untrusted origin admitted")
 			}
 		})
+	}
+}
+
+func TestPrivateOwnerCORSRejectsInvalidBrowserEnvelope(t *testing.T) {
+	const origin = "http://localhost:13000"
+	const route = "/v1/stores/store-a/availability"
+	var calls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusUnauthorized) })
+	server := httptest.NewServer(privateOwnerCORS(mux, map[string]bool{origin: true}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, method, path, body string
+		fields                   map[string]string
+	}{
+		{"body", "OPTIONS", route, "unexpected", nil},
+		{"cookie", "OPTIONS", route, "", map[string]string{"Cookie": "synthetic=value"}},
+		{"bearer", "OPTIONS", route, "", map[string]string{"Authorization": "Bearer synthetic"}},
+		{"private network", "OPTIONS", route, "", map[string]string{"Access-Control-Request-Private-Network": "true"}},
+		{"duplicate requested header", "OPTIONS", route, "", map[string]string{"Access-Control-Request-Headers": "authorization, Authorization"}},
+		{"encoded path", "OPTIONS", "/v1/stores/%73tore-a/availability", "", nil},
+		{"actual cookie", "GET", route, "", map[string]string{"Cookie": "synthetic=value"}},
+		{"actual preflight fields", "GET", route, "", map[string]string{"Access-Control-Request-Headers": "authorization"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, server.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Origin", origin)
+			if tc.method == "OPTIONS" {
+				req.Header.Set("Access-Control-Request-Method", "GET")
+			}
+			for k, v := range tc.fields {
+				req.Header.Set(k, v)
+			}
+			rec, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Body.Close()
+			if rec.StatusCode != http.StatusForbidden || rec.Header.Get("Access-Control-Allow-Origin") != "" {
+				t.Errorf("unexpected admission: %d %v", rec.StatusCode, rec.Header)
+			}
+		})
+	}
+	if calls.Load() != 0 {
+		t.Errorf("invalid browser request dispatched: %d", calls.Load())
 	}
 }

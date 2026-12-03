@@ -52,7 +52,7 @@ const offer = Object.freeze({
   variantId: "v-p-flour", priceYer: 1200, available: true,
 });
 const json = (value, status = 200) => new Response(JSON.stringify(value), {
-  status, headers: { "Content-Type": "application/json" },
+  status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
 });
 const rejectsAs = (request, status, code) =>
   assert.rejects(request, error => error instanceof DshPublicError &&
@@ -307,7 +307,7 @@ test("public profile rollout preserves the unqualified owner read and respects w
 test("owner 409 stale cursor and other explicit owner errors propagate safely", async () => {
   await withFetch(async () => json({ error: "STALE_CURSOR" }, 409),
     () => rejectsAs(() => listPublicStores(base, "sanaa", { cursor: "outdated" }), 409, "STALE_CURSOR"));
-  await withFetch(async () => new Response("unparseable", { status: 503 }),
+  await withFetch(async () => new Response("unparseable", { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
     () => rejectsAs(() => getPublicStore(base, store.id), 503, "OWNER_READ_FAILED"));
 });
 
@@ -323,7 +323,7 @@ test("network errors are normalized and pre-aborted callers never dispatch", asy
 });
 
 test("invalid owner JSON or an invalid page envelope fails closed", async () => {
-  await withFetch(async () => new Response("not-json"),
+  await withFetch(async () => new Response("not-json", { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
     () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
   for (const value of [
     null, [], { items: {}, revision: 1 },
@@ -388,18 +388,18 @@ test("owner request carries an active bounded transport signal", async () => {
 });
 
 test("public successful reads require JSON media type and bounded response size", async () => {
-  for (const headers of [{ "Content-Type": "text/html" }, {}]) {
+  for (const headers of [{ "Content-Type": "text/html", "Cache-Control": "no-store" }, { "Cache-Control": "no-store" }]) {
     await withFetch(async () => new Response(JSON.stringify(store), { status: 200, headers }),
       () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
   }
   await withFetch(async () => new Response(JSON.stringify(store) + " ".repeat(70000), {
-    status: 200, headers: { "Content-Type": "application/json" },
+    status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   }), () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
   await withFetch(async () => new Response(JSON.stringify(store), {
-    status: 200, headers: { "Content-Type": "application/json", "Content-Length": "70000" },
+    status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "Content-Length": "70000" },
   }), () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
   await withFetch(async () => new Response(JSON.stringify(store), {
-    status: 200, headers: { "Content-Type": "application/json; charset=utf-8" },
+    status: 200, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   }), async () => assert.equal((await getPublicStore(base, store.id)).id, store.id));
 });
 
@@ -478,7 +478,7 @@ test("a late owner denial after Store/account switch is stale, never an error fo
       bodyAbort.abort();
       controller.close();
     },
-  }, { highWaterMark: 0 }), { status: 403, headers: { "Content-Type": "application/json" } }),
+  }, { highWaterMark: 0 }), { status: 403, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
   () => rejectsAs(() => getPublicStore(base, store.id, bodyAbort.signal), 0, "OWNER_RESPONSE_STALE"));
 });
 
@@ -492,7 +492,7 @@ test("Public DSH Store browse stops an oversized streamed owner response before 
       else controller.close();
     },
     cancel() { cancelled = true; },
-  }), { status: 200, headers: { "Content-Type": "application/json" } }),
+  }), { status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
   async () => rejectsAs(() => listPublicStores(base, "sanaa"), 502, "OWNER_RESPONSE_INVALID"));
   assert.ok(pulls < 60, `oversized public response consumed ${pulls} complete chunks`);
   assert.equal(cancelled, true, "public transport must cancel oversized body");
@@ -502,7 +502,7 @@ test("Public DSH rejects advertised oversized Store body without reading it", as
   let read = false;
   await withFetch(async () => ({
     ok: true, status: 200,
-    headers: new Headers({ "Content-Type": "application/json", "Content-Length": "999999" }),
+    headers: new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store", "Content-Length": "999999" }),
     body: { cancel: async () => {} },
     text: async () => { read = true; return JSON.stringify(store); },
   }), () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
@@ -511,7 +511,7 @@ test("Public DSH rejects advertised oversized Store body without reading it", as
 
 test("Public DSH refuses invalid streaming UTF-8 for Store detail, while valid Unicode remains supported", async () => {
   await withFetch(async () => new Response(new Uint8Array([0xff, 0xfe]), {
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   }), () => rejectsAs(() => getPublicStore(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
   await withFetch(async () => json({ ...store, name: "متجر بثواني" }), async () => {
     const result = await getPublicStore(base, store.id);
@@ -527,7 +527,7 @@ test("Public DSH owner error body is size-bounded and falls back to safe error c
       if (pulls < 10) controller.enqueue(new Uint8Array(4096).fill(65));
       else controller.close();
     },
-  }), { status: 503, headers: { "Content-Type": "application/json" } }),
+  }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
   async () => rejectsAs(() => getPublicStore(base, store.id), 503, "OWNER_READ_FAILED"));
   assert.ok(pulls <= 5, `error body must be capped at 12 KB, got ${pulls} chunks`);
 });
@@ -651,7 +651,7 @@ test("Public DSH native HTTP applies one 64 KiB success byte limit to declared a
   let raw = exact;
   let declared = true;
   const server = createServer((_req, res) => {
-    const headers = { "Content-Type": "application/json" };
+    const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
     if (declared) headers["Content-Length"] = Buffer.byteLength(raw);
     res.writeHead(200, headers);
     res.write(raw.slice(0, 512));
@@ -675,9 +675,9 @@ test("Public DSH refuses rounded wire revisions, counts, price and quantity", as
     good.replace('"revision":2', '"revision":2.00000000000000001'),
     good.replace('"priceYer":1200', '"priceYer":1200.00000000000000001'),
     good.replace('"revision":2', '"revision":1,"revision":2'),
-  ]) await withFetch(async () => new Response(raw, { headers: { "Content-Type": "application/json" } }),
+  ]) await withFetch(async () => new Response(raw, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
     () => rejectsAs(() => listPublicOffers(base, store.id), 502, "OWNER_RESPONSE_INVALID"));
-  await withFetch(async () => new Response('{"items":[{"id":"grocery","storeCount":2.00000000000000001}],"revision":1}', { headers: { "Content-Type": "application/json" } }),
+  await withFetch(async () => new Response('{"items":[{"id":"grocery","storeCount":2.00000000000000001}],"revision":1}', { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
     () => rejectsAs(() => listPublicVerticals(base, "sanaa"), 502, "OWNER_RESPONSE_INVALID"));
   const estimate = JSON.stringify({ storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity: 2, unitYer: "1200", subtotalYer: "2400" });
   await withFetch(async () => new Response(estimate.replace('"quantity":2', '"quantity":2.00000000000000001'), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } }),
@@ -942,4 +942,51 @@ test("marketplace search binds owner results to city and optional vertical", asy
   }
   await withFetch(async () => { throw new Error("unexpected request"); }, () =>
     rejectsAs(() => listMarketplaceOffers(base, "sanaa", { verticalId: "UPPER" }), 400, "INVALID_VERTICAL"));
+});
+
+test("all public owner reads require the current no-store response contract", async t => {
+  const { createServer } = await import("node:http");
+  const { listMarketplaceOffers } = await import("./index.ts");
+  let cache, payload, status = 200;
+  const server = createServer((_req, res) => {
+    res.writeHead(status, { "Content-Type": "application/json", ...(cache === undefined ? {} : { "Cache-Control": cache }) });
+    res.end(JSON.stringify(payload));
+  });
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const page = item => ({ items: [item], revision: 1 });
+  const reads = [
+    [() => listPublicCities(origin), page("sanaa")],
+    [() => listPublicVerticals(origin, "sanaa"), page({ id: "grocery", storeCount: 1 })],
+    [() => listPublicStores(origin, "sanaa"), page(store)],
+    [() => getPublicStore(origin, store.id), store],
+    [() => getPublicStore(origin, store.id, undefined, { includeProfile: true }), { ...store, description: "Published description" }],
+    [() => listPublicOffers(origin, store.id), page(offer)],
+    [() => listMarketplaceOffers(origin, "sanaa"), page({ offer, storeName: store.name, cityId: store.cityId, verticalId: store.verticalId })],
+    [() => getPublicOffer(origin, store.id, offer.id), offer],
+    [() => estimatePublicOffer(origin, store.id, offer.id, 2), { storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity: 2, unitYer: "1200", subtotalYer: "2400" }],
+  ];
+  for (const [index, [read, value]] of reads.entries()) {
+    await t.test(String(index), async () => {
+      status = 200;
+      payload = value;
+      for (const policy of [undefined, "public, max-age=60", "no-cache", "no-store, public"]) {
+        cache = policy;
+        await rejectsAs(read, 502, "OWNER_RESPONSE_INVALID");
+      }
+      cache = "no-store";
+      assert.deepEqual(await read(), value);
+      status = 503;
+      payload = { error: "OWNER_UNAVAILABLE" };
+      cache = "public, max-age=60";
+      await rejectsAs(read, 503, "OWNER_READ_FAILED");
+      cache = "no-store";
+      await rejectsAs(read, 503, "OWNER_UNAVAILABLE");
+      status = 404;
+      cache = undefined;
+      payload = { error: "OWNER_UNAVAILABLE" };
+      await rejectsAs(read, 404, "NOT_FOUND");
+    });
+  }
 });

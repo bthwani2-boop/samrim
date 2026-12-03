@@ -24,7 +24,7 @@ const json = (value, status = 200) => Response.json(value, { status, headers: { 
 const signal = () => AbortSignal.timeout(5000);
 function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
   return new Request(browser + path, { method, headers: {
-    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName(cookieOwner()) + "=" + token,
+    Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId),
     "X-Customer-Context": actorId, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...extra,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }

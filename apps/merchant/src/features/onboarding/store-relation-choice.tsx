@@ -34,10 +34,11 @@ export default function StoreRelationChoice({ choices, selectedKey, disabled, on
       <View accessibilityRole="radiogroup" accessibilityLabel="قنوات البيع" style={{ gap: 10 }}>
       {choices.map(choice => {
         const key = `${choice.cityId}:${choice.relation}`;
-        const selected = key === selectedKey;
+        const option = radio(key);
+        const selected = option["aria-checked"];
         const details = descriptions[choice.relation];
         return (
-          <Pressable key={key} {...radio(key)}
+          <Pressable key={key} {...option}
             accessibilityLabel={`${details.title} — ${choice.cityId}`}
             testID={`merchant-relation-${choice.relation}-${choice.cityId}`}
             style={{
@@ -47,7 +48,7 @@ export default function StoreRelationChoice({ choices, selectedKey, disabled, on
               opacity: disabled ? 0.6 : 1, gap: 6,
             }}>
             <Text style={{ color: theme.color, fontWeight: "700", fontSize: 17 }}>
-              {selected ? "◉ " : "○ "}{details.title}
+              {radio.label(key, details.title)}
             </Text>
             <Text style={{ color: theme.colorSecondary }}>{details.detail}</Text>
             <Text style={{ color: theme.colorSecondary }}>

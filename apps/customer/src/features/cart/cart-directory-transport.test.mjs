@@ -22,7 +22,7 @@ function json(value, status = 200) {
 function request(query = "", extra = {}) {
   return new Request(browser + path + query, { headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId, ...extra,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": actorId, ...extra,
   } });
 }
 async function listen(t, handler) {
@@ -276,7 +276,7 @@ test("directory Web context round-trips a verified Unicode actor without accepti
     if (url === "/api/customer-auth") return state.state();
     if (typeof url === "string" && url.startsWith(path)) {
       assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
-      return GET(request(url.slice(path.length), init.headers));
+      return GET(request(url.slice(path.length), { ...init.headers, Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(unicode) }));
     }
     return original(url, init);
   });
@@ -386,6 +386,7 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
     },
   };
   const transport = createNativeCartDirectoryTransport(binding);
+  assert.equal(transport.cartDirectoryConfigured, true);
   assert.deepEqual((await transport.readVerifiedCartDirectory(signal(),"store-a",actorId)).value,page);
   f.setStatus(401);
   f.setValue({error:"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
@@ -400,7 +401,9 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
     {identity:"http://localhost:3201"}, {owner:"https://10.0.2.2:3202"},
     {owner:"http://10.0.2.2:3201"}, {owner:"http://10.0.2.2:99999"},
   ]) {
-    await assert.rejects(createNativeCartDirectoryTransport({...binding,...override}).readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+    const restricted = createNativeCartDirectoryTransport({...binding,...override});
+    assert.equal(restricted.cartDirectoryConfigured, false);
+    await assert.rejects(restricted.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
   }
   assert.equal(f.calls.length,3);
 });

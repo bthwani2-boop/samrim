@@ -233,12 +233,40 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	const schema = "dsh_test_cart_ci"
 	root := "/agent02/services/dsh/database/schema"
+	if err := VerifyRuntime(ctx, db, schema); err == nil || strings.Count(err.Error(), "checkout_intents:missing") != 1 {
+		t.Fatalf("Customer Cart did not identify the missing baseline: %v", err)
+	}
 	owner, err := discovery.New(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = owner.BootstrapFresh(ctx, root); err != nil {
 		t.Fatalf("reviewed DSH owner baseline: %v", err)
+	}
+	if err := VerifyRuntime(ctx, db, schema); err != nil {
+		t.Fatalf("Customer Cart rejected the fresh owner baseline: %v", err)
+	}
+	for _, privilege := range []string{
+		"INSERT ON dsh_test_cart_ci.checkout_compositions",
+		"SELECT ON dsh_test_cart_ci.order_transitions",
+		"SELECT ON dsh_test_cart_ci.variants",
+		"SELECT ON dsh_test_cart_ci.store_operational_weekly_hours",
+		"EXECUTE ON FUNCTION dsh_test_cart_ci.valid_actor_id(text)",
+	} {
+		if _, err := db.ExecContext(ctx, "REVOKE "+privilege+" FROM CURRENT_USER"); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyRuntime(ctx, db, schema); err == nil {
+			t.Fatalf("Customer Cart admitted without %s", privilege)
+		} else if privilege == "SELECT ON dsh_test_cart_ci.order_transitions" && !strings.Contains(err.Error(), "order_transitions:SELECT") {
+			t.Fatalf("Customer Cart did not identify the missing grant: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, "GRANT "+privilege+" TO CURRENT_USER"); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyRuntime(ctx, db, schema); err != nil {
+			t.Fatalf("Customer Cart did not recover after restoring %s: %v", privilege, err)
+		}
 	}
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",

@@ -1320,7 +1320,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	mux, err := newHandlerWithHistoryMode(owner.URL, func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unauthenticated request reached financial balance")
 		return walletAmounts{}, nil
-	}, nil, nil, nil, false)
+	}, nil, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1337,6 +1337,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	handler := canonicalWalletPaths(mux)
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/wallets/me", ""},
+		{http.MethodGet, "/v1/captains/me/personal-funding", ""},
 		{http.MethodGet, "/v1/wallets/me/transactions", ""},
 		{http.MethodGet, "/v1/wallets/me/order-payment-allocations/checkout-0001", ""},
 		{http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", ""},
@@ -1421,11 +1422,11 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, false)
+	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"/v1/wallets/me", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
+	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
 		t.Run(route, func(t *testing.T) {
 			for _, tc := range []struct {
 				name   string
@@ -1537,3 +1538,45 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 type walletReadFailure struct{}
 
 func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestOwnerControlTokensUseASCII(t *testing.T) {
+	for _, contract := range []ownerDocumentContract{
+		identitySessionDocument, identityFinanceDocument, dshStandingDocument,
+		identityHealthDocument, dshHealthDocument, sandboxProviderDocument,
+	} {
+		t.Run(fmt.Sprint(contract), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, cache, media, encoding string
+				accept                       bool
+			}{
+				{"canonical", "no-store", "application/json", "", true},
+				{"ASCII case", "NO-STORE", "APPLICATION/JSON; CHARSET=UTF-8", "IDENTITY", true},
+				{"Unicode long s", "no-\u017ftore", "application/json", "", false},
+				{"Unicode media", "no-store", "application/j\u017fon", "", false},
+				{"Unicode coding", "no-store", "application/json", "\u0131dentity", false},
+				{"Unicode spacing", "no-store\u00a0", "application/json", "", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Cache-Control", tc.cache)
+						w.Header().Set("Content-Type", tc.media)
+						if tc.encoding != "" {
+							w.Header().Set("Content-Encoding", tc.encoding)
+						}
+						_, _ = w.Write([]byte("{\"status\":\"ok\"}"))
+					}))
+					defer owner.Close()
+					var result map[string]string
+					status, err := requestOwnerDocument(t.Context(), isolatedOwnerClient, owner.URL, "", &result, identityReplyLimit, contract)
+					if tc.accept {
+						if err != nil || status != http.StatusOK || result["status"] != "ok" {
+							t.Fatalf("canonical owner evidence rejected: status=%d err=%v", status, err)
+						}
+					} else if err == nil || status != 0 || result != nil {
+						t.Fatalf("invalid owner metadata accepted: status=%d err=%v", status, err)
+					}
+				})
+			}
+		})
+	}
+}

@@ -1,4 +1,5 @@
 import {
+  confirmIdentityRevocation,
   IdentityClientError,
   isIdentityCredential,
   readVerifiedIdentitySession,
@@ -7,10 +8,10 @@ import {
   rotatePersistentIdentitySession,
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
+import { cookieLifetimeSeconds } from "../../../../src/features/access/operator-passkey-validation";
 import { readOperatorAccessState, readOriginalOperatorPermissionState } from "../../../../src/server/operator-passkey-access";
 import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, type OperatorPasskeyConfig, operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 import { isEmptyRequestBody } from "../../../../src/server/operator-passkey-transport";
-import { cookieLifetimeSeconds } from "../../../../src/server/operator-passkey-validation";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
 
 export const runtime = "nodejs";
@@ -69,10 +70,10 @@ async function revokeCredential(
   revoke: typeof revokePersistentIdentitySession,
 ): Promise<boolean> {
   try {
-    await revoke(config.identityOrigin, token, AbortSignal.timeout(5000));
+    await confirmIdentityRevocation(() => revoke(config.identityOrigin, token, AbortSignal.timeout(5000)));
     return true;
-  } catch (error) {
-    return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
+  } catch {
+    return false;
   }
 }
 

@@ -20,7 +20,14 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
   const order = [...values];
   const bindings = new Map<T, HostBinding>();
   const selectedIndex = order.indexOf(selected as T);
+  const checked = (index: number) => index >= 0 && index === selectedIndex;
   const tabStop = selectedIndex < 0 ? 0 : selectedIndex;
+
+  // The visible mark and accessible checked state are projections of the
+  // same selection. A color change alone must not communicate selection.
+  function label(value: T, text: string): string {
+    return `${checked(order.indexOf(value)) ? "◉" : "○"} ${text}`;
+  }
   const allowed = () => !disabled && canSelect();
   const isCurrent = (value: T, binding: HostBinding) =>
     binding.host !== null && bindings.get(value) === binding;
@@ -34,7 +41,7 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
 
   function option(value: T) {
     const index = order.indexOf(value);
-    const checked = index >= 0 && index === selectedIndex;
+    const selectedOption = checked(index);
     const binding: HostBinding = { host: null };
 
     function attach(host: RadioHost | null) {
@@ -69,12 +76,12 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
       },
     } : {};
     return {
-      accessibilityRole: "radio" as const, "aria-checked": checked,
-      accessibilityState: { checked, disabled }, disabled, ref: attach,
+      accessibilityRole: "radio" as const, "aria-checked": selectedOption,
+      accessibilityState: { checked: selectedOption, disabled }, disabled, ref: attach,
       onPress: () => { if (admitted()) return onSelect(value); },
       ...webProps,
     };
   }
 
-  return Object.assign(option, { restoreFocus });
+  return Object.assign(option, { label, restoreFocus });
 }

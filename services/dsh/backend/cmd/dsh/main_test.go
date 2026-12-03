@@ -76,6 +76,22 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 				if rec.Code != http.StatusUnauthorized {
 					t.Fatalf("Cart directory mount did not enforce Identity: %d", rec.Code)
 				}
+				const preparation = "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"
+				for _, request := range []struct {
+					method, target string
+					status         int
+				}{
+					{http.MethodGet, preparation, http.StatusUnauthorized},
+					{http.MethodHead, preparation, http.StatusMethodNotAllowed},
+					{http.MethodPost, preparation, http.StatusMethodNotAllowed},
+					{http.MethodGet, preparation + "?after=unexpected", http.StatusBadRequest},
+				} {
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, httptest.NewRequest(request.method, request.target, nil))
+					if rec.Code != request.status || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("Order preparation mount %s: %d %q", request.method, rec.Code, rec.Header().Get("Cache-Control"))
+					}
+				}
 			}
 		})
 	}

@@ -38,7 +38,7 @@ const responseBodyBudget = 5_000;
 /** The complete operation-specific owner refusal boundary. A received status
  * alone is not a receipt: the original method/path and exact JSON error must
  * agree. A missing or contradictory response never confirms a mutation. */
-function confirmedOwnerError(path: string, method: Method, status: number, value: unknown): string | undefined {
+function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
   const failure = record(value);
   if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
   const code = failure.error;
@@ -77,7 +77,7 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
     case "NOT_FOUND":
       return status === 404 && (permissionRead || permissionWrite) ? code : undefined;
     case "SESSION_CONTEXT_CHANGED":
-      return status === 409 && matches("revokePersistentIdentitySession") ? code : undefined;
+      return status === 409 && contextBound && (matches("revokePersistentIdentitySession") || matches("rotatePersistentIdentitySession")) ? code : undefined;
     case "ALREADY_PROVISIONED":
       return status === 409 && (merchantAdmit || captainAdmit) ? code : undefined;
     case "CONFLICT":
@@ -104,7 +104,7 @@ function endpoint(origin: string, path: string): URL {
   // Admit the configured origin as written, not a normalized alias.
   const localHttp = base.protocol === "http:" &&
     ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (!(base.protocol === "https:" || localHttp) ||
+  if (base.port === "0" || !(base.protocol === "https:" || localHttp) ||
       (origin !== base.origin && origin !== base.origin + "/")) {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   }
@@ -269,7 +269,7 @@ async function dispatch(
   }
 }
 
-async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method, authenticated: boolean): Promise<unknown> {
+async function admit(reply: Response, expectedStatus: number, scope: RequestScope, path: string, method: Method, authenticated: boolean, contextBound: boolean): Promise<unknown> {
   if (!current(scope)) {
     discardResponse(reply);
     throw interrupted(scope);
@@ -291,7 +291,7 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
   }
   let code: string | undefined;
   try {
-    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope, authenticated && status === 401));
+    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope, authenticated && status === 401), contextBound);
   } catch { /* An unavailable representation cannot establish a refusal. */ }
   assertCurrent(scope);
   // A failed owner command may already have committed. No error payload can
@@ -312,7 +312,7 @@ export async function ownerRequest(
   if (bearer !== null && !isIdentityCredential(bearer)) {
     throw new IdentityClientError(401, "UNAUTHORIZED");
   }
-  if (sessionContext !== undefined && (method !== "DELETE" || path !== identityOperations.revokePersistentIdentitySession.path)) {
+  if (sessionContext !== undefined && (path !== identityOperations.revokePersistentIdentitySession.path || (method !== "DELETE" && method !== "POST"))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const target = endpoint(baseUrl, path);
@@ -326,7 +326,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method, bearer !== null);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
     assertCurrent(scope);
     return value;
   } finally {

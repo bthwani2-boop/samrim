@@ -13,6 +13,11 @@ const balanceSQL = `SELECT COALESCE(b.balance_yer,0)::text,COALESCE(b.available_
 	LEFT JOIN wlt.customer_wallet_availability b ON b.actor_id=a.actor_id
 	LIMIT 2`
 
+const captainPersonalFundingSQL = `SELECT COALESCE(b.balance_yer,0)::text
+    FROM (SELECT $1::text AS actor_id) a
+    LEFT JOIN wlt.captain_personal_funding_balances b ON b.actor_id=a.actor_id
+    LIMIT 2`
+
 // Singleton owner facts and table-valued command receipts must not select
 // an arbitrary first row. The caller bounds the query to two rows; the
 // second row is evidence of an invalid owner result, never a fallback.
@@ -163,6 +168,12 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 	}, func(ctx context.Context, actor, checkout string) (allocationReadback, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (allocationReadback, error) {
 			return readOrderPaymentAllocation(ctx, tx, actor, checkout)
+		})
+	}, func(ctx context.Context, actorID string) (string, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (string, error) {
+			var posted string
+			err := scanUniqueOwnerRow(ctx, tx, captainPersonalFundingSQL, []any{actorID}, &posted)
+			return posted, err
 		})
 	}, containerMode, dshOrigin...)
 }

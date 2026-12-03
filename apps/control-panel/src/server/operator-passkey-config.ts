@@ -1,5 +1,5 @@
 /** Isolated Operator trust boundary for browser and owner API origins, and session cookies. Identity owns credentials and grants. */
-import { isolatedIdentityCredentialKey } from "@bthwani/identity";
+import { isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey } from "@bthwani/identity";
 
 export function operatorCredentialNames(config: OperatorPasskeyConfig) {
   return {
@@ -23,7 +23,7 @@ export function isolatedOperatorOrigin(raw: string | undefined, browser = false)
   try {
     const url = new URL(raw);
     const allowedHost = url.hostname === "localhost" || (!browser && url.hostname === "127.0.0.1");
-    return allowedHost && url.protocol === "http:" && url.port &&
+    return allowedHost && url.protocol === "http:" && Number(url.port) > 0 &&
       !url.username && !url.password && url.pathname === "/" &&
       !url.search && !url.hash && raw === url.origin &&
       (!browser || !retiredBrowserOrigins.has(url.origin)) ? url.origin : null;
@@ -40,9 +40,10 @@ export function canonicalOperatorEntryRedirect(host: string | null): string | nu
 export function resolveIsolatedOperatorConfig(env: Settings): OperatorPasskeyConfig | null {
   if (env.BTHWANI_ISOLATED_TEST_MODE !== "true" ||
       env.OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF !== "true") return null;
-  const browser = isolatedOperatorOrigin(env.OPERATOR_PASSKEY_BROWSER_ORIGIN, true);
-  const identity = isolatedOperatorOrigin(env.OPERATOR_PASSKEY_IDENTITY_ORIGIN, false);
-  return browser && identity ? { browserOrigin: browser, identityOrigin: identity } : null;
+  const origins = isolatedIdentityBrowserOrigins(env.OPERATOR_PASSKEY_BROWSER_ORIGIN,
+    env.OPERATOR_PASSKEY_IDENTITY_ORIGIN);
+  if (!origins || !isolatedOperatorOrigin(origins.browser, true)) return null;
+  return { browserOrigin: origins.browser, identityOrigin: origins.identity };
 }
 
 export function resolveOperatorRecoveryConfig(env: Settings): OperatorPasskeyConfig | null {

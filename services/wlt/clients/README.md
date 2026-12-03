@@ -10,7 +10,7 @@ agreements or settle payments.
 
 | Module | Responsibility |
 | --- | --- |
-| `wallet-balance.ts` | Current Customer posted and available exact-YER balance |
+| `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
 | `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
@@ -48,13 +48,18 @@ Parsers validate scope, response shape and exact whole-YER decimal amounts. Fund
 An empty standalone cursor response may be valid. An empty continuation of an accumulated page with `hasMore: true` contradicts the owner's immutable journal lookahead; merging rejects it and preserves the caller's confirmed prefix and retry cursor.
 An absent allocation is not permission to replay an uncertain write.
 
-Native financial reads and Merchant agreement consent require an explicitly configured Android emulator
-(`isDevice === false`) with distinct Identity and WLT origins on
-`10.0.2.2` before session access. Physical Android, iOS and invalid or
-absent configuration are not admitted. Web and admitted native consumers
-preserve current Identity binding before and after the read; the owner
-independently verifies actor/role and required DSH Store relation. Native
-cash-in remains unavailable.
+Native financial reads require an explicitly configured Android development
+build before session access. The approved [ADB reverse transport](../../../infra/README.md#connected-android-development-device)
+admits only `http://127.0.0.1:3211` (Identity) and `http://127.0.0.1:3213`
+(WLT). The emulator host alias still requires positive emulator evidence
+(`isDevice === false`) and distinct configured ports on `10.0.2.2`.
+Native Merchant agreement consent retains its emulator-only restriction.
+Release builds, iOS, mismatched owners and invalid or absent configuration
+are not admitted. Web and admitted native consumers preserve current Identity
+binding before and after the read; the owner independently verifies actor/role
+and required DSH Store relation. Native cash-in remains unavailable.
+The connectivity guard does not establish owner identity or replace actual
+device/ADB mapping, HTTP, authorization and durable owner proof.
 
 ## Contract maintenance
 
@@ -79,7 +84,7 @@ also bind the proposal operation. Receipts return `RECORDED` or `REPLAYED`.
 `WltProposalError` and `WltDecisionError` distinguish
 `NOT_SENT` (local admission), `REJECTED` (the current request's verified owner
 rejection) and `UNCONFIRMED` (including lost, malformed or mismatched replies).
-All five reads and three commands require the exact owner 401 challenge
+All protected financial reads and agreement commands require the exact owner 401 challenge
 `WWW-Authenticate: Bearer realm="wlt"` in addition to private JSON and the
 matching error code. Missing, duplicated or foreign challenges are invalid
 owner evidence, not confirmed session rejection. A subsequent rejection

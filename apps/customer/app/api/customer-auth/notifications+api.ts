@@ -31,7 +31,7 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
   let dispatched = false;
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== expected) return reject(403, "FORBIDDEN");
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403, "FORBIDDEN");
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401, "UNAUTHORIZED");
     signal.throwIfAborted();
     dispatched = method === "POST";

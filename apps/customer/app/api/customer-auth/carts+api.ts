@@ -44,7 +44,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!withinBudget()) return reject(503);
     const before = await readCurrentCustomer(config, cookies.access, signal);
     if (!withinBudget()) return reject(503);
-    if (before.actorId !== expected) return reject(403);
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403);
     const initialExpiry = identitySessionExpiryMilliseconds(before.sessionExpiresAt) ?? 0;
     if (initialExpiry <= Date.now()) return reject(401);
     let value: Awaited<ReturnType<typeof listCurrentCustomerCarts>> | undefined;

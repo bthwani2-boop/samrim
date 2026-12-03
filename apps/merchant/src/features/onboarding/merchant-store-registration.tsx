@@ -364,13 +364,16 @@ export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Re
             }} />
           <Text style={{ color: theme.color, fontWeight: "700" }}>النشاط التجاري</Text>
           <View accessibilityRole="radiogroup" accessibilityLabel="النشاط التجاري" style={{ gap: 8 }}>
-          {options.verticals.map(id => (
-            <Pressable key={id} {...verticalRadio(id)} accessibilityLabel={id}
-              style={{ padding: 10, minHeight: 44, borderRadius: 8, borderWidth: 1,
-                borderColor: theme.borderColor, backgroundColor: id === verticalId ? theme.actionSoft : theme.surface }}>
-              <Text style={{ color: theme.color }}>{id}</Text>
-            </Pressable>
-          ))}
+          {options.verticals.map(id => {
+            const option = verticalRadio(id);
+            return (
+              <Pressable key={id} {...option} accessibilityLabel={id}
+                style={{ padding: 10, minHeight: 44, borderRadius: 8, borderWidth: 1,
+                  borderColor: theme.borderColor, backgroundColor: option["aria-checked"] ? theme.actionSoft : theme.surface }}>
+                <Text style={{ color: theme.color }}>{verticalRadio.label(id, id)}</Text>
+              </Pressable>
+            );
+          })}
           </View>
           {field("الاسم التجاري للمتجر", name, setName)}
           {field("خط عرض موقع المتجر", latitude, setLatitude, "decimal-pad")}

@@ -2,6 +2,8 @@ package notifications
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -105,5 +107,79 @@ func TestNotificationIDAndMethodAdmission(t *testing.T) {
 	req := httptest.NewRequest(http.MethodOptions, InboxPath+"/captain-standing-2/read", nil)
 	if !h.AllowsMethod(req, http.MethodPost) || h.AllowsMethod(req, http.MethodGet) {
 		t.Fatal("preflight diverges")
+	}
+}
+
+func TestInboxBodylessRepresentation(t *testing.T) {
+	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, tc := range []struct {
+			name  string
+			alter func(*http.Request)
+		}{
+			{"content-type", func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }},
+			{"trailer-declaration", func(r *http.Request) { r.Header.Set("Trailer", "X-Actor-Id") }},
+			{"trailer", func(r *http.Request) { r.Trailer = http.Header{"X-Actor-Id": []string{"foreign"}} }},
+			{"undeclared-body", func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("{}")) }},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				identity := &testIdentity{actors: []identityaccess.VerifiedActor{a, a}}
+				store := &testStore{}
+				path := InboxPath
+				if method == http.MethodPost {
+					path += "/captain-standing-2/read"
+				}
+				req := httptest.NewRequest(method, path, nil)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid"))
+				tc.alter(req)
+				w := httptest.NewRecorder()
+				NewHandler(identity, store).ServeHTTP(w, req)
+				if w.Code != 400 || identity.calls != 0 || store.calls != 0 || !strings.Contains(w.Body.String(), "INVALID_REQUEST") {
+					t.Fatalf("status=%d identity=%d store=%d body=%s", w.Code, identity.calls, store.calls, w.Body.String())
+				}
+			})
+		}
+	}
+}
+
+type cancellingIdentity struct {
+	actor     identityaccess.VerifiedActor
+	cancel    context.CancelFunc
+	at, calls int
+}
+
+func (i *cancellingIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if i.calls == i.at {
+		i.cancel()
+	}
+	return i.actor, nil
+}
+
+func TestInboxCancellationDuringIdentity(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, at := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d", method, at), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				identity := &cancellingIdentity{actor: identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}, cancel: cancel, at: at}
+				store := &testStore{}
+				path := InboxPath
+				if method == http.MethodPost {
+					path += "/captain-standing-2/read"
+				}
+				req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid"))
+				w := httptest.NewRecorder()
+				NewHandler(identity, store).ServeHTTP(w, req)
+				want := "OWNER_UNAVAILABLE"
+				if method == http.MethodPost && at == 2 {
+					want = "OPERATION_RESULT_UNKNOWN"
+				}
+				if w.Code != 503 || identity.calls != at || store.calls != at-1 || !strings.Contains(w.Body.String(), want) {
+					t.Fatalf("status=%d identity=%d store=%d body=%s", w.Code, identity.calls, store.calls, w.Body.String())
+				}
+			})
+		}
 	}
 }

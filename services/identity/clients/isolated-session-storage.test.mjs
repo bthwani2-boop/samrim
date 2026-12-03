@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindIsolatedIdentityStorage, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./index.ts";
+import { bindIsolatedIdentityStorage, encodeIsolatedIdentityCookieCredential, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, parseIdentityActorExpectation, parseIsolatedIdentityCookieCredential } from "./index.ts";
 
 test("isolated session storage never reads, overwrites or removes foreign or legacy state", async () => {
   const key = "bthwani.session.v1";
@@ -38,7 +38,7 @@ test("only exact loopback origins with explicit port admit isolated credential s
   const forbidden = () => assert.fail("storage dispatch");
   for (const origin of [undefined, null, "", "invalid", "http://localhost", "http://localhost:3211/",
     "https://foreign.invalid:3211", "ftp://localhost:3211", "http://user@localhost:3211",
-    "http://localhost:03211", "http://localhost:3211?x=1"]) {
+    "http://localhost:03211", "http://localhost:3211?x=1", "http://localhost:0", "https://127.0.0.1:0"]) {
     assert.equal(isolatedIdentityStorageOrigin(origin), null);
     assert.throws(() => isolatedIdentityCredentialKey(origin, "session"), { code: "OWNER_UNAVAILABLE" });
     const store = bindIsolatedIdentityStorage(origin, { get: forbidden, put: forbidden, remove: forbidden });
@@ -54,4 +54,52 @@ test("credential key is canonical across web and installed storage", () => {
   for (const key of ["", "session/other", "a=b", "a; b"]) {
     assert.throws(() => isolatedIdentityCredentialKey(origin, key), { code: "OWNER_UNAVAILABLE" });
   }
+});
+
+test("isolated credential origin rejects non-text inputs without evaluating serializers", () => {
+  let coercions = 0;
+  const origin = "http://127.0.0.1:3211";
+  const object = { toString() { coercions++; return origin; } };
+  for (const raw of [object, [object], new URL(origin), 42]) {
+    assert.equal(isolatedIdentityStorageOrigin(raw), null);
+    assert.throws(() => isolatedIdentityCredentialKey(raw, "session"), { code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(coercions, 0);
+});
+
+test("isolated browser session origins reject endpoint aliases and unusable listeners", () => {
+  const browser = "http://localhost:8081";
+  const identity = "http://127.0.0.1:3211";
+  assert.deepEqual(isolatedIdentityBrowserOrigins(browser, identity), { browser, identity });
+  assert.deepEqual(isolatedIdentityBrowserOrigins(identity, browser), { browser: identity, identity: browser });
+  for (const value of [null, undefined, new URL(browser), "http://localhost:0",
+    "http://127.0.0.1:0", "http://10.0.2.2:3211", "https://localhost:8081",
+    "http://localhost:08081", "http://localhost:8081/", "http://localhost:80",
+    "http://localhost:8081?x=1", "http://foreign.invalid:8081"]) {
+    assert.equal(isolatedIdentityBrowserOrigins(value, identity), null);
+    assert.equal(isolatedIdentityBrowserOrigins(browser, value), null);
+  }
+  assert.equal(isolatedIdentityBrowserOrigins(browser, "http://127.0.0.1:8081"), null);
+  assert.equal(isolatedIdentityBrowserOrigins(browser, browser), null);
+});
+
+test("canonical cookie binding rejects aliases, mixed actors and non-text values", () => {
+  const origin = "http://127.0.0.1:3211";
+  const token = Buffer.alloc(32, 11).toString("base64url");
+  for (const actorId of ["fixture-a", "\u0639\u0644\u064a😀%", "a|b", "\ufeff"]) {
+    const encoded = token + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(actorId);
+    assert.equal(encodeIsolatedIdentityCookieCredential(origin, token, actorId), encoded);
+    assert.deepEqual(parseIsolatedIdentityCookieCredential(encoded, origin), {token, actorId});
+    assert.equal(parseIdentityActorExpectation(encodeURIComponent(actorId)), actorId);
+    assert.equal(parseIsolatedIdentityCookieCredential(encoded, "http://localhost:3211"), null);
+  }
+  for (const value of [null, {}, [], token, token+"|"+encodeURIComponent(origin)+"|%61",
+    token+"|"+encodeURIComponent(origin)+"|%FF", token+"|"+encodeURIComponent(origin)+"|",
+    token+"|"+encodeURIComponent(origin)+"|a|b", token+"|http://127.0.0.1:3211|a"]) {
+    assert.equal(parseIsolatedIdentityCookieCredential(value, origin), null);
+  }
+  for (const actor of [null, "", "%FF", "%61", "a%00b", "%ED%A0%80"]) assert.equal(parseIdentityActorExpectation(actor), null);
+  assert.throws(() => encodeIsolatedIdentityCookieCredential(origin, "invalid", "a"), {code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(() => encodeIsolatedIdentityCookieCredential(origin, token, ""), {code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(() => encodeIsolatedIdentityCookieCredential("https://127.0.0.1:3211", token, "a"), {code:"OWNER_RESPONSE_INVALID"});
 });

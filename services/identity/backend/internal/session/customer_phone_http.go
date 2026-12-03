@@ -81,33 +81,45 @@ func phoneChallengeBrowserOrigins(raw string) (map[string]struct{}, error) {
 	return origins, nil
 }
 
-// Admit the one anonymous browser operation directly at Identity. A CORS
-// grant is not proof of identity: the challenge still applies the existing
-// phone allowlist, cooldown, delivery, and durable single-use constraints.
-// Verification must not expose the native credential receipt to a browser.
+// Admit the anonymous phone transport before parsing any proof or touching
+// the owner. Only the challenge is a browser operation. Native/server callers
+// carry no ambient credentials or browser preflight metadata.
 func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Request) bool {
 	headers := w.Header()
 	headers.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
-	origin := r.Header.Values("Origin")
-	if len(origin) == 0 {
-		return true
-	}
 	deny := func() bool {
 		phoneError(w, http.StatusForbidden, "FORBIDDEN")
 		return false
 	}
-	if len(origin) != 1 || r.URL.EscapedPath() != PhoneChallengePath ||
-		len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 {
+	origin := r.Header.Values("Origin")
+	method := r.Header.Values("Access-Control-Request-Method")
+	fields := r.Header.Values("Access-Control-Request-Headers")
+	target := r.URL.EscapedPath()
+	if len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 ||
+		len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 ||
+		r.URL.RawPath != "" {
+		return deny()
+	}
+	if len(origin) == 0 {
+		if len(method) != 0 || len(fields) != 0 ||
+			len(r.Header.Values("Sec-Fetch-Site")) != 0 ||
+			len(r.Header.Values("Sec-Fetch-Dest")) != 0 ||
+			len(r.Header.Values("Sec-Fetch-User")) != 0 {
+			return deny()
+		}
+		// Node/Undici sends Sec-Fetch-Mode even for server-side fetch.
+		// Header absence does not authenticate a native client. The owner
+		// still enforces allowlist, proof, expiry and single-use semantics.
+		return true
+	}
+	if len(origin) != 1 || target != PhoneChallengePath {
 		return deny()
 	}
 	if _, allowed := h.browserOrigins[origin[0]]; !allowed {
 		return deny()
 	}
 	if r.Method == http.MethodOptions {
-		method := r.Header.Values("Access-Control-Request-Method")
-		fields := r.Header.Values("Access-Control-Request-Headers")
-		if len(method) != 1 || method[0] != http.MethodPost || len(fields) != 1 ||
-			len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 || !admitEmptyRequest(r) {
+		if len(method) != 1 || method[0] != http.MethodPost || len(fields) != 1 || !admitEmptyRequest(r) {
 			return deny()
 		}
 		seen := make(map[string]bool)
@@ -127,10 +139,7 @@ func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusNoContent)
 		return false
 	}
-	if r.Method != http.MethodPost ||
-		len(r.Header.Values("Access-Control-Request-Method")) != 0 ||
-		len(r.Header.Values("Access-Control-Request-Headers")) != 0 ||
-		len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 {
+	if r.Method != http.MethodPost || len(method) != 0 || len(fields) != 0 {
 		return deny()
 	}
 	headers.Set("Access-Control-Allow-Origin", origin[0])

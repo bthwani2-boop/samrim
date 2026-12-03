@@ -7,7 +7,7 @@ import { headers } from "next/headers";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { currentOperatorCredential } from "../../../../src/server/current-operator-access";
+import { currentOperatorAccessState, currentOperatorCredential } from "../../../../src/server/current-operator-access";
 import { readOperatorAccessState } from "../../../../src/server/operator-passkey-access";
 import { isolatedOperatorOrigin, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 
@@ -36,7 +36,12 @@ async function connection(mutation: boolean) {
   }
   const bearer = await currentOperatorCredential();
   if (!isIdentityCredential(bearer)) return { status: "denied" } as const;
-  const state = await readOperatorAccessState(config, bearer);
+  // A Server Component shares the canonical owner receipt for this render.
+  // A Server Action must independently authorize its command, never reuse a
+  // presentation decision from a previous document or an actor-bound draft.
+  const state = mutation
+    ? await readOperatorAccessState(config, bearer)
+    : await currentOperatorAccessState();
   if (state.status === "unavailable") return { status: "unavailable" } as const;
   if (state.status !== "verified" || !state.access.grants.includes("operations")) return { status: "denied" } as const;
   return { status: "available", origin, bearer, actorId: state.access.actorId } as const;

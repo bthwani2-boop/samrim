@@ -1,0 +1,26 @@
+{
+  "name": "sandbox receipt-captain-paid-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/receipts/receipt-captain-paid-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "receipt-captain-paid-01",
+      "operation": "CAPTAIN_PAYOUT",
+      "operationId": "synthetic-captain-paid-01",
+      "beneficiaryId": "captain-01",
+      "destinationId": "destination-captain-01",
+      "amountYer": "75",
+      "currency": "YER",
+      "feeYer": "0",
+      "status": "SUCCEEDED"
+    }
+  }
+}

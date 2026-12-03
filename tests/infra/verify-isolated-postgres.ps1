@@ -67,7 +67,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','DSH_ENABLE_ISOLATED_CUSTOMER_CART=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -76,8 +76,15 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     $exitCode = $LASTEXITCODE
     $output = ($result -join [Environment]::NewLine).Trim()
     if ($Expected -eq 'admit') {
-        if ($exitCode -ne 0 -or $output -cne ($Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS')) {
-            throw "Owner runtime did not admit: $Owner"
+        $expectedOutput = $Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS'
+        if ($Owner -eq 'dsh') { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
+        if ($exitCode -ne 0 -or $output -cne $expectedOutput) {
+            $reason = switch -Regex ($output) {
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH Customer Cart cannot start: (Customer Cart requires its owner schema, PostGIS and serving privileges(?:: [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE)(?:, [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE))*| \(SQLSTATE [A-Z0-9]{5}\))?)$' { $Matches[1] }
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH development runtime requires its dedicated database and limited role)$' { $Matches[1] }
+                default { 'unexpected verifier response' }
+            }
+            throw "Owner runtime did not admit ($Owner, exit $exitCode): $reason"
         }
     } elseif ($Expected -eq 'deny') {
         if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {

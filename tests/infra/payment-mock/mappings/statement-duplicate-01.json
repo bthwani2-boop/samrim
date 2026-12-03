@@ -1,0 +1,16 @@
+{
+  "name": "sandbox statement-duplicate-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/statements/statement-duplicate-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "text/csv",
+      "Cache-Control": "no-store"
+    },
+    "body": "reference,operationId,beneficiaryId,destinationId,amountYer,currency,feeYer\nreceipt-captain-paid-01,synthetic-captain-paid-01,captain-01,destination-captain-01,75,YER,0\nreceipt-captain-paid-01,synthetic-captain-paid-01,captain-01,destination-captain-01,75,YER,0\n"
+  }
+}

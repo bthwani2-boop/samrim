@@ -41,7 +41,7 @@ async function handle(request: Request, method: "GET" | "PUT") {
   let dispatched = false;
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== expected) return failure(403, "FORBIDDEN");
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return failure(403, "FORBIDDEN");
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return failure(401, "UNAUTHORIZED");
     signal.throwIfAborted();
     dispatched = mutation;

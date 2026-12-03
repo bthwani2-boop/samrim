@@ -33,16 +33,6 @@ export function parseCheckoutReviewConflict(body: unknown): CheckoutReviewOwnerO
   return isCheckoutReviewConflict(code) ? { kind: "conflict", code } : { kind: "unavailable" };
 }
 
-export function checkoutOwnerOrigin(platform: string, physical: boolean, identity: string | undefined, owner: string | undefined): string | null {
-  if (platform !== "android" || physical !== false || !identity || !owner ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identity) ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(owner)) return null;
-  try {
-    const i = new URL(identity), d = new URL(owner);
-    return i.origin === identity && d.origin === owner && i.port !== d.port ? owner : null;
-  } catch { return null; }
-}
-
 // Snapshot before dispatch. One monotonic budget covers Identity, DSH and
 // readback; one absolute Identity expiry bounds the admitted presentation.
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,

@@ -127,7 +127,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	renewed, err := owner.RotatePersistent(ctx, firstRefresh)
+	renewed, err := owner.RotatePersistent(ctx, firstRefresh, nil)
 	if err != nil {
 		t.Fatalf("logout prevented renewal on the other Customer device: %v", err)
 	}
@@ -245,12 +245,14 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	invoke := func(handler http.Handler, path, payload, origin string) *httptest.ResponseRecorder {
+	invoke := func(handler http.Handler, path, payload string, fields http.Header) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
-		if origin != "" {
-			req.Header.Set("Origin", origin)
+		for name, values := range fields {
+			for _, value := range values {
+				req.Header.Add(name, value)
+			}
 		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -260,15 +262,23 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreign := invoke(trustedHandler, PhoneChallengePath, string(payload), "http://localhost:8083")
-	if foreign.Code != http.StatusForbidden || foreign.Header().Get("Access-Control-Allow-Origin") != "" {
-		t.Fatal("foreign browser challenge reached owner")
+	for _, fields := range []http.Header{
+		{"Origin": {"http://localhost:8083"}},
+		{"Cookie": {"synthetic=value"}},
+		{"Authorization": {"Bearer synthetic"}},
+		{"Sec-Fetch-Site": {"same-origin"}},
+		{"Access-Control-Request-Method": {"POST"}},
+	} {
+		foreign := invoke(trustedHandler, PhoneChallengePath, string(payload), fields)
+		if foreign.Code != http.StatusForbidden || foreign.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("unadmitted phone challenge reached owner")
+		}
 	}
 	var foreignRows int
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".customer_phone_challenges WHERE phone=$1", deliveredPhone).Scan(&foreignRows); err != nil || foreignRows != 0 {
 		t.Fatal("foreign browser created durable challenge")
 	}
-	response := invoke(trustedHandler, PhoneChallengePath, string(payload), "http://localhost:8081")
+	response := invoke(trustedHandler, PhoneChallengePath, string(payload), http.Header{"Origin": {"http://localhost:8081"}})
 	var delivered struct {
 		Ticket string `json:"ticket"`
 	}
@@ -295,16 +305,24 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 		t.Fatal("invalid delivered verification code")
 	}
 	verifyPayload := `{"ticket":"` + delivered.Ticket + `","code":"` + wireCode + `"}`
-	browserVerify := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, "http://localhost:8081")
-	if browserVerify.Code != http.StatusForbidden || browserVerify.Header().Get("Access-Control-Allow-Origin") != "" ||
-		strings.Contains(browserVerify.Body.String(), "accessToken") {
-		t.Fatal("browser could receive a native credential")
+	for _, fields := range []http.Header{
+		{"Origin": {"http://localhost:8081"}},
+		{"Cookie": {"synthetic=value"}},
+		{"Authorization": {"Bearer synthetic"}},
+		{"Sec-Fetch-Site": {"same-origin"}, "Sec-Fetch-Mode": {"cors"}},
+		{"Access-Control-Request-Method": {"POST"}},
+	} {
+		browserVerify := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, fields)
+		if browserVerify.Code != http.StatusForbidden || browserVerify.Header().Get("Access-Control-Allow-Origin") != "" ||
+			strings.Contains(browserVerify.Body.String(), "accessToken") {
+			t.Fatal("unadmitted verification could receive a native credential")
+		}
 	}
 	var browserConsumed bool
 	if err = independent.QueryRowContext(ctx, "SELECT consumed FROM "+schema+".customer_phone_challenges WHERE phone=$1", deliveredPhone).Scan(&browserConsumed); err != nil || browserConsumed {
 		t.Fatal("browser rejection consumed a native proof")
 	}
-	verified := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, "")
+	verified := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, http.Header{"Sec-Fetch-Mode": {"cors"}})
 	var credential struct {
 		AccessToken string `json:"accessToken"`
 	}
@@ -327,7 +345,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err = independent.QueryRowContext(ctx, "SELECT consumed FROM "+schema+".customer_phone_challenges WHERE phone=$1", deliveredPhone).Scan(&persistedConsumed); err != nil || !persistedConsumed {
 		t.Fatal("trusted SMTP proof was not durably consumed")
 	}
-	if replay := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, ""); replay.Code != http.StatusUnauthorized {
+	if replay := invoke(trustedHandler, PhoneVerifyPath, verifyPayload, nil); replay.Code != http.StatusUnauthorized {
 		t.Fatalf("trusted SMTP proof was reusable: status=%d", replay.Code)
 	}
 	t.Log("IDENTITY_PHONE_TLS_HTTP_DURABLE_PASS")
@@ -342,7 +360,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	refused := invoke(untrustedHandler, PhoneChallengePath, `{"phone":"`+untrustedPhone+`"}`, "")
+	refused := invoke(untrustedHandler, PhoneChallengePath, `{"phone":"`+untrustedPhone+`"}`, nil)
 	if refused.Code != http.StatusServiceUnavailable || strings.Contains(refused.Body.String(), "ticket") {
 		t.Fatalf("untrusted SMTP did not fail closed: status=%d", refused.Code)
 	}

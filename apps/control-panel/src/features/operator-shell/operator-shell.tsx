@@ -1,11 +1,11 @@
 "use client";
 
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry";
-import { endOperatorBrowserSession, notifyOperatorSessionChanged, readLockedOperatorBrowserSession, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "../session/operator-browser-session";
+import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
+import { type OperatorWorkspacePresentation, observeOperatorWorkspace } from "../session/operator-workspace-lifecycle";
 import { OperatorIcon, type OperatorIconName } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
@@ -49,92 +49,16 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const pathname = usePathname();
   const [signOutState, setSignOutState] = useState<"idle" | "pending" | "unconfirmed">("idle");
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sessionVisible, setSessionVisible] = useState(true);
-  const [sessionInvalidated, setSessionInvalidated] = useState(false);
-  const [sessionUnavailable, setSessionUnavailable] = useState(false);
+  const [sessionPresentation, setSessionPresentation] = useState<OperatorWorkspacePresentation>("verified");
+  const sessionVisible = sessionPresentation === "verified";
+  const sessionInvalidated = sessionPresentation === "invalidated";
+  const sessionUnavailable = sessionPresentation === "unavailable";
   const signingOut = useRef(false);
   useEffect(() => {
     if (!verifiedActorId || !verifiedExpiresAt || !verifiedGrants || signOutState !== "idle") return;
-    let active = true;
-    let pending = false;
-    let changedWhilePending = false;
-    let expiry: ReturnType<typeof setTimeout> | undefined;
-    const conceal = () => { if (active) setSessionVisible(false); };
-    const foreground = () => document.visibilityState !== "hidden";
-    const arm = (value: string) => {
-      clearTimeout(expiry);
-      const remaining = (identitySessionExpiryMilliseconds(value) ?? 0) - Date.now();
-      if (!Number.isFinite(remaining) || remaining <= 0) { conceal(); return false; }
-      expiry = setTimeout(conceal, Math.min(remaining, 2147483647));
-      return true;
-    };
-    async function check() {
-      if (!active || signingOut.current || pending || !foreground()) return;
-      pending = true;
-      try {
-        const decision = await withOperatorBrowserSession(async () => {
-          if (!active || signingOut.current) throw new Error("Obsolete session check");
-          return readLockedOperatorBrowserSession();
-        });
-        if (!active || signingOut.current) return;
-        const grants = decision?.grants;
-        if (!decision ||
-            decision.actorId !== verifiedActorId || decision.originalOperator !== originalOperator || !Array.isArray(grants) ||
-            !verifiedGrants || grants.length !== verifiedGrants.length ||
-            !verifiedGrants.every(grant => grants.includes(grant))) {
-          conceal();
-          setSessionInvalidated(true);
-          active = false;
-          window.location.replace("/");
-          return;
-        }
-        if (typeof decision.sessionExpiresAt !== "string" || !arm(decision.sessionExpiresAt)) {
-          throw new Error("Invalid session expiry");
-        }
-        setSessionUnavailable(false);
-        if (!changedWhilePending && foreground()) setSessionVisible(true);
-      } catch {
-        if (active && !signingOut.current) {
-          conceal();
-          setSessionUnavailable(true);
-        }
-      }
-      finally {
-        pending = false;
-        if (changedWhilePending) {
-          changedWhilePending = false;
-          if (active) void check();
-        }
-      }
-    }
-    const recheck = () => {
-      conceal();
-      if (pending) changedWhilePending = true;
-      else void check();
-    };
-    const visibility = () => {
-      if (document.visibilityState === "hidden") conceal();
-      else recheck();
-    };
-    arm(verifiedExpiresAt);
-    if (document.visibilityState === "hidden") conceal();
-    else void check();
-    const timer = setInterval(() => void check(), 30_000);
-    const unsubscribe = subscribeOperatorSessionChanged(recheck);
-    window.addEventListener("focus", recheck);
-    window.addEventListener("pageshow", recheck);
-    window.addEventListener("pagehide", conceal);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      active = false;
-      clearTimeout(expiry);
-      clearInterval(timer);
-      unsubscribe();
-      window.removeEventListener("focus", recheck);
-      window.removeEventListener("pageshow", recheck);
-      window.removeEventListener("pagehide", conceal);
-      document.removeEventListener("visibilitychange", visibility);
-    };
+    return observeOperatorWorkspace({
+      actorId: verifiedActorId, sessionExpiresAt: verifiedExpiresAt, grants: verifiedGrants, originalOperator,
+    }, setSessionPresentation, () => signingOut.current, () => window.location.replace("/"));
   }, [verifiedActorId, verifiedExpiresAt, verifiedGrants, originalOperator, signOutState]);
   const menuButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -204,14 +128,9 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           {signOutState === "unconfirmed" && <button type="button" onClick={() => void signOut()}>إعادة محاولة تسجيل الخروج</button>}
         </main>
       ) : <>
-        {!sessionVisible && verifiedActorId && <main role="status" id="operator-content" tabIndex={-1} className={styles.signOutStatus} style={{ gridColumn: "1 / -1" }}>
-          {sessionUnavailable
-            ? "تعذّر التحقق من جلسة المشغّل لدى Identity. ستُعاد المحاولة تلقائيًا."
-            : "جارٍ التحقق من جلسة المشغّل لدى Identity. ستعود مساحة العمل بعد تأكيد الصلاحيات."}
-        </main>}
-        {sessionVisible && hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
+        {hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
           className={styles.mobileScrim} onClick={() => setSidebarOpen(false)} />}
-        <aside id="operator-sidebar" hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined} className={hasWorkspace ? `${styles.sidebar} ${sidebarOpen ? styles.sidebarOpen : ""}` : styles.publicBar}>
+        <aside id="operator-sidebar" className={hasWorkspace ? `${styles.sidebar} ${sidebarOpen ? styles.sidebarOpen : ""}` : styles.publicBar}>
           <header className={styles.brand}>
             <span className={styles.brandMark} aria-hidden="true">ب</span>
             <span className={styles.brandWords}><strong>بثواني</strong><small>لوحة التحكم</small></span>
@@ -249,7 +168,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
             </div>
           )}
         </aside>
-        <div className={styles.mainColumn} hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined}>
+        <div className={styles.mainColumn}>
           {hasWorkspace && (
             <section className={styles.topBar} aria-label="شريط أدوات لوحة التحكم">
               <div className={styles.topbarLeading}>
@@ -272,19 +191,19 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
                 <details className={styles.operatorMenu}>
                   <summary aria-label="حساب المشغّل والمظهر">
                     <span className={styles.avatar}><OperatorIcon name="people" /></span>
-                    <span className={styles.operatorInfo}><strong>مشغّل النظام</strong><small>جلسة موثّقة</small></span>
+                    <span className={styles.operatorInfo}><strong>مشغّل النظام</strong><small>{sessionVisible ? "جلسة موثّقة" : "جارٍ التحقق"}</small></span>
                     <OperatorIcon name="chevron" />
                   </summary>
                   <div className={styles.operatorMenuContent}>
                     <span className={styles.menuCaption}>مظهر لوحة التحكم</span>
-                    {appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
+                    {sessionVisible && appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
                     <button className={styles.accountLogout} type="button" onClick={signOut}>تسجيل الخروج</button>
                   </div>
                 </details>
               </div>
             </section>
           )}
-          <div className={styles.content} id={sessionVisible ? "operator-content" : undefined} tabIndex={-1}>
+          <div className={styles.content} id="operator-content" tabIndex={-1}>
             {subsectionLinks.length > 0 && activeEntry && (
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>
@@ -301,7 +220,17 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
                 </nav>
               </header>
             )}
-            {children}
+            {/* Keep the admitted navigation frame during a transient owner check.
+                All route links still require a new server-admitted document.
+                Private children remain concealed and inert until fresh evidence. */}
+            {!sessionVisible && verifiedActorId && <p role="status">
+              {sessionUnavailable
+                ? "تعذّر الاتصال للتحقق من الجلسة. ستُعاد المحاولة تلقائيًا."
+                : "جارٍ التحقق من الجلسة…"}
+            </p>}
+            <div hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined}>
+              {children}
+            </div>
           </div>
         </div>
       </>}

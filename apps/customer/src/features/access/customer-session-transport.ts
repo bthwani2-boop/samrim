@@ -1,8 +1,8 @@
-import { bindIsolatedIdentityStorage } from "@bthwani/identity";
+import { bindIsolatedIdentityStorage, isolatedIdentityStorageOrigin } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
-import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session";
+import { createCustomerNativeSession } from "./customer-native-session";
 
-const identityOrigin = isolatedCustomerNativeOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+const identityOrigin = isolatedIdentityStorageOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const storage = bindIsolatedIdentityStorage(identityOrigin, {
   get: key => SecureStore.getItemAsync(key, options),

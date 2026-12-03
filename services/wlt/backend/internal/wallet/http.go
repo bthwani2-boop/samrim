@@ -15,6 +15,7 @@ var decimalYER = regexp.MustCompile(`^(0|[1-9][0-9]{0,37})$`)
 
 type walletAmounts struct{ Posted, Available string }
 type balanceReader func(context.Context, string) (walletAmounts, error)
+type captainFundingReader func(context.Context, string) (string, error)
 type historyReader func(context.Context, string, *historyCursor) (fundingHistory, error)
 
 func newHandler(origin string, balance balanceReader) (http.Handler, error) {
@@ -22,14 +23,14 @@ func newHandler(origin string, balance balanceReader) (http.Handler, error) {
 }
 
 func newHandlerWithHistory(origin string, balance balanceReader, history historyReader) (http.Handler, error) {
-	mux, err := newHandlerWithHistoryMode(origin, balance, history, nil, nil, false)
+	mux, err := newHandlerWithHistoryMode(origin, balance, history, nil, nil, nil, false)
 	if err != nil {
 		return nil, err
 	}
 	return canonicalWalletPaths(mux), nil
 }
 
-func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
+func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
 	identity, err := newIdentityReader(origin, containerMode)
 	if err != nil {
 		return nil, err
@@ -63,6 +64,28 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				BalanceYER   string `json:"balanceYer"`
 				AvailableYER string `json:"availableYer"`
 			}{actorID, "YER", value.Posted, value.Available}, nil
+		}, false)
+	})
+	mux.HandleFunc("/v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
+		verify := func(ctx context.Context, auth string) (principal, int) {
+			return identity.readRole(ctx, auth, "captain")
+		}
+		serveAuthorizedRead(w, r, verify, func(ctx context.Context, actorID string) (any, error) {
+			if captainFunding == nil {
+				return nil, errors.New("Captain personal funding unavailable")
+			}
+			posted, err := captainFunding(ctx, actorID)
+			if err != nil {
+				return nil, err
+			}
+			if !decimalYER.MatchString(posted) {
+				return nil, errors.New("invalid Captain personal funding")
+			}
+			return struct {
+				ActorID                  string `json:"actorId"`
+				Currency                 string `json:"currency"`
+				PostedPersonalFundingYER string `json:"postedPersonalFundingYer"`
+			}{actorID, "YER", posted}, nil
 		}, false)
 	})
 	mux.HandleFunc("/v1/wallets/me/transactions", func(w http.ResponseWriter, r *http.Request) {

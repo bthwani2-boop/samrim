@@ -20,3 +20,14 @@ test("the vertical drawer has no superseded horizontal navigation mode", () => {
   assert.doesNotMatch(css, /\.groupLabel\b|\.sessionMark\b/);
   assert.match(css, /@media \(max-width: 73rem\)\s*\{\s*\.sidebar\s*\{\s*position: fixed;/);
 });
+
+const shell = readFileSync(new URL("./operator-shell.tsx", import.meta.url), "utf8");
+
+test("transient verification retains the admitted workspace frame and conceals only private content", () => {
+  assert.doesNotMatch(shell, /<aside[^>]*(?:hidden|inert)=\{!sessionVisible\}/s);
+  assert.doesNotMatch(shell, /<div className=\{styles\.mainColumn\}[^>]*(?:hidden|inert)=\{!sessionVisible\}/s);
+  assert.match(shell, /<div hidden=\{!sessionVisible\} inert=\{!sessionVisible\}[^>]*>\s*\{children\}\s*<\/div>/s);
+  assert.match(shell, /!sessionVisible && verifiedActorId && <p role="status"/);
+  assert.match(shell, /if \(sessionInvalidated\) return <main/);
+  assert.match(shell, /signOutState !== "idle" \? \(/);
+});

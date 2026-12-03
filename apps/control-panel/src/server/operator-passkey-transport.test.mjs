@@ -26,6 +26,15 @@ function ownerJSON(value, init = {}) {
   return ownerResponse(JSON.stringify(value), init);
 }
 
+test("Operator browser and Identity must have distinct usable loopback endpoints", () => {
+  assert.ok(resolveIsolatedOperatorConfig(goodEnv));
+  for (const pair of [
+    { OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:13000" },
+    { OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://localhost:0" },
+    { OPERATOR_PASSKEY_BROWSER_ORIGIN: "http://localhost:0" },
+  ]) assert.equal(resolveIsolatedOperatorConfig({ ...goodEnv, ...pair }), null);
+});
+
 test("empty POST streams are valid logout requests, but bytes and transfer streams are rejected", async () => {
   const url = "http://localhost:13000/api/auth/session";
   const emptyStream = new Request(url, {
@@ -649,4 +658,64 @@ test("Operator body budget includes metadata before acquiring a reader", async t
   await assert.rejects(boundedResponseJSON(response), /deadline/i);
   assert.equal(acquired, 0);
   assert.equal(cancelled, 1);
+});
+
+test("Operator projection never converts local elapsed time into owner denial", async t => {
+  const { readOperatorAccessState } = await import("./operator-passkey-access.ts");
+  const start = Date.now();
+  let now = start;
+  let scenario;
+  let reads;
+  const server = createServer((req, res) => {
+    let status = 200;
+    let value;
+    if (req.url === "/v1/sessions/current") {
+      reads++;
+      const deadline = scenario === "subsecond-first" || (scenario === "subsecond-final" && reads === 2)
+        ? start + 500 : scenario.startsWith("elapsed") ? start + 5000 : start + 600000;
+      value = { actorId: "synthetic-operator", role: "operator", sessionExpiresAt: new Date(deadline).toISOString() };
+    } else {
+      const permission = req.url.split("/").at(-1);
+      value = { actorId: "synthetic-operator", permission };
+      if (permission === "hr" && scenario.startsWith("elapsed")) {
+        now = start + 6000;
+        if (scenario === "elapsed-denied") {
+          status = 401;
+          value = { error: "UNAUTHORIZED" };
+        }
+      }
+    }
+    res.writeHead(status, {
+      "content-type": "application/json", "cache-control": "no-store",
+      ...(status === 401 ? { "www-authenticate": 'Bearer realm="identity"' } : {}),
+    });
+    res.end(JSON.stringify(value));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const config = { ...resolveIsolatedOperatorConfig(goodEnv), identityOrigin: "http://127.0.0.1:" + server.address().port };
+  for (const [name, expected] of [
+    ["subsecond-first", "verified"], ["subsecond-final", "verified"],
+    ["elapsed-grants", "unavailable"], ["elapsed-denied", "signed-out"],
+  ]) {
+    await t.test(name, async child => {
+      scenario = name;
+      reads = 0;
+      now = start;
+      child.mock.method(Date, "now", () => now);
+      const result = await readOperatorAccessState(config, token);
+      assert.equal(result.status, expected);
+      if (result.status === "verified") {
+        assert.equal(reads, 2);
+        assert.equal(result.access.sessionExpiresAt, new Date(start + 500).toISOString());
+        assert.deepEqual(result.access.grants, identityOperatorPermissions);
+      } else {
+        assert.equal(reads, 1);
+      }
+    });
+  }
 });

@@ -1,3 +1,4 @@
+import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 
 // Admit one detached record of exact own enumerable data fields. Reading a
@@ -62,25 +63,40 @@ export function fundingIdValid(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
 }
 
-function emulatorPort(origin: string): number | null {
-  const match = /^http:\/\/10\.0\.2\.2:([1-9][0-9]{0,4})$/.exec(origin);
-  if (!match) return null;
-  const port = Number(match[1]);
-  return port <= 65535 ? port : null;
+/** One explicit isolated HTTP address contract for WLT selection and exchange.
+ * The valid default port is intentional; input is never coerced or repaired.
+ */
+export function isolatedWltAddress(origin: unknown): { host: "127.0.0.1" | "10.0.2.2"; port: number } | null {
+  if (typeof origin !== "string") return null;
+  const match = /^http:\/\/(127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
+  if (!match || match[0] !== origin) return null;
+  const host = match[1];
+  const port = Number(match[2]);
+  return (host === "127.0.0.1" || host === "10.0.2.2") && port <= 65535 ? { host, port } : null;
 }
 
-// Native finance requires an explicitly configured Android emulator with
-// distinct local Identity and WLT owners. Never coerce a bridge value to an
-// origin. This is connectivity admission, not owner authorization.
+// Native finance is isolated development only. The approved USB/ADB reverse
+// transport has exact owner ports; the emulator host alias additionally needs
+// positive emulator evidence. Neither connectivity path grants an owner role.
+// Keep native Merchant commands on their existing emulator-only boundary.
 export function isolatedNativeWltOrigin(
   platform: string, isDevice: boolean | null | undefined,
   identityOrigin: string | undefined, wltOrigin: string | undefined,
+  development: boolean, operation: "read" | "merchant-consent",
 ): string | null {
-  if (platform !== "android" || isDevice !== false ||
-      typeof identityOrigin !== "string" || typeof wltOrigin !== "string") return null;
-  const identity = emulatorPort(identityOrigin);
-  const wallet = emulatorPort(wltOrigin);
-  return identity !== null && wallet !== null && identity !== wallet ? wltOrigin : null;
+  if (platform !== "android" || development !== true ||
+      (operation !== "read" && operation !== "merchant-consent") ||
+      typeof wltOrigin !== "string") return null;
+  const identity = isolatedIdentityStorageOrigin(identityOrigin, "http");
+  const wallet = isolatedWltAddress(wltOrigin);
+  if (identity === null || wallet === null) return null;
+  const identityAddress = new URL(identity);
+  // The isolated USB/ADB read path admits only the assigned owner listeners.
+  if (operation === "read" && identityAddress.hostname === "127.0.0.1" &&
+      identityAddress.port === "3211" && wallet.host === "127.0.0.1" &&
+      wallet.port === 3213) return wltOrigin;
+  return isDevice === false && identityAddress.hostname === "10.0.2.2" &&
+    wallet.host === "10.0.2.2" && Number(identityAddress.port) !== wallet.port ? wltOrigin : null;
 }
 
 // Every persisted WLT read uses the same exact PostgreSQL UTC instant

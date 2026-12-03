@@ -42,7 +42,7 @@ function fixture(options = {}) {
         assert.ok(!signal.aborted);
         calls.push("revoke:" + token);
       },
-      async revokePersistentIdentitySession() { calls.push("revoke-refresh"); },
+      async revokePersistentIdentitySession() { calls.push("revoke-refresh"); options.afterRefreshRevocation?.(stored); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
         if (options.installed) return { session, bearer };
         assert.equal(options.rotate, true);
@@ -62,6 +62,7 @@ function fixture(options = {}) {
       async get(key) { options.beforeStorageRead?.(key); return stored.get(key) ?? null; },
       async put(key, value) { stored.set(key, value); },
       async remove(key) {
+        if (key === options.retainRemovalKey) return;
         if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
         stored.delete(key);
         if (key === pendingKey && options.markerDelete === "after") throw new Error("acknowledgement lost");
@@ -570,4 +571,81 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
       assert.deepEqual([...h.stored], before);
     });
   }
+});
+// Exercise the original Identity SDK over a disposable HTTP owner fixture.
+// A verified access token identifies only its actor, not a different refresh.
+test("Captain bound logout narrows the refresh family and preserves unverified installed credentials", async t => {
+  for (const scenario of ["foreign", "unknown", "matching", "explicit"]) {
+    await t.test(scenario, async child => {
+      const token = Buffer.alloc(32, 51).toString("base64url");
+      const grant = Buffer.alloc(32, 52).toString("base64url");
+      const actorId = "fixture-captain-bound";
+      const current = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+      const calls = [];
+      let foreignRetired = false;
+      const identityOrigin = await listen(child, (req, res) => {
+        const context = req.headers["x-session-context"] ?? null;
+        calls.push([req.method, req.url, context]);
+        if (req.method === "GET" && req.headers.authorization === "Bearer " + token) return reply(res, 200, current);
+        if (req.method === "DELETE" && req.url === "/v1/sessions/refresh" && req.headers.authorization === "Bearer " + grant) {
+          if (scenario === "unknown") {
+            res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+            return reply(res, 401, { error: "UNAUTHORIZED" });
+          }
+          if (scenario === "foreign") {
+            if (context === "captain:" + actorId) return reply(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
+            foreignRetired = true;
+          }
+          return reply(res, 204);
+        }
+        if (req.method === "DELETE" && req.url === "/v1/sessions/current" && req.headers.authorization === "Bearer " + token) {
+          return reply(res, 204);
+        }
+        return reply(res, 400, { error: "INVALID_REQUEST" });
+      });
+      const stored = new Map([[accessKey, token], [refreshKey, grant]]);
+      if (scenario === "unknown" || scenario === "matching") stored.set(pendingKey, "refreshing");
+      const before = [...stored];
+      const api = createCaptainAdmission({
+        platform: "android", identityOrigin, dshOrigin: "", identity, dsh,
+        secureStorage: {
+          async get(key) { return stored.get(key) ?? null; },
+          async put(key, value) { stored.set(key, value); },
+          async remove(key) { stored.delete(key); },
+        },
+      });
+      const leave = () => api.leaveCaptainAdmission(AbortSignal.timeout(8000), scenario === "explicit" ? undefined : actorId);
+      if (scenario === "foreign" || scenario === "unknown") {
+        await assert.rejects(leave, { code: "CAPTAIN_CONTEXT_CHANGED" });
+        assert.deepEqual([...stored], before);
+        assert.equal(foreignRetired, false);
+        assert.deepEqual(calls, [["GET", "/v1/sessions/current", null],
+          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId]]);
+      } else {
+        await leave();
+        assert.equal(stored.size, 0);
+        assert.deepEqual(calls, [...(scenario === "explicit" ? [] : [["GET", "/v1/sessions/current", null]]),
+          ["DELETE", "/v1/sessions/refresh", scenario === "explicit" ? null : "captain:" + actorId],
+          ["DELETE", "/v1/sessions/current", null]]);
+      }
+    });
+  }
+});
+test("retirement retains quarantine when secure storage does not acknowledge removal", async () => {
+  const h = fixture({ installed: true, retainRemovalKey: refreshKey });
+  await assert.rejects(h.leave(session.actorId), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(pendingKey), "sign-out");
+});
+
+test("retirement never deletes a replacement installed snapshot after a dispatched revocation", async () => {
+  const h = fixture({ installed: true, afterRefreshRevocation: stored => stored.set(accessKey, "replacement-access") });
+  await assert.rejects(h.leave(session.actorId), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.count("revoke:" + bearer), 0);
+  assert.equal(h.stored.get(accessKey), "replacement-access");
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal(h.stored.get(pendingKey), "sign-out");
 });

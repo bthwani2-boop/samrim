@@ -150,7 +150,7 @@ test("isolated SDK exposes both exact decision routes, never retries automatical
 
 test("configured Android host loopback admits only Merchant consent, with the same exact request and receipt", async t => {
   const bridge = "http://10.0.2.2:3203";
-  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge), bridge);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge, true, "merchant-consent"), bridge);
   const request = t.mock.method(globalThis, "fetch", async () => reply(receipt));
   const signal = AbortSignal.timeout(2000);
   assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(bridge, token, store, input, signal), receipt);

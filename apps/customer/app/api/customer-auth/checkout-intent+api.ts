@@ -55,7 +55,7 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
   let dispatched = false;
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== actor) return reject(403);
+    if (before.actorId !== actor || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403);
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401);
     ensureCurrent();
     let outcome: { value: Awaited<ReturnType<typeof readCurrentCustomerCheckoutIntent>> | CustomerCheckoutIntentPage; error: null } |

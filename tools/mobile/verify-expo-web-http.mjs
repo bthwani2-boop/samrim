@@ -134,20 +134,25 @@ function exportedApplication(app) {
   return { client, middleware };
 }
 
-async function withLoopback(app, verify) {
-  const { client, middleware } = exportedApplication(app);
+export async function withLoopback({ client, middleware }, verify) {
   const server = createServer(middleware);
   server.requestTimeout = timeout;
+  let started = false;
   try {
     await new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
+      server.listen(0, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        resolve();
+      });
     });
+    started = true;
     const address = server.address();
     assert.ok(address && typeof address !== "string" && address.address === "127.0.0.1");
-    await verify("http://127.0.0.1:" + address.port, client);
+    // A receipt cannot escape until the owned server has closed successfully.
+    return await verify("http://127.0.0.1:" + address.port, client);
   } finally {
-    if (server.listening) {
+    if (started || server.listening) {
       const closed = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       server.closeAllConnections();
       await closed;
@@ -156,7 +161,7 @@ async function withLoopback(app, verify) {
 }
 
 async function verifyHost({ name, pages, protectedRoutes = [] }) {
-  await withLoopback(path.join(root, "apps", name), async (origin, client) => {
+  const receipt = await withLoopback(exportedApplication(path.join(root, "apps", name)), async (origin, client) => {
     const assets = new Map();
     const request = (route, method = "GET") =>
       requestSsr(origin + route, { method, signal: AbortSignal.timeout(timeout) });
@@ -186,11 +191,21 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
     await malformedAsset.arrayBuffer();
     routes++;
     if (name === "customer") {
-      const wallet = await request("/api/customer-auth/wallet");
-      assert.equal(wallet.status, 503, "wallet read requires the isolated preview");
-      assert.equal(wallet.headers.get("cache-control"), "no-store");
-      assert.equal(mimeEssence(wallet), "application/json");
-      assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
+      for (const route of [
+        "/api/customer-auth/wallet",
+        "/api/customer-auth/wallet-order-payment?storeId=store-a&checkoutId=checkout-00000000000000000000000000000001",
+      ]) {
+        const wallet = await request(route);
+        assert.equal(wallet.status, 503, `${route} requires the isolated preview`);
+        assert.equal(wallet.headers.get("cache-control"), "no-store");
+        assert.equal(mimeEssence(wallet), "application/json");
+        assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
+        routes++;
+      }
+      const composition = await request("/api/customer-auth/checkout-composition?operationId=synthetic-multi-store-operation");
+      assert.equal(composition.status, 503, "checkout composition requires the isolated preview");
+      assert.equal(composition.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await composition.json(), { error: "OWNER_UNAVAILABLE" });
       routes++;
     }
     for (const route of protectedRoutes) {
@@ -222,9 +237,10 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
       await denied.arrayBuffer();
       routes++;
     }
-    console.log("EXPO_WEB_PRODUCTION_HTTP_PASS app=" + name + " routes=" + routes +
-      " exactClientAssets=" + assets.size + " rtl=true loopback=true browser_hydration=NOT_RUN");
+    return { routes, assets: assets.size };
   });
+  console.log("EXPO_WEB_PRODUCTION_HTTP_PASS app=" + name + " routes=" + receipt.routes +
+    " exactClientAssets=" + receipt.assets + " rtl=true loopback=true browser_hydration=NOT_RUN");
 }
 
 async function main(args) {

@@ -169,7 +169,7 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       let code = "OWNER_READ_FAILED";
       if (codes.length !== 0) {
         try {
-          const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal));
+          const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal, "private-json"));
           if (body && onlyKeys(body, ["error"]) && typeof body.error === "string" && codes.includes(body.error)) {
             code = body.error;
           }
@@ -179,14 +179,13 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       throw new DshPublicError(status, code);
     }
     if (status !== 200) throw invalidReceipt();
-    // The existing bounded decoder alone admits the media type, framing,
-    // Unicode and JSON. Detail prices and estimates also require no-store.
-    const representation = kind === "estimate" || kind === "offer" || kind === "marketplace-page" ? "private-json" : "json";
+    // All public projections are current owner reads, not cacheable snapshots.
+    // Reuse the bounded decoder's existing exact no-store representation.
     // A marketplace page adds bounded Store display names to up to 50 Offers.
     const byteLimit = kind === "marketplace-page" ? 131072 : publicResponseByteLimit;
     let value: unknown;
     try {
-      value = await readBoundedOwnerJSON(response, byteLimit, byteLimit, signal, representation);
+      value = await readBoundedOwnerJSON(response, byteLimit, byteLimit, signal, "private-json");
     } catch {
       assertCurrent(signal);
       throw invalidReceipt();

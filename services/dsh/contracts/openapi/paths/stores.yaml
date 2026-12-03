@@ -17,6 +17,10 @@ paths:
       responses:
         '200':
           description: Bounded active city identity page
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CityPage' }
@@ -50,6 +54,10 @@ paths:
       responses:
         '200':
           description: Bounded public vertical identity and Store count page
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/VerticalPage' }
@@ -97,6 +105,10 @@ paths:
       responses:
         '200':
           description: Bounded server-filtered Store page, with durable DSH read revision
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/StorePage' }
@@ -120,6 +132,10 @@ paths:
       responses:
         '200':
           description: Only public Store projection fields; neither private Merchant nor Customer data
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicStore' }

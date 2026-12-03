@@ -280,3 +280,24 @@ test("catalog import receipt snapshots reject non-data records and arrays withou
   input.outcomes[0].offerId="changed";
   assert.deepEqual(accepted,complete);
 });
+
+test("manifest admission includes the owner Go JSON escape byte budget", async t => {
+  const limit = 8 * 1024 * 1024;
+  const cases = [
+    { name: "<".repeat(4096), below: 340, above: 341 },
+    { name: "<>&\u2028\u2029".repeat(455), below: 610, above: 615 },
+  ];
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("oversized owner representation must not dispatch"));
+  for (const { name, below, above } of cases) {
+    const make = count => ({ sourceSha256, rows: Array.from({ length: count }, (_, index) =>
+      ({ row: index + 2, name, priceYer: "1", stockUnits: "0" })) });
+    const valid = make(below);
+    const oversized = make(above);
+    assert.ok(Buffer.byteLength(JSON.stringify(oversized)) < limit);
+    assert.equal(validMerchantCatalogImportChange(valid), true);
+    assert.equal(validMerchantCatalogImportChange(oversized), false);
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, fixtureBearer, "PUT",
+      new AbortController().signal, oversized), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});

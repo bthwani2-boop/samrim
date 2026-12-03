@@ -4,6 +4,11 @@ export interface CustomerWalletBalance {
   balanceYer: string;
   availableYer: string;
 }
+export interface CaptainPersonalFundingBalance {
+  actorId: string;
+  currency: "YER";
+  postedPersonalFundingYer: string;
+}
 export interface CustomerFundingTransaction {
   fundingId: string;
   amountYer: string;

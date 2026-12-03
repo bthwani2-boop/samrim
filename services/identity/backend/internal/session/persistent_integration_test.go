@@ -47,7 +47,21 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	rotated, e := owner.RotatePersistent(ctx, grantDigest)
+	// A mismatched installed context must not consume the token, retire access,
+	// or issue a replacement family credential. A valid rotation still succeeds.
+	for _, expected := range []SessionContext{{"persistent-other", "customer"}, {"persistent-customer", "merchant"}} {
+		if _, e = owner.RotatePersistent(ctx, grantDigest, &expected); !errors.Is(e, ErrPersistentContextChanged) {
+			t.Fatalf("foreign rotation context admitted: %v", e)
+		}
+		if _, e = owner.Lookup(ctx, initial); e != nil {
+			t.Fatalf("foreign rotation retired original access: %v", e)
+		}
+		var consumed int
+		if e = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_refresh_tokens WHERE token_digest=$1 AND consumed_at IS NOT NULL", grantDigest[:]).Scan(&consumed); e != nil || consumed != 0 {
+			t.Fatal("foreign rotation consumed the original refresh", e, consumed)
+		}
+	}
+	rotated, e := owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-customer", "customer"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -74,7 +88,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	}
 	// A racing duplicate must be denied without destroying a successfully
 	// rotated session. Once the bounded grace expires, replay is compromise.
-	if _, e = owner.RotatePersistent(ctx, grantDigest); !errors.Is(e, ErrRecentRefreshConflict) {
+	if _, e = owner.RotatePersistent(ctx, grantDigest, nil); !errors.Is(e, ErrRecentRefreshConflict) {
 		t.Fatalf("racing duplicate unexpectedly accepted: %v", e)
 	}
 	if e = oldLookupErr(rotatedAccess); e != nil {
@@ -89,7 +103,13 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("old consumed logout revoked a current session: %v", e)
 	}
-	if _, e = owner.RotatePersistent(ctx, grantDigest); !errors.Is(e, ErrUnauthorized) {
+	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-other", "customer"}); !errors.Is(e, ErrPersistentContextChanged) {
+		t.Fatalf("foreign replay context admitted: %v", e)
+	}
+	if e = oldLookupErr(rotatedAccess); e != nil {
+		t.Fatalf("foreign replay retired the winning session: %v", e)
+	}
+	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-customer", "customer"}); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("old replay accepted: %v", e)
 	}
 	if !errors.Is(oldLookupErr(rotatedAccess), ErrUnauthorized) {
@@ -122,7 +142,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = owner.EndPersistent(ctx, expiredRefresh, &SessionContext{"persistent-expired-customer", "customer"}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = owner.RotatePersistent(ctx, expiredRefresh); !errors.Is(e, ErrUnauthorized) {
+	if _, e = owner.RotatePersistent(ctx, expiredRefresh, nil); !errors.Is(e, ErrUnauthorized) {
 		t.Fatal("revoked family rotated", e)
 	}
 	if e = db.QueryRowContext(ctx, "SELECT f.revoked_at IS NOT NULL AND s.revoked_at IS NOT NULL FROM "+schema+".auth_session_families f JOIN "+schema+".auth_sessions s ON s.token_digest=f.current_access_digest WHERE f.first_access_digest=$1", expiredAccess[:]).Scan(&retired); e != nil || !retired {
@@ -140,7 +160,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	exec("UPDATE "+schema+".auth_session_families SET absolute_expires_at=clock_timestamp()+interval '2 minutes' WHERE first_access_digest=$1", boundaryDigest[:])
-	boundary, e := owner.RotatePersistent(ctx, boundaryRefresh)
+	boundary, e := owner.RotatePersistent(ctx, boundaryRefresh, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -161,14 +181,20 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if opGrant.RefreshExpiresAt.Sub(time.Now()) > 13*time.Hour {
-		t.Fatal("operator persistence exceeded hard limit")
+	var operatorCreated, operatorIdle, operatorAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT created_at,idle_expires_at,absolute_expires_at FROM "+schema+".auth_session_families WHERE first_access_digest=$1", operatorDigest[:]).Scan(&operatorCreated, &operatorIdle, &operatorAbsolute); e != nil {
+		t.Fatal(e)
+	}
+	if operatorIdle.Sub(operatorCreated) < 8*time.Hour || operatorIdle.Sub(operatorCreated) > 8*time.Hour+time.Second ||
+		operatorAbsolute.Sub(operatorCreated) < 12*time.Hour || operatorAbsolute.Sub(operatorCreated) > 12*time.Hour+time.Second ||
+		!opGrant.RefreshExpiresAt.Equal(operatorIdle) {
+		t.Fatal("ordinary Operator lifetime changed")
 	}
 	opRefresh, e := bearerDigest("Bearer " + opGrant.RefreshToken)
 	if e != nil {
 		t.Fatal(e)
 	}
-	operatorRotated, e := owner.RotatePersistent(ctx, opRefresh)
+	operatorRotated, e := owner.RotatePersistent(ctx, opRefresh, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -183,6 +209,56 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if !errors.Is(oldLookupErr(operatorCurrent), ErrUnauthorized) {
 		t.Fatal("explicit logout did not revoke current access")
 	}
+	// The immutable original-Operator marker, not a caller's role alone,
+	// admits the isolated 24-hour family. Move fixture timestamps only,
+	// never real credentials, to exercise renewal beyond the former limit.
+	_, rootDigest := issue("persistent-original-operator", "operator")
+	exec("INSERT INTO "+schema+".operator_bootstrap(singleton,actor_id,role) VALUES(true,$1,'operator')", "persistent-original-operator")
+	rootGrant, e := owner.StartPersistent(ctx, rootDigest)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var rootCreated, rootIdle, rootAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT created_at,idle_expires_at,absolute_expires_at FROM "+schema+".auth_session_families WHERE first_access_digest=$1", rootDigest[:]).Scan(&rootCreated, &rootIdle, &rootAbsolute); e != nil {
+		t.Fatal(e)
+	}
+	if rootAbsolute.Sub(rootCreated) < 24*time.Hour || rootAbsolute.Sub(rootCreated) > 24*time.Hour+time.Second ||
+		!rootGrant.RefreshExpiresAt.Equal(rootIdle) || rootIdle.After(rootAbsolute) || rootIdle.Sub(rootCreated) < 24*time.Hour {
+		t.Fatal("original Operator did not receive the bounded 24-hour family")
+	}
+	exec("UPDATE "+schema+".auth_session_families SET created_at=created_at-interval '13 hours',idle_expires_at=idle_expires_at-interval '13 hours',absolute_expires_at=absolute_expires_at-interval '13 hours' WHERE first_access_digest=$1", rootDigest[:])
+	exec("UPDATE "+schema+".auth_sessions SET issued_at=issued_at-interval '13 hours',expires_at=expires_at-interval '13 hours' WHERE token_digest=$1", rootDigest[:])
+	rootRefresh, e := bearerDigest("Bearer " + rootGrant.RefreshToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rootRotated, e := owner.RotatePersistent(ctx, rootRefresh, &SessionContext{"persistent-original-operator", "operator"})
+	if e != nil {
+		t.Fatalf("original Operator renewal after former 12-hour limit failed: %v", e)
+	}
+	if !rootRotated.RefreshExpiresAt.Equal(rootAbsolute.Add(-13*time.Hour)) ||
+		rootRotated.SessionExpiresAt.Sub(time.Now()) > 5*time.Minute || rootRotated.SessionExpiresAt.After(rootRotated.RefreshExpiresAt) {
+		t.Fatal("rotation extended the absolute deadline or short access lifetime")
+	}
+	rootCurrent, e := bearerDigest("Bearer " + rootRotated.AccessToken)
+	if e != nil || oldLookupErr(rootCurrent) != nil {
+		t.Fatal("renewed original Operator access unavailable", e)
+	}
+	rootNext, e := bearerDigest("Bearer " + rootRotated.RefreshToken)
+	if e != nil {
+		t.Fatal(e)
+	}
+	exec("UPDATE "+schema+".auth_session_families SET idle_expires_at=clock_timestamp()-interval '1 second',absolute_expires_at=clock_timestamp()-interval '1 second' WHERE first_access_digest=$1", rootDigest[:])
+	if _, e = owner.RotatePersistent(ctx, rootNext, nil); !errors.Is(e, ErrUnauthorized) {
+		t.Fatalf("expired original Operator family renewed: %v", e)
+	}
+	if e = owner.EndPersistent(ctx, rootNext, &SessionContext{"persistent-original-operator", "operator"}); e != nil {
+		t.Fatal(e)
+	}
+	if !errors.Is(oldLookupErr(rootCurrent), ErrUnauthorized) {
+		t.Fatal("original Operator logout did not revoke current access")
+	}
+
 	// A role suspension or auth version change must block refresh, even if
 	// the refresh secret itself has not expired.
 	_, merchantDigest := issue("persistent-merchant", "merchant")
@@ -195,7 +271,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = owner.RotatePersistent(ctx, merchantRefresh); !errors.Is(e, ErrUnauthorized) {
+	if _, e = owner.RotatePersistent(ctx, merchantRefresh, nil); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("suspended actor renewed: %v", e)
 	}
 	// Concurrent refresh requests can issue at most one pair. The losing
@@ -215,7 +291,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, e := owner.RotatePersistent(ctx, captainRefresh)
+			result, e := owner.RotatePersistent(ctx, captainRefresh, nil)
 			if e == nil {
 				successes <- result
 			} else if !errors.Is(e, ErrRecentRefreshConflict) {
@@ -286,7 +362,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 				t.Fatalf("replacement incorrect: %+v %v", p, err)
 			}
 			expectedSessions, expectedFamilies := 1, 0
-			_, err = owner.RotatePersistent(ctx, refresh)
+			_, err = owner.RotatePersistent(ctx, refresh, nil)
 			if role == "merchant" {
 				if err != nil {
 					t.Fatalf("Merchant reentry blocked renewal of the existing family: %v", err)
@@ -319,7 +395,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			if action == "replay" {
-				first, err := owner.RotatePersistent(ctx, refresh)
+				first, err := owner.RotatePersistent(ctx, refresh, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -332,7 +408,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			exec("UPDATE "+schema+".auth_sessions SET issued_at=clock_timestamp()+interval '1 minute' WHERE token_digest=$1", access[:])
 			switch action {
 			case "rotate":
-				next, err := owner.RotatePersistent(ctx, refresh)
+				next, err := owner.RotatePersistent(ctx, refresh, nil)
 				if err != nil {
 					t.Fatalf("valid refresh cannot retire future access: %v", err)
 				}
@@ -344,7 +420,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 					t.Fatalf("logout cannot retire future access: %v", err)
 				}
 			case "replay":
-				if _, err = owner.RotatePersistent(ctx, refresh); !errors.Is(err, ErrUnauthorized) {
+				if _, err = owner.RotatePersistent(ctx, refresh, nil); !errors.Is(err, ErrUnauthorized) {
 					t.Fatalf("confirmed replay cannot retire future access: %v", err)
 				}
 			}
@@ -420,7 +496,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			v, e := owner.RotatePersistent(raceCtx, refresh)
+			v, e := owner.RotatePersistent(raceCtx, refresh, nil)
 			rotations <- rotationResult{v, e}
 		}()
 		waitBlocked(1)
@@ -452,7 +528,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			if err = owner.EndPersistent(ctx, d, nil); err != nil {
 				t.Errorf("could not end the refreshed device session: %v", err)
 			}
-			if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+			if _, err = owner.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
 				t.Errorf("logged-out device family remained usable: %v", err)
 			}
 		}

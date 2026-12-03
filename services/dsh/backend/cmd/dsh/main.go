@@ -21,6 +21,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
@@ -107,6 +108,9 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/customers/me/multi-store-checkouts/", cart)
+	mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+	mux.Handle(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity))
+	mux.Handle(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity))
 	mux.Handle("/v1/carts", cart)
 	mux.Handle("/v1/carts/", cart)
 	mux.Handle("/v1/customers/me/favorite-stores", cart)
@@ -291,7 +295,14 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 			return err
 		}
+		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
+		if err != nil {
+			return err
+		}
 		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
+		if cartVerified {
+			fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
+		}
 	case "bootstrap":
 		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
 			return fmt.Errorf("fresh DSH baseline denied: %w", err)
@@ -318,6 +329,9 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 				return err
 			}
+		}
+		if _, err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+			return err
 		}
 		origins := map[string]bool{}
 		for _, origin := range strings.Split(os.Getenv("DSH_PUBLIC_CORS_ORIGINS"), ",") {
@@ -368,6 +382,16 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		return errors.New("unsupported mode")
 	}
 	return nil
+}
+
+func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string) (bool, error) {
+	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
+		return false, nil
+	}
+	if err := customercart.VerifyRuntime(ctx, db, schema); err != nil {
+		return false, fmt.Errorf("DSH Customer Cart cannot start: %w", err)
+	}
+	return true, nil
 }
 
 func main() {

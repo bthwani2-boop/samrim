@@ -46,6 +46,12 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents'
   /v1/carts/{storeID}/checkout-intents/{operationID}:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
+  /v1/stores/{storeID}/orders/{orderID}/preparation:
+    $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1preparation'
+  /v1/stores/{storeID}/orders:
+    $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders'
+  /v1/customers/me/orders:
+    $ref: './paths/orders.yaml#/paths/~1v1~1customers~1me~1orders'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
   /v1/operators/verticals:
@@ -1701,21 +1707,37 @@ components:
               error: { type: string, enum: [STORE_UNAVAILABLE] }
     BadRequest:
       description: Invalid city, page, path or cursor
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     NotFound:
       description: Store is not publicly visible, or does not exist
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     StaleCursor:
       description: Owner revision changed since the previous page; refresh from first page
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     OwnerUnavailable:
       description: DSH cannot confirm durable eligibility
+      headers:
+        Cache-Control:
+          required: true
+          schema: { type: string, const: no-store }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }

@@ -79,7 +79,7 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 				proposal := validAgreementReadFixture()
 				proposal.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: proposal}, nil
-			}, nil, false, owner.URL)
+			}, nil, nil, false, owner.URL)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -371,7 +371,7 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 							t.Errorf("unexpected store %q", store)
 						}
 						return result, nil
-					}, nil, false, owner.URL)
+					}, nil, nil, false, owner.URL)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -468,7 +468,7 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 				p := validAgreementReadFixture()
 				p.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: p}, nil
-			}, nil, false, dsh)
+			}, nil, nil, false, dsh)
 			if err != nil {
 				t.Fatal(err)
 			}

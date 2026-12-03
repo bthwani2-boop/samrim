@@ -37,6 +37,44 @@ paths:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
 
+  /v1/captains/me/personal-funding:
+    get:
+      operationId: getCurrentCaptainPersonalFundingBalance
+      summary: Read the verified Captain's posted personal funding
+      description: WLT reads the current Identity Captain's role-scoped immutable funding projection and rechecks Identity before returning. The result is not available COD coverage, earnings, or withdrawal eligibility. Query parameters and bodies are rejected.
+      security:
+        - OpaqueSession: []
+      responses:
+        '200':
+          description: Posted personal funding for the verified Captain only
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainPersonalFundingBalance' }
+        '400':
+          description: Invalid request envelope
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: The session does not carry the Captain role
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: This read-only resource permits GET only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Identity or WLT could not verify the current balance
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+
   /v1/wallets/me/transactions:
     get:
       operationId: listCurrentCustomerWalletTransactions

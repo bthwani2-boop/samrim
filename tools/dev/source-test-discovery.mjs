@@ -19,6 +19,7 @@ const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 const windowsPlatformOwners = [
   "apps/customer/src/features/cart/cart-transport.test.mjs",
   "tools/dev/git-hooks.test.mjs",
+  "tools/dev/live-development.test.mjs",
   "tools/dev/source-snapshot.test.mjs",
   "tools/mobile/verify-expo-web-http.test.mjs",
   "tools/security/verify-secrets.test.mjs",

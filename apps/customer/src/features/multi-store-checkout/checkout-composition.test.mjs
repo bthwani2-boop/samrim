@@ -1,0 +1,253 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { compositionRoute, createCompositionExchange } from "./checkout-composition-core.ts";
+import { exchangeCheckoutComposition } from "./checkout-composition-exchange.web.ts";
+import { createCheckoutCompositionRecovery } from "./checkout-composition-recovery.ts";
+
+const actor = "customer-a";
+const original = "00000000-0000-4000-8000-000000000001";
+const next = "00000000-0000-4000-8000-000000000002";
+const selected = [{ storeId: "store-a", operationId: "original-child-a" }, { storeId: "store-b", operationId: "original-child-b" }];
+const changed = [selected[0], { storeId: "store-c", operationId: "original-child-c" }];
+const expires = () => Date.now() + 10000;
+const receipt = (selected, operationId = original, actorId = actor) => ({
+  parentCheckoutId: "multi-checkout-00000000000000000000000000000001", actorId, operationId, status: "COMPOSITION_RECORDED",
+  children: selected.map((child, i) => ({ ...child, actorId, checkoutId: `checkout-${String(i).padStart(32, "0")}`, cartVersion: 1,
+    salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP", status: "INTENT_RECORDED" })),
+});
+
+function memory() {
+  const records = new Map();
+  const operations = [original, next];
+  const port = {
+    read: async key => records.get(key) ?? null,
+    write: async (key, value) => { records.set(key, value); },
+    lock: async (_key, _signal, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => operations.shift(),
+  };
+  return { port, records, operations };
+}
+
+test("lost create response is recovered from the original ID after reopening and only settled attempts allow a new ID", async () => {
+  const { port, records, operations } = memory();
+  const calls = [];
+  const owner = async (subject, operation, selection) => {
+    calls.push([subject, operation, selection]);
+    if (selection) {
+      assert.equal(JSON.parse([...records.values()][0]).operationId, operation);
+      return { kind: "unknown" };
+    }
+    return { kind: "recorded", receipt: receipt(selected, operation), expiresAt: expires() };
+  };
+  const signal = new AbortController().signal;
+  const first = createCheckoutCompositionRecovery(port, owner);
+  assert.deepEqual(await first(actor, selected, signal), { kind: "unknown" });
+  assert.deepEqual(calls, [[actor, original, selected]]);
+  assert.deepEqual(Object.keys(JSON.parse([...records.values()][0])).sort(), ["fingerprint", "operationId"]);
+  const reopened = createCheckoutCompositionRecovery(port, owner);
+  assert.deepEqual(await reopened(actor, changed, signal), { kind: "selection-changed" });
+  assert.equal(calls.length, 1);
+  assert.equal((await reopened(actor, undefined, signal)).kind, "recorded");
+  assert.deepEqual(calls[1], [actor, original, undefined]);
+  assert.equal((await reopened(actor, [...selected].reverse(), signal)).kind, "recorded");
+  assert.deepEqual(calls[2], [actor, original, undefined]);
+  assert.equal((await reopened(actor, changed, signal)).kind, "unknown");
+  assert.deepEqual(calls[3], [actor, original, undefined]);
+  assert.deepEqual(calls[4], [actor, next, changed]);
+  assert.equal(operations.length, 0);
+  assert.deepEqual(await reopened("customer-b", undefined, signal), { kind: "no-attempt" });
+});
+
+test("an owner miss retries only the original selection and a mismatching receipt leaves recovery pending", async () => {
+  const { port } = memory();
+  const calls = [];
+  const signal = new AbortController().signal;
+  let proof = { kind: "not-found", expiresAt: expires() };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, payload) => {
+    calls.push([operation, payload]);
+    return payload ? { kind: "unknown" } : proof;
+  });
+  await recover(actor, selected, signal);
+  assert.equal((await recover(actor, undefined, signal)).kind, "not-found");
+  assert.equal((await recover(actor, [...selected].reverse(), signal)).kind, "unknown");
+  assert.deepEqual(calls, [[original, selected], [original, undefined], [original, undefined], [original, selected]]);
+  proof = { kind: "recorded", receipt: receipt(changed), expiresAt: expires() };
+  assert.deepEqual(await recover(actor, undefined, signal), { kind: "unavailable" });
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+});
+
+test("a verified recovery stays visible when local settlement fails", async () => {
+  const { port, records, operations } = memory();
+  const write = port.write;
+  port.write = async (key, value) => {
+    if (JSON.parse(value).settled) throw new Error("Storage unavailable");
+    await write(key, value);
+  };
+  const confirmed = { kind: "recorded", receipt: receipt(selected), expiresAt: expires() };
+  const signal = new AbortController().signal;
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    assert.equal(operation, original);
+    return selection ? { kind: "unknown" } : confirmed;
+  });
+
+  assert.equal((await recover(actor, selected, signal)).kind, "unknown");
+  const pending = [...records.values()][0];
+  assert.deepEqual(await recover(actor, undefined, signal), confirmed);
+  assert.equal([...records.values()][0], pending);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+});
+
+test("composition transport suppresses late results and rejects a different Store selection", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const controller = new AbortController();
+  const exchange = createCompositionExchange((_actor, _operation, _children, _signal, dispatch) => { dispatch(); return pending; });
+  const late = exchange(actor, original, selected, controller.signal);
+  controller.abort();
+  assert.deepEqual(await late, { kind: "unknown" });
+  release({ outcome: { kind: "recorded", receipt: receipt(selected) }, expiresAt: expires() });
+  const mismatch = createCompositionExchange(async (_actor, _operation, _children, _signal, dispatch) => {
+    dispatch();
+    return { outcome: { kind: "recorded", receipt: receipt(changed) }, expiresAt: expires() };
+  });
+  assert.deepEqual(await mismatch(actor, original, selected, new AbortController().signal), { kind: "unknown" });
+});
+
+test("web sends the exact owner operation and keeps a posted result unknown if the verified actor changes", async t => {
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name, _options, run) => run() } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "locks", previous);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  let allowAfter = true;
+  let switched = false;
+  const ownerCalls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return Response.json({ enabled: true, renewalRequired: false,
+      session: { actorId: switched ? "customer-b" : actor, role: "customer", sessionExpiresAt: new Date(expires()).toISOString() },
+    }, { headers: { "Cache-Control": "no-store" } });
+    assert.equal(url, `${compositionRoute}?operationId=${original}`);
+    assert.equal(init.headers["X-Customer-Context"], actor);
+    ownerCalls.push([init.method, init.body ? JSON.parse(init.body) : undefined]);
+    switched = !allowAfter;
+    return Response.json(receipt(selected), { headers: { "Cache-Control": "no-store" } });
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await exchangeCheckoutComposition(actor, original, [...selected].reverse(), signal)).kind, "recorded");
+  assert.equal((await exchangeCheckoutComposition(actor, original, undefined, signal)).kind, "recorded");
+  allowAfter = false;
+  assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal), { kind: "unknown" });
+  assert.deepEqual(ownerCalls, [["POST", { children: selected }], ["GET", undefined], ["POST", { children: selected }]]);
+});
+
+test("composition abort returns unknown after dispatch and never settles a late response", async () => {
+  const { port, records } = memory();
+  let release, entered;
+  const dispatched = new Promise(resolve => { entered = resolve; });
+  const controller = new AbortController();
+  const recover = createCheckoutCompositionRecovery(port, async () => {
+    entered();
+    return new Promise(resolve => { release = resolve; });
+  });
+  const first = recover(actor, selected, controller.signal);
+  await dispatched;
+  controller.abort();
+  const result = await Promise.race([first, new Promise(resolve => setImmediate(() => resolve("still-pending")))]);
+  try { assert.deepEqual(result, { kind: "unknown" }); }
+  finally { release({ kind: "recorded", receipt: receipt(selected), expiresAt: expires() }); }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+});
+test("expired composition readback cannot settle the attempt or authorize another write", async () => {
+  const { port, records, operations } = memory();
+  let writes = 0;
+  let proof = { kind: "not-found", expiresAt: Date.now() - 1 };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, _operation, selection) => {
+    if (selection) { writes++; return { kind: "unknown" }; }
+    return proof;
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await recover(actor, selected, signal)).kind, "unknown");
+  assert.deepEqual(await recover(actor, selected, signal), { kind: "unavailable" });
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: Date.now() - 1 };
+  assert.deepEqual(await recover(actor, undefined, signal), { kind: "unavailable" });
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.equal(writes, 1);
+  assert.deepEqual(operations, [next]);
+});
+test("a nonterminal owner conflict cannot abandon the original operation", async () => {
+  const { port, records, operations } = memory();
+  const calls = [];
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    calls.push([operation, selection]);
+    return selection ? { kind: "conflict", expiresAt: expires() } : { kind: "not-found", expiresAt: expires() };
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await recover(actor, selected, signal)).kind, "conflict");
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+  assert.deepEqual(calls, [[original, selected]]);
+  assert.equal((await recover(actor, selected, signal)).kind, "conflict");
+  assert.deepEqual(calls.slice(1), [[original, undefined], [original, selected]]);
+});
+
+test("a historical settlement marker without owner proof never replaces the old generation", async () => {
+  const { port, records, operations } = memory();
+  const calls = [];
+  let proof = { kind: "not-found", expiresAt: expires() };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    calls.push([operation, selection]);
+    return selection ? { kind: "unknown" } : proof;
+  });
+  const signal = new AbortController().signal;
+  await recover(actor, selected, signal);
+  const [key, raw] = [...records.entries()][0];
+  const old = JSON.stringify({ ...JSON.parse(raw), settled: true });
+  records.set(key, old);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+  assert.equal(records.get(key), old);
+  proof = { kind: "recorded", receipt: receipt(changed), expiresAt: expires() };
+  assert.equal((await recover(actor, changed, signal)).kind, "unavailable");
+  assert.deepEqual(operations, [next]);
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: expires() };
+  assert.equal((await recover(actor, changed, signal)).kind, "unknown");
+  assert.deepEqual(calls, [[original, selected], [original, undefined], [original, undefined], [original, undefined], [next, changed]]);
+});
+test("only a valid recorded response can persist settlement, including actor and operation binding", async () => {
+  for (const [proof, expected] of [
+    [receipt(selected), "recorded"],
+    [receipt(changed), "unknown"],
+    [receipt(selected, next), "unknown"],
+    [receipt(selected, original, "customer-b"), "unknown"],
+  ]) {
+    const { port, records, operations } = memory();
+    const recover = createCheckoutCompositionRecovery(port, async () => ({ kind: "recorded", receipt: proof, expiresAt: expires() }));
+    assert.equal((await recover(actor, selected, new AbortController().signal)).kind, expected);
+    assert.equal(JSON.parse([...records.values()][0]).settled, expected === "recorded" ? true : undefined);
+    assert.deepEqual(operations, [next]);
+  }
+});
+
+test("a legacy marker cannot bypass owner unavailability or expiration", async () => {
+  const { port, records, operations } = memory();
+  let proof = { kind: "unavailable" };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, _operation, selection) =>
+    selection ? { kind: "unknown" } : proof);
+  const signal = new AbortController().signal;
+  await recover(actor, selected, signal);
+  const [key, raw] = [...records.entries()][0];
+  const old = JSON.stringify({ ...JSON.parse(raw), settled: true });
+  records.set(key, old);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "unavailable" });
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: Date.now() - 1 };
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "unavailable" });
+  assert.equal(records.get(key), old);
+  assert.deepEqual(operations, [next]);
+});

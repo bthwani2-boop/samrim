@@ -1,4 +1,4 @@
-import { type MerchantCatalogImportChange, type MerchantCatalogOffer, validMerchantCatalogDraft } from "@bthwani/dsh";
+import { type MerchantCatalogImportChange, type MerchantCatalogOffer, validMerchantCatalogDraft, validMerchantCatalogImportChange } from "@bthwani/dsh";
 import { type CatalogReader, collectMerchantCatalogOffers } from "./catalog-pages.ts";
 
 // Local CSV preflight is not DSH import admission or identity resolution.
@@ -151,9 +151,16 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
     const name = trimCatalogLookupName(rawName);
     const priceYer = rawPrice.trim();
     const stockUnits = rawStock.trim();
+    // Lookup preserves the raw name (apart from PostgreSQL btrim spaces),
+    // whereas the draft validator checks its trimmed semantic value. Admit
+    // both representations before allowing an owner comparison. Use the
+    // canonical SDK manifest validator on a one-row preflight envelope;
+    // its placeholder digest and row position are never submitted.
     const valid = records[i]?.length === 3 && /^[0-9]{1,10}$/.test(stockUnits) &&
       validMerchantCatalogDraft({
         operationId: "preview-draft-0001", name, priceYer, stockUnits: Number(stockUnits),
+      }) && validMerchantCatalogImportChange({
+        sourceSha256: "0".repeat(64), rows: [{ row: 2, name, priceYer, stockUnits }],
       });
     const duplicate = (names.get(catalogImportNameKey(name)) ?? 0) > 1;
     return { row: i + 2, name, priceYer, stockUnits,
@@ -215,7 +222,7 @@ export function buildImportManifest(
           const characters = [...value];
           return characters.length <= max && !characters.some(c => {
             const code = c.codePointAt(0) ?? 0;
-            return code < 32 || code === 127;
+            return code < 32 || code === 127 || (c.length === 1 && code >= 0xd800 && code <= 0xdfff);
           }) ? value : "";
         };
         return { row: row.row, name: field(row.name, 160), priceYer: field(row.priceYer, 19),

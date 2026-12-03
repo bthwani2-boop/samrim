@@ -71,7 +71,7 @@ export async function handleCustomerAddressOwner(request: Request, method: Metho
     const command = await admit(request, method);
     if (!command) return reject(400, "INVALID_REQUEST");
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== expected) return reject(403, "FORBIDDEN");
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403, "FORBIDDEN");
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401, "UNAUTHORIZED");
     signal.throwIfAborted();
     dispatched = command.kind === "save";

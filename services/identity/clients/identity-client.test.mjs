@@ -4,8 +4,10 @@ import {
   admitCurrentCustomerAsCaptain,
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
+  confirmIdentityRevocation,
   establishPersistentIdentitySession,
   IdentityClientError,
+  isIdentitySessionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -20,6 +22,27 @@ import {
   rotatePersistentIdentitySession,
   verifyCustomerPhoneChallenge,
 } from "./index.ts";
+
+test("only exact Identity denial can confirm a retired session; all other outcomes stay uncertain", async () => {
+  const definitive = new IdentityClientError(401, "UNAUTHORIZED");
+  assert.equal(isIdentitySessionDenied(definitive), true);
+  let calls = 0;
+  await confirmIdentityRevocation(async () => { calls++; });
+  await confirmIdentityRevocation(async () => { calls++; throw definitive; });
+  for (const failure of [
+    new IdentityClientError(401, "OTHER"),
+    new IdentityClientError(403, "FORBIDDEN"),
+    new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"),
+    new IdentityClientError(503, "OWNER_UNAVAILABLE"),
+    { status: 401, code: "UNAUTHORIZED" },
+    new Error("network"),
+  ]) {
+    assert.equal(isIdentitySessionDenied(failure), false);
+    await assert.rejects(confirmIdentityRevocation(async () => { calls++; throw failure; }),
+      error => error === failure);
+  }
+  assert.equal(calls, 8);
+});
 
 test("Yemeni mobile input becomes one canonical owner number", () => {
   for (const input of ["770000001", "+967770000001", "٧٧٠٠٠٠٠٠١", " ۷۷۰۰۰۰۰۰۱ "]) {
@@ -105,7 +128,7 @@ test("Identity canonical endpoint admission rejects normalization before any cre
       "https://identity.example.test:443", "https://IDENTITY.example.test",
       "https://identity.example.test?", "https://identity.example.test#",
       "http://127.1", "http://2130706433", "http://0x7f000001",
-      "http://localhost:80", "https://identity.example.test\\",
+      "http://localhost:80", "http://localhost:0", "https://identity.example.test:0", "https://identity.example.test\\",
     ];
     for (const bad of rejectedOrigins) {
       await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
@@ -970,7 +993,7 @@ test("an acknowledged enrollment cannot expose an aborted or expired session", a
             if (reason === "cancel") controller.abort();
             else Date.now = () => Date.parse(current.sessionExpiresAt) + 1;
             return true;
-          }), reason === "cancel" ? 0 : 401, reason === "cancel" ? "OWNER_RESPONSE_STALE" : "UNAUTHORIZED"));
+          }), 0, "OWNER_RESPONSE_STALE"));
     } finally { Date.now = realNow; }
   }
 });
@@ -2007,6 +2030,26 @@ test("persistent logout narrows the exact presented refresh family without suppl
     ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
 });
 
+test("rotation narrows the installed refresh family before any receipt or handoff", async () => {
+  const context = { actorId: "fixture-\u0639", role: "merchant" };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    assert.equal(options.headers["X-Session-Context"], "merchant:" + encodeURIComponent(context.actorId));
+    assert.equal("body" in options, false);
+    return response({error:"SESSION_CONTEXT_CHANGED"},409);
+  }, async () => {
+    await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    for (const invalid of [null, {actorId:"",role:"merchant"}, {actorId:"a",role:"unknown"}]) {
+      await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+    }
+  });
+  assert.equal(calls,1);
+});
+
 test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
   const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
   const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
@@ -2039,4 +2082,42 @@ test("Identity bearer refusal requires the exact contracted challenge", async ()
   }
   await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
     () => rejectsAs(() => verifyCustomerPhoneChallenge(origin,"a".repeat(48),"123456"),401,"UNAUTHORIZED"));
+});
+test("rotation publishes only the earliest owner access deadline and preserves acknowledged storage on elapsed local time", async () => {
+  const now = Date.now();
+  const previous = Buffer.alloc(32, 35).toString("base64url");
+  const next = Buffer.alloc(32, 39).toString("base64url");
+  const originalNow = Date.now;
+  for (const elapsed of [false, true]) {
+    const issuedExpiry = new Date(now + 1000).toISOString();
+    const issued = { ...admission(), sessionExpiresAt: issuedExpiry, refreshToken: next,
+      refreshExpiresAt: new Date(now + 60000).toISOString() };
+    const readback = { ...principal(), sessionExpiresAt: new Date(now + 30000).toISOString() };
+    const calls = [];
+    let committed = 0;
+    try {
+      Date.now = () => now;
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (options.method === "POST") return response(issued);
+        if (options.method === "GET" && options.headers.Authorization === "Bearer " + bearer) {
+          return response({ error: "UNAUTHORIZED" }, 401);
+        }
+        if (options.method === "GET") return response(readback);
+        assert.fail("acknowledged rotation must not be revoked by local expiry");
+      }, async () => {
+        const read = () => readPersistentIdentityRole(origin, bearer, previous, "customer",
+          new AbortController().signal, async () => {}, async () => {
+            committed++;
+            if (elapsed) Date.now = () => now + 1001;
+            return true;
+          });
+        if (elapsed) await rejectsAs(read, 0, "OWNER_RESPONSE_STALE");
+        else assert.deepEqual(await read(), { bearer: rotatedBearer,
+          session: { ...readback, sessionExpiresAt: issuedExpiry } });
+      });
+    } finally { Date.now = originalNow; }
+    assert.equal(committed, 1);
+    assert.deepEqual(calls, ["GET", "POST", "GET"]);
+  }
 });

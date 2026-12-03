@@ -2,20 +2,26 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
+import { GET as paymentRoute } from "../../../app/api/customer-auth/wallet-order-payment+api.ts";
 import { GET as historyRoute } from "../../../app/api/customer-auth/wallet-transactions+api.ts";
 import { GET as balanceRoute } from "../../../app/api/customer-auth/wallet+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
-import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web.ts";
+import { readOrderPayment, readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web.ts";
+import { readNativeFinance, runWalletRead } from "./wallet-read-lifetime.ts";
 
 const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const token = Buffer.alloc(32, 7).toString("base64url");
 const browser = "http://localhost:18101";
 const balancePath = "/api/customer-auth/wallet";
 const historyPath = "/api/customer-auth/wallet-transactions";
+const checkoutId = "checkout-00000000000000000000000000000001";
+const paymentPath = `/api/customer-auth/wallet-order-payment?storeId=store-a&checkoutId=${checkoutId}`;
 const actorId = "synthetic-customer";
 const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() });
 const balance = { actorId, currency: "YER", balanceYer: "9007199254740993", availableYer: "9007199254740993" };
 const history = { actorId, currency: "YER", items: [], hasMore: false, nextCursor: null };
+const allocation = { storeId: "store-a", method: "MIXED", totalYer: "150", walletYer: "100", cashYer: "50", currency: "YER", state: "ALLOCATED" };
+const payment = { actorId, checkoutId, allocation };
 const cursor = Buffer.from("2026-11-20T00:00:00Z|funding-001").toString("base64url");
 const signal = () => AbortSignal.timeout(3000);
 const admit = async () => ({ enabled: true, session: session() });
@@ -23,7 +29,7 @@ const admit = async () => ({ enabled: true, session: session() });
 function request(path = balancePath, overrides = {}) {
   const headers = new Headers({
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actorId),
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": encodeURIComponent(actorId),
   });
   for (const [name, value] of Object.entries(overrides)) headers.set(name, value);
   return new Request(browser + path, { headers });
@@ -42,6 +48,7 @@ function json(res, status, value) {
 async function owners(t) {
   let identity = session();
   let value = balance;
+  let paymentValue = payment;
   let revoked = false;
   let revokeOnRead = false;
   let refusal = null;
@@ -62,6 +69,7 @@ async function owners(t) {
     if (revokeOnRead) revoked = true;
     if (refusal) return json(res, refusal, { error: refusal === 401 ? "UNAUTHORIZED" : "FORBIDDEN" });
     if (req.url.startsWith("/v1/wallets/me/transactions")) return json(res, 200, history);
+    if (req.url === `/v1/wallets/me/order-payment-allocations/${checkoutId}`) return json(res, 200, paymentValue);
     assert.equal(req.url, "/v1/wallets/me");
     return json(res, 200, value);
   });
@@ -73,12 +81,98 @@ async function owners(t) {
   Object.assign(process.env, config);
   t.after(() => { for (const [k,v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
   return { identityCalls, walletCalls, identityOrigin, walletOrigin,
+    setPayment: value => { paymentValue = value; },
     wrongRole: () => { identity = { ...session(), role: "merchant" }; },
     wrongActor: () => { value = { ...balance, actorId: "other-customer" }; },
     revokeOnRead: () => { revokeOnRead = true; },
     refuse: status => { refusal = status; },
   };
 }
+
+test("checkout payment readback binds the actor, Store and exact checkout before disclosure", async t => {
+  const f = await owners(t);
+  for (const path of [`${paymentPath}&storeId=store-b`, paymentPath.replace("store-a", "%73tore-a"), paymentPath.replace(checkoutId, "invalid")]) {
+    assert.equal((await paymentRoute(request(path))).status, 400);
+  }
+  assert.equal((await paymentRoute(request(paymentPath, { "X-Customer-Context": "other" }))).status, 403);
+  assert.deepEqual(f.walletCalls, []);
+
+  const read = await paymentRoute(request(paymentPath));
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await read.json(), payment);
+  assert.deepEqual(f.walletCalls, [["GET", `/v1/wallets/me/order-payment-allocations/${checkoutId}`, `Bearer ${token}`]]);
+
+  f.setPayment({ ...payment, allocation: null });
+  assert.deepEqual(await (await paymentRoute(request(paymentPath))).json(), { ...payment, allocation: null });
+  f.setPayment({ ...payment, allocation: { ...allocation, storeId: "store-other" } });
+  assert.equal((await paymentRoute(request(paymentPath))).status, 503);
+  f.setPayment({ ...payment, checkoutId: "checkout-00000000000000000000000000000002" });
+  assert.equal((await paymentRoute(request(paymentPath))).status, 503);
+  f.setPayment(payment);
+  f.revokeOnRead();
+  const revoked = await paymentRoute(request(paymentPath));
+  assert.equal(revoked.status, 401);
+  assert.deepEqual(await revoked.json(), { error: "UNAUTHORIZED" });
+});
+
+test("browser readback sends the verified scope and conceals an allocation after actor change", async t => {
+  const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name, _options, run) => run() } });
+  t.after(() => {
+    if (previousLocks) Object.defineProperty(navigator, "locks", previousLocks);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  let owner = payment;
+  let reads = 0;
+  let switched = false;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === paymentPath) {
+      assert.equal(init.method, "GET");
+      assert.equal(init.headers["X-Customer-Context"], actorId);
+      reads++;
+      return Response.json(owner, { headers: { "Cache-Control": "no-store" } });
+    }
+    assert.equal(url, "/api/customer-auth");
+    return Response.json({ enabled: true, renewalRequired: false, session: switched && reads > 2 ? { ...session(), actorId: "other" } : session() },
+      { headers: { "Cache-Control": "no-store" } });
+  });
+  assert.equal((await readOrderPayment(actorId, "store-a", checkoutId, signal())).kind, "ready");
+  owner = { ...payment, allocation: { ...allocation, storeId: "store-other" } };
+  assert.deepEqual(await readOrderPayment(actorId, "store-a", checkoutId, signal()), { kind: "unavailable" });
+  owner = payment;
+  switched = true;
+  assert.deepEqual(await readOrderPayment(actorId, "store-a", checkoutId, signal()), { kind: "signed-out" });
+});
+
+test("WLT returns independent child readbacks and rejects a multi-store parent identifier", async t => {
+  const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name, _options, run) => run() } });
+  t.after(() => {
+    if (previousLocks) Object.defineProperty(navigator, "locks", previousLocks);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const siblingId = "checkout-00000000000000000000000000000002";
+  const parentId = "multi-checkout-00000000000000000000000000000003";
+  const siblingPath = `/api/customer-auth/wallet-order-payment?storeId=store-b&checkoutId=${siblingId}`;
+  const calls = [];
+  const jsonResponse = value => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return jsonResponse({ enabled: true, renewalRequired: false, session: session() });
+    calls.push(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers["X-Customer-Context"], actorId);
+    if (url === paymentPath) return jsonResponse(payment);
+    assert.equal(url, siblingPath);
+    return jsonResponse({ actorId, checkoutId: siblingId, allocation: null });
+  });
+  const first = await readOrderPayment(actorId, "store-a", checkoutId, signal());
+  const sibling = await readOrderPayment(actorId, "store-b", siblingId, signal());
+  assert.deepEqual(first.value, payment);
+  assert.deepEqual(sibling.value, { actorId, checkoutId: siblingId, allocation: null });
+  assert.deepEqual(await readOrderPayment(actorId, "store-b", parentId, signal()), { kind: "unavailable" });
+  assert.deepEqual(calls, [paymentPath, siblingPath]);
+});
 
 test("wallet BFF rejects stale or missing actor expectation before financial dispatch", async t => {
   const f = await owners(t);
@@ -457,4 +551,70 @@ test("wallet browser timeout releases stalled work and rejects its late completi
     assert.equal(admissions, 3);
     assert.equal(captured.aborted, false);
   }
+});
+
+test("native financial read retires an uncooperative verification on caller abort", async () => {
+  const controller = new AbortController();
+  let release;
+  let calls = 0;
+  const stalled = new Promise(resolve => { release = resolve; });
+  const ready = { kind: "ready", value: payment, expiresAt: Date.now() + 60000 };
+  let result = "pending";
+  const operation = readNativeFinance(async () => { calls++; return stalled; },
+    controller.signal, async () => { throw new Error("unexpected owner dispatch"); }, actorId);
+  const observed = operation.then(value => { result = value; }, error => { result = error; });
+  try {
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.equal(result, controller.signal.reason);
+  } finally {
+    release(ready);
+    await observed;
+  }
+  assert.equal(calls, 1);
+});
+test("native finance never dispatches after abort, including a delayed Identity callback", async () => {
+  const controller = new AbortController();
+  let release;
+  let calls = 0;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const run = readNativeFinance(async (lifetime, read) => {
+    await waiting;
+    assert.equal(lifetime.aborted, true);
+    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
+  }, controller.signal, async () => { calls++; return payment; }, actorId);
+  controller.abort();
+  await assert.rejects(run, { name: "AbortError" });
+  release();
+  await new Promise(setImmediate);
+  assert.equal(calls, 0);
+  await assert.rejects(readNativeFinance(async () => { calls++; return { kind: "unavailable" }; },
+    controller.signal, async () => payment, actorId), { name: "AbortError" });
+  assert.equal(calls, 0);
+  const successor = await readNativeFinance(async (lifetime, read, actor) => {
+    assert.equal(lifetime.aborted, false);
+    assert.equal(actor, actorId);
+    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
+  }, new AbortController().signal, async (_bearer, lifetime) => {
+    assert.equal(lifetime.aborted, false);
+    return payment;
+  }, actorId);
+  assert.equal(successor.kind, "ready");
+});
+
+test("wallet read lifetime denies elapsed deadlines and expired or mismatched native receipts", async t => {
+  const signal = new AbortController().signal;
+  const ready = { kind: "ready", value: payment, expiresAt: Date.now() + 60000 };
+  for (const expiresAt of [Date.now() - 1, Infinity, NaN]) {
+    assert.deepEqual(await readNativeFinance(async () => ({ ...ready, expiresAt }),
+      signal, async () => payment, actorId), { kind: "unavailable" });
+  }
+  assert.deepEqual(await readNativeFinance(async () => ({ ...ready, value: { ...payment, actorId: "foreign-customer" } }),
+    signal, async () => payment, actorId), { kind: "unavailable" });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  assert.deepEqual(await runWalletRead(signal, async () => {
+    clock = 10_000;
+    return ready;
+  }), { kind: "unavailable" });
 });

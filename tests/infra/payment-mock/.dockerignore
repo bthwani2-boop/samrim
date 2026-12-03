@@ -1,2 +1,4 @@
 **
 !mappings/cash-in-*.json
+!mappings/receipt-*.json
+!mappings/statement-*.json

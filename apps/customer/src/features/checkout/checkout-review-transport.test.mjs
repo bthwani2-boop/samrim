@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { isolatedNativeDshOrigin } from "@bthwani/dsh";
 import { identityOperations } from "@bthwani/identity";
 import { POST } from "../../../app/api/customer-auth/checkout-review+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { createCartDisplayLifetime } from "../cart/cart-session.ts";
-import { checkoutOwnerOrigin, runCheckoutReview } from "./checkout-review-read.ts";
+import { runCheckoutReview } from "./checkout-review-read.ts";
 import { readCheckoutReview } from "./checkout-review-transport.web.ts";
 
 const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
@@ -30,7 +31,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(body = input, extra = {}, query = "?storeId=store-a") {
   return new Request(browser + route + query, { method: "POST", headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": actorId,
     "Content-Type": "application/json", ...extra,
   }, body: JSON.stringify(body) });
 }
@@ -122,9 +123,9 @@ test("browser sends exact same-origin input and rejects changed identity", async
   assert.equal(state.calls.length, 2);
 });
 test("native origin is restricted to distinct exact emulator origins; read abort never admits a late receipt", async () => {
-  assert.equal(checkoutOwnerOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), "http://10.0.2.2:3202");
-  assert.equal(checkoutOwnerOrigin("android", true, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), null);
-  assert.equal(checkoutOwnerOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3201"), null);
+  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), "http://10.0.2.2:3202");
+  assert.equal(isolatedNativeDshOrigin("android", true, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), null);
+  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3201"), null);
   const controller = new AbortController();
   const pending = runCheckoutReview(actorId, storeId, input, controller.signal, async () => new Promise(() => {}));
   controller.abort();
@@ -192,7 +193,7 @@ test("shared read preserves the admitted scalar input and rejects invalid destin
     ["android", false, "https://10.0.2.2:3201", "http://10.0.2.2:3202"],
     ["android", false, "http://10.0.2.2:3201", "http://127.0.0.1:3202"],
     ["android", false, "http://10.0.2.2:3201", "http://10.0.2.2:99999"],
-  ]) assert.equal(checkoutOwnerOrigin(...args), null);
+  ]) assert.equal(isolatedNativeDshOrigin(...args), null);
   const mutable = { ...input };
   const expiresAt = Date.now() + 120000;
   const pending = runCheckoutReview(actorId, storeId, mutable, signal(), async submitted => {

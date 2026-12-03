@@ -141,9 +141,15 @@ paths:
     post:
       operationId: rotatePersistentIdentitySession
       summary: Atomically consume one refresh credential and rotate both access and refresh credentials
-      description: A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation. Later replay revokes the entire device session family. Actor and role versions and server-side timestamps are verified at rotation.
+      description: A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation. Later replay revokes the entire device session family. Actor and role versions and server-side timestamps are verified at rotation. An optional actor/role expectation narrows the locked family before consumption, issuance or replay revocation; it never grants authority.
       security:
         - OpaqueSession: []
+      parameters:
+        - name: X-Session-Context
+          in: header
+          required: false
+          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
+          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
       responses:
         '200':
           description: Newly issued access and rotating refresh pair
@@ -168,7 +174,7 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '409':
-          description: Recent concurrent duplicate of a consumed refresh credential; no token is returned and the winning session is preserved
+          description: CONFLICT for a recent concurrent duplicate of a consumed refresh credential, or SESSION_CONTEXT_CHANGED for a nonmatching expected family. No token is returned and no session is retired.
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}

@@ -1,5 +1,5 @@
 import {
-  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentitySessionDenied, isolatedIdentityStorageOrigin, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -19,21 +19,10 @@ const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
-const denied = (cause: unknown) => cause instanceof IdentityClientError && cause.status === 401;
-
-export function isolatedCustomerNativeOrigin(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return ["http:", "https:"].includes(url.protocol) &&
-      ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) &&
-      Boolean(url.port) && raw === url.origin ? raw : null;
-  } catch { return null; }
-}
 
 // Device credential handoff is app-owned; session verification and rotation are Identity-owned.
 export function createCustomerNativeSession(store: Store, rawOrigin: string | null) {
-  const configuredOrigin = isolatedCustomerNativeOrigin(rawOrigin ?? undefined);
+  const configuredOrigin = isolatedIdentityStorageOrigin(rawOrigin);
   let tail: Promise<void> = Promise.resolve();
   function serial<T>(operation: () => Promise<T>): Promise<T> {
     const result = tail.then(operation);
@@ -65,9 +54,6 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     }
     if (pending !== null && !["issuing", "refreshing", "sign-out", "owner-denied"].includes(pending)) throw signOutRequired();
     return { access, refresh, pending, binding };
-  }
-  async function confirm(action: () => Promise<void>) {
-    try { await action(); } catch (cause) { if (!denied(cause)) throw cause; }
   }
   async function mark(marker: "issuing" | "refreshing" | "sign-out" | "owner-denied") {
     await store.put(pendingKey, marker).catch(() => undefined);
@@ -107,28 +93,34 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         if (verified.role !== "customer" || verified.actorId !== binding?.actorId) throw stale();
         active = true;
       } catch (error) {
-        if (!denied(error)) throw error;
+        if (!isIdentitySessionDenied(error)) throw error;
       }
     }
-    if (saved.pending === "sign-out") {
-      let ended = false;
-      if (refresh && binding) {
-        try {
-          await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
-          ended = true;
-        } catch (cause) {
-          if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
-            throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
-          }
-          if (!denied(cause)) throw cause;
+    async function requireUnchanged() {
+      const observed = await snapshot();
+      if (saved.pending !== observed.pending || !sameCredentials(saved, observed)) throw stale();
+      signal.throwIfAborted();
+    }
+    // Every installed recovery marker uses the same scoped retirement.
+    // Only newly received, uninstalled receipts use unbound compensation.
+    await requireUnchanged();
+    let familyEnded = false;
+    if (refresh && binding) {
+      try {
+        await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
+        familyEnded = true;
+      } catch (cause) {
+        if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+          throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
         }
+        if (!isIdentitySessionDenied(cause)) throw cause;
       }
-      if (!ended && active && access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
-    } else {
-      if (refresh) await confirm(() => revokePersistentIdentitySession(owner(), refresh, signal));
-      if (access) await confirm(() => revokeVerifiedIdentitySession(owner(), access, signal));
     }
-    signal.throwIfAborted();
+    if (!familyEnded && active && access) {
+      await requireUnchanged();
+      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    }
+    await requireUnchanged();
     await clear();
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
@@ -170,7 +162,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         final.pending || final.access !== result.bearer || final.binding?.actorId !== actor) throw stale();
       return result;
     } catch (cause) {
-      if (!denied(cause) || signal.aborted) throw cause;
+      if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
       await mark("owner-denied");
       await recover(signal);
       return null;
@@ -225,8 +217,8 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         const receivedRefresh = refresh;
         let confirmed = true;
         try {
-          if (receivedRefresh) await confirm(() => revokePersistentIdentitySession(owner(), receivedRefresh, AbortSignal.timeout(2000)));
-          if (receivedAccess) await confirm(() => revokeVerifiedIdentitySession(owner(), receivedAccess, AbortSignal.timeout(2000)));
+          if (receivedRefresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), receivedRefresh, AbortSignal.timeout(2000)));
+          if (receivedAccess) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), receivedAccess, AbortSignal.timeout(2000)));
         } catch { confirmed = false; }
         if (confirmed && receivedAccess) await clear();
         else if (binding && receivedAccess) {
@@ -255,7 +247,7 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         try {
           const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
           if (verified.role !== "customer" || verified.actorId !== expectedActorId) throw changed();
-        } catch (cause) { if (!denied(cause) || !saved.refresh) throw cause; }
+        } catch (cause) { if (!isIdentitySessionDenied(cause) || !saved.refresh) throw cause; }
       }
       const before = await snapshot();
       if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();

@@ -18,7 +18,7 @@ const ownerPath = "/v1/customers/me/favorite-stores";
 function request(query = "", method = "GET", overrides = {}) {
   return new Request(browser + path + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: `${customerCookieName(cookieOwner())}=${token}`, "X-Customer-Context": actorId,
+    Cookie: `${customerCookieName(cookieOwner())}=${token}|${encodeURIComponent(cookieOwner())}|${encodeURIComponent(actorId)}`, "X-Customer-Context": actorId,
     ...(method === "PUT" ? { Origin: browser } : {}), ...overrides,
   } });
 }
@@ -304,7 +304,7 @@ test("favorite Web context round-trips Unicode and rejects noncanonical context 
     if (url === "/api/customer-auth") return Response.json({ enabled: true, session: current, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } });
     if (typeof url === "string" && url.startsWith(path)) {
       assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
-      return (init.method === "PUT" ? PUT : GET)(request(url.slice(path.length), init.method, init.headers));
+      return (init.method === "PUT" ? PUT : GET)(request(url.slice(path.length), init.method, { ...init.headers, Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(unicode) }));
     }
     return originalFetch(url, init);
   });

@@ -3,7 +3,7 @@ import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, read
 import { isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { exactRecord, fundingIdValid } from "./validation.ts";
+import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
 
 const readBudgetMs = 12_000;
 
@@ -27,10 +27,9 @@ const commandStatuses = [...readStatuses, 409] as const;
 // Construct the URL once from the admitted origin; no caller-supplied object
 // can be coerced again after validation or while serializing Authorization.
 function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
-  const address = typeof origin === "string" &&
-    /^http:\/\/(127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (typeof origin !== "string" || !address || address[0] !== origin ||
-    Number(address[2]) > 65535 || (mode === "finance-command" && address[1] !== "127.0.0.1")) {
+  const address = isolatedWltAddress(origin);
+  if (typeof origin !== "string" || !address ||
+      (mode === "finance-command" && address.host !== "127.0.0.1")) {
     throw new WltReadError(503);
   }
   if (!isIdentityCredential(bearer)) throw new WltReadError(401);
@@ -70,7 +69,8 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
     const agreement = isPublicId(readStore) &&
       (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
        path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
-    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path && !allocation && !agreement) {
+    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path &&
+        path !== wltOperations.getCurrentCaptainPersonalFundingBalance.path && !allocation && !agreement) {
       throw new WltReadError(503);
     }
   } else {

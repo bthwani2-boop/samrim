@@ -12,6 +12,7 @@ A retained deployment requires the separately authorized runtime transition.
 | --- | --- |
 | [runtime.yaml](paths/runtime.yaml) | `GET /health`: scoped read/write database admission and Identity/DSH health; no finance readiness claim |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me`: current Customer posted and available balance |
+| [wallets.yaml](paths/wallets.yaml) | `GET /v1/captains/me/personal-funding`: current Captain posted personal funding only, not spendable coverage or earnings |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me/transactions`: current Customer bounded funding history |
 | [payment-intents.yaml](paths/payment-intents.yaml) | `GET /v1/wallets/me/order-payment-allocations/{checkoutID}`: current Customer exact allocation/release or explicit absence |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | `GET /v1/merchants/stores/{storeID}/commercial-agreement`: current Merchant and DSH-owned Store relation |

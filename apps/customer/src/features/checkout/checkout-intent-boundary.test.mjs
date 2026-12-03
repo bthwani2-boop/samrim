@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { identityOperations } from "@bthwani/identity";
+import { GET as getComposition, POST as postComposition } from "../../../app/api/customer-auth/checkout-composition+api.ts";
 import { GET, POST } from "../../../app/api/customer-auth/checkout-intent+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 
@@ -15,7 +16,7 @@ const query = "?storeId=store-a&operationId=intent-operation";
 function request(method, body = input, extra = {}, search = query) {
   return new Request(browser + path + search, { method, headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "=" + token,
+    Cookie: customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "=" + token + "|" + encodeURIComponent(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "|" + encodeURIComponent(actorId),
     "X-Customer-Context": actorId, ...(method === "POST" ? { "Content-Type": "application/json" } : {}), ...extra,
   }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
 }
@@ -63,6 +64,36 @@ async function check(response, status, value) {
   assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await response.json(), value);
 }
+
+test("multi-store browser commands recover the original children and suppress a post-dispatch logout", async t => {
+  const state = await owners(t, `/v1/customers/me/multi-store-checkouts/${operationId}`);
+  const receiptB = { ...receipt, storeId: "store-b", operationId: "intent-operation-b", checkoutId: "checkout-0123456789abcdef0123456789abcdea" };
+  const composition = { parentCheckoutId: "multi-checkout-00000000000000000000000000000001", actorId, operationId,
+    children: [receipt, receiptB], status: "COMPOSITION_RECORDED" };
+  const children = composition.children.map(({ storeId, operationId }) => ({ storeId, operationId }));
+  const make = (method, body = { children: [...children].reverse() }, search = `?operationId=${operationId}`) =>
+    new Request(`${browser}/api/customer-auth/checkout-composition${search}`, { method, headers: {
+      Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
+      Cookie: `${customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN)}=${token}|${encodeURIComponent(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN)}|${encodeURIComponent(actorId)}`, "X-Customer-Context": actorId,
+      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+    }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
+
+  await check(await postComposition(make("POST", { children: [children[0], children[0]] })), 400, { error: "INVALID_REQUEST" });
+  await check(await getComposition(make("GET", undefined, `?operationId=${operationId}&operationId=other`)), 400, { error: "INVALID_REQUEST" });
+  assert.deepEqual(state.calls, []);
+  state.set(404, { error: "CHECKOUT_COMPOSITION_NOT_FOUND" });
+  await check(await getComposition(make("GET")), 404, { error: "CHECKOUT_COMPOSITION_NOT_FOUND" });
+  state.set(200, composition);
+  await check(await postComposition(make("POST")), 200, composition);
+  await check(await getComposition(make("GET")), 200, composition);
+  assert.deepEqual(state.calls.slice(1), [{ method: "POST", body: { children } }, { method: "GET", body: null }]);
+  state.set(200, { ...composition, children: [receipt, { ...receiptB, operationId: "different-child" }] });
+  await check(await postComposition(make("POST")), 503, { error: "OPERATION_RESULT_UNKNOWN" });
+  state.set(200, composition);
+  state.revoke();
+  await check(await postComposition(make("POST")), 503, { error: "OPERATION_RESULT_UNKNOWN" });
+  await check(await getComposition(make("GET")), 401, { error: "UNAUTHORIZED" });
+});
 test("intent boundary records and recovers the original nonpayable receipt", async t => {
   const state = await owners(t);
   await check(await POST(request("POST")), 200, receipt);

@@ -36,8 +36,8 @@ CREATE VIEW wlt.customer_wallet_balances AS
 SELECT actor_id, balance_yer FROM wlt.wallet_funding_balances
 WHERE beneficiary_role='customer';
 
--- Private owner projection; not a payout entitlement or spendable COD cover.
--- A serving contract and the complete hold/consumption model are separate.
+-- Posted personal funding only; not a payout entitlement or spendable COD cover.
+-- The complete hold/consumption model is separate.
 CREATE VIEW wlt.captain_personal_funding_balances AS
 SELECT actor_id, balance_yer FROM wlt.wallet_funding_balances
 WHERE beneficiary_role='captain';

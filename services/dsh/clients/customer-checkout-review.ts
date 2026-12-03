@@ -296,11 +296,11 @@ export type CustomerCheckoutComposition = Readonly<{
   children: CustomerCheckoutIntentReceipt[]; status: "COMPOSITION_RECORDED";
 }>;
 
-const compositionMaxChildren = 20;
-const compositionMaxBytes = 64 * 1024;
+export const checkoutCompositionMaxChildren = 20;
+export const checkoutCompositionMaxBytes = 64 * 1024;
 
-function compositionSelectors(raw: unknown): CheckoutCompositionChild[] | undefined {
-  const list = ownerList(raw, compositionMaxChildren);
+export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompositionChild[] | undefined {
+  const list = ownerList(raw, checkoutCompositionMaxChildren);
   if (!list || list.length < 2) return undefined;
   const operations = new Set<string>(), stores = new Set<string>();
   const children: CheckoutCompositionChild[] = [];
@@ -323,7 +323,7 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
       value.actorId !== actorId || value.operationId !== operationId || value.status !== "COMPOSITION_RECORDED" ||
       typeof value.parentCheckoutId !== "string" || value.parentCheckoutId.length !== 47 ||
       !/^multi-checkout-[a-f0-9]{32}$/.test(value.parentCheckoutId)) invalid();
-  const rows = ownerList(value.children, compositionMaxChildren);
+  const rows = ownerList(value.children, checkoutCompositionMaxChildren);
   if (!rows || rows.length < 2) invalid();
   const children: CustomerCheckoutIntentReceipt[] = [];
   const operations = new Set<string>(), checkouts = new Set<string>();
@@ -344,11 +344,11 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
 
 export async function recordCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
   operationId: string, selected: readonly CheckoutCompositionChild[], signal?: AbortSignal): Promise<CustomerCheckoutComposition> {
-  const children = compositionSelectors(selected);
+  const children = captureCheckoutCompositionChildren(selected);
   if (!isIdentityActorId(actorId) || !intentOperation(operationId) || !children) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.recordCurrentCustomerCheckoutComposition;
   const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
-    bearer, operation.method, { children }, signal, [200], compositionMaxBytes);
+    bearer, operation.method, { children }, signal, [200], checkoutCompositionMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   try {
     const result = parseCustomerCheckoutComposition(raw, actorId, operationId);
@@ -363,7 +363,7 @@ export async function readCurrentCustomerCheckoutComposition(origin: string, bea
   if (!isIdentityActorId(actorId) || !intentOperation(operationId)) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.readCurrentCustomerCheckoutComposition;
   const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
-    bearer, operation.method, undefined, signal, [200], compositionMaxBytes);
+    bearer, operation.method, undefined, signal, [200], checkoutCompositionMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCheckoutComposition(raw, actorId, operationId);
 }

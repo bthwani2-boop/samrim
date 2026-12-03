@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 type sharedCatalogProduct struct {
@@ -30,20 +30,22 @@ func (g *PostgresStoreGrants) listSharedCatalogProducts(ctx context.Context, act
 	if g == nil || g.db == nil {
 		return page, ErrStoreOwnerUnavailable
 	}
-	ns := pq.QuoteIdentifier(g.schema)
 	tx, err := g.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
+	if err = ownerschema.BindTransaction(ctx, tx, g.schema); err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+ns+".verticals WHERE id=$1)", vertical).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM verticals WHERE id=$1)", vertical).Scan(&exists); err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
 	if !exists {
 		return page, ErrStoreMissing
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT id,name,active FROM "+ns+`.products
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,active FROM products
 		WHERE shared_vertical_id=$1 AND id COLLATE "C">$2 COLLATE "C"
 		ORDER BY id COLLATE "C" LIMIT $3`, vertical, after, categoryPageLimit+1)
 	if err != nil {

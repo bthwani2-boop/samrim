@@ -34,7 +34,7 @@ export async function POST(request: Request): Promise<Response> {
     const input = await readBoundedJSON(request, { direction: "request", signal, maxBytes: customerCheckoutReviewMaxBytes, timeoutMs: 2000 });
     if (!validCustomerCheckoutReviewInput(input)) return reject(400);
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== expected) return reject(403);
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403);
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401);
     signal.throwIfAborted();
     let outcome: { review: Awaited<ReturnType<typeof reviewCurrentCustomerCheckout>>; error: null } |

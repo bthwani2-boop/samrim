@@ -28,7 +28,7 @@ const json = (res, status, body) => {
 function request(route = path, query = "", method = "GET", body, overrides = {}) {
   return new Request(browser + route + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actor),
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actor), "X-Customer-Context": encodeURIComponent(actor),
     ...(method === "PUT" ? { Origin: browser, "Content-Type": "application/json" } : {}), ...overrides,
   }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
@@ -187,7 +187,7 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
       assert.equal(init.headers["X-Customer-Context"], encodeURIComponent(unicode));
       assert.equal(init.headers.Authorization, undefined);
       const target = new URL(url, browser);
-      const outgoing = request(target.pathname, target.search, init.method, init.body ? JSON.parse(init.body) : undefined, init.headers);
+      const outgoing = request(target.pathname, target.search, init.method, init.body ? JSON.parse(init.body) : undefined, { ...init.headers, Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(unicode) });
       if (init.method === "PUT") mutable.label = "Changed after dispatch";
       const reply = await (target.pathname === servicePath ? serviceability : init.method === "PUT" ? PUT : GET)(outgoing);
       if (target.pathname === servicePath) current = { ...current, sessionExpiresAt: new Date(Date.parse(current.sessionExpiresAt) - 30000).toISOString() };

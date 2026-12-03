@@ -1,5 +1,7 @@
 import { identityOperations } from "./generated/identity-operations.ts";
-import { issuedSessionFrom, ownerRequest } from "./transport.ts";
+import { verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
+import { confirmIdentityRevocation, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { IdentityClientError, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds } from "./transport.ts";
 import type { IssuedRoleSession, MerchantAdmission } from "./types.ts";
 
 /** Requires a verified Customer session. Never implies a DSH Store grant. */
@@ -29,4 +31,45 @@ export async function resumeCurrentCustomerCaptainSession(
 ): Promise<IssuedRoleSession> {
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.resumeApprovedCaptainRoleSession.path,
     customerBearer, "POST", 200, signal));
+}
+
+/** Verify the phone proof and exchange only its current Customer actor for
+ * the corresponding Merchant session. This does not grant DSH Store access.
+ * The temporary Customer credential is retired before the receipt is delivered.
+ */
+export async function verifyMerchantAdmission(origin: string, ticket: string, code: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const customer = await verifyCustomerPhoneChallenge(origin, ticket, code, signal);
+  let merchant: string | undefined;
+  let customerRevocationStarted = false;
+  const retire = (bearer: string) => confirmIdentityRevocation(() =>
+    revokeVerifiedIdentitySession(origin, bearer, AbortSignal.timeout(2000)));
+  try {
+    const source = await readVerifiedIdentitySession(origin, customer.accessToken, signal);
+    if (source.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    const issued = await admitCurrentCustomerAsMerchant(origin, customer.accessToken, signal).catch(error => {
+      if (signal.aborted || !(error instanceof IdentityClientError) ||
+          error.status !== 409 || error.code !== "ALREADY_PROVISIONED") throw error;
+      return resumeCurrentCustomerMerchantSession(origin, customer.accessToken, signal);
+    });
+    merchant = issued.accessToken;
+    const session = await readVerifiedIdentitySession(origin, merchant, signal);
+    if (session.role !== "merchant" || session.actorId !== source.actorId) {
+      throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    }
+    const issuedExpiry = sessionExpiryMilliseconds(issued.sessionExpiresAt);
+    const verifiedExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
+    if (issuedExpiry === null || verifiedExpiry === null) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    signal.throwIfAborted();
+    customerRevocationStarted = true;
+    await retire(customer.accessToken);
+    signal.throwIfAborted();
+    if (Math.min(issuedExpiry, verifiedExpiry) <= Date.now()) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    return { bearer: merchant, session: { ...session,
+      sessionExpiresAt: issuedExpiry < verifiedExpiry ? issued.sessionExpiresAt : session.sessionExpiresAt } };
+  } catch (error) {
+    if (merchant !== undefined) await retire(merchant).catch(() => undefined);
+    if (!customerRevocationStarted) await retire(customer.accessToken).catch(() => undefined);
+    throw error;
+  }
 }

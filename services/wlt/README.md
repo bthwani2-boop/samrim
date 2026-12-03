@@ -15,9 +15,10 @@ The [OpenAPI entrypoint](contracts/openapi/wlt.openapi.yaml) defines financial
 reads and transactional commands. The [contract guide](contracts/openapi/README.md)
 and [SDK guide](clients/README.md) identify their admission boundaries.
 
-- The canonical isolated development listener mounts five protected
-  financial reads, development health and three authenticated agreement
-  commands: Finance proposal creation, Merchant consent/refusal and Finance
+- The canonical isolated development listener mounts the protected
+  financial reads and authenticated agreement commands listed in the
+  owner OpenAPI contract, plus development health. The agreement commands
+  cover Finance proposal creation, Merchant consent/refusal and Finance
   approval/rejection. One restricted runtime principal reads projections and
   executes only the two admitted transactional functions. Approval is not
   effective-agreement activation.

@@ -41,7 +41,7 @@ export async function handleCartOwner(request: Request, kind: "GET" | "PUT" | "E
   let dispatched = false;
   try {
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== actor) return reject(403);
+    if (before.actorId !== actor || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403);
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401);
     signal.throwIfAborted();
     dispatched = command !== undefined;

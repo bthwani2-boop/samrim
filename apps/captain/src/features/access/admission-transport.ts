@@ -11,9 +11,9 @@ import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { createCaptainAdmission } from "./captain-admission.ts";
 
-const identityOrigin = isolatedIdentityStorageOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+export const captainIdentityOrigin = isolatedIdentityStorageOrigin(process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const storage = bindIsolatedIdentityStorage(identityOrigin, {
+const storage = bindIsolatedIdentityStorage(captainIdentityOrigin, {
   get: key => SecureStore.getItemAsync(key, options),
   put: (key, value) => SecureStore.setItemAsync(key, value, options),
   remove: key => SecureStore.deleteItemAsync(key, options),
@@ -22,7 +22,7 @@ export const {
   readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode, leaveCaptainAdmission, withVerifiedCaptainOwner,
 } = createCaptainAdmission({
   platform: Platform.OS,
-  identityOrigin: identityOrigin ?? "",
+  identityOrigin: captainIdentityOrigin ?? "",
   dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "",
   identity: {
     admitCurrentCustomerAsCaptain, establishPersistentIdentitySession,

@@ -2,12 +2,14 @@ openapi: 3.1.0
 info:
   title: BThwani WLT API
   version: 0.1.0
-  description: Isolated development projection of posted Customer wallet funding.
+  description: Isolated financial owner API for Customer wallet and allocation readback, Captain personal funding, and commercial agreement review and commands.
 paths:
   /health:
     $ref: './paths/runtime.yaml#/paths/~1health'
   /v1/wallets/me:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me'
+  /v1/captains/me/personal-funding:
+    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding'
   /v1/wallets/me/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me~1transactions'
   /v1/wallets/me/order-payment-allocations/{checkoutID}:
@@ -71,6 +73,16 @@ components:
         availableYer:
           $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Posted funding minus outstanding wallet reservations in the same owner snapshot. Never exceeds balanceYer. Not payment authorization.
+    CaptainPersonalFundingBalance:
+      type: object
+      additionalProperties: false
+      required: [actorId, currency, postedPersonalFundingYer]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        postedPersonalFundingYer:
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
+          description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
     CustomerFundingTransaction:
       type: object
       additionalProperties: false

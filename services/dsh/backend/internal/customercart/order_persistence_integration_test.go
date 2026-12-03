@@ -4,15 +4,167 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/lib/pq"
 )
+
+type orderProofIdentity func() (identityaccess.VerifiedActor, error)
+
+func (resolve orderProofIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	return resolve()
+}
+
+func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer identityaccess.VerifiedActor) {
+	t.Helper()
+	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
+	read := func(actor identityaccess.VerifiedActor, after string, revoke bool, wantStatus int) (body struct {
+		ActorID    string
+		Orders     []struct{ OrderID, StoreID, ConfirmedAt string }
+		NextCursor string
+	}) {
+		t.Helper()
+		calls := 0
+		identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+			calls++
+			if revoke && calls > 1 {
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			}
+			return actor, nil
+		})
+		request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath+after, nil)
+		request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+		response := httptest.NewRecorder()
+		orders.NewCustomerDirectoryHandler(db, schema, identity).ServeHTTP(response, request)
+		if response.Code != wantStatus || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("directory: got %d %s, want %d", response.Code, response.Body, wantStatus)
+		}
+		if wantStatus == 200 {
+			decoder := json.NewDecoder(response.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&body); err != nil || body.ActorID != actor.Subject || body.Orders == nil || calls != 2 {
+				t.Fatalf("directory projection %+v, verification calls %d, %v", body, calls, err)
+			}
+		}
+		return body
+	}
+	first := read(customer, "", false, 200)
+	if len(first.Orders) != 20 || first.NextCursor != id(5) {
+		t.Fatalf("first page: %+v", first)
+	}
+	for index, row := range first.Orders {
+		if row.OrderID != id(24-index) || row.StoreID != "store-a" || row.ConfirmedAt == "" {
+			t.Fatalf("unexpected directory entry %+v at %d", row, index)
+		}
+	}
+	second := read(customer, "?after="+first.NextCursor, false, 200)
+	if len(second.Orders) != 4 || second.Orders[0].OrderID != id(4) || second.Orders[3].OrderID != id(1) || second.NextCursor != "" {
+		t.Fatalf("last page: %+v", second)
+	}
+	foreign := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
+	if empty := read(foreign, "", false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("foreign Customer saw Orders: %+v", empty)
+	}
+	read(foreign, "?after="+id(21), false, 404)
+	// A Customer subject equal to a Store ID never selects the Merchant predicate.
+	storeNamedCustomer := identityaccess.VerifiedActor{Subject: "store-a", Role: identityaccess.CustomerRole}
+	if empty := read(storeNamedCustomer, "", false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("Customer received Store-scoped Orders: %+v", empty)
+	}
+	read(storeNamedCustomer, "?after="+id(21), false, 404)
+	read(customer, "?after="+id(25), false, 404)
+	// A missing but syntactically admitted namespace must not fall back to
+	// any relation visible through the pooled connection's default search path.
+	request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath, nil)
+	request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+	response := httptest.NewRecorder()
+	orders.NewCustomerDirectoryHandler(db, "dsh_test_absent_order_schema", orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+		return customer, nil
+	})).ServeHTTP(response, request)
+	if response.Code != 503 || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing directory namespace admitted: %d %s", response.Code, response.Body)
+	}
+	if again := read(customer, "", false, 200); !reflect.DeepEqual(first, again) {
+		t.Fatalf("directory scope changed after namespace refusal: %+v", again)
+	}
+	read(customer, "?after="+id(21)+"&after="+id(20), false, 400)
+	read(customer, "", true, 401)
+	read(identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, "", false, 403)
+}
+
+func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
+	t.Helper()
+	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
+	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
+	foreign := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
+	for _, tc := range []struct {
+		name, store      string
+		before, after    identityaccess.VerifiedActor
+		revoke, transfer bool
+		status           int
+		code             string
+	}{
+		{"customer", "store-a", customer, customer, false, false, 200, ""},
+		{"merchant", "store-a", merchant, merchant, false, false, 200, ""},
+		{"foreign customer", "store-a", foreign, foreign, false, false, 404, "NOT_FOUND"},
+		{"wrong Store", "store-b", merchant, merchant, false, false, 404, "NOT_FOUND"},
+		{"role changed during read", "store-a", customer, merchant, false, false, 401, "UNAUTHORIZED"},
+		{"revoked during out-of-scope read", "store-a", foreign, foreign, true, false, 401, "UNAUTHORIZED"},
+		{"Store transferred during read", "store-a", merchant, merchant, false, true, 404, "NOT_FOUND"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+				calls++
+				if calls == 1 {
+					return tc.before, nil
+				}
+				if tc.revoke {
+					return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+				}
+				if tc.transfer {
+					update := "UPDATE " + pq.QuoteIdentifier(schema) + ".stores SET owner_actor_id=$1 WHERE id='store-a'"
+					if _, err := db.ExecContext(t.Context(), update, "merchant-new"); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if _, err := db.ExecContext(context.Background(), update, merchant.Subject); err != nil {
+							t.Error(err)
+						}
+					})
+				}
+				return tc.after, nil
+			})
+			mux := http.NewServeMux()
+			mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+			request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
+			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store" || calls != 2 {
+				t.Fatalf("preparation response %d %s, verification calls %d", response.Code, response.Body, calls)
+			}
+			want := map[string]any{"error": tc.code}
+			if tc.status == http.StatusOK {
+				want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
+			}
+			var got map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("preparation payload %v, want %v (%v)", got, want, err)
+			}
+		})
+	}
+}
 
 // The disposable fixture supplies confirmation evidence only to exercise
 // persistence. This is not a checkout, quote, WLT or customer-order proof.
@@ -83,6 +235,20 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			}
 			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: orders.Created, Version: 1})
+			}
+			if i == 0 {
+				t.Run("writable snapshot denied for an Order read", func(t *testing.T) {
+					tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					got, err := orders.ReadProgress(t.Context(), tx, schema, orderID, "store-a", customer)
+					if !errors.Is(err, orders.ErrInvalidCommand) || got != (orders.Progress{}) {
+						t.Fatalf("writable Order read: got %+v %v, want no progress and ErrInvalidCommand", got, err)
+					}
+					t.Log("ORDER_READ_WRITABLE_SNAPSHOT_DENIED")
+				})
 			}
 			foreignCustomer := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
 			operator := identityaccess.VerifiedActor{Subject: "operator-proof", Role: identityaccess.OperatorRole}
@@ -256,6 +422,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 			}
+			verifyPreparationHTTP(t, db, schema, orderID, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 
 			check(run("accept-proof", 1, orders.Accept, orders.AdjustmentsPending), 2, orders.MerchantAccepted, true)
 			checkError(run("repeat-ready", 4, orders.MarkReady, orders.AdjustmentsResolved), orders.ErrTransition)
@@ -283,4 +450,95 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			}
 		})
 	}
+	// One statement supplies the same confirmation time to 21 Orders.
+	// Following a cursor through them must use the Order ID tie breaker.
+	exec(t, "INSERT INTO "+prefix+".checkout_intents(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) "+
+		"SELECT 'checkout-'||lpad(to_hex(n),32,'0'),'directory-proof-'||n,$1,'store-a',1,'MARKETPLACE','SELF','CUSTOMER_PICKUP',$2 FROM generate_series(4,24) n",
+		customer.Subject, make([]byte, 32))
+	exec(t, "INSERT INTO "+prefix+".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest) "+
+		"SELECT checkout_id,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$1,$2 FROM "+prefix+".checkout_intents WHERE actor_id=$3 AND operation_id LIKE 'directory-proof-%'",
+		payload, digest, customer.Subject)
+	verifyOrderDirectoryHTTP(t, db, schema, customer)
+	verifyMerchantOrderDirectoryHTTP(t, db, schema)
+}
+
+func verifyMerchantOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string) {
+	t.Helper()
+	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
+	foreign := identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}
+	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
+	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
+	type entry struct{ OrderID, StoreID, ConfirmedAt string }
+	type page struct {
+		ActorID, StoreID, NextCursor string
+		Orders                       []entry
+	}
+	read := func(actor identityaccess.VerifiedActor, store, query string, revoke, transfer bool, want int) (result page) {
+		t.Helper()
+		calls := 0
+		identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+			calls++
+			if calls == 2 && revoke {
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			}
+			if calls == 2 && transfer {
+				stmt := "UPDATE " + pq.QuoteIdentifier(schema) + ".stores SET owner_actor_id=$1 WHERE id='store-a'"
+				if _, err := db.ExecContext(t.Context(), stmt, "merchant-new"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if _, err := db.ExecContext(context.Background(), stmt, merchant.Subject); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			return actor, nil
+		})
+		mux := http.NewServeMux()
+		mux.Handle(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity))
+		req := httptest.NewRequest(http.MethodGet, "/v1/stores/"+store+"/orders"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != want || res.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("merchant directory %d %s; want %d", res.Code, res.Body, want)
+		}
+		if want == 200 {
+			decoder := json.NewDecoder(res.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&result); err != nil || result.ActorID != actor.Subject || result.StoreID != store || result.Orders == nil || calls != 2 {
+				t.Fatalf("merchant projection %+v calls=%d err=%v", result, calls, err)
+			}
+		} else {
+			var body map[string]string
+			codes := map[int]string{400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND"}
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || len(body) != 1 || body["error"] != codes[want] {
+				t.Fatalf("merchant refusal %s", res.Body)
+			}
+		}
+		return result
+	}
+	first := read(merchant, "store-a", "", false, false, 200)
+	if len(first.Orders) != 20 || first.NextCursor != id(5) {
+		t.Fatalf("merchant first page %+v", first)
+	}
+	for i, row := range first.Orders {
+		if row.OrderID != id(24-i) || row.StoreID != "store-a" || row.ConfirmedAt == "" {
+			t.Fatalf("merchant row %+v", row)
+		}
+	}
+	last := read(merchant, "store-a", "?after="+first.NextCursor, false, false, 200)
+	if len(last.Orders) != 4 || last.Orders[0].OrderID != id(4) || last.Orders[3].OrderID != id(1) || last.NextCursor != "" {
+		t.Fatalf("merchant last page %+v", last)
+	}
+	if empty := read(merchant, "store-b", "", false, false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("unexpected empty store page %+v", empty)
+	}
+	read(merchant, "store-b", "?after="+id(21), false, false, 404)
+	read(foreign, "store-a", "", false, false, 404)
+	read(merchant, "store-unknown", "", false, false, 404)
+	read(customer, "store-a", "", false, false, 403)
+	read(merchant, "store-a", "?after="+id(21)+"&after="+id(20), false, false, 400)
+	read(merchant, "store-a", "", true, false, 401)
+	read(merchant, "store-a", "", false, true, 404)
 }

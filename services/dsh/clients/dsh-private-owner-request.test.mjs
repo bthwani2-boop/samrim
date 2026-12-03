@@ -27,6 +27,47 @@ test("private owner GET network failure stays unavailable, PATCH is unknown with
   assert.deepEqual(calls, ["GET", "PATCH"]);
 });
 
+test("owner-authored read-only POSTs retain the request body and read failure semantics", async t => {
+  const reads = [
+    ["/v1/operators/cities/sanaa/delivery-policy/preview", "code", "OPERATIONAL_POLICY_UNAVAILABLE"],
+    ["/v1/carts/store-a/checkout-review", "error", "OWNER_UNAVAILABLE"],
+  ];
+  let response;
+  let failure;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    calls.push(options);
+    if (failure) throw failure;
+    return response;
+  });
+  for (const [route, field, unavailable] of reads) {
+    const invoke = signal => privateOwnerRequest(origin, route, bearer, "POST", change, signal);
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const before = calls.length;
+    await errorCode(() => invoke(cancelled.signal), 0, "OWNER_RESPONSE_STALE");
+    assert.equal(calls.length, before);
+    failure = new Error("connection lost");
+    await errorCode(invoke, 0, "OWNER_NETWORK_UNAVAILABLE");
+    failure = null;
+    response = json({ [field]: unavailable }, 503);
+    await errorCode(invoke, 503, unavailable);
+    response = new Response("not JSON", { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    await errorCode(invoke, 502, "OWNER_RESPONSE_INVALID");
+    response = json({ admitted: true });
+    assert.deepEqual(await invoke(), { admitted: true });
+    assert.equal(calls.length, before + 4);
+    assert.ok(calls.slice(before).every(call => call.method === "POST" &&
+      JSON.stringify(JSON.parse(call.body)) === JSON.stringify(change)));
+  }
+  const write = () => privateOwnerRequest(origin, "/v1/carts/store-a/checkout-intents/operation-1234", bearer, "POST", change);
+  failure = new Error("connection lost after dispatch");
+  await errorCode(write, 0, "OPERATION_RESULT_UNKNOWN");
+  failure = null;
+  response = json({ error: "OWNER_UNAVAILABLE" }, 503);
+  await errorCode(write, 503, "OPERATION_RESULT_UNKNOWN");
+});
+
 test("private GET aborted before dispatch is stale and never sent", async t => {
   let dispatched = false;
   t.mock.method(globalThis, "fetch", async () => { dispatched = true; return json(); });

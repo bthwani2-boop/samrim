@@ -1,0 +1,144 @@
+import type { MerchantOrderDirectory, OrderPreparation } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
+
+type Target = { kind: "list"; after?: string } | { kind: "detail"; orderId: string; after?: string };
+export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
+type View = { kind: "hidden" | "loading" | "unavailable" } | { kind: "ready"; target: Target; content: OrderContent };
+const hidden: View = Object.freeze({ kind: "hidden" });
+const budgetMs = 20_000;
+
+// Presentation only: Identity and DSH remain responsible for session and Store authorization.
+export function createMerchantOrders(actorId: string, storeId: string, read: (target: Target, signal: AbortSignal) => Promise<OrderContent>) {
+  let binding: { source: MerchantWorkspaceAccess } | undefined;
+  let visit: object | undefined;
+  let view: View = hidden;
+  let validUntil = 0;
+  let generation = 0;
+  let request: AbortController | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const listeners = new Set<() => void>();
+
+  function scope() {
+    const entry = binding?.source.getSnapshot();
+    if (!entry || !merchantWorkspaceAdmitted(entry) || entry.session?.actorId !== actorId ||
+      !entry.standing?.value.stores.some(store => store.id === storeId)) return undefined;
+    return { visit: entry.visit, expiry: identitySessionExpiryMilliseconds(entry.session.sessionExpiresAt) ?? 0 };
+  }
+  function publish(next: View) {
+    view = next;
+    for (const notify of listeners) notify();
+  }
+  function retire() {
+    const retired = ++generation;
+    const previous = request;
+    request = undefined;
+    clearTimeout(timer);
+    timer = undefined;
+    validUntil = 0;
+    previous?.abort();
+    return generation === retired;
+  }
+  function current() {
+    const owner = scope();
+    return owner && owner.visit === visit ? owner : undefined;
+  }
+  function getSnapshot(): View {
+    const owner = current();
+    return owner && (view.kind !== "ready" || Math.min(owner.expiry, validUntil) > Date.now()) ? view : hidden;
+  }
+  function armExpiry(expiry: number) {
+    clearTimeout(timer);
+    validUntil = expiry;
+    timer = setTimeout(() => {
+      retire();
+      publish(hidden);
+    }, Math.min(2_147_483_647, Math.max(0, expiry - Date.now())));
+  }
+  function load(target: Target) {
+    const owner = current();
+    if (!owner) return;
+    if (!retire() || current()?.visit !== owner.visit) return;
+    const controller = new AbortController();
+    request = controller;
+    const deadline = performance.now() + budgetMs;
+    const active = () => request === controller && !controller.signal.aborted && current();
+    timer = setTimeout(() => {
+      if (request !== controller) return;
+      if (retire()) publish(current() ? { kind: "unavailable" } : hidden);
+    }, budgetMs);
+    publish({ kind: "loading" });
+    void (async () => {
+      try {
+        if (!active()) return;
+        const content = await read(target, controller.signal);
+        const latest = active();
+        if (!latest) return;
+        const expiry = Math.min(owner.expiry, latest.expiry);
+        if (performance.now() >= deadline || expiry <= Date.now()) throw new Error("ORDER_READ_EXPIRED");
+        if (target.kind === "list") {
+          if (content.kind !== "list" || content.page.actorId !== actorId || content.page.storeId !== storeId ||
+            content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
+        } else if (content.kind !== "detail" || content.preparation.storeId !== storeId ||
+          content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
+        if (!retire() || current()?.visit !== owner.visit) return;
+        armExpiry(expiry);
+        publish({ kind: "ready", target, content });
+      } catch {
+        if (request !== controller) return;
+        if (retire()) publish(current() ? { kind: "unavailable" } : hidden);
+      }
+    })();
+  }
+  function reconcile() {
+    const owner = scope();
+    if (owner?.visit !== visit) {
+      visit = owner?.visit;
+      if (!retire()) return;
+      publish(hidden);
+      if (owner && current()?.visit === owner.visit && !request) load({ kind: "list" });
+    } else if (owner && view.kind === "ready" && owner.expiry < validUntil) {
+      armExpiry(owner.expiry);
+    }
+  }
+  return {
+    getSnapshot,
+    getServerSnapshot: () => hidden,
+    subscribe(notify: () => void) { listeners.add(notify); return () => { listeners.delete(notify); }; },
+    bindWorkspace(access: MerchantWorkspaceAccess) {
+      if (binding) throw new Error("ORDER_WORKSPACE_ALREADY_BOUND");
+      const owned = { source: access };
+      binding = owned;
+      let unsubscribe: (() => void) | undefined;
+      function stop() {
+        if (binding !== owned) return;
+        binding = undefined;
+        visit = undefined;
+        try { unsubscribe?.(); } finally { if (retire()) publish(hidden); }
+      }
+      try {
+        unsubscribe = access.subscribe(reconcile);
+        reconcile();
+        return stop;
+      } catch (error) {
+        stop();
+        throw error;
+      }
+    },
+    refresh() { load({ kind: "list" }); },
+    next(expected: View) {
+      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list") return;
+      const after = expected.content.page.nextCursor;
+      if (after) load({ kind: "list", after });
+    },
+    open(expected: View, orderId: string) {
+      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list" ||
+        !expected.content.page.orders.some(order => order.orderId === orderId)) return;
+      load({ kind: "detail", orderId, ...(expected.target.after ? { after: expected.target.after } : {}) });
+    },
+    back(expected: View) {
+      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "detail") return;
+      load({ kind: "list", ...(expected.target.after ? { after: expected.target.after } : {}) });
+    },
+  };
+}

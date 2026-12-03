@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,27 +21,102 @@ import (
 // control at a serving provider or a shared development container.
 const isolatedProviderOrigin = "http://127.0.0.1:8080"
 
-func setProviderDelay(t *testing.T, ctx context.Context, delay int) {
+func providerFixtureRequest(t *testing.T, ctx context.Context, method, path string, document any, expected int) []byte {
 	t.Helper()
+	if os.Getenv("WLT_OWNER_TEST_PROVIDER_ORIGIN") != isolatedProviderOrigin {
+		t.Fatal("disposable provider origin not admitted")
+	}
 	client := &http.Client{
 		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
 		Timeout:       3 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	defer client.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, isolatedProviderOrigin+"/__admin/settings",
-		strings.NewReader(fmt.Sprintf(`{"fixedDelay":%d}`, delay)))
+	var input io.Reader
+	if document != nil {
+		body, err := json.Marshal(document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, isolatedProviderOrigin+path, input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	res, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("isolated WireMock settings unavailable: %v", err)
+		t.Fatalf("isolated WireMock fixture unavailable: %v", err)
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("isolated WireMock rejected delay: %d", res.StatusCode)
+	if res.StatusCode != expected {
+		t.Fatalf("isolated WireMock %s %s: status=%d want=%d", method, path, res.StatusCode, expected)
+	}
+	const limit = 64 * 1024
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(body) > limit {
+		t.Fatalf("isolated WireMock response unavailable: %v", err)
+	}
+	return body
+}
+
+func setProviderDelay(t *testing.T, ctx context.Context, delay int) {
+	t.Helper()
+	providerFixtureRequest(t, ctx, http.MethodPost, "/__admin/settings", map[string]int{"fixedDelay": delay}, http.StatusOK)
+}
+
+// Model changes to the existing provider evidence with native WireMock state,
+// not a second provider implementation. Inquiry never advances that state.
+func configureProviderTransition(t *testing.T, ctx context.Context, reference, terminal string) func() {
+	t.Helper()
+	path := "/sandbox/v1/funding/" + reference
+	scenario := "owner-funding-" + reference
+	var evidence map[string]string
+	if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, path, nil, http.StatusOK), &evidence); err != nil ||
+		evidence["reference"] != reference || evidence["status"] != terminal {
+		t.Fatalf("invalid original provider fixture: %s %v", reference, err)
+	}
+	assertState := func(want string) {
+		t.Helper()
+		var current map[string]string
+		if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, path, nil, http.StatusOK), &current); err != nil ||
+			len(current) != len(evidence) || current["status"] != want {
+			t.Fatalf("invalid provider state %s: want=%s err=%v", reference, want, err)
+		}
+		for field, value := range evidence {
+			if field != "status" && current[field] != value {
+				t.Fatalf("provider changed %s under reference %s", field, reference)
+			}
+		}
+	}
+	for _, state := range []string{"Started", terminal} {
+		body := make(map[string]string, len(evidence))
+		for key, value := range evidence {
+			body[key] = value
+		}
+		if state == "Started" {
+			body["status"] = "PENDING"
+		}
+		providerFixtureRequest(t, ctx, http.MethodPost, "/__admin/mappings", map[string]any{
+			"name": scenario + "-" + state, "priority": 1,
+			"scenarioName": scenario, "requiredScenarioState": state,
+			"request": map[string]string{"method": http.MethodGet, "url": path},
+			"response": map[string]any{
+				"status": http.StatusOK, "jsonBody": body,
+				"headers": map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"},
+			},
+		}, http.StatusCreated)
+	}
+	assertState("PENDING")
+	return func() {
+		t.Helper()
+		assertState("PENDING")
+		providerFixtureRequest(t, ctx, http.MethodPut, "/__admin/scenarios/"+scenario+"/state",
+			map[string]string{"state": terminal}, http.StatusOK)
+		assertState(terminal)
 	}
 }
 
@@ -135,6 +209,30 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	}
 	assertJournal(0)
 	assertBalance("41")
+
+	// Repeated inquiries on the same payment must not advance or credit it.
+	// The independent failed payment must not affect the journal or balance.
+	confirm := configureProviderTransition(t, ctx, reference, "SUCCEEDED")
+	fail := configureProviderTransition(t, ctx, "cash-in-failed-01", "FAILED")
+	denyUnconfirmed := func(ref, amount string) {
+		t.Helper()
+		var output strings.Builder
+		if err := run(customerToken, ref, amount, &output); err == nil ||
+			!strings.Contains(err.Error(), "sandbox provider funding not confirmed") || output.Len() != 0 {
+			t.Fatalf("unconfirmed provider evidence yielded a receipt: %s output=%q err=%v", ref, output.String(), err)
+		}
+		assertJournal(0)
+		assertBalance("41")
+	}
+	for range 2 {
+		denyUnconfirmed(reference, "17")
+		denyUnconfirmed("cash-in-failed-01", "11")
+	}
+	fail()
+	denyUnconfirmed("cash-in-failed-01", "11")
+	denyUnconfirmed(reference, "17")
+	confirm()
+	t.Log("WLT_PROVIDER_STATEFUL_PENDING_FAILED_PASS same_reference=true journal=0 balance=41")
 
 	// A real provider response deadline must not create a credit. Restore
 	// the same provider and reconcile the original reference, never a new one.

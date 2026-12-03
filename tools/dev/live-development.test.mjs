@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const script = fileURLToPath(new URL("./live-development.ps1", import.meta.url));
+
+function runPowerShell(body) {
+  const quoted = script.replaceAll("'", "''");
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; . '" + quoted + "'; " + body], {
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("launcher declares the runtime required by native Next link resolution", () => {
+  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();child=$app.ChildScript;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
+  assert.equal(result.parseErrors, 0);
+  assert.equal(result.minimum, "7.2");
+  // This is the application's installed executable on disk, not a root module import.
+  const serverFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js");
+  assert.equal(result.child, realpathSync(serverFile));
+});
+
+test("only missing reverse mappings can be restored; unrelated and conflicting mappings are untouched", () => {
+  const result = runPowerShell(String.raw`$p = @(Get-ReversePlan @('UsbFfs tcp:8081 tcp:8081','UsbFfs tcp:8082 tcp:9999','UsbFfs tcp:9000 tcp:9000') @(8081,8082,8083)); ConvertTo-Json -InputObject $p -Compress`);
+  assert.deepEqual(result, [
+    { Port: 8081, State: "ready" },
+    { Port: 8082, State: "conflict" },
+    { Port: 8083, State: "missing" },
+  ]);
+});
+
+test("Android selection never silently switches to a second device", () => {
+  const result = runPowerShell(String.raw`$lines=@('List of devices attached','first device','second device','third unauthorized'); $results=@((Get-AndroidDevice $lines ''),(Get-AndroidDevice $lines 'second'),(Get-AndroidDevice @('second device') 'first'),(Get-AndroidDevice @('first device','third offline') '')); ConvertTo-Json -InputObject $results -Compress`);
+  assert.deepEqual(result, [null, "second", null, "first"]);
+});
+
+test("Chrome profile resolution selects exactly the configured account and rejects ambiguous or unsafe directories", () => {
+  const result = runPowerShell(String.raw`$cache=[pscustomobject]@{'Default'=[pscustomobject]@{user_name='other@example.test'};'Profile 1'=[pscustomobject]@{user_name='operator@example.test'}}; $selected=Get-ChromeProfileDirectory $cache 'operator@example.test'; $rejected=@(); foreach($account in '','missing@example.test'){try{Get-ChromeProfileDirectory $cache $account | Out-Null; $rejected += $false}catch{$rejected += $true}}; $cache | Add-Member -NotePropertyName 'Profile 2' -NotePropertyValue ([pscustomobject]@{user_name='operator@example.test'}); try{Get-ChromeProfileDirectory $cache 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; $unsafe=[pscustomobject]@{'..Other'=[pscustomobject]@{user_name='operator@example.test'}}; try{Get-ChromeProfileDirectory $unsafe 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; [pscustomobject]@{profile=$selected;rejected=$rejected}|ConvertTo-Json -Compress`);
+  assert.deepEqual(result, { profile: "Profile 1", rejected: [true, true, true, true] });
+});
+
+test("native app admission requires the exact manifest invocation, executable and listener", () => {
+  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[0]; $node='native-node.exe'; $command='node "'+(Join-Path $app.Directory 'node_modules/.bin/../expo/bin/cli')+'" start --dev-client --localhost --port '+$app.Port; $owner=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$command;ProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=10}; $foreign=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $wild=[pscustomobject]@{LocalAddress='0.0.0.0';LocalPort=$app.Port;OwningProcess=10}; $states=@((Get-AppState $app @() @() $node),(Get-AppState $app @($owner) @() $node),(Get-AppState $app @($owner) @($listener) $node),(Get-AppState $app @($owner) @($foreign) $node),(Get-AppState $app @($owner,$owner) @($listener) $node),(Get-AppState $app @($owner) @($wild) $node)); $owner.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($owner) @($listener) $node; $owner.ExecutablePath=$node; foreach($invalid in @(($command+' --host lan'),($command+' --port 9999'),$command.Replace('--localhost','--lan'),$command.Replace(' start ',' start another-project '),($command+' extra-script'))){$owner.CommandLine=$invalid;$states+=Get-AppState $app @($owner) @($listener) $node}; $owner.CommandLine=$command+' --host lan'; $states+=Get-AppState $app @($owner) @() $node; $owner.CommandLine=$command.Replace('node ','node --inspect '); $states+=Get-AppState $app @($owner) @() $node; $states+=Get-AppState $app @($owner) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["missing", "starting", "ready", ...Array(12).fill("conflict")]);
+});
+
+test("Next child listener must be the exact installed server entry and native executable", () => {
+  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[3]; $app | Add-Member -Force -NotePropertyName ChildScript -NotePropertyValue (Join-Path $app.Directory 'node_modules/next/dist/server/lib/start-server.js'); $node='native-node.exe'; $cmd='node "'+(Join-Path $app.Directory 'node_modules/next/dist/bin/next')+'" dev -H 127.0.0.1 -p '+$app.Port; $parent=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$cmd;ProcessId=10}; $childCmd='node "'+$app.ChildScript+'"'; $child=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$childCmd;ProcessId=11;ParentProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $states=@((Get-AppState $app @($parent,$child) @($listener) $node)); $child.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.ExecutablePath=$node; $child.CommandLine=$childCmd+' extra'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine='node "'+(Join-Path $app.Directory 'foreign/next/dist/server/lib/start-server.js')+'"'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine=$childCmd; $child.ParentProcessId=12; $states+=Get-AppState $app @($parent,$child) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["ready", "conflict", "conflict", "conflict", "conflict"]);
+});
+
+test("SSH reuse admits only the documented owner transport and exact listener ownership", () => {
+  const result = runPowerShell(String.raw`$ssh='C:\Windows\System32\OpenSSH\ssh.exe'; $cmd='"'+$ssh+'" -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker'; $owner=[pscustomobject]@{Name='ssh.exe';ExecutablePath=$ssh;CommandLine=$cmd;ProcessId=20}; $listeners=@(3211,3212,3213|ForEach-Object{[pscustomobject]@{LocalPort=$_;LocalAddress='127.0.0.1';OwningProcess=20}}); $states=@((Get-ForwardState @() @() $ssh),(Get-ForwardState @($owner) @() $ssh),(Get-ForwardState @($owner) $listeners $ssh),(Get-ForwardState @($owner) @($listeners[0]) $ssh),(Get-ForwardState @() $listeners $ssh)); $owner.CommandLine=$cmd.Replace('-o ServerAliveInterval=20','-o ConnectTimeout=8 -o ServerAliveInterval=20'); $states += Get-ForwardState @($owner) $listeners $ssh; $owner.CommandLine=$cmd; $owner.ExecutablePath='C:\Other\ssh.exe'; $states += Get-ForwardState @($owner) $listeners $ssh; $owner.ExecutablePath=$ssh; $states += Get-ForwardState @($owner,$owner) $listeners $ssh; $listeners[0].LocalAddress='0.0.0.0'; $states += Get-ForwardState @($owner) $listeners $ssh; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["missing", "starting", "ready", "starting", "conflict", "ready", "conflict", "conflict", "conflict"]);
+});
+
+test("SSH reuse rejects contradictory, duplicate and additional arguments", () => {
+  const result = runPowerShell(String.raw`$ssh='C:\Windows\System32\OpenSSH\ssh.exe'; $cmd='"'+$ssh+'" -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker'; $owner=[pscustomobject]@{Name='ssh.exe';ExecutablePath=$ssh;CommandLine=$cmd;ProcessId=20}; $listeners=@(3211,3212,3213|ForEach-Object{[pscustomobject]@{LocalPort=$_;LocalAddress='127.0.0.1';OwningProcess=20}}); $commands=@($cmd.Replace('StrictHostKeyChecking=yes','StrictHostKeyChecking=no'),$cmd.Replace('-NT','-NT -o StrictHostKeyChecking=no'),$cmd.Replace('-NT','-NT -o BatchMode=no'),$cmd.Replace('-NT','-NT -o StrictHostKeyChecking=yes'),$cmd.Replace('bthwani-docker','-L 127.0.0.1:3214:127.0.0.1:3214 bthwani-docker'),$cmd.Replace('bthwani-docker','-R 9000:127.0.0.1:3211 bthwani-docker'),$cmd.Replace('-L ','-l '),($cmd+' ignored-command')); $states=@(foreach($command in $commands){$owner.CommandLine=$command; Get-ForwardState @($owner) $listeners $ssh}); ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, Array(8).fill("conflict"));
+});
+
+test("SSH refuses ambiguous forwarding before a selected listener binds", () => {
+  const result = runPowerShell(`$ssh='ssh.exe'; $owner=[pscustomobject]@{Name='ssh.exe';ExecutablePath=$ssh;CommandLine='';ProcessId=20}; $commands=@('ssh.exe -NT -L 127.0.0.1:3211:127.0.0.1:9999 bthwani-docker','ssh.exe -NT -L 0.0.0.0:3212:127.0.0.1:3212 bthwani-docker','ssh.exe -NT -L 127.0.0.1:4321:127.0.0.1:4321 bthwani-docker'); $states=@(foreach($command in $commands){$owner.CommandLine=$command; Get-ForwardState @($owner) @() $ssh}); ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["conflict", "conflict", "missing"]);
+});

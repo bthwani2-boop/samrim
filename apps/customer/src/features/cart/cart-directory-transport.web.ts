@@ -3,6 +3,8 @@ import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
+export const cartDirectoryConfigured = true;
+
 export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
   readCustomerAdmission,
   async (before, after, signal, verify, ensureCurrent) => {

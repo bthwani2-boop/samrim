@@ -1,0 +1,26 @@
+{
+  "name": "sandbox receipt-merchant-paid-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/receipts/receipt-merchant-paid-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "receipt-merchant-paid-01",
+      "operation": "MERCHANT_PAYOUT",
+      "operationId": "synthetic-merchant-paid-01",
+      "beneficiaryId": "merchant-01",
+      "destinationId": "destination-merchant-01",
+      "amountYer": "105",
+      "currency": "YER",
+      "feeYer": "0",
+      "status": "SUCCEEDED"
+    }
+  }
+}

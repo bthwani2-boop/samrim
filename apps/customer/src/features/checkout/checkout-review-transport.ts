@@ -1,12 +1,12 @@
-import { type CustomerCheckoutReviewInput, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
+import { type CustomerCheckoutReviewInput, isolatedNativeDshOrigin, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
 import { isDevice } from "expo-device";
 import { Platform } from "react-native";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { type CheckoutReviewOwnerOutcome, checkoutOwnerOrigin, checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read";
+import { type CheckoutReviewOwnerOutcome, checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read";
 
 export function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) {
   return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
-    const origin = checkoutOwnerOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
+    const origin = isolatedNativeDshOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
       process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
     if (!origin) return { kind: "unavailable" };
     const result = await withVerifiedNativeCustomerRead(lifetime, async bearer => {

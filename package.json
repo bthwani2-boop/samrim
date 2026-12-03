@@ -9,7 +9,7 @@
     "pnpm": "12.15.0"
   },
   "scripts": {
-    "dev": "pnpm -r --filter \"./apps/*\" --parallel --no-bail run dev",
+    "dev": "pwsh -NoProfile -File tools/dev/live-development.ps1",
     "check:workspace": "node tools/dev/verify-workspace.mjs",
     "check:coverage": "node tools/dev/run-coverage.mjs",
     "check:contracts": "node tools/dev/generate-openapi-operations.mjs --check && redocly lint --extends spec services/identity/contracts/openapi/identity.openapi.yaml services/dsh/contracts/openapi/dsh.openapi.yaml services/wlt/contracts/openapi/wlt.openapi.yaml",

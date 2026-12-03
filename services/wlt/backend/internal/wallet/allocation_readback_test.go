@@ -108,7 +108,7 @@ func TestAllocationReadbackAdmitsOnlyExactOwnerEvidence(t *testing.T) {
 					t.Error("read scope changed")
 				}
 				return expected, nil
-			}, false)
+			}, nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -2,7 +2,6 @@ import * as dsh from "@bthwani/dsh";
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
 import { prepareMerchantAgreementDecision, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, WltDecisionError, WltReadError } from "@bthwani/wlt";
-import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
 import { confirmMerchantPublicVisibility } from "../../src/features/stores/merchant-public-link-proof.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -24,16 +23,17 @@ function loopback(raw: string | undefined): string | null {
   try {
     const url = new URL(raw);
     return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) &&
-      url.port && raw === url.origin ? raw : null;
+      Number(url.port) > 0 && raw === url.origin ? raw : null;
   } catch { return null; }
 }
 function config(): Config | null {
   if (process.env.BTHWANI_ISOLATED_TEST_MODE !== "true") return null;
-  const browser = loopback(process.env.BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN);
-  const owner = loopback(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  const origins = identity.isolatedIdentityBrowserOrigins(process.env.BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN,
+    process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  if (!origins) return null;
+  const { browser, identity: owner } = origins;
   const dshOrigin = loopback(process.env.BTHWANI_ISOLATED_DSH_ORIGIN);
   const wltOrigin = loopback(process.env.BTHWANI_ISOLATED_WLT_ORIGIN);
-  if (!browser || !owner || new URL(browser).port === new URL(owner).port) return null;
   const ports = new Set([new URL(browser).port, new URL(owner).port]);
   const commerce = dshOrigin && !ports.has(new URL(dshOrigin).port) ? dshOrigin : null;
   if (commerce) ports.add(new URL(commerce).port);
@@ -53,33 +53,6 @@ function trusted(request: Request, target: Config, method: Method): boolean {
       !["Forwarded", "Authorization", "X-Actor-Id", "X-Role", "X-Operator-Role"].some(name => request.headers.has(name));
   } catch { return false; }
 }
-// The header and bound cookies carry the same opaque actor representation.
-// The decoded expectation never grants authority: current() checks Identity.
-function decodeMerchantActor(encoded: string): string | null {
-  try {
-    const actor = decodeURIComponent(encoded);
-    if (!identity.isIdentityActorId(actor) || encodeURIComponent(actor) !== encoded) return null;
-    return actor;
-  } catch {
-    return null;
-  }
-}
-
-/** One cookie per opaque credential, with its local origin/actor binding.
- * The binding is not authorization: Identity must confirm the same actor.
- * Preserve ambiguous legacy credentials without forwarding or clearing them.
- */
-function boundCredential(value: string, target: Config): { token: string; actorId: string } | null {
-  const fields = value.split("|");
-  const [token, encodedOrigin, encodedActor] = fields;
-  if (fields.length !== 3 || !identity.isIdentityCredential(token) || !encodedOrigin || !encodedActor) return null;
-  try {
-    const origin = decodeURIComponent(encodedOrigin);
-    const actorId = decodeMerchantActor(encodedActor);
-    if (origin !== target.identity || encodeURIComponent(origin) !== encodedOrigin || !actorId) return null;
-    return { token, actorId };
-  } catch { return null; }
-}
 function cookies(request: Request, target: Config): Cookies | null {
   const accessCookie = accessCookieName(target), refreshCookie = refreshCookieName(target);
   const raw = request.headers.get("Cookie") ?? "";
@@ -89,7 +62,7 @@ function cookies(request: Request, target: Config): Cookies | null {
     const index = field.indexOf("=");
     const name = (index < 0 ? field : field.slice(0, index)).trim();
     if (name !== accessCookie && name !== refreshCookie) continue;
-    const value = boundCredential(index < 0 ? "" : field.slice(index + 1).trim(), target);
+    const value = identity.parseIsolatedIdentityCookieCredential(index < 0 ? "" : field.slice(index + 1).trim(), target.identity);
     if (values.has(name) || !value) return null;
     values.set(name, value);
   }
@@ -104,9 +77,8 @@ function cookie(name: string, value: string, lifetime: number) {
   return name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Strict; Max-Age=" + lifetime;
 }
 function credentials(response: Response, target: Config, session?: Session, bearer = "", grant?: Grant) {
-  const binding = target && session ? "|" + encodeURIComponent(target.identity) + "|" + encodeURIComponent(session.actorId) : "";
-  response.headers.append("Set-Cookie", cookie(accessCookieName(target), bearer ? bearer + binding : "", session ? seconds(session.sessionExpiresAt) : 0));
-  response.headers.append("Set-Cookie", cookie(refreshCookieName(target), grant ? grant.refreshToken + binding : "", grant ? seconds(grant.refreshExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(accessCookieName(target), bearer && session ? identity.encodeIsolatedIdentityCookieCredential(target.identity, bearer, session.actorId) : "", session ? seconds(session.sessionExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(refreshCookieName(target), grant && session ? identity.encodeIsolatedIdentityCookieCredential(target.identity, grant.refreshToken, session.actorId) : "", grant ? seconds(grant.refreshExpiresAt) : 0));
   return response;
 }
 function sessionReceipt(target: Config, session: Session, bearer: string, grant: Grant, login: boolean) {
@@ -165,7 +137,7 @@ async function observe(target: Config, saved: Cookies, signal: AbortSignal) {
     const session = await current(target, saved.access, signal, saved.actorId);
     return json(state(true, session, Boolean(saved.refresh) && seconds(session.sessionExpiresAt) <= 120));
   } catch (error) {
-    if (revoked(error)) return json(state(true, null, true));
+    if (identity.isIdentitySessionDenied(error)) return json(state(true, null, true));
     throw error;
   }
 }
@@ -173,15 +145,17 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
   let before: Session | null = null;
   if (saved.access) {
     try { before = await current(target, saved.access, signal, saved.actorId); }
-    catch (error) { if (!revoked(error)) throw error; }
+    catch (error) { if (!identity.isIdentitySessionDenied(error)) throw error; }
   }
   if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)), target);
   if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
   signal.throwIfAborted();
+  if (!saved.actorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
   let rotated: identity.RotatedIdentitySession;
-  try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
+  try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh, undefined, { actorId: saved.actorId, role: "merchant" }); }
   catch (error) {
-    if (revoked(error)) return credentials(json(state(true, null)), target);
+    if (error instanceof identity.IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") return failure("MERCHANT_CONTEXT_CHANGED", 409);
+    if (identity.isIdentitySessionDenied(error)) return credentials(json(state(true, null)), target);
     throw error;
   }
   try {
@@ -212,12 +186,25 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
         const verified = await current(target, access, signal, actorId);
         if (expectedActorId === null || verified.actorId !== expectedActorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
       } catch (error) {
-        if (expectedActorId !== null || !revoked(error)) throw error;
+        if (expectedActorId !== null || !identity.isIdentitySessionDenied(error)) throw error;
       }
     }
     signal.throwIfAborted();
-    if (refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
-    if (access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
+    // A local binding is an expectation, not authority over a refresh family.
+    // Identity checks the role and actor atomically with family retirement.
+    let familyEnded = false;
+    if (refresh && actorId) {
+      try {
+        await identity.revokePersistentIdentitySession(target.identity, refresh, signal, { actorId, role: "merchant" });
+        familyEnded = true;
+      } catch (error) {
+        if (error instanceof identity.IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") {
+          return failure("MERCHANT_CONTEXT_CHANGED", 409);
+        }
+        if (!identity.isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    if (!familyEnded && access) await identity.confirmIdentityRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
     return credentials(new Response(null, { status: 204, headers }), target);
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
@@ -231,7 +218,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
   if (!exact(input, ["ticket", "code"]) || typeof input.ticket !== "string" || typeof input.code !== "string") {
     return failure("INVALID_REQUEST", 400);
   }
-  const issued = await verifyMerchantAdmission(target.identity, input.ticket, input.code, signal);
+  const issued = await identity.verifyMerchantAdmission(target.identity, input.ticket, input.code, signal);
   let grant: Grant | undefined;
   try {
     grant = await identity.establishPersistentIdentitySession(target.identity, issued.bearer, signal);
@@ -429,7 +416,7 @@ async function serve(request: Request, method: Method): Promise<Response> {
       if (url.search === "?recovery=installed" && encoded === null) {
         return await sessionRequest(request, method, target, saved, signal, null);
       }
-      const actor = q.size === 0 && encoded !== null ? decodeMerchantActor(encoded) : null;
+      const actor = q.size === 0 && encoded !== null ? identity.parseIdentityActorExpectation(encoded) : null;
       if (!actor) return failure("INVALID_REQUEST", 400);
       return await sessionRequest(request, method, target, saved, signal, actor);
     }
@@ -442,7 +429,7 @@ async function serve(request: Request, method: Method): Promise<Response> {
     const encodedActor = request.headers.get("X-Merchant-Context");
     if (!saved.access) return failure("UNAUTHORIZED", 401);
     if (!encodedActor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
-    const actor = decodeMerchantActor(encodedActor);
+    const actor = identity.parseIdentityActorExpectation(encodedActor);
     if (!actor) return failure("INVALID_REQUEST", 400);
     const withoutBody = method === "GET" || (op === "import" && method === "PATCH");
     if (withoutBody && !await noBody(request)) return failure("INVALID_REQUEST", 400);

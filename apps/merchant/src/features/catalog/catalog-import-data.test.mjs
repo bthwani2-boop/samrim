@@ -338,3 +338,35 @@ test("owner preview rejects malformed records and does not admit a mutable draft
   assert.equal(result[0].editableDraft?.draftVersion,1);
   await assert.rejects(run(async () => ({actorId:"merchant-a",storeId:"store-a",items:[{id:"of-a",storeId:"store-a",name:"قهوة"}]})), /CATALOG_EXPORT_SCOPE/);
 });
+
+test("raw CSV identity must fit the import contract before a row can be reviewed", async () => {
+  const { buildImportManifest } = await import("./catalog-import-data.ts");
+  const { validMerchantCatalogImportChange } = await import("@bthwani/dsh");
+  const longName = "Rice" + "\u00a0".repeat(2050);
+  const rows = previewCatalogCsv(header + longName + ",1,0\nTea,2,0");
+  assert.deepEqual(rows.map(row => row.reason), ["invalid", "owner-review"]);
+  const reviewed = await reviewCatalogImportRows(rows, "merchant-a", "store-a",
+    new AbortController().signal, async () => ({
+      actorId: "merchant-a", storeId: "store-a", items: [catalogOffer("of-tea", "Tea")],
+    }));
+  const manifest = buildImportManifest(reviewed, "a".repeat(64), new Set([2, 3]));
+  assert.equal(manifest.rows[0].sourceIssue, "INVALID_ROW");
+  assert.equal(manifest.rows[0].offerId, undefined);
+  assert.equal(manifest.rows[1].offerId, "of-tea");
+  assert.equal(validMerchantCatalogImportChange(manifest), true);
+});
+
+test("raw name boundary uses UTF-8 bytes and retains valid source spelling", async () => {
+  const { buildImportManifest } = await import("./catalog-import-data.ts");
+  const { validMerchantCatalogImportChange } = await import("@bthwani/dsh");
+  const name = "Rice" + "\u00a0".repeat(2046);
+  const rows = previewCatalogCsv(header + name + ",1,0\n" + name + "\u00a0,1,0\nTea,2,0");
+  assert.deepEqual(rows.map(row => row.reason), ["owner-review", "invalid", "owner-review"]);
+  const manifest = buildImportManifest(rows, "a".repeat(64), new Set());
+  assert.equal(manifest.rows[0].name, name);
+  assert.equal(manifest.rows[1].name, "");
+  assert.equal(validMerchantCatalogImportChange(manifest), true);
+  const malformed = buildImportManifest([{ row: 2, name: "\ud800", priceYer: "1", stockUnits: "0", reason: "invalid" }], "a".repeat(64), new Set());
+  assert.equal(malformed.rows[0].name, "");
+  assert.equal(validMerchantCatalogImportChange(malformed), true);
+});

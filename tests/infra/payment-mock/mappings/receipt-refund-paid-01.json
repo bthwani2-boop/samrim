@@ -1,0 +1,27 @@
+{
+  "name": "sandbox receipt-refund-paid-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/receipts/receipt-refund-paid-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "receipt-refund-paid-01",
+      "operation": "CUSTOMER_REFUND",
+      "operationId": "synthetic-refund-paid-01",
+      "beneficiaryId": "customer-01",
+      "destinationId": "destination-customer-01",
+      "amountYer": "22",
+      "currency": "YER",
+      "feeYer": "0",
+      "status": "SUCCEEDED",
+      "originalReference": "synthetic-original-refund-paid-01"
+    }
+  }
+}

@@ -20,6 +20,7 @@
     "@bthwani/dsh": "workspace:*",
     "@bthwani/identity": "workspace:*",
     "@bthwani/tamagui-config": "workspace:*",
+    "@bthwani/wlt": "workspace:*",
     "@expo/ui": "58.0.30",
     "expo": "58.1.0",
     "expo-asset": "58.0.21",

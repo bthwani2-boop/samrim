@@ -7,7 +7,7 @@ import { ownerRecord } from "./owner-data.ts";
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
 type Operation = keyof typeof dshOperations;
-type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true }>;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true; readOnlyPost?: true }>;
 
 const storeCommon = {
   401: ["UNAUTHENTICATED"],
@@ -42,6 +42,10 @@ const customerWrite = { field: "error", statuses: {
 } } satisfies FailurePolicy;
 const merchandiseConflict = ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE"] as const;
 const cartRead: FailurePolicy = { ...customerRead, failureByteLimit: 4096 };
+const orderRead: FailurePolicy = { field: "error", statuses: {
+  400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 404: ["NOT_FOUND"],
+  405: ["METHOD_NOT_ALLOWED"], 503: ["OWNER_UNAVAILABLE"],
+} };
 const captainRead: FailurePolicy = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 503: ["OWNER_UNAVAILABLE"],
 } };
@@ -60,7 +64,7 @@ const failurePolicies = {
   listCityStoreOperationalPolicyHistory: storeRead,
   replaceCityStoreOperationalPolicy: cityWrite,
   getCityDeliveryPolicy: storeRead,
-  previewCityDeliveryPolicy: { field: "code", statuses: { ...storeRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT"] } },
+  previewCityDeliveryPolicy: { readOnlyPost: true, field: "code", statuses: { ...storeRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT"] } },
   replaceCityDeliveryPolicy: cityWrite,
   getCityFulfillmentPolicy: storeRead,
   replaceCityFulfillmentPolicy: cityWrite,
@@ -108,10 +112,13 @@ const failurePolicies = {
   saveCurrentCustomerAddress: { ...customerWrite, statuses: { ...customerWrite.statuses, 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
   evaluateCurrentCustomerDeliveryAddress: customerRead,
   listCurrentCustomerCarts: customerRead,
+  listCurrentCustomerOrders: orderRead,
+  listCurrentMerchantStoreOrders: orderRead,
+  readOrderPreparation: orderRead,
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },
-  reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
+  reviewCurrentCustomerCheckout: { readOnlyPost: true, field: "error", statuses: { ...customerRead.statuses, 409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
   recordCurrentCustomerCheckoutIntent: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503],
     409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "CHECKOUT_INTENT_CONFLICT"] } },
   recordCurrentCustomerCheckoutComposition: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503], 409: ["CHECKOUT_COMPOSITION_CONFLICT"] } },
@@ -169,16 +176,18 @@ export async function privateOwnerRequest(
   if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
-  const mutating = method !== "GET";
-  const hasBody = mutating && change !== undefined;
+  const url = endpoint(baseUrl, path);
+  const policy = admitPrivateOperation(url, method);
+  // POST can carry read-only owner input. Only a contracted state-changing
+  // operation can have an unknown mutation outcome.
+  const mutating = method !== "GET" && !(method === "POST" && policy.readOnlyPost);
+  const hasBody = method !== "GET" && change !== undefined;
   const stale = () => {
     if (signal?.aborted) {
       throw new DshPublicError(0, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     }
   };
   const invalid = () => new DshPublicError(502, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
-  const url = endpoint(baseUrl, path);
-  const policy = admitPrivateOperation(url, method);
   stale();
 
   let response: Response;

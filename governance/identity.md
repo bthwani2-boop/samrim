@@ -48,6 +48,8 @@ Policy mutation requires a current Identity-authenticated Operator, platform_pol
 
 ## Finite Operator workspace permissions and session hardening
 
+For the explicitly admitted isolated development owner, the original bootstrapped Operator's newly issued persistent session family has a 24-hour idle and absolute limit, measured by Identity from issuance. Renewal keeps the original absolute deadline and the existing short-lived access credential. Ordinary Operators retain their existing shorter limits; other roles are unchanged. Do not extend existing family absolute deadlines, revive expired/revoked credentials, disable revocation, or transfer the development policy to production.
+
 The original bootstrapped Operator is the access administrator and holds the registered scopes. New Operators receive no automatic workspace permission. Only that original active Operator can grant or revoke a registered scope to another currently enabled Operator, with attributable reason, expected version, durable audit and invalidation of affected sessions. Use the current HR request's selected subset for admission review; preserve unrelated permissions and govern subsequent changes through canonical access administration. No scope delegates this administrative power; role alone grants no blanket authority. Verify effective current permission for the relevant authenticated session, not a cached menu or permission read.
 
 | Scope | Bounded authority |

@@ -66,6 +66,10 @@ paths:
       responses:
         '200':
           description: Current DSH approved Offer page; not a quote or checkout authorization
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/OfferPage' }
@@ -126,6 +130,7 @@ paths:
           description: Current YER merchandise subtotal for the specified quantity
           headers:
             Cache-Control:
+              required: true
               schema: { type: string, const: no-store }
           content:
             application/json:
@@ -136,6 +141,10 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/NotFound'
         '409':
           description: Quantity exceeds currently available units for the visible Offer
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
           content:
             application/json:
               schema:

@@ -1,10 +1,14 @@
 import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { type CheckoutReviewConflict, checkoutReviewFailure } from "./checkout-review-read.ts";
 
+type SelectionConflict = { kind: "selection-conflict"; code: CheckoutReviewConflict | "ADDRESS_UNSERVICEABLE" };
 type IntentOutcome = { kind: "recorded"; receipt: CustomerCheckoutIntentReceipt } |
   { kind: "directory"; page: CustomerCheckoutIntentPage } |
+  SelectionConflict |
   { kind: "not-found" | "conflict" | "unavailable" | "signed-out" };
 export type CheckoutIntentState = { kind: "recorded"; receipt: CustomerCheckoutIntentReceipt; expiresAt: number } |
+  (SelectionConflict & { expiresAt: number }) |
   { kind: "not-found" | "conflict"; expiresAt: number } |
   { kind: "unknown" | "unavailable" | "signed-out" };
 export type CheckoutIntentDirectoryState = { kind: "directory"; page: CustomerCheckoutIntentPage; expiresAt: number } |
@@ -18,6 +22,9 @@ export function intentFailure(error: unknown): IntentOutcome {
   if (error instanceof DshPublicError) {
     if (error.status === 404 && error.code === "CHECKOUT_INTENT_NOT_FOUND") return { kind: "not-found" };
     if (error.status === 409 && error.code === "CHECKOUT_INTENT_CONFLICT") return { kind: "conflict" };
+    if (error.status === 409 && error.code === "ADDRESS_UNSERVICEABLE") return { kind: "selection-conflict", code: error.code };
+    const conflict = checkoutReviewFailure(error);
+    if (conflict.kind === "conflict") return { kind: "selection-conflict", code: conflict.code };
   }
   return { kind: "unavailable" };
 }
@@ -62,6 +69,7 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
           return { kind: "recorded", receipt, expiresAt };
         }
         if (outcome.kind === "conflict" && dispatched) return { kind: "conflict", expiresAt };
+        if (outcome.kind === "selection-conflict" && dispatched) return { ...outcome, expiresAt };
         if (outcome.kind === "not-found" && submitted === undefined) return { kind: "not-found", expiresAt };
         return uncertain();
       });

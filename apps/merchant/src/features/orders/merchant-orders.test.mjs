@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createMerchantOrders } from "./merchant-orders.ts";
+
+const id = "order-" + "a".repeat(32);
+const other = "order-" + "b".repeat(32);
+function fixture() {
+  const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
+  const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
+    standing: { session, value: { actorId: session.actorId, stores: [{ id: "store-a" }] } } };
+  let state = { ...admitted, foreground: false };
+  const listeners = new Set();
+  const source = { getSnapshot: () => state, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
+  const calls = [];
+  const owner = createMerchantOrders("actor-a", "store-a", (target, signal) =>
+    new Promise((resolve, reject) => calls.push({ target, signal, resolve, reject })));
+  const close = owner.bindWorkspace(source);
+  return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
+}
+const page = (orders = [id], cursor = id) => ({ kind: "list", page: {
+  actorId: "actor-a", storeId: "store-a", orders: orders.map(orderId => ({ orderId, storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" })),
+  ...(cursor ? { nextCursor: cursor } : {}),
+} });
+const detail = (orderId = id) => ({ kind: "detail", preparation: {
+  orderId, storeId: "store-a", fulfillmentMode: "CUSTOMER_PICKUP", stage: "CREATED", version: 1,
+} });
+const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test("selected Store owner reads, pagination, detail and return use only verified current results", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  const observed = [];
+  const off = owner.subscribe(() => observed.push(owner.getSnapshot().kind)); t.after(off);
+  assert.equal(owner.getServerSnapshot().kind, "hidden");
+  owner.refresh();
+  assert.equal(calls.length, 0);
+  f.publish(admitted);
+  assert.deepEqual(calls[0].target, { kind: "list" });
+  assert.equal(owner.getSnapshot().kind, "loading");
+  calls[0].resolve(page()); await settle();
+  const first = owner.getSnapshot();
+  assert.equal(first.kind, "ready");
+  owner.open(first, other);
+  assert.equal(calls.length, 1);
+  owner.next(first);
+  assert.deepEqual(calls[1].target, { kind: "list", after: id });
+  owner.open(first, id);
+  assert.equal(calls.length, 2);
+  calls[1].resolve(page([other], null)); await settle();
+  const second = owner.getSnapshot();
+  owner.next(second); assert.equal(calls.length, 2);
+  owner.open(second, other);
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, after: id });
+  calls[2].resolve(detail(other)); await settle();
+  const selected = owner.getSnapshot();
+  assert.equal(selected.content.preparation.orderId, other);
+  owner.back(selected);
+  assert.deepEqual(calls[3].target, { kind: "list", after: id });
+  calls[3].resolve(page([], null)); await settle();
+  assert.equal(owner.getSnapshot().content.page.orders.length, 0);
+  assert.ok(observed.includes("loading"));
+  assert.ok(observed.includes("ready"));
+});
+
+test("revocation, visit replacement, foreground loss and disposal retire late reads", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  f.publish({ ...admitted, foreground: false });
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].resolve(page()); await settle();
+  assert.equal(owner.getSnapshot().kind, "hidden");
+  f.publish({ ...admitted, visit: {} });
+  assert.equal(calls.length, 2);
+  f.publish({ ...admitted, standing: { ...admitted.standing, value: { actorId: "actor-a", stores: [] } } });
+  assert.equal(calls[1].signal.aborted, true);
+  calls[1].resolve(page()); await settle();
+  assert.equal(owner.getSnapshot().kind, "hidden");
+  f.publish(admitted);
+  assert.equal(calls.length, 3);
+  f.close();
+  assert.equal(calls[2].signal.aborted, true);
+  assert.equal(f.listeners.size, 0);
+  calls[2].resolve(page()); await settle();
+  assert.equal(owner.getSnapshot().kind, "hidden");
+});
+
+test("wrong actor, store, row and detail are refused; network failure is not an empty directory", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  for (const [index, invalid] of [
+    { kind: "list", page: { ...page().page, actorId: "actor-b" } },
+    { kind: "list", page: { ...page().page, storeId: "store-b" } },
+    { kind: "list", page: { ...page().page, orders: [{ ...page().page.orders[0], storeId: "store-b" }] } },
+    detail(),
+  ].entries()) {
+    calls[index].resolve(invalid); await settle();
+    assert.equal(owner.getSnapshot().kind, "unavailable");
+    owner.refresh();
+  }
+  calls[4].reject(new Error("404")); await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  owner.refresh();
+  calls[5].resolve(page()); await settle();
+  owner.open(owner.getSnapshot(), id);
+  calls[6].resolve(detail(other)); await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  owner.refresh();
+  calls[7].resolve(page()); await settle();
+  owner.open(owner.getSnapshot(), id);
+  calls[8].resolve({ kind: "detail", preparation: { ...detail().preparation, storeId: "store-b" } }); await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+});
+
+test("request timeout hides noncooperative results and permits a fresh owner read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  t.mock.timers.tick(20000);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  owner.refresh();
+  calls[0].resolve(page()); await settle();
+  assert.equal(owner.getSnapshot().kind, "loading");
+  calls[1].resolve(page([], null)); await settle();
+  assert.equal(owner.getSnapshot().kind, "ready");
+  t.mock.timers.tick(100001);
+  assert.equal(owner.getSnapshot().kind, "hidden");
+});
+test("shortened session expiry immediately bounds previously verified data", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  const session = { ...f.admitted.session, sessionExpiresAt: new Date(Date.now() + 1000).toISOString() };
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  t.mock.timers.tick(1001);
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  f.owner.next(f.owner.getSnapshot());
+  f.owner.back(f.owner.getSnapshot());
+  assert.equal(f.calls.length, 1);
+});
+
+test("old Store view cannot open a detail after a replacement visit", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  const old = f.owner.getSnapshot();
+  f.publish({ ...f.admitted, visit: {} });
+  f.owner.open(old, id);
+  f.owner.back(old);
+  assert.equal(f.calls.length, 2);
+  f.calls[1].resolve(page([], null)); await settle();
+  assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
+});
+test("subscription failure, rebind and obsolete cleanup fail closed", async t => {
+  const f = fixture(); t.after(f.close);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /ALREADY_BOUND/);
+  f.close();
+  assert.throws(() => f.owner.bindWorkspace({ ...f.source, subscribe() { throw new Error("subscribe"); } }), /subscribe/);
+  const close = f.owner.bindWorkspace(f.source); t.after(close);
+  f.publish(f.admitted);
+  f.close();
+  assert.equal(f.listeners.size, 1);
+  f.calls[0].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  f.owner.back(f.owner.getSnapshot());
+  f.owner.open(f.owner.getSnapshot(), id);
+  assert.deepEqual(f.calls[1].target, { kind: "detail", orderId: id });
+  f.calls[1].resolve(detail()); await settle();
+  f.owner.next(f.owner.getSnapshot());
+  f.owner.open(f.owner.getSnapshot(), id);
+  f.owner.back(f.owner.getSnapshot());
+  assert.deepEqual(f.calls[2].target, { kind: "list" });
+});
+
+test("a reentrant abort cannot supersede the replacement visit", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].signal.addEventListener("abort", () => f.publish({ ...f.admitted, visit: {} }));
+  f.owner.refresh();
+  assert.equal(f.calls.length, 2);
+  f.calls[0].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "loading");
+  f.calls[1].resolve(page([], null)); await settle();
+  assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
+});
+
+test("pending response after monotonic deadline is never published", async t => {
+  const f = fixture(); t.after(f.close);
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  f.publish(f.admitted);
+  clock = 20001;
+  f.calls[0].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+});
+test("foreign admission and busy workspace never issue Store reads", async t => {
+  const f = fixture(); t.after(f.close);
+  const foreign = { ...f.admitted.session, actorId: "actor-b" };
+  f.publish({ ...f.admitted, session: foreign, standing: { session: foreign, value: { actorId: "actor-b", stores: [{ id: "store-a" }] } } });
+  f.owner.refresh();
+  assert.equal(f.calls.length, 0);
+  f.publish({ ...f.admitted, busy: true });
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  f.owner.open(f.owner.getSnapshot(), id);
+  f.calls[1].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+});
+
+test("withdrawal during loading notification prevents owner dispatch", t => {
+  const f = fixture(); t.after(f.close);
+  const off = f.owner.subscribe(() => {
+    if (f.owner.getSnapshot().kind === "loading") f.publish({ ...f.admitted, foreground: false });
+  });
+  t.after(off);
+  f.publish(f.admitted);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+});
+test("scope is checked before notifications and on completion of pending work", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.silent({ ...f.admitted, foreground: false });
+  f.calls[0].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  f.publish({ ...f.admitted, foreground: false });
+  f.publish(f.admitted);
+  f.calls[1].resolve(page()); await settle();
+  const old = f.owner.getSnapshot();
+  f.silent({ ...f.admitted, standing: null });
+  f.owner.next(old);
+  f.owner.refresh();
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  assert.equal(f.calls.length, 2);
+});
+
+test("reentrant refresh on hidden publication starts only one directory read", t => {
+  const f = fixture(); t.after(f.close);
+  let fired = false;
+  const off = f.owner.subscribe(() => {
+    if (!fired && f.owner.getSnapshot().kind === "hidden") {
+      fired = true;
+      f.owner.refresh();
+    }
+  });
+  t.after(off);
+  f.publish(f.admitted);
+  assert.equal(f.calls.length, 1);
+});
+test("abort callbacks during completion, failure and timeout cannot overwrite a new visit", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const outcome of ["success", "error", "timeout"]) {
+    const f = fixture();
+    try {
+      f.publish(f.admitted);
+      f.calls[0].signal.addEventListener("abort", () => f.publish({ ...f.admitted, visit: {} }));
+      if (outcome === "success") f.calls[0].resolve(page());
+      else if (outcome === "error") f.calls[0].reject(new Error("network"));
+      else t.mock.timers.tick(20000);
+      await settle();
+      assert.equal(f.calls.length, 2);
+      assert.equal(f.owner.getSnapshot().kind, "loading");
+      f.calls[1].resolve(page([], null)); await settle();
+      assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
+    } finally { f.close(); }
+  }
+});
+test("new admission during old visit revocation owns the replacement read", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].signal.addEventListener("abort", () => f.publish({ ...f.admitted, visit: {} }));
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.owner.getSnapshot().kind, "loading");
+  f.calls[1].resolve(page()); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+});
