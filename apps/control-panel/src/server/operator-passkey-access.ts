@@ -10,7 +10,6 @@ import {
 } from "@bthwani/identity";
 import { type OperatorPermission, operatorPermissions } from "../features/session/operator-permissions.ts";
 import type { OperatorPasskeyConfig } from "./operator-passkey-config.ts";
-import { cookieLifetimeSeconds } from "./operator-passkey-validation.ts";
 
 type VerifiedOperatorWorkspaceAccess = Readonly<{
   actorId: string;
@@ -27,8 +26,9 @@ function ownerFailure(error: unknown): AccessFailure["status"] {
     ? "signed-out" : "unavailable";
 }
 
-// Identity alone admits current principals and effective grants. A malformed
-// or unavailable reply cannot become a definitive sign-out or missing grant.
+// Identity alone admits current principals and effective grants. Local elapsed
+// time makes the projection unavailable, not an authoritative session refusal.
+// Cookie Max-Age rounding belongs to cookie delivery, not access admission.
 export async function readOperatorAccessState(
   config: OperatorPasskeyConfig,
   accessToken: string,
@@ -36,10 +36,10 @@ export async function readOperatorAccessState(
   if (!isIdentityCredential(accessToken)) return { status: "signed-out" };
   try {
     const principal = await readVerifiedIdentitySession(config.identityOrigin, accessToken, AbortSignal.timeout(5000));
+    if (principal.role !== "operator") return { status: "signed-out" };
     const initialExpiry = identitySessionExpiryMilliseconds(principal.sessionExpiresAt);
-    if (principal.role !== "operator" || initialExpiry === null || cookieLifetimeSeconds(principal.sessionExpiresAt) <= 0) {
-      return { status: "signed-out" };
-    }
+    if (initialExpiry === null || initialExpiry <= Date.now()) return { status: "unavailable" };
+
     const signal = AbortSignal.timeout(5000);
     const outcomes = await Promise.all(operatorPermissions.map(async (permission): Promise<PermissionOutcome> => {
       try {
@@ -49,25 +49,22 @@ export async function readOperatorAccessState(
         return ownerFailure(error);
       }
     }));
-    if (outcomes.includes("signed-out") || cookieLifetimeSeconds(principal.sessionExpiresAt) <= 0) {
-      return { status: "signed-out" };
-    }
-    if (outcomes.includes("unavailable")) return { status: "unavailable" };
+    if (outcomes.includes("signed-out")) return { status: "signed-out" };
+    if (outcomes.includes("unavailable") || initialExpiry <= Date.now()) return { status: "unavailable" };
 
-    // Permission changes invalidate the affected Identity session. Admit the
-    // collected grants only after a fresh read of the same bearer and principal.
+    // Recheck the same bearer after grant reads. Never extend the admitted
+    // deadline beyond either owner receipt.
     const latest = await readVerifiedIdentitySession(config.identityOrigin, accessToken, AbortSignal.timeout(5000));
     const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
-    if (latest.actorId !== principal.actorId || latest.role !== principal.role || latestExpiry === null) {
+    if (latest.actorId !== principal.actorId || latest.role !== principal.role || latestExpiry === null ||
+        Math.min(initialExpiry, latestExpiry) <= Date.now()) {
       return { status: "unavailable" };
     }
-    const sessionExpiresAt = latestExpiry < initialExpiry ? latest.sessionExpiresAt : principal.sessionExpiresAt;
-    if (cookieLifetimeSeconds(sessionExpiresAt) <= 0) return { status: "signed-out" };
     return {
       status: "verified",
       access: {
         actorId: principal.actorId,
-        sessionExpiresAt,
+        sessionExpiresAt: latestExpiry < initialExpiry ? latest.sessionExpiresAt : principal.sessionExpiresAt,
         grants: operatorPermissions.filter((_, index) => outcomes[index] === "granted"),
       },
     };
