@@ -71,14 +71,13 @@ func (g *PostgresStoreGrants) listSharedCatalogProducts(ctx context.Context, act
 func NewOperatorSharedCatalogHandler(identity IdentitySessions, grants *PostgresStoreGrants) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			w.Header().Set("Allow", "GET, POST")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		vertical := r.PathValue("verticalID")
-		after, valid := catalogListAfter(r.URL.RawQuery)
-		if !valid || !publicid.Valid(vertical) || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !publicid.Valid(vertical) || r.URL.ForceQuery {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
@@ -89,6 +88,15 @@ func NewOperatorSharedCatalogHandler(identity IdentitySessions, grants *Postgres
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
+		if r.Method == http.MethodPost {
+			writeOperatorSharedCatalogDraft(ctx, w, r, identity, grants, token, vertical)
+			return
+		}
+		after, valid := catalogListAfter(r.URL.RawQuery)
+		if !valid || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
 		actor, err := currentCatalogOperator(ctx, identity, token)
 		if err != nil {
 			writeFailure(w, err)

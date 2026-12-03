@@ -81,6 +81,25 @@ CREATE TRIGGER trg_catalog_draft_commands_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_draft_commands
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
 
+CREATE TABLE __SCHEMA__.catalog_shared_product_commands (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    request_hash text NOT NULL CHECK (request_hash ~ '^[a-f0-9]{64}$'),
+    vertical_id text NOT NULL,
+    product_id text NOT NULL UNIQUE,
+    product_scope text GENERATED ALWAYS AS ('SHARED'::text) STORED,
+    variant_id text NOT NULL,
+    name text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(name,1,160)),
+    reason text NOT NULL CHECK (__SCHEMA__.valid_store_profile_text(reason,1,500)),
+    created_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (actor_id,operation_id),
+    FOREIGN KEY (product_id,product_scope,vertical_id) REFERENCES __SCHEMA__.products(id,scope,scope_id),
+    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id)
+);
+CREATE TRIGGER trg_catalog_shared_product_command_immutable
+BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_shared_product_commands
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite();
+
 CREATE TABLE __SCHEMA__.catalog_draft_edit_commands (
     actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),

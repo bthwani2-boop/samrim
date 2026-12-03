@@ -384,6 +384,26 @@ components:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         vertical: { $ref: '#/components/schemas/CatalogVertical' }
         replay: { type: boolean }
+    SharedCatalogDraftChange:
+      type: object
+      additionalProperties: false
+      required: [operationId, name, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    SharedCatalogDraftReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, operationId, productId, variantId, name, replay]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        productId: { $ref: '#/components/schemas/PublicId' }
+        variantId: { $ref: '#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        replay: { type: boolean }
     SharedCatalogProductPage:
       type: object
       additionalProperties: false

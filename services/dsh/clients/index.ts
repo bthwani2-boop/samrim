@@ -55,10 +55,10 @@ export type { CatalogCategory, CatalogCategoryChange, CatalogCategoryPage, Catal
 export { changeOperatorCatalogCategory, listOperatorCatalogCategories, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 export type { CatalogVertical, CatalogVerticalChange, CatalogVerticalPage, CatalogVerticalReceipt } from "./operator-catalog-verticals.ts";
 export { changeOperatorCatalogVertical, listOperatorCatalogVerticals, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";
-export { listOperatorSharedCatalogProducts, type SharedCatalogProductPage } from "./operator-shared-catalog.ts";
 export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
 export { isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
+export { createOperatorSharedCatalogDraft, listOperatorSharedCatalogProducts, type SharedCatalogDraftChange, type SharedCatalogDraftReceipt, type SharedCatalogProductPage } from "./operator-shared-catalog.ts";
 export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";

@@ -1040,6 +1040,86 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		read(&categoryIdentity{role: OperatorRole}, "grocery/shared-products", "", true, 403)
 		read(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 2}, "grocery/shared-products", "", true, 403)
 	})
+	t.Run("OperatorSharedDraftCreation", func(t *testing.T) {
+		postRaw := func(identity *categoryIdentity, body string, want int) sharedCatalogDraftReceipt {
+			t.Helper()
+			mux := http.NewServeMux()
+			mux.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			w := categoryRequest(mux, "POST", "grocery/shared-products", body, true)
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("shared draft: got %d, want %d: %s", w.Code, want, w.Body.String())
+			}
+			var result sharedCatalogDraftReceipt
+			if want == 200 && json.Unmarshal(w.Body.Bytes(), &result) != nil {
+				t.Fatal("invalid shared draft receipt")
+			}
+			return result
+		}
+		post := func(identity *categoryIdentity, change sharedCatalogDraftChange, want int) sharedCatalogDraftReceipt {
+			t.Helper()
+			body, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return postRaw(identity, string(body), want)
+		}
+		operator := &categoryIdentity{role: OperatorRole, grant: true}
+		change := sharedCatalogDraftChange{OperationID: "shared-draft-001", Name: "منتج مركزي جديد", Reason: "مراجعة الكتالوج"}
+		post(&categoryIdentity{role: MerchantRole, grant: true}, change, 403)
+		post(&categoryIdentity{role: OperatorRole}, change, 403)
+		post(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 2}, change, 403)
+		created := post(operator, change, 200)
+		if created.ActorID != "operator-category" || created.VerticalID != "grocery" || created.OperationID != change.OperationID ||
+			created.Name != change.Name || created.ProductID == "" || created.VariantID == "" || created.Replay {
+			t.Fatalf("invalid initial shared draft: %+v", created)
+		}
+		conflict := change
+		conflict.Name = "اسم جديد لنفس المفتاح"
+		post(operator, conflict, 409)
+		unknown := sharedCatalogDraftChange{OperationID: "shared-draft-lost-ack", Name: "مسودة بإقرار مفقود", Reason: "إثبات إعادة القراءة"}
+		post(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 3}, unknown, 503)
+		const astral = `\ud83c\udf6f`
+		large := `{"operationId":"shared-draft-escaped","name":"` + strings.Repeat(astral, 160) + `","reason":"` + strings.Repeat(astral, 500) + `"}`
+		if got := postRaw(operator, large, 200); got.Name != strings.Repeat("🍯", 160) {
+			t.Fatal("valid escaped maximum did not preserve the name")
+		}
+		postRaw(operator, `{"operationId":"shared-draft-invalid","name":"x","reason":"y","active":true}`, 400)
+		if _, err := db.ExecContext(ctx, "UPDATE "+schema+".verticals SET active=false WHERE id='grocery'"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.ExecContext(ctx, "UPDATE "+schema+".verticals SET active=true WHERE id='grocery'"); err != nil {
+				t.Error(err)
+			}
+		})
+		newDraft := change
+		newDraft.OperationID = "shared-draft-002"
+		post(operator, newDraft, 409)
+		replay := post(operator, change, 200)
+		created.Replay = true
+		if replay != created {
+			t.Fatalf("shared draft replay changed identity: %+v vs %+v", replay, created)
+		}
+		recovered := post(operator, unknown, 200)
+		if !recovered.Replay || recovered.ProductID == "" || recovered.ProductID == created.ProductID || recovered.VariantID == "" {
+			t.Fatalf("unconfirmed shared draft was not recovered by its original operation: %+v", recovered)
+		}
+		var durable bool
+		err := independent.QueryRowContext(ctx, `SELECT count(*)=1 AND bool_and(p.store_id IS NULL AND p.scope='SHARED' AND NOT p.active
+			AND p.shared_vertical_id='grocery' AND NOT v.sellable AND NOT v.required_attributes_valid AND NOT EXISTS (
+				SELECT 1 FROM `+schema+`.offers o WHERE o.product_id=p.id)
+			AND c.reason=$4 AND c.name=$5)
+			FROM `+schema+`.catalog_shared_product_commands c
+			JOIN `+schema+`.products p ON p.id=c.product_id JOIN `+schema+`.variants v ON v.id=c.variant_id AND v.product_id=p.id
+			WHERE c.actor_id='operator-category' AND c.operation_id=$1 AND p.id=$2 AND v.id=$3`,
+			change.OperationID, created.ProductID, created.VariantID, change.Reason, change.Name).Scan(&durable)
+		if err != nil || !durable {
+			t.Fatalf("shared draft persistence: %t %v", durable, err)
+		}
+		if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".catalog_shared_product_commands SET reason='replacement' WHERE actor_id=$1 AND operation_id=$2", created.ActorID, change.OperationID); err == nil {
+			t.Fatal("shared draft command evidence is mutable")
+		}
+	})
 
 	// Exercise the terminal safe JSON revision through the canonical owner edit
 	// and replay paths in the disposable PostgreSQL fixture.

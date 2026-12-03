@@ -70,6 +70,7 @@ const failurePolicies = {
   changeOperatorCatalogVertical: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorCatalogCategories: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"] } },
   listOperatorSharedCatalogProducts: { field: "code", statuses: { ...storeRead.statuses, 404: ["CATALOG_VERTICAL_NOT_FOUND"] } },
+  createOperatorSharedCatalogDraft: { field: "code", statuses: { ...storeRead.statuses, 409: ["CATALOG_VERTICAL_UNAVAILABLE", "IDEMPOTENCY_KEY_REUSED"] } },
   changeOperatorCatalogCategory: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["CATALOG_CATEGORY_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   listOperatorStorePublicationReview: storeRead,
   listCurrentMerchantStores: { field: "code", statuses: {
