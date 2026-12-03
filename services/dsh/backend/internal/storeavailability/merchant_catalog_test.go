@@ -309,6 +309,21 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SELECT price_yer,stock_units FROM "+schema+".offers WHERE store_id='unique-b' AND variant_id='shared-v'").Scan(&price, &stock); err != nil || price != 250 || stock != 9 {
 			t.Fatalf("independent store terms: price=%d stock=%d err=%v", price, stock, err)
 		}
+		// Creation receipts must bind one actual StoreOffer pair.
+		insertReceipt := func(store, operation string) error {
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".catalog_draft_commands(actor_id,operation_id,request_hash,store_id,offer_id) VALUES('merchant-a',$1,repeat('a',64),$2,'private-first')", operation, store)
+			return err
+		}
+		var mismatch *pq.Error
+		if err := insertReceipt("unique-b", "wrong-store-0001"); !errors.As(err, &mismatch) || mismatch.Code != "23503" || mismatch.Constraint != "catalog_draft_offer_store_fk" {
+			t.Fatalf("cross-Store creation receipt: %v", err)
+		}
+		if err := insertReceipt("unique-a", "valid-store-0001"); err != nil {
+			t.Fatalf("valid creation receipt: %v", err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_commands").Scan(&count); err != nil || count != 1 {
+			t.Fatalf("durable receipt count=%d err=%v", count, err)
+		}
 	})
 	db, ctx, schema, dsn := orderabilityFixture(t, "catalog", 30*time.Second)
 	statements := []string{

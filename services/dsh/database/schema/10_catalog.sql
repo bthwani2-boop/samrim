@@ -68,9 +68,10 @@ CREATE TABLE __SCHEMA__.catalog_draft_commands (
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
     store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
-    offer_id text NOT NULL UNIQUE REFERENCES __SCHEMA__.offers(id) ON DELETE RESTRICT,
+    offer_id text NOT NULL UNIQUE,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (actor_id,operation_id)
+    PRIMARY KEY (actor_id,operation_id),
+    CONSTRAINT catalog_draft_offer_store_fk FOREIGN KEY (offer_id,store_id) REFERENCES __SCHEMA__.offers(id,store_id) ON DELETE RESTRICT
 );
 CREATE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite()
 RETURNS trigger LANGUAGE plpgsql AS $$
