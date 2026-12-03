@@ -31,7 +31,7 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   const local = root.hostname === "localhost" || root.hostname === "127.0.0.1" ||
     (audience === "owner" && root.hostname === "10.0.2.2");
   const secure = root.protocol === "https:" || (root.protocol === "http:" && local);
-  if (!secure || (value !== root.origin && value !== `${root.origin}/`)) {
+  if (!secure || root.port === "0" || (value !== root.origin && value !== `${root.origin}/`)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   return root;
@@ -43,7 +43,7 @@ export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local
   try {
     const root = configuredOrigin(value);
     return value === root.origin && root.protocol === "http:" && Boolean(root.port) &&
-      Number(root.port) > 0 && (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
+      (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
         (audience === "local" && root.hostname === "localhost"));
   } catch { return false; }
 }

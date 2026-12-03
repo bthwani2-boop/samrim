@@ -73,6 +73,27 @@ test("unsafe DSH root never dispatches an owner authenticated GET or public disc
   assert.equal(calls, 0);
 });
 
+test("DSH rejects reserved destination port zero at every origin audience before dispatch", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("unexpected transport"); });
+  const bearer = Buffer.alloc(32, 7).toString("base64url");
+  for (const root of ["https://dsh.example:0", "http://localhost:0", "http://127.0.0.1:0", "http://10.0.2.2:0"]) {
+    for (const origin of [root, root + "/"]) {
+      denied(() => endpoint(origin, "/v1/public/stores"));
+      assert.equal(publicStorefrontUrl("store-a", origin), null);
+      assert.equal(isIsolatedDshOrigin(origin, "local"), false);
+      await assert.rejects(getPublicStore(origin, "store-a"), { status: 0, code: "DSH_ENDPOINT_UNSAFE" });
+      await assert.rejects(privateOwnerRequest(origin, "/v1/stores/store-a/availability", bearer, "GET"),
+        { status: 0, code: "DSH_ENDPOINT_UNSAFE" });
+    }
+  }
+  assert.equal(calls, 0);
+  for (const root of ["https://dsh.example", "http://localhost", "http://127.0.0.1:1", "https://dsh.example:65535"]) {
+    assert.equal(endpoint(root, "/v1/public/stores").origin, root);
+    assert.equal(publicStorefrontUrl("store-a", root), root + "/storefront/store-a");
+  }
+});
+
 test("unsafe path never dispatches even with a valid owner root and bearer", async t => {
   let calls = 0;
   t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("not allowed"); });
