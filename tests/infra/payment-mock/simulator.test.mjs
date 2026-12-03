@@ -26,7 +26,7 @@ function allMappings() {
 }
 
 test("synthetic payment mappings are exactly the admitted evidence fixtures", () => {
-  const mappings = allMappings();
+  const mappings = allMappings().filter(mapping => mapping.request.url.startsWith(funding));
   assert.equal(mappings.length, expected.size);
   const remaining = new Set(expected.keys());
   const names = new Set();
@@ -53,6 +53,7 @@ test("synthetic payment mappings are exactly the admitted evidence fixtures", ()
 test("only the explicitly confirmed fixture can credit the authorized synthetic Customer", () => {
   const valid = allMappings().filter(({ request, response }) => {
     const evidence = response.jsonBody;
+    if (!request.url.startsWith(funding)) return false;
     return response.status === 200 &&
       !response.fixedDelayMilliseconds &&
       evidence.status === "SUCCEEDED" &&
@@ -62,4 +63,40 @@ test("only the explicitly confirmed fixture can credit the authorized synthetic 
       request.url === funding + evidence.reference;
   });
   assert.deepEqual(valid.map(({ response }) => response.jsonBody.reference), ["cash-in-accepted-01"]);
+});
+
+test("manual transfer, external refund and statement evidence fixtures are available only by GET", () => {
+  const mappings = allMappings().filter(mapping => !mapping.request.url.startsWith(funding));
+  const receipts = mappings.filter(mapping => mapping.request.url.startsWith("/sandbox/v1/evidence/receipts/"));
+  const statements = mappings.filter(mapping => mapping.request.url.startsWith("/sandbox/v1/evidence/statements/"));
+  assert.equal(receipts.length, 8);
+  assert.equal(statements.length, 3);
+  assert.equal(mappings.length, receipts.length + statements.length);
+  for (const mapping of mappings) {
+    assert.equal(mapping.request.method, "GET");
+    assert.equal(mapping.priority, 5);
+    assert.equal(mapping.response.status, 200);
+    assert.equal(mapping.response.headers["Cache-Control"], "no-store");
+  }
+  const results = receipts.map(({ response }) => [response.jsonBody.operation, response.jsonBody.status].join(":")).sort();
+  assert.deepEqual(results, [
+    "CAPTAIN_PAYOUT:SUCCEEDED", "CUSTOMER_REFUND:FAILED", "CUSTOMER_REFUND:PENDING",
+    "CUSTOMER_REFUND:SUCCEEDED", "CUSTOMER_WITHDRAWAL:SUCCEEDED",
+    "MERCHANT_PAYOUT:FAILED", "MERCHANT_PAYOUT:PENDING", "MERCHANT_PAYOUT:SUCCEEDED",
+  ]);
+  const successful = receipts.filter(({ response }) => response.jsonBody.status === "SUCCEEDED");
+  const fields = ["reference", "operationId", "beneficiaryId", "destinationId", "amountYer", "currency", "feeYer"];
+  const lines = [fields.join(","), ...successful.map(({ response }) =>
+    fields.map(field => response.jsonBody[field]).join(",")).sort()];
+  const batch = name => statements.find(mapping => mapping.request.url.endsWith("/" + name)).response;
+  const matching = batch("statement-matched-01");
+  assert.equal(matching.headers["Content-Type"], "text/csv");
+  assert.deepEqual(matching.body.trimEnd().split("\n").sort(), lines.sort());
+  const mismatched = batch("statement-mismatch-01").body.trimEnd().split("\n");
+  assert.equal(mismatched.length, 2);
+  assert.ok(!lines.includes(mismatched[1]));
+  const duplicate = batch("statement-duplicate-01").body.trimEnd().split("\n");
+  assert.equal(duplicate.length, 3);
+  assert.equal(duplicate[1], duplicate[2]);
+  assert.ok(lines.includes(duplicate[1]));
 });

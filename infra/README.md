@@ -418,6 +418,16 @@ ports. Identity, DSH, WLT and PostgreSQL run as real services.
 
 Payment Mock models lookup of synthetic Cash-In evidence by reference using
 the mappings in [the fixture directory](../tests/infra/payment-mock/mappings).
+It also serves synthetic manual transfer/payout and exceptional external
+refund evidence at GET /sandbox/v1/evidence/receipts/{reference}, and
+independent CSV statement batches at GET /sandbox/v1/evidence/statements/{reference}.
+These are test-only artifact delivery routes, not an approved provider API.
+Receipt cases cover Merchant and Captain payout, Customer withdrawal/refund,
+and pending/failed outcomes. Statement cases cover matching, mismatched and
+duplicate entries. No route initiates or authorizes money movement; Finance
+approval, manual execution, independent reconciliation and all financial
+effects remain with the canonical owners. Real provider formats remain
+subject to its approved contract.
 WLT owns all ledger entries and balances. The current provider probe verifies
 the HTTP contract, including delayed confirmation and recovery. Proving a
 financial operation needs an authorized synthetic Customer and an isolated
@@ -444,7 +454,7 @@ node tests/infra/payment-mock/smoke.mjs
 
 The probe uses native curl and Docker exec in a disposable network-none
 container. It checks the exact image ID, admitted local fixture bytes and
-source stability, nine synthetic cases, rejection, connected timeout
+source stability, 20 synthetic cases (nine Cash-In, eight receipt outcomes and three statement batches), rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner

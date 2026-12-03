@@ -291,7 +291,7 @@ start_wlt_provider() {
   [[ -n "$tracked" ]] || exit 1
   while IFS=$'\t' read -r entry mapping; do
     [[ "$entry" =~ ^100644\ [a-f0-9]{40}\ 0$ ]] || exit 1
-    [[ "$mapping" =~ ^tests/infra/payment-mock/mappings/cash-in-[a-z0-9-]+\.json$ ]] || exit 1
+    [[ "$mapping" =~ ^tests/infra/payment-mock/mappings/(cash-in|receipt|statement)-[a-z0-9-]+\.json$ ]] || exit 1
     [[ -f "$mapping" && ! -L "$mapping" ]] || exit 1
   done <<< "$tracked"
 

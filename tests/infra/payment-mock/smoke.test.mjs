@@ -63,7 +63,7 @@ function serveFixtures(transform = response => response, missingHeaders = {}) {
     }
     res.writeHead(response.status, response.headers);
     if (response.wireTrailers) res.addTrailers(response.wireTrailers);
-    res.end(response.wireBody ?? JSON.stringify(response.jsonBody));
+    res.end(response.wireBody ?? response.body ?? JSON.stringify(response.jsonBody));
   };
 }
 
@@ -132,12 +132,12 @@ test("all synthetic cases, actual connected deadline and recovery are required",
 
 test("adverse fixture responses reject status, identity, money, headers, redirect and delay drift", async t => {
   const cases = [
-    response => { if (response.jsonBody.reference === "cash-in-accepted-01") response.jsonBody.actorId = "wrong"; return response; },
-    response => { if (response.jsonBody.reference === "cash-in-accepted-01") response.jsonBody.amountYer = "18"; return response; },
-    response => { if (response.jsonBody.reference === "cash-in-accepted-01") response.jsonBody.currency = "USD"; return response; },
-    response => { if (response.jsonBody.reference === "cash-in-accepted-01") response.headers["Cache-Control"] = "public"; return response; },
-    response => { if (response.jsonBody.reference === "cash-in-accepted-01") response.status = 201; return response; },
-    response => { if (response.jsonBody.reference === "cash-in-redirect-01") response.headers.Location = "http://example.invalid/wrong"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.actorId = "wrong"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.amountYer = "18"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.currency = "USD"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.headers["Cache-Control"] = "public"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.status = 201; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-redirect-01") response.headers.Location = "http://example.invalid/wrong"; return response; },
     response => { if (response.fixedDelayMilliseconds) delete response.fixedDelayMilliseconds; return response; }
   ];
   for (const transform of cases) {
@@ -157,7 +157,7 @@ test("wire-level field occurrences cannot be hidden by normalized HTTP headers",
   for (const [reference, field, extra] of cases) {
     await t.test(reference + " duplicate " + field + " " + extra, async sub => {
       const port = await localServer(sub, serveFixtures(response => {
-        if (response.jsonBody.reference === reference) {
+        if (response.jsonBody?.reference === reference) {
           response.headers[field] = [response.headers[field], extra];
         }
         return response;
@@ -182,7 +182,7 @@ test("HTTP field admission removes only optional ASCII whitespace", async t => {
   assert.deepEqual(actual.headers["x-opaque"], ["value\u00a0"]);
   for (const field of ["Cache-Control", "Content-Type"]) {
     const malformed = await localServer(t, serveFixtures(response => {
-      if (response.jsonBody.reference === accepted) response.headers[field] += "\u00a0";
+      if (response.jsonBody?.reference === accepted) response.headers[field] += "\u00a0";
       return response;
     }));
     await assert.rejects(verifyProvider(malformed), /PAYMENT_HEADER/);
@@ -190,7 +190,7 @@ test("HTTP field admission removes only optional ASCII whitespace", async t => {
 });
 test("nonredirect and missing fixtures cannot advertise a redirect destination", async t => {
   const port = await localServer(t, serveFixtures(response => {
-    if (response.jsonBody.reference === "cash-in-accepted-01") {
+    if (response.jsonBody?.reference === "cash-in-accepted-01") {
       response.headers.Location = "http://example.invalid/wrong";
     }
     return response;
@@ -229,7 +229,7 @@ test("complete fixture representation rejects late controls, false coding and lo
   for (const [name, mutate, error] of cases) {
     await t.test(name, async sub => {
       const port = await localServer(sub, serveFixtures(response => {
-        if (response.jsonBody.reference === "cash-in-accepted-01") mutate(response);
+        if (response.jsonBody?.reference === "cash-in-accepted-01") mutate(response);
         return response;
       }));
       await assert.rejects(verifyProvider(port), error);
@@ -239,7 +239,7 @@ test("complete fixture representation rejects late controls, false coding and lo
 
 test("equivalent JSON ordering, escaping, spacing and benign trailers remain admissible", async t => {
   const port = await localServer(t, serveFixtures(response => {
-    if (response.jsonBody.reference === "cash-in-accepted-01") {
+    if (response.jsonBody?.reference === "cash-in-accepted-01") {
       const reordered = Object.fromEntries(Object.entries(response.jsonBody).reverse());
       response.wireBody = JSON.stringify(reordered, null, 2).replace('"status"', '"statu\\u0073"');
       response.wireTrailers = { "Server-Timing": "mock;dur=1" };
@@ -247,4 +247,14 @@ test("equivalent JSON ordering, escaping, spacing and benign trailers remain adm
     return response;
   }));
   await verifyProvider(port);
+});
+
+test("receipt and statement wire evidence must match the admitted fixtures", async t => {
+  for (const mutate of [
+    response => { if (response.jsonBody?.reference === "receipt-merchant-paid-01") response.jsonBody.destinationId = "wrong"; },
+    response => { if (response.headers["Content-Type"] === "text/csv") response.body += "unapproved,extra,row\n"; },
+  ]) {
+    const port = await localServer(t, serveFixtures(response => { mutate(response); return response; }));
+    await assert.rejects(verifyProvider(port), /PAYMENT_/);
+  }
 });

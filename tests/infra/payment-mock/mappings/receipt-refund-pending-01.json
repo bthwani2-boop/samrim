@@ -1,0 +1,27 @@
+{
+  "name": "sandbox receipt-refund-pending-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/receipts/receipt-refund-pending-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "receipt-refund-pending-01",
+      "operation": "CUSTOMER_REFUND",
+      "operationId": "synthetic-refund-pending-01",
+      "beneficiaryId": "customer-03",
+      "destinationId": "destination-customer-03",
+      "amountYer": "13",
+      "currency": "YER",
+      "feeYer": "0",
+      "status": "PENDING",
+      "originalReference": "synthetic-original-refund-pending-01"
+    }
+  }
+}

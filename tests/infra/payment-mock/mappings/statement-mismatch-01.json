@@ -1,0 +1,16 @@
+{
+  "name": "sandbox statement-mismatch-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/evidence/statements/statement-mismatch-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "text/csv",
+      "Cache-Control": "no-store"
+    },
+    "body": "reference,operationId,beneficiaryId,destinationId,amountYer,currency,feeYer\nreceipt-merchant-paid-01,synthetic-merchant-paid-01,merchant-01,destination-merchant-01,106,YER,0\n"
+  }
+}

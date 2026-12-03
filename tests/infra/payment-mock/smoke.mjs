@@ -13,6 +13,10 @@ import { readVerifiedFile } from "../../../tools/security/verify-secrets.mjs";
 const loopback = "127.0.0.1";
 const root = fileURLToPath(new URL("./", import.meta.url));
 const funding = "/sandbox/v1/funding/";
+const evidenceRoot = "/sandbox/v1/evidence/";
+const fixtureName = /^(?:cash-in|receipt|statement)-[a-z0-9-]+$/;
+const fixturePath = reference => reference.startsWith("receipt-") ? evidenceRoot + "receipts/" + reference
+  : reference.startsWith("statement-") ? evidenceRoot + "statements/" + reference : funding + reference;
 const accepted = "cash-in-accepted-01";
 const delayed = "cash-in-delayed-01";
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -22,15 +26,16 @@ const execute = promisify(execFile);
 
 // Use native curl for both local test fixtures and the isolated Docker probe.
 // It owns HTTP framing, connection state and transfer decoding.
-async function requestWithCurl(run, port, reference, timeout = 6000) {
+async function requestWithCurl(run, port, reference, timeout = 6000, method = "GET") {
   assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, "PAYMENT_PORT_INVALID");
   assert.match(reference, /^[a-z0-9-]+$/, "PAYMENT_REFERENCE_INVALID");
+  assert.ok(method === "GET" || method === "POST", "PAYMENT_METHOD_INVALID");
   const args = [
-    "--disable", "--noproxy", "*", "--http1.1", "--silent",
+    "--disable", "--noproxy", "*", "--http1.1", "--silent", "--request", method,
     "--max-time", String(timeout / 1000), "--max-filesize", "65536",
     "--header", "Accept-Encoding: identity", "--dump-header", "-",
     "--write-out", "%{stderr}%{json}",
-    "http://" + loopback + ":" + port + funding + reference,
+    "http://" + loopback + ":" + port + fixturePath(reference),
   ];
   let output;
   try { output = await run(args, timeout + 15000); }
@@ -101,13 +106,24 @@ function fixtureCases(mappings) {
       .map(file => JSON.parse(readFileSync(join(directory, file), "utf8")));
   }
   const cases = mappings.map(mapping => {
-    const reference = mapping.response.jsonBody.reference;
-    assert.equal(mapping.request.url, funding + reference, "PAYMENT_FIXTURE_PATH");
+    const reference = mapping.request.url.split("/").at(-1);
+    assert.match(reference, fixtureName, "PAYMENT_FIXTURE_NAME");
+    if (reference.startsWith("statement-")) {
+      assert.equal(mapping.response.jsonBody, undefined, "PAYMENT_STATEMENT_JSON");
+      assert.equal(typeof mapping.response.body, "string", "PAYMENT_STATEMENT_BODY");
+      assert.equal(mapping.response.headers["Content-Type"], "text/csv", "PAYMENT_STATEMENT_TYPE");
+    } else {
+      assert.equal(mapping.response.jsonBody.reference, reference, "PAYMENT_FIXTURE_REFERENCE");
+    }
+    assert.equal(mapping.request.url, fixturePath(reference), "PAYMENT_FIXTURE_PATH");
     assert.equal(mapping.request.method, "GET", "PAYMENT_FIXTURE_METHOD");
     return [reference, mapping.response];
   });
   const result = new Map(cases);
-  assert.equal(cases.length, 9, "PAYMENT_FIXTURE_COUNT");
+  assert.equal(cases.length, 20, "PAYMENT_FIXTURE_COUNT");
+  for (const [prefix, count] of [["cash-in-", 9], ["receipt-", 8], ["statement-", 3]]) {
+    assert.equal(cases.filter(([reference]) => reference.startsWith(prefix)).length, count, "PAYMENT_FIXTURE_GROUP");
+  }
   assert.equal(result.size, cases.length, "PAYMENT_FIXTURE_DUPLICATE");
   assert.ok(result.has(accepted) && result.has(delayed), "PAYMENT_FIXTURE_MISSING");
   return result;
@@ -136,7 +152,11 @@ function verifyResponse(actual, expected, reference) {
   if (!fields.has("location")) {
     assert.equal(actual.headers.location, undefined, "PAYMENT_REDIRECT " + reference);
   }
-  verifyFixtureBody(actual.body, expected.jsonBody, reference);
+  if (typeof expected.body === "string") {
+    assert.equal(actual.body, expected.body, "PAYMENT_STATEMENT_BODY " + reference);
+  } else {
+    verifyFixtureBody(actual.body, expected.jsonBody, reference);
+  }
   if (expected.fixedDelayMilliseconds) {
     assert.ok(actual.elapsed >= expected.fixedDelayMilliseconds - 100, "PAYMENT_DELAY " + reference);
   }
@@ -162,9 +182,11 @@ async function verifyRequests(request, cases = fixtureCases()) {
   for (const [reference, expected] of cases) {
     if (reference !== accepted) verifyResponse(await request(reference), expected, reference);
   }
-  const missing = await request("cash-in-not-configured");
-  assert.equal(missing.status, 404, "PAYMENT_MISSING_STATUS");
-  assert.equal(missing.headers.location, undefined, "PAYMENT_MISSING_REDIRECT");
+  for (const reference of ["cash-in-not-configured", "receipt-not-configured", "statement-not-configured"]) {
+    const missing = await request(reference);
+    assert.equal(missing.status, 404, "PAYMENT_MISSING_STATUS");
+    assert.equal(missing.headers.location, undefined, "PAYMENT_MISSING_REDIRECT");
+  }
   await assert.rejects(request(delayed, 1000), { code: "PAYMENT_CONNECTED_TIMEOUT" });
   verifyResponse(await request(accepted), cases.get(accepted), accepted);
 }
@@ -179,7 +201,7 @@ function docker(args, timeout = 30000) {
 export function capturePaymentProof(directory, nodeVersion = join(directory, "../../../.node-version")) {
   const snapshot = () => {
     const names = readdirSync(join(directory, "mappings")).sort();
-    assert.ok(names.length === 9 && names.every(name => /^cash-in-[a-z0-9-]+\.json$/.test(name)),
+    assert.ok(names.length === 20 && names.every(name => name.endsWith(".json") && fixtureName.test(name.slice(0, -5))),
       "PAYMENT_FIXTURE_PATH");
     const files = new Map(["Dockerfile", ".dockerignore", "smoke.mjs", ...names.map(name => "mappings/" + name)]
       .map(path => [path, readVerifiedFile(join(directory, path), 4 * 1024 * 1024).bytes]));
@@ -292,8 +314,12 @@ async function runDockerSmoke() {
     }
     const curl = (args, timeout) => execute("docker", ["--context", context, "exec", container, "curl", ...args],
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
-    const request = (reference, timeout) => requestWithCurl(curl, 8080, reference, timeout);
+    const request = (reference, timeout, method) => requestWithCurl(curl, 8080, reference, timeout, method);
     await verifyRequests(request, proof.cases);
+    for (const reference of ["receipt-merchant-paid-01", "receipt-refund-paid-01", "statement-matched-01"]) {
+      assert.equal((await request(reference, 6000, "POST")).status, 404, "PAYMENT_MUTATION_ADMITTED");
+      verifyResponse(await request(reference), proof.cases.get(reference), reference);
+    }
     // Administrative requests are constructed here, after verifying the owned
     // disposable container. Never expose this authority to serving callers.
     const admin = async (method, path, document, expected) => {
@@ -318,7 +344,7 @@ async function runDockerSmoke() {
   assert.equal(run(["image", "inspect", "--format", "{{.Id}}", image]), imageId, "PAYMENT_IMAGE_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + imageId +
     " source=local-worktree mappings=verified base=" + proof.base +
-    " network=none ports=none mounts=none cases=9 missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
+    " network=none ports=none mounts=none cases=20 cash_in=9 receipts=8 statements=3 mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
 }
 
 if (import.meta.main) await runDockerSmoke();
