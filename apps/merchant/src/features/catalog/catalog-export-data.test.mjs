@@ -174,3 +174,19 @@ test("read deadline is retired after success, before the user may share the file
   t.mock.timers.tick(120000);
   assert.equal(controller.signal.aborted, false);
 });
+
+test("private report preserves shared versus store-scoped identity without changing draft-edit CSV", async () => {
+  const shared = { ...offer("of-a", "Shared"), productScope: "SHARED" };
+  const local = offer("of-b", "Local");
+  const explicitLocal = { ...offer("of-c", "Explicit local"), productScope: "STORE_SCOPED" };
+  const result = await run(async () => page([shared, local, explicitLocal]));
+  const [header, ...rows] = result.csv.replace(/^\uFEFF/u, "").trimEnd().split("\r\n");
+  const columns = header.split(",");
+  assert.equal(columns.at(-1), "product_scope");
+  assert.deepEqual(rows.map(row => row.slice(row.lastIndexOf(",") + 1)), ['"SHARED"', '"STORE_SCOPED"', '"STORE_SCOPED"']);
+  const draft = await collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
+    async () => page([shared, local, explicitLocal]), {}, "draft-edit");
+  assert.equal(draft.csv.split("\r\n")[0], "\uFEFFname,price_yer,stock_units");
+  assert.equal(draft.count, 2);
+  assert.equal(draft.excluded, 1);
+});

@@ -38,12 +38,12 @@ export async function collectCatalogExport(
     const rows = ["name,price_yer,stock_units", ...drafts.map(offer => [offer.name, offer.priceYer, offer.stockUnits].map(cell).join(","))];
     return { csv: "\uFEFF" + rows.join("\r\n") + "\r\n", count: drafts.length, excluded: offers.length - drafts.length };
   }
-  const rows = ["offer_id,store_id,product_id,variant_id,name,price_yer,stock_units,draft_version,product_active,variant_sellable,required_attributes_valid,published,available"];
+  const rows = ["offer_id,store_id,product_id,variant_id,name,price_yer,stock_units,draft_version,product_active,variant_sellable,required_attributes_valid,published,available,product_scope"];
   for (const item of offers) {
     rows.push([
       item.id, item.storeId, item.productId, item.variantId, item.name, item.priceYer,
       item.stockUnits, item.draftVersion, item.productActive, item.variantSellable,
-      item.requiredAttributesValid, item.published, item.available,
+      item.requiredAttributesValid, item.published, item.available, item.productScope ?? "STORE_SCOPED",
     ].map(cell).join(","));
   }
   return { csv: "\uFEFF" + rows.join("\r\n") + "\r\n", count: offers.length };
