@@ -386,6 +386,7 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
     },
   };
   const transport = createNativeCartDirectoryTransport(binding);
+  assert.equal(transport.cartDirectoryConfigured, true);
   assert.deepEqual((await transport.readVerifiedCartDirectory(signal(),"store-a",actorId)).value,page);
   f.setStatus(401);
   f.setValue({error:"UNAUTHORIZED_OR_OWNER_UNAVAILABLE"});
@@ -400,7 +401,9 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
     {identity:"http://localhost:3201"}, {owner:"https://10.0.2.2:3202"},
     {owner:"http://10.0.2.2:3201"}, {owner:"http://10.0.2.2:99999"},
   ]) {
-    await assert.rejects(createNativeCartDirectoryTransport({...binding,...override}).readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
+    const restricted = createNativeCartDirectoryTransport({...binding,...override});
+    assert.equal(restricted.cartDirectoryConfigured, false);
+    await assert.rejects(restricted.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
   }
   assert.equal(f.calls.length,3);
 });

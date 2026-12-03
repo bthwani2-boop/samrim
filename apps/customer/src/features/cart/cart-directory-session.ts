@@ -103,7 +103,7 @@ type NativeBinding = Readonly<{
 
 export function createNativeCartDirectoryTransport(binding: NativeBinding) {
   const { platform, physicalDevice, identity, owner, readAdmission, withRead } = binding;
-  function ownerOrigin(): string {
+  function ownerOrigin(): string | null {
     if (platform === "android" && physicalDevice === false && identity && owner &&
         /^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identity) &&
         /^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(owner)) {
@@ -112,13 +112,14 @@ export function createNativeCartDirectoryTransport(binding: NativeBinding) {
         if (i.origin === identity && d.origin === owner && i.port !== d.port) return owner;
       } catch { /* Reject malformed configuration. */ }
     }
-    throw unavailable();
+    return null;
   }
+  const origin = ownerOrigin();
 
   // Even a failed DSH read passes through the native session's owner
   // readback, so a commerce refusal cannot impersonate Identity sign-out.
-  return createCartDirectoryTransport(readAdmission, async (before, after, signal, _verify, ensureCurrent) => {
-    const origin = ownerOrigin();
+  const transport = createCartDirectoryTransport(readAdmission, async (before, after, signal, _verify, ensureCurrent) => {
+    if (origin === null) throw unavailable();
     const result = await withRead(signal, async bearer => {
       ensureCurrent();
       try {
@@ -135,4 +136,5 @@ export function createNativeCartDirectoryTransport(binding: NativeBinding) {
     if (result.kind !== "ready") throw unavailable();
     return { value: result.value, expiresAt: result.expiresAt };
   });
+  return { ...transport, cartDirectoryConfigured: origin !== null };
 }

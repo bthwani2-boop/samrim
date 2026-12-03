@@ -5,7 +5,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import { cartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 import MultiStoreComposition from "./multi-store-composition";
 
 type Context = { after: string | undefined; actor: string | undefined };
@@ -178,7 +178,7 @@ export default function MultiStoreCheckoutScreen() {
   }, [conceal, publish, stop]);
 
   const resume = useCallback(() => {
-    if (focused.current && foreground.current() && !active.current) load();
+    if (cartDirectoryConfigured && focused.current && foreground.current() && !active.current) load();
   }, [load]);
 
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isForeground => {
@@ -221,7 +221,11 @@ export default function MultiStoreCheckoutScreen() {
       <ScrollView contentContainerStyle={{ gap: 16, padding: 20, maxWidth: 720, width: "100%", alignSelf: "center" }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>سلال التسوق المحفوظة</Text>
         <Text style={{ color: theme.colorSecondary }}>راجع سلة كل متجر على حدة.</Text>
-        {state.kind === "ready" ? <>
+        {!cartDirectoryConfigured ? (
+          <Text testID="cart-directory-device-unavailable" accessibilityRole="alert" style={{ color: theme.color }}>
+            عرض السلال المحفوظة غير متاح في إعداد هذا التطبيق على الجهاز الحالي.
+          </Text>
+        ) : state.kind === "ready" ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
           <MultiStoreComposition page={state.page} current={currentReady}
             selected={selection?.actorId === state.page.actorId && selection.expiresAt > Date.now() ? selection.receipts : emptySelection}
