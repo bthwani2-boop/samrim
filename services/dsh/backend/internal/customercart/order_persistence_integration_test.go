@@ -216,6 +216,20 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: orders.Created, Version: 1})
 			}
+			if i == 0 {
+				t.Run("writable snapshot denied for an Order read", func(t *testing.T) {
+					tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					got, err := orders.ReadProgress(t.Context(), tx, schema, orderID, "store-a", customer)
+					if !errors.Is(err, orders.ErrInvalidCommand) || got != (orders.Progress{}) {
+						t.Fatalf("writable Order read: got %+v %v, want no progress and ErrInvalidCommand", got, err)
+					}
+					t.Log("ORDER_READ_WRITABLE_SNAPSHOT_DENIED")
+				})
+			}
 			foreignCustomer := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
 			operator := identityaccess.VerifiedActor{Subject: "operator-proof", Role: identityaccess.OperatorRole}
 			for _, c := range []struct {
