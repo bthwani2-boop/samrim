@@ -400,7 +400,7 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'affected' || inputs.check || 'full'"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'push-validation' || inputs.check || 'full'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -451,9 +451,34 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   assert.equal(run('node() { return 19; }', command, { env: { ...process.env, CHECK: "race-dsh" } }).status, 19);
 });
 
-test("development push and manual affected scope use native Nx without merge acceptance", () => {
+test("development push stays dependency-free and lints workflow inputs only when necessary", () => {
+  const workspace = workflow.jobs.workspace;
+  const checkout = workspace.steps.find(item => item.name === "Checkout candidate");
+  assert.equal(checkout.with["fetch-depth"], expression("github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') && 2 || 1"));
+  assert.ok(workspace.steps.every(item => !/pnpm install|nx affected|check-go|check:coverage/.test(item.run ?? "")));
+  const lint = workspace.steps.find(item => item.name === "Validate GitHub Actions definitions with checksum-pinned Actionlint");
+  assert.equal(lint.env.DEV_PUSH, expression("github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')"));
+  assert.equal(lint.env.BEFORE, expression("github.event.before"));
+  const candidate = "b".repeat(40);
+  const before = "a".repeat(40);
+  const fixture = (development, previous, present, diff) => run(
+    'git() { case "$1" in cat-file) return "$PRESENT";; diff) printf "%s\\n" "$*"; return "$DIFF";; *) return 99;; esac; }\n' +
+    'mktemp() { echo LINT_REQUIRED >&2; return 73; }',
+    lint.run, { env: { ...process.env, DEV_PUSH: development, BEFORE: previous,
+      CI_SOURCE_SHA: candidate, PRESENT: String(present), DIFF: String(diff), RUNNER_TEMP: "/tmp" } });
+  const unchanged = fixture("true", before, 0, 0);
+  assert.equal(unchanged.status, 0);
+  assert.match(unchanged.output, /Workflow inputs unchanged/);
+  assert.match(unchanged.output, /\.github\/workflows \.github\/actions \.github\/actionlint\.yaml \.github\/actionlint\.yml/);
+  for (const args of [["true", before, 0, 1], ["true", before, 0, 2], ["true", before, 1, 0],
+    ["true", "0".repeat(40), 1, 0], ["true", "", 0, 0], ["false", before, 0, 0]]) {
+    assert.equal(fixture(...args).status, 73);
+  }
+});
+
+test("manual affected scope uses native Nx without merge acceptance", () => {
   const affected = workflow.jobs.affected;
-  assert.equal(affected.if, expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && inputs.check == 'affected')"));
+  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && inputs.check == 'affected'"));
   assert.equal(affected.needs, "workspace");
   assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
   assert.equal(affected.steps[0].with["fetch-depth"], 0);

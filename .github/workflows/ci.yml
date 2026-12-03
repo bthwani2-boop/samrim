@@ -32,7 +32,7 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'affected' || inputs.check || 'full' }}
+  group: ci-${{ github.ref }}-${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'push-validation' || inputs.check || 'full' }}
   cancel-in-progress: true
 
 jobs:
@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
-          fetch-depth: 1
+          fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') && 2 || 1 }}
           persist-credentials: false
       - &node
         name: Set up pinned Node
@@ -83,8 +83,19 @@ jobs:
           test -z "$status"
       - name: Validate GitHub Actions definitions with checksum-pinned Actionlint
         shell: bash
+        env:
+          DEV_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          # Skip only when the actual push comparison proves workflow inputs unchanged.
+          # New branches, multi-commit pushes without local history, and diff errors lint safely.
+          if [[ "$DEV_PUSH" == true ]] && [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] &&
+             git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet "$BEFORE" "$CI_SOURCE_SHA" -- .github/workflows .github/actions .github/actionlint.yaml .github/actionlint.yml; then
+            echo 'Workflow inputs unchanged; Actionlint not applicable to this push.'
+            exit 0
+          fi
           dir="$(mktemp -d "$RUNNER_TEMP/actionlint.XXXXXX")"
           trap 'rm -rf -- "$dir"' EXIT
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 2 \
@@ -224,7 +235,7 @@ jobs:
   affected:
     name: Affected development checks
     needs: workspace
-    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && inputs.check == 'affected') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.check == 'affected' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
