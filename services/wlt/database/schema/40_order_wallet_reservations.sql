@@ -129,14 +129,17 @@ BEGIN
         RAISE EXCEPTION 'read committed required for funding reversal' USING ERRCODE='42501';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:'||NEW.actor_id,0));
-    IF NOT EXISTS(SELECT 1 FROM wlt.customer_funding_journal WHERE reverses_funding_id=NEW.reverses_funding_id)
-       AND wlt.available_order_wallet_yer(NEW.actor_id)<NEW.amount_yer THEN
+    IF NOT EXISTS(SELECT 1 FROM wlt.wallet_funding_journal WHERE reverses_funding_id=NEW.reverses_funding_id)
+       AND (CASE NEW.beneficiary_role
+           WHEN 'customer' THEN wlt.available_order_wallet_yer(NEW.actor_id)
+           WHEN 'captain' THEN COALESCE((SELECT balance_yer FROM wlt.captain_personal_funding_balances WHERE actor_id=NEW.actor_id),0)
+           ELSE 0 END) < NEW.amount_yer THEN
         RAISE EXCEPTION 'funding reserved or insufficient' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
 END;
 $guard$;
-CREATE TRIGGER customer_funding_reservation_guard BEFORE INSERT ON wlt.customer_funding_journal
+CREATE TRIGGER wallet_funding_reservation_guard BEFORE INSERT ON wlt.wallet_funding_journal
 FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL) EXECUTE FUNCTION wlt.guard_reserved_funding_reversal();
 
 REVOKE ALL ON wlt.order_payment_allocations,wlt.order_payment_releases FROM PUBLIC;

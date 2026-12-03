@@ -109,7 +109,7 @@ func verifyAgreementDecisions(t *testing.T, ctx context.Context, owner, reader, 
 	_, err = reader.ExecContext(ctx, "SELECT * FROM wlt.commercial_agreement_review_states")
 	assertSQLState(t, err, "42501")
 	var count, posted int
-	if err = owner.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM wlt.store_commercial_agreement_decisions),(SELECT count(*) FROM wlt.customer_funding_journal)").Scan(&count, &posted); err != nil || count != 3 || posted != 0 {
+	if err = owner.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM wlt.store_commercial_agreement_decisions),(SELECT count(*) FROM wlt.wallet_funding_journal)").Scan(&count, &posted); err != nil || count != 3 || posted != 0 {
 		t.Fatalf("decision evidence %d money %d %v", count, posted, err)
 	}
 	t.Log("WLT_AGREEMENT_DECISIONS_PASS consent_replay=true distinct_finance=true stale_rejected=true no_activation=true")
@@ -167,7 +167,7 @@ func verifyAgreementDecisions(t *testing.T, ctx context.Context, owner, reader, 
 	err = executor.QueryRowContext(ctx, appendProposal, "matrix-no-collector", "matrix-missing-collector", "DIRECT", "COMMISSION", nil, 375, nil, nil).Scan(&ignoredVersion, &ignoredReplay)
 	assertSQLState(t, err, "23502")
 	var proposals, decisions, allocations, releases, journal, missing int
-	err = owner.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM wlt.store_commercial_agreement_proposals WHERE store_id LIKE 'matrix-store-%'),(SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'matrix-store-%'),(SELECT count(*) FROM wlt.order_payment_allocations),(SELECT count(*) FROM wlt.order_payment_releases),(SELECT count(*) FROM wlt.customer_funding_journal),(SELECT count(*) FROM wlt.store_commercial_agreement_proposals WHERE store_id='matrix-no-collector')").Scan(&proposals, &decisions, &allocations, &releases, &journal, &missing)
+	err = owner.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM wlt.store_commercial_agreement_proposals WHERE store_id LIKE 'matrix-store-%'),(SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'matrix-store-%'),(SELECT count(*) FROM wlt.order_payment_allocations),(SELECT count(*) FROM wlt.order_payment_releases),(SELECT count(*) FROM wlt.wallet_funding_journal),(SELECT count(*) FROM wlt.store_commercial_agreement_proposals WHERE store_id='matrix-no-collector')").Scan(&proposals, &decisions, &allocations, &releases, &journal, &missing)
 	if err != nil || cases != 8 || proposals != cases || decisions != 2*cases || allocations != 0 || releases != 0 || journal != 0 || missing != 0 {
 		t.Fatalf("agreement matrix evidence: %d/%d/%d/%d/%d/%d %v", proposals, decisions, allocations, releases, journal, missing, err)
 	}

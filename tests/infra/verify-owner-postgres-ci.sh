@@ -554,7 +554,7 @@ SQL
   fi
   local relation
   # Required owner relations must exist even if both compared databases are empty.
-  for relation in customer_funding_journal customer_funding_entries customer_wallet_balances \
+  for relation in wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
     customer_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
     order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
@@ -644,7 +644,7 @@ verify_wlt_restoration() {
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
        AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE')
        AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE')
-       AND NOT has_function_privilege('wlt.post_sandbox_customer_funding(text,text,bigint,bigint)','EXECUTE');"
+       AND NOT has_function_privilege('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
@@ -673,25 +673,33 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_runtime "$db" paging-journal '14' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE actor_id='wallet-one';"
     wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17:3' \
-      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) || ':' || coalesce(sum(provider_fee_yer),0) FROM wlt.customer_funding_journal
+      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) || ':' || coalesce(sum(provider_fee_yer),0) FROM wlt.wallet_funding_journal
        WHERE provider_id='sandbox' AND provider_reference='cash-in-accepted-01' AND actor_id='wallet-two'
        AND amount_yer=17 AND currency='YER';"
     wlt_expect bthwani_wlt_owner "$db" provider-journal '3:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
-       FROM wlt.customer_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
+       FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
+    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'wallet-two:29' \
+      "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect bthwani_wlt_owner "$db" captain-journal '6:0' \
+      "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
+       FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
+    wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
+      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-captain-balance 'SELECT * FROM wlt.captain_personal_funding_balances;'
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.wallet_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
-       FROM wlt.customer_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
+       FROM wlt.wallet_funding_entries WHERE funding_id IN ('sandbox-concurrent-credit','sandbox-interrupted-credit',
        'sandbox_reversal-concurrent-credit','sandbox_reversal-interrupted-credit');"
     wlt_expect bthwani_wlt_runtime "$db" reversal-history 'sandbox-concurrent-credit:7,sandbox-interrupted-credit:9' \
       "SELECT string_agg(reverses_funding_id || ':' || amount_yer, ',' ORDER BY reverses_funding_id)
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-post \
-    "SELECT wlt.post_sandbox_customer_funding('restore-denial','wallet-two',9,0)"
+    "SELECT wlt.post_sandbox_wallet_funding('restore-denial','wallet-two',9,0,'customer')"
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-reversal \
-    "SELECT wlt.reverse_sandbox_customer_funding('concurrent-credit','wallet-two')"
+    "SELECT wlt.reverse_sandbox_wallet_funding('concurrent-credit','wallet-two','customer')"
   capture_wlt_snapshot bthwani_wlt_restore "$restored"
   assert_wlt_snapshot_equal "$original" "$restored" denied-operations-left-state-unchanged
   echo 'WLT_DISPOSABLE_RESTORE_PASS real_postgresql=true complete_owner_snapshot=true restored_balance=true reader_scope=true'

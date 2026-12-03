@@ -243,7 +243,7 @@ func verifyCommercialAgreementProposals(t *testing.T, ctx context.Context, owner
 		_, _, err := run(reader, args)
 		assertSQLState(t, err, "42501")
 	})
-	if err = owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.customer_funding_journal").Scan(&count); err != nil || count != 0 {
+	if err = owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("proposal changed money: %d %v", count, err)
 	}
 }

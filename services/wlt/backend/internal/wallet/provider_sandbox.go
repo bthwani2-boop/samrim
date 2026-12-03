@@ -12,7 +12,7 @@ import (
 // VerifySandboxProviderFunding admits only a synthetic provider record through
 // the same isolated posting and current-authority boundary as direct funding.
 func VerifySandboxProviderFunding(ctx context.Context, db *sql.DB, identityOrigin, providerOrigin, token, reference string, amount int64) (string, error) {
-	return executeSandboxFunding(ctx, db, identityOrigin, token, sandboxFundingCommand{kind: sandboxProviderPost, reference: reference, amount: amount, providerOrigin: providerOrigin})
+	return executeSandboxFunding(ctx, db, identityOrigin, token, sandboxFundingCommand{kind: sandboxProviderPost, role: "customer", reference: reference, amount: amount, providerOrigin: providerOrigin})
 }
 
 type sandboxProviderEvidence struct {

@@ -194,20 +194,24 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 	const reference = "synthetic-reference"
 	for _, c := range []sandboxFundingCommand{
-		{}, {kind: sandboxSyntheticPost, reference: reference, amount: 0},
-		{kind: sandboxReverse, reference: reference, amount: 1},
-		{kind: sandboxReverse, reference: reference, providerOrigin: "http://127.0.0.1:1"},
-		{kind: sandboxProviderPost, reference: reference, amount: 1, providerOrigin: "http://example.invalid"},
-		{kind: sandboxSyntheticPost, reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{}, {kind: sandboxSyntheticPost, role: "merchant", reference: reference, amount: 1},
+		{kind: sandboxProviderPost, role: "captain", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 0},
+		{kind: sandboxReverse, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxReverse, role: "customer", reference: reference, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxProviderPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://example.invalid"},
+		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
 	} {
 		if c.valid() {
 			t.Errorf("invalid sandbox command admitted: %+v", c)
 		}
 	}
 	for _, c := range []sandboxFundingCommand{
-		{kind: sandboxSyntheticPost, reference: reference, amount: 1},
-		{kind: sandboxProviderPost, reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
-		{kind: sandboxReverse, reference: reference},
+		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxProviderPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxReverse, role: "customer", reference: reference},
+		{kind: sandboxSyntheticPost, role: "captain", reference: reference, amount: 1},
+		{kind: sandboxReverse, role: "captain", reference: reference},
 	} {
 		if !c.valid() {
 			t.Fatalf("valid sandbox command denied: %+v", c)

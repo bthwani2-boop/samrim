@@ -13,7 +13,7 @@ var sandboxReference = regexp.MustCompile("^[a-z0-9-]{8,64}$")
 
 var (
 	errSandboxUnconfirmed  = errors.New("sandbox posting unconfirmed; retry with the same reference and payload")
-	errSandboxAuthority    = errors.New("sandbox funding requires a current Customer session")
+	errSandboxAuthority    = errors.New("sandbox funding requires a current session for the requested wallet role")
 	errSandboxActorChanged = fmt.Errorf("%w: actor changed", errSandboxAuthority)
 )
 
@@ -29,6 +29,7 @@ const (
 // arbitrary SQL statement or an independently supplied actor identity.
 type sandboxFundingCommand struct {
 	kind           sandboxFundingKind
+	role           string
 	reference      string
 	amount         int64
 	providerFee    int64
@@ -37,23 +38,23 @@ type sandboxFundingCommand struct {
 
 // PostSandboxFunding exercises the existing journal through the dedicated
 // disposable role. Reuse the exact reference and payload after interruption.
-func PostSandboxFunding(ctx context.Context, db *sql.DB, origin, token, reference string, amount int64) (string, error) {
-	return executeSandboxFunding(ctx, db, origin, token, sandboxFundingCommand{kind: sandboxSyntheticPost, reference: reference, amount: amount})
+func PostSandboxFunding(ctx context.Context, db *sql.DB, origin, token, role, reference string, amount int64) (string, error) {
+	return executeSandboxFunding(ctx, db, origin, token, sandboxFundingCommand{kind: sandboxSyntheticPost, role: role, reference: reference, amount: amount})
 }
 
-func ReverseSandboxFunding(ctx context.Context, db *sql.DB, origin, token, reference string) (string, error) {
-	return executeSandboxFunding(ctx, db, origin, token, sandboxFundingCommand{kind: sandboxReverse, reference: reference})
+func ReverseSandboxFunding(ctx context.Context, db *sql.DB, origin, token, role, reference string) (string, error) {
+	return executeSandboxFunding(ctx, db, origin, token, sandboxFundingCommand{kind: sandboxReverse, role: role, reference: reference})
 }
 
 func (c sandboxFundingCommand) valid() bool {
-	if !sandboxReference.MatchString(c.reference) {
+	if (c.role != "customer" && c.role != "captain") || !sandboxReference.MatchString(c.reference) {
 		return false
 	}
 	switch c.kind {
 	case sandboxSyntheticPost:
 		return c.amount > 0 && c.providerFee == 0 && c.providerOrigin == ""
 	case sandboxProviderPost:
-		return c.amount > 0 && c.providerFee == 0 && validLoopbackOwnerOrigin(c.providerOrigin)
+		return c.role == "customer" && c.amount > 0 && c.providerFee == 0 && validLoopbackOwnerOrigin(c.providerOrigin)
 	case sandboxReverse:
 		return c.amount == 0 && c.providerFee == 0 && c.providerOrigin == ""
 	default:
@@ -71,7 +72,7 @@ func sandboxAuthorityFailure(status int) error {
 // Repeated verification narrows the original authority lifetime. An
 // apparently newer session observation may never extend this command.
 func confirmSandboxPrincipal(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
-	after, status := identity.read(ctx, auth)
+	after, status := identity.readRole(ctx, auth, before.Role)
 	if status != http.StatusOK {
 		return principal{}, sandboxAuthorityFailure(status)
 	}
@@ -100,9 +101,9 @@ func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor stri
 	var err error
 	switch c.kind {
 	case sandboxSyntheticPost, sandboxProviderPost:
-		err = tx.QueryRowContext(ctx, "SELECT wlt.post_sandbox_customer_funding($1, $2, $3, $4)", c.reference, actor, c.amount, c.providerFee).Scan(&state)
+		err = tx.QueryRowContext(ctx, "SELECT wlt.post_sandbox_wallet_funding($1, $2, $3, $4, $5)", c.reference, actor, c.amount, c.providerFee, c.role).Scan(&state)
 	case sandboxReverse:
-		err = tx.QueryRowContext(ctx, "SELECT wlt.reverse_sandbox_customer_funding($1, $2)", c.reference, actor).Scan(&state)
+		err = tx.QueryRowContext(ctx, "SELECT wlt.reverse_sandbox_wallet_funding($1, $2, $3)", c.reference, actor, c.role).Scan(&state)
 	default:
 		return "", errSandboxUnconfirmed
 	}
@@ -131,7 +132,7 @@ func (c sandboxFundingCommand) admitOutcome(state string) error {
 		case "REVERSED":
 			return nil
 		case "UNAVAILABLE":
-			return errors.New("original sandbox funding unavailable for this Customer")
+			return errors.New("original sandbox funding unavailable for this wallet role")
 		}
 	}
 	return errSandboxUnconfirmed
@@ -150,7 +151,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	if err != nil {
 		return "", err
 	}
-	actor, status := identity.read(ctx, auth)
+	actor, status := identity.readRole(ctx, auth, command.role)
 	if status != http.StatusOK {
 		return "", sandboxAuthorityFailure(status)
 	}

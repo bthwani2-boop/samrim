@@ -153,6 +153,8 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 		{"wrong database", "true", strings.Replace(dsn, "bthwani_wlt_dev", "bthwani_wlt_restore", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"runtime role", "true", strings.Replace(dsn, "bthwani_wlt_sandbox", "bthwani_wlt_runtime", 1), "post-sandbox-funding", []string{"fixture-reference", "9"}, "dedicated isolated loopback database role"},
 		{"zero funding", "true", dsn, "post-sandbox-funding", []string{"fixture-reference", "0"}, "positive whole YER"},
+		{"captain zero funding", "true", dsn, "post-sandbox-captain-funding", []string{"fixture-reference", "0"}, "positive whole YER"},
+		{"captain missing reversal reference", "true", dsn, "reverse-sandbox-captain-funding", nil, "usage:"},
 		{"noncanonical amount", "true", dsn, "verify-sandbox-provider-funding", []string{"fixture-reference", "09"}, "positive whole YER"},
 		{"missing reversal reference", "true", dsn, "reverse-sandbox-funding", nil, "usage:"},
 		{"unknown command", "true", dsn, "unknown", nil, "unknown WLT command"},
