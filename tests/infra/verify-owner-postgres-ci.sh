@@ -6,6 +6,8 @@
 # reviewed inventory is reconciled with an independent unfiltered Go listing
 # by the existing CI gate, and the runtime requires every name to pass.
 readonly discovery_pattern='^Test'
+# Both gates admit the reviewed ASCII subset of native Go test identifiers.
+readonly owner_test_name_pattern='^Test([A-Z0-9_][A-Za-z0-9_]*)?$'
 readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
 
 
@@ -13,7 +15,7 @@ readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeO
 # Reconcile the reviewed set with the complete native test listing.
 # Accept the optional go test package summary, not arbitrary output.
 accept_owner_inventory() {
-  LC_ALL=C awk -v expected="$1" '
+  LC_ALL=C awk -v expected="$1" -v test_name="$owner_test_name_pattern" '
     function reject(reason) {
       print "OWNER_TEST_INVENTORY: " reason > "/dev/stderr"
       bad=1
@@ -22,16 +24,16 @@ accept_owner_inventory() {
       total=split(expected,names,",")
       if (total<1) reject("empty reviewed inventory")
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],\/]+$/) {
+        if (names[i] !~ test_name) {
           reject("invalid reviewed test name")
-        } else if (names[i] in wanted) {
-          reject("duplicate reviewed test: " names[i])
+          continue
         }
+        if (names[i] in wanted) reject("duplicate reviewed test: " names[i])
         wanted[names[i]]=1
       }
     }
     {sub(/\r$/, "")}
-    /^Test[^[:space:],\/]+$/ {
+    $0 ~ test_name {
       if (summary) reject("test after package summary: " $0)
       if (!($0 in wanted)) reject("unexpected native test: " $0)
       if ($0 in seen) reject("duplicate native test: " $0)
@@ -335,7 +337,7 @@ finish_wlt_provider() {
 # Top-level selection is exact; each started subtest must also finish successfully.
 accept_owner_output() {
   local expected="$1" report="${2:-no}"
-  LC_ALL=C awk -v expected="$expected" -v report="$report" '
+  LC_ALL=C awk -v expected="$expected" -v report="$report" -v test_name="$owner_test_name_pattern" '
     function root_of(name) {
       sub(/\/.*/, "", name)
       return name
@@ -352,7 +354,7 @@ accept_owner_output() {
       total=split(expected,names,",")
       if (total<1) bad=1
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        if (names[i] !~ test_name || names[i] in wanted) bad=1
         wanted[names[i]]=1
       }
     }

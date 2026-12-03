@@ -517,7 +517,19 @@ if diagnostic="$(accept_owner_inventory 'TestFirst' <<< $'TestFirst\ninvalid fix
   echo 'OWNER_TEST_INVENTORY admitted malformed listing' >&2; exit 1
 fi
 [[ "$diagnostic" == *"invalid native listing line 2"* && "$diagnostic" != *"invalid fixture content"* ]]
-echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=9'
+# A Test-prefixed assignment is not a Go test identifier. Its value must
+# never appear in refusal diagnostics.
+if diagnostic="$(accept_owner_inventory 'TestFirst' <<< $'TestFirst\nTestFixture=synthetic-marker' 2>&1)"; then
+  echo 'OWNER_TEST_INVENTORY admitted malformed test-prefixed listing' >&2; exit 1
+fi
+[[ "$diagnostic" == *"invalid native listing line 2"* &&
+   "$diagnostic" != *"synthetic-marker"* && "$diagnostic" != *"TestFixture="* ]]
+if diagnostic="$(accept_owner_inventory 'TestFirst,TestFixture=synthetic-marker' <<< 'TestFirst' 2>&1)"; then
+  echo 'OWNER_TEST_INVENTORY admitted malformed reviewed name' >&2; exit 1
+fi
+[[ "$diagnostic" == *"invalid reviewed test name"* &&
+   "$diagnostic" != *"synthetic-marker"* && "$diagnostic" != *"TestFixture="* ]]
+echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=11'
 listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
 accept_owner_inventory "$discovery_expected" <<< "$listed"
 [[ "$discovery_pattern" == '^Test' ]]
