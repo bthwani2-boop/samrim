@@ -236,6 +236,9 @@ importers:
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
+      '@bthwani/wlt':
+        specifier: workspace:*
+        version: link:../../services/wlt
       '@expo/ui':
         specifier: 58.0.30
         version: 58.0.30(@babel/core@7.29.7(supports-color@8.1.1))(expo@58.1.0)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
