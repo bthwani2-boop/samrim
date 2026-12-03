@@ -246,17 +246,24 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	if err := VerifyRuntime(ctx, db, schema); err != nil {
 		t.Fatalf("Customer Cart rejected the fresh owner baseline: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, "REVOKE INSERT ON dsh_test_cart_ci.checkout_compositions FROM CURRENT_USER"); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyRuntime(ctx, db, schema); err == nil {
-		t.Fatal("Customer Cart admitted without the checkout composition write privilege")
-	}
-	if _, err := db.ExecContext(ctx, "GRANT INSERT ON dsh_test_cart_ci.checkout_compositions TO CURRENT_USER"); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyRuntime(ctx, db, schema); err != nil {
-		t.Fatalf("Customer Cart did not recover after restoring the fixture grant: %v", err)
+	for _, privilege := range []string{
+		"INSERT ON dsh_test_cart_ci.checkout_compositions",
+		"SELECT ON dsh_test_cart_ci.variants",
+		"SELECT ON dsh_test_cart_ci.store_operational_weekly_hours",
+		"EXECUTE ON FUNCTION dsh_test_cart_ci.valid_actor_id(text)",
+	} {
+		if _, err := db.ExecContext(ctx, "REVOKE "+privilege+" FROM CURRENT_USER"); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyRuntime(ctx, db, schema); err == nil {
+			t.Fatalf("Customer Cart admitted without %s", privilege)
+		}
+		if _, err := db.ExecContext(ctx, "GRANT "+privilege+" TO CURRENT_USER"); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyRuntime(ctx, db, schema); err != nil {
+			t.Fatalf("Customer Cart did not recover after restoring %s: %v", privilege, err)
+		}
 	}
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
