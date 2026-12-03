@@ -1,4 +1,4 @@
-import { type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
+import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
@@ -216,11 +216,29 @@ export function createMerchantEntryAccess(port: Port) {
         return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
         check();
-        if (denied(error)) throw error;
-        // DSH denial withdraws Store facts, not Identity's current role decision.
-        const scopeDenied = error instanceof MerchantStandingError && (error.status === 401 || error.status === 403);
-        return { enabled: true, session, entryState: "confirmed", standingError: true,
-          ...(scopeDenied ? { standing: null } : {}), ...emptyProof };
+        // The joined read may fail at Identity, DSH, or its final context
+        // check. Only a contracted Store refusal is independently attributable
+        // to DSH; an ambiguous failure does not prove the earlier role is live.
+        if (error instanceof IdentityClientError) throw error;
+        if (error instanceof DshPublicError || error instanceof MerchantStandingError) {
+          if (error.code === "MERCHANT_CONTEXT_CHANGED") throw new IdentityClientError(409, error.code);
+          if (error.code === "OWNER_RESPONSE_STALE") throw new IdentityClientError(0, error.code);
+        }
+        requireCurrent(session);
+        if (error instanceof MerchantStandingError && error.code === "STORE_ACCESS_DENIED" &&
+            (error.status === 401 || error.status === 403)) {
+          return { enabled: true, session, standing: null, entryState: "confirmed", standingError: true, ...emptyProof };
+        }
+        conceal();
+        check();
+        const observed = await port.read(signal);
+        check();
+        if (!observed.enabled || !observed.session) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+        const latest = verified(observed.session);
+        if (latest.actorId !== session.actorId) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+        // A later proof cannot extend the lifetime of the original read.
+        const confirmed = expiry(latest) < expiry(session) ? latest : session;
+        return { enabled: true, session: confirmed, entryState: "confirmed", standingError: true, ...emptyProof };
       }
     }, silent);
   }

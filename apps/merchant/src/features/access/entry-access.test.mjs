@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { MerchantStandingError } from "@bthwani/dsh";
+import { DshPublicError, MerchantStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { createMerchantEntryAccess, merchantEntryErrorMessage } from "./entry-access.ts";
 
@@ -147,6 +147,8 @@ test("owner receipt cannot restore a foreign or expired verified workspace", asy
   const h = harness(t);
   await h.answer(admitted());
   await h.stand(standing("merchant-b"));
+  assert.equal(h.state().session, null);
+  await h.answer(admitted());
   assert.equal(h.state().session.actorId, "merchant-a");
   assert.equal(h.state().standingError, true);
   assert.ok(!visible(h.state()));
@@ -299,6 +301,8 @@ test("merchant owner denial discards private standing; temporary DSH failure onl
   await h.answer(admitted());
   h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
   await settle();
+  assert.equal(h.state().session, null);
+  await h.answer(admitted());
   assert.equal(h.state().standing, old);
   assert.ok(!visible(h.state()));
   h.owner.refresh(h.state());
@@ -385,6 +389,7 @@ test("DSH Store denial drops the previous private projection without inventing I
   await h.answer(admitted());
   h.standings.at(-1).reject(new MerchantStandingError(403, "STORE_ACCESS_DENIED"));
   await settle();
+  assert.equal(h.reads.length, 2);
   assert.equal(h.state().session.actorId, "merchant-a");
   assert.equal(h.state().standing, null);
   assert.ok(!visible(h.state()));
@@ -488,4 +493,111 @@ test("malformed role proof withdraws the old Store projection without treating i
   assert.equal(h.state().standing, null);
   assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
   assert.equal(h.standings.length, 1);
+});
+
+
+test("standing read refuses transport evidence that invalidates the original Identity context", async t => {
+  for (const cause of [
+    new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED"),
+    new DshPublicError(0, "OWNER_RESPONSE_STALE"),
+    new MerchantStandingError(403, "MERCHANT_CONTEXT_CHANGED"),
+    new MerchantStandingError(0, "OWNER_RESPONSE_STALE"),
+    new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED"),
+  ]) {
+    await t.test(`${cause.name} ${cause.code}`, async sub => {
+      const h = harness(sub);
+      await h.admit();
+      h.owner.refresh(h.state());
+      await h.answer(admitted());
+      h.standings.at(-1).reject(cause);
+      await settle();
+      assert.equal(h.state().session, null);
+      assert.equal(h.state().standing, null);
+      assert.notEqual(h.state().entryState, "confirmed");
+      assert.equal(h.state().error.cause.code, cause.code);
+      assert.equal(h.reads.length, 2);
+    });
+  }
+});
+
+test("ambiguous Store failure withdraws earlier admission until same-actor Identity is confirmed", async t => {
+  const h = harness(t);
+  await h.admit();
+  const prior = h.state().standing;
+  t.mock.timers.tick(30_000);
+  await h.answer(admitted("merchant-a", 100_000));
+  h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, prior);
+  assert.equal(h.reads.length, 3);
+  await h.answer(admitted("merchant-a", 150_000));
+  assert.equal(h.state().session.sessionExpiresAt, session("merchant-a", 100_000).sessionExpiresAt);
+  assert.equal(h.state().standingError, true);
+  assert.ok(!visible(h.state()));
+});
+
+test("ambiguous Store failure cannot retain old scope after Identity changes during readback", async t => {
+  const h = harness(t);
+  await h.admit();
+  h.owner.refresh(h.state());
+  await h.answer(admitted());
+  h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.reads.length, 3);
+  await h.answer(admitted("merchant-b"));
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+  assert.equal(h.state().error.cause.code, "MERCHANT_CONTEXT_CHANGED");
+});
+
+
+test("ambiguous readback uses the earlier Identity expiry and refuses detached or absent proof", async t => {
+  await t.test("shorter current receipt", async sub => {
+    const h = harness(sub);
+    await h.answer(admitted("merchant-a", 100_000));
+    h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+    await settle();
+    await h.answer(admitted("merchant-a", 70_000));
+    assert.equal(h.state().session.sessionExpiresAt, session("merchant-a", 70_000).sessionExpiresAt);
+    assert.equal(h.state().standingError, true);
+  });
+  await t.test("original receipt expires while checking", async sub => {
+    const h = harness(sub);
+    await h.answer(admitted("merchant-a", 10_000));
+    h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+    await settle();
+    sub.mock.timers.setTime(start + 10_000);
+    await h.answer(admitted("merchant-a", 100_000));
+    assert.equal(h.state().session, null);
+    assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_STALE");
+  });
+  await t.test("owner has no current session", async sub => {
+    const h = harness(sub);
+    await h.admit();
+    h.owner.refresh(h.state());
+    await h.answer(admitted());
+    h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+    await settle();
+    await h.answer(guest);
+    assert.equal(h.state().session, null);
+    assert.equal(h.state().standing, null);
+    assert.equal(h.state().error.cause.code, "MERCHANT_CONTEXT_CHANGED");
+  });
+  await t.test("route retired before receipt", async sub => {
+    const h = harness(sub);
+    await h.answer(admitted());
+    h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+    await settle();
+    const pending = h.reads.at(-1);
+    h.emit("blur");
+    assert.equal(pending.signal.aborted, true);
+    h.emit("focus");
+    pending.resolve(admitted());
+    await settle();
+    assert.equal(h.state().session, null);
+    await h.admit("merchant-b");
+    assert.equal(h.state().session.actorId, "merchant-b");
+  });
 });
