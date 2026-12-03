@@ -12,6 +12,7 @@ import EmployeesScreen from "../employees/employees-screen";
 import WalletScreen from "../finance/wallet-screen";
 import InsightsScreen from "../insights/insights-screen";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
+import MerchantOrdersScreen from "../orders/merchant-orders-screen";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
   defaultMerchantDirectoryFilters,
@@ -321,6 +322,8 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
           ) : section === "insights" ? (
             <InsightsScreen access={access} key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
               initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
+          ) : section === "orders" && !web ? (
+            <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} />
           ) : section === "wallet" ? (
             <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />
           ) : section === "account" ? (
