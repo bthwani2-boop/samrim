@@ -20,7 +20,7 @@ import (
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
 	"00_marketplace.sql":        "e1533e5a9ab5b5506c041ce655572382b82533ff191637bcc5ba814630cfa93b",
-	"10_catalog.sql":            "6108f97efddb60a43a1d3e16a449beeb8ead0ab0b6eb6e6bebe6b548fb3b4dc8",
+	"10_catalog.sql":            "3fea3f500b13a86b0e1efd71244d0dfcb92e11adb2777a0dc34611d713d52a46",
 	"20_store_operations.sql":   "a2c80fce94bfa5408761205ddc2f367d6d7bdac66cc44fb86fd747657f9d7056",
 	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
 	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",

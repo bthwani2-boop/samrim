@@ -50,6 +50,8 @@ paths:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
   /v1/operators/verticals/{verticalID}/categories/{categoryID}:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
+  /v1/operators/verticals/{verticalID}/shared-products:
+    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1shared-products'
   /v1/stores/{storeID}/catalog:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog'
   /v1/stores/{storeID}/catalog/{offerID}:
@@ -382,6 +384,25 @@ components:
         operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         vertical: { $ref: '#/components/schemas/CatalogVertical' }
         replay: { type: boolean }
+    SharedCatalogProductPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, verticalId, items]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        verticalId: { $ref: '#/components/schemas/PublicId' }
+        items:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, active]
+            properties:
+              id: { $ref: '#/components/schemas/PublicId' }
+              name: { type: string, minLength: 1, maxLength: 160 }
+              active: { type: boolean }
+        nextCursor: { $ref: '#/components/schemas/PublicId' }
     CatalogCategoryPage:
       type: object
       additionalProperties: false

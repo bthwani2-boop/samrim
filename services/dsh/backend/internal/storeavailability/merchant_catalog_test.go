@@ -993,6 +993,54 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		}
 	})
 
+	t.Run("OperatorSharedRegistry", func(t *testing.T) {
+		_, err := db.ExecContext(ctx, `WITH registered AS (
+			INSERT INTO `+schema+`.products(id,shared_vertical_id,name,active)
+			SELECT 'shared-p-'||lpad(n::text,2,'0'),'grocery','Shared '||n,n<>20 FROM generate_series(1,21) n
+			UNION ALL SELECT 'pharmacy-shared','pharmacy','Other vertical',true
+			RETURNING id
+		) INSERT INTO `+schema+`.variants(id,product_id) SELECT id||'-variant',id FROM registered`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(identity *categoryIdentity, path, body string, auth bool, want int) sharedCatalogProductPage {
+			t.Helper()
+			mux := http.NewServeMux()
+			mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			w := categoryRequest(mux, "GET", path, body, auth)
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("registry %s: got %d, want %d: %s", path, w.Code, want, w.Body.String())
+			}
+			var page sharedCatalogProductPage
+			if w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &page) != nil {
+				t.Fatal("invalid shared catalog page")
+			}
+			return page
+		}
+		operator := &categoryIdentity{role: OperatorRole, grant: true}
+		firstPage := read(operator, "grocery/shared-products", "", true, 200)
+		if firstPage.ActorID != "operator-category" || firstPage.VerticalID != "grocery" ||
+			len(firstPage.Items) != 20 || firstPage.Items[0].ID != "shared-p" || firstPage.NextCursor != "shared-p-19" {
+			t.Fatalf("shared registry first page: %+v", firstPage)
+		}
+		tail := read(operator, "grocery/shared-products?after="+firstPage.NextCursor, "", true, 200)
+		if len(tail.Items) != 2 || tail.Items[0].ID != "shared-p-20" || tail.Items[0].Active ||
+			tail.Items[1].ID != "shared-p-21" || tail.NextCursor != "" {
+			t.Fatalf("shared registry continuation: %+v", tail)
+		}
+		other := read(operator, "pharmacy/shared-products", "", true, 200)
+		if len(other.Items) != 1 || other.Items[0].ID != "pharmacy-shared" {
+			t.Fatalf("registry vertical escape: %+v", other)
+		}
+		read(operator, "missing/shared-products", "", true, 404)
+		read(operator, "grocery/shared-products?after=x&after=y", "", true, 400)
+		read(operator, "grocery/shared-products", "body", true, 400)
+		read(operator, "grocery/shared-products", "", false, 401)
+		read(&categoryIdentity{role: MerchantRole, grant: true}, "grocery/shared-products", "", true, 403)
+		read(&categoryIdentity{role: OperatorRole}, "grocery/shared-products", "", true, 403)
+		read(&categoryIdentity{role: OperatorRole, grant: true, revokeAfter: 2}, "grocery/shared-products", "", true, 403)
+	})
+
 	// Exercise the terminal safe JSON revision through the canonical owner edit
 	// and replay paths in the disposable PostgreSQL fixture.
 	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET draft_version=$1 WHERE id=$2", maxCatalogVersion-1, draftOfferID); err != nil {

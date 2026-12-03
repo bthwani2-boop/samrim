@@ -1,0 +1,112 @@
+package storeavailability
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/lib/pq"
+)
+
+type sharedCatalogProduct struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+}
+
+type sharedCatalogProductPage struct {
+	ActorID    string                 `json:"actorId"`
+	VerticalID string                 `json:"verticalId"`
+	Items      []sharedCatalogProduct `json:"items"`
+	NextCursor string                 `json:"nextCursor,omitempty"`
+}
+
+func (g *PostgresStoreGrants) listSharedCatalogProducts(ctx context.Context, actor, vertical, after string) (sharedCatalogProductPage, error) {
+	page := sharedCatalogProductPage{ActorID: actor, VerticalID: vertical, Items: []sharedCatalogProduct{}}
+	if g == nil || g.db == nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	ns := pq.QuoteIdentifier(g.schema)
+	tx, err := g.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	defer tx.Rollback()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+ns+".verticals WHERE id=$1)", vertical).Scan(&exists); err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	if !exists {
+		return page, ErrStoreMissing
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT id,name,active FROM "+ns+`.products
+		WHERE shared_vertical_id=$1 AND id COLLATE "C">$2 COLLATE "C"
+		ORDER BY id COLLATE "C" LIMIT $3`, vertical, after, categoryPageLimit+1)
+	if err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item sharedCatalogProduct
+		if err := rows.Scan(&item.ID, &item.Name, &item.Active); err != nil ||
+			!publicid.Valid(item.ID) || !catalogText(item.Name, 160) {
+			return page, ErrStoreOwnerUnavailable
+		}
+		if len(page.Items) == categoryPageLimit {
+			page.NextCursor = page.Items[len(page.Items)-1].ID
+			break
+		}
+		page.Items = append(page.Items, item)
+	}
+	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	return page, nil
+}
+
+func NewOperatorSharedCatalogHandler(identity IdentitySessions, grants *PostgresStoreGrants) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		vertical := r.PathValue("verticalID")
+		after, valid := catalogListAfter(r.URL.RawQuery)
+		if !valid || !publicid.Valid(vertical) || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
+		token, ok := identityaccess.Bearer(r.Header)
+		if !ok {
+			writeFailure(w, ErrUnauthorized)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		actor, err := currentCatalogOperator(ctx, identity, token)
+		if err != nil {
+			writeFailure(w, err)
+			return
+		}
+		page, readErr := grants.listSharedCatalogProducts(ctx, actor, vertical, after)
+		if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+			writeFailure(w, err)
+			return
+		}
+		if errors.Is(readErr, ErrStoreMissing) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"code": "CATALOG_VERTICAL_NOT_FOUND"})
+			return
+		}
+		if readErr != nil {
+			writeFailure(w, readErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+	})
+}

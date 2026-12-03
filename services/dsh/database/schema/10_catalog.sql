@@ -11,6 +11,7 @@ CREATE TABLE __SCHEMA__.products (
     CHECK ((store_id IS NULL) <> (shared_vertical_id IS NULL)),
     UNIQUE (id,scope,scope_id)
 );
+CREATE INDEX idx_shared_product_vertical ON __SCHEMA__.products(shared_vertical_id,id COLLATE "C") WHERE shared_vertical_id IS NOT NULL;
 CREATE TABLE __SCHEMA__.variants (
     id text PRIMARY KEY,
     product_id text NOT NULL REFERENCES __SCHEMA__.products(id),

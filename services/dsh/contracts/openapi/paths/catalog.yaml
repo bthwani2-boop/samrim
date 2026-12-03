@@ -394,6 +394,38 @@ paths:
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/operators/verticals/{verticalID}/shared-products:
+    get:
+      operationId: listOperatorSharedCatalogProducts
+      summary: Read canonical shared Products within one commerce vertical
+      description: Requires a current catalog grant. Returns an ID-ordered page of up to 20 shared Products, including inactive records. Price, stock and Store offers are separate Store facts.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+        - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      responses:
+        '200':
+          description: Current operator-bound shared Product page
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/SharedCatalogProductPage' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '404':
+          description: Commerce vertical not found
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code]
+                properties:
+                  code: { const: CATALOG_VERTICAL_NOT_FOUND }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
   /v1/operators/verticals/{verticalID}/categories:
     get:
       operationId: listOperatorCatalogCategories
