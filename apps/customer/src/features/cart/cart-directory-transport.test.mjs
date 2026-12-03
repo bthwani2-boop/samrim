@@ -500,3 +500,44 @@ test("browser reads a full bounded directory without widening its row domain", a
   body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
   await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "OWNER_UNAVAILABLE" });
 });
+
+test("browser does not read owner headers received at the elapsed cart deadline", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let admissions = 0;
+  let cancelled = false;
+  const reply = new Response(new ReadableStream({ pull(controller) { controller.close(); }, cancel() { cancelled = true; } }, { highWaterMark: 0 }), {
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
+  });
+  const getReader = t.mock.method(ReadableStream.prototype, "getReader");
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/api/customer-auth") {
+      admissions++;
+      return state.state();
+    }
+    elapsed = 12000;
+    return reply;
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.ok(!getReader.mock.calls.some(call => call.this === reply.body));
+  assert.equal(cancelled, true);
+  assert.equal(admissions, 1);
+});
+
+test("browser discards a verified cart page when same-actor readback outlives its budget", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  let admissions = 0;
+  let late = true;
+  t.mock.method(performance, "now", () => elapsed);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url !== "/api/customer-auth") return json(page);
+    if (++admissions === 2 && late) elapsed = 12001;
+    return state.state();
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  late = false;
+  elapsed = 0;
+  assert.deepEqual((await readVerifiedCartDirectory(signal())).value, page);
+});

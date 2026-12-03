@@ -5,8 +5,8 @@ import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
 export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
   readCustomerAdmission,
-  async (before, after, signal, verify) => {
-    signal.throwIfAborted();
+  async (before, after, signal, verify, ensureCurrent) => {
+    ensureCurrent();
     const path = "/api/customer-auth/carts" + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
     let value: CustomerCartDirectory | undefined;
     try {
@@ -15,19 +15,19 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
         headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
       });
       try {
-        signal.throwIfAborted();
+        ensureCurrent();
         if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
           const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: customerCartDirectoryMaxBytes, timeoutMs: 2000 });
-          signal.throwIfAborted();
+          ensureCurrent();
           value = parseCustomerCartDirectory(body, before.actorId, after);
         }
       } finally {
         discardResponse(reply);
       }
     } catch {
-      signal.throwIfAborted();
+      ensureCurrent();
     }
-    const current = await verify(signal, before.actorId);
+    const current = await verify(before.actorId);
     if (!value) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
     return { value, expiresAt: current.expiresAt };
   },
