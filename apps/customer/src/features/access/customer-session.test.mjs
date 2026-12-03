@@ -211,6 +211,42 @@ function storage(initial = {}) {
     remove: async key => { values.delete(key); } };
   return { store, values, fail: key => { failWrite = key; } };
 }
+test("native installed-session read rejects cancellation and expiration during final storage observation", async t => {
+  for (const operation of ["read", "owner-read"]) {
+    for (const invalidation of ["cancelled", "expired"]) {
+      await t.test(operation + " " + invalidation, async st => {
+        const f = await fixture(st);
+        const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+          [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+        const original = [...local.values];
+        const clock = Date.now();
+        let observedNow = clock;
+        st.mock.method(Date, "now", () => observedNow);
+        const controller = new AbortController();
+        const get = local.store.get;
+        local.store.get = async key => {
+          const value = await get(key);
+          if (key === bindingKey && f.calls.length === 1) {
+            if (invalidation === "cancelled") controller.abort();
+            else observedNow = clock + 601_000;
+          }
+          return value;
+        };
+        const native = createCustomerNativeSession(local.store, f.origin);
+        let dispatched = false;
+        const result = operation === "read" ? native.read(controller.signal)
+          : native.withRead(controller.signal, async () => { dispatched = true; return { actorId: actor }; }, actor);
+        await assert.rejects(result, invalidation === "cancelled" ? { name: "AbortError" } : /OWNER_RESPONSE_STALE/);
+        assert.equal(dispatched, false);
+        assert.deepEqual(f.calls.map(({ path, method }) => ({ path, method })), [
+          { path: ops.getVerifiedIdentitySession.path, method: "GET" },
+        ]);
+        assert.deepEqual([...local.values], original);
+      });
+    }
+  }
+});
+
 test("native unbound prior credentials remain untouched and never reach a different origin", async t => {
   const owner = await fixture(t);
   const old = storage({ [accessKey]: access, [refreshKey]: refresh });

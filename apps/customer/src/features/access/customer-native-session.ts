@@ -1,5 +1,5 @@
 import {
-  establishPersistentIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -163,7 +163,10 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         }, actor);
       signal.throwIfAborted();
       const final = await snapshot();
-      if (result.session.role !== "customer" || result.session.actorId !== actor ||
+      signal.throwIfAborted();
+      const expiresAt = identitySessionExpiryMilliseconds(result.session.sessionExpiresAt);
+      if (expiresAt === null || expiresAt <= Date.now() ||
+        result.session.role !== "customer" || result.session.actorId !== actor ||
         final.pending || final.access !== result.bearer || final.binding?.actorId !== actor) throw stale();
       return result;
     } catch (cause) {
@@ -272,6 +275,8 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
       return { kind: "signed-out" };
     }
     signal.throwIfAborted();
+    const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw stale();
     // Preserve the owner error (including an unconfirmed mutation) until the
     // native Identity boundary has independently reverified the session.
     let outcome: { kind: "value"; value: T } | { kind: "error"; error: unknown };
@@ -284,7 +289,9 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
     const after = await serial(() => readCurrent(signal));
     signal.throwIfAborted();
     if (!after || after.session.actorId !== before.session.actorId) return { kind: "signed-out" };
-    const expiresAt = Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt));
+    const latestExpiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+    if (latestExpiry === null) return { kind: "unavailable" };
+    const expiresAt = Math.min(initialExpiry, latestExpiry);
     if (after.bearer !== before.bearer || !(expiresAt > Date.now())) return { kind: "unavailable" };
     if (outcome.kind === "error") throw outcome.error;
     if (outcome.value.actorId !== before.session.actorId) return { kind: "unavailable" };
