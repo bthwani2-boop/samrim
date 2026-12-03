@@ -352,3 +352,32 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogImportOwnerJSONEscapeBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		below, above int
+	}{
+		{strings.Repeat("<", 4096), 340, 341},
+		{strings.Repeat("<>&\u2028\u2029", 455), 610, 615},
+	} {
+		for _, count := range []int{tc.below, tc.above} {
+			change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64)}
+			for i := 0; i < count; i++ {
+				change.Rows = append(change.Rows, MerchantCatalogImportRow{Row: i + 2, Name: tc.name, PriceYER: "1", StockUnits: "0"})
+			}
+			raw, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = encodeCatalogImportManifest("import-0001", change)
+			if count == tc.below {
+				if len(raw) > 8*1024*1024 || err != nil {
+					t.Fatalf("valid owner representation: bytes=%d err=%v", len(raw), err)
+				}
+			} else if len(raw) <= 8*1024*1024 || !errors.Is(err, ErrRegistrationInvalid) {
+				t.Fatalf("oversized owner representation: bytes=%d err=%v", len(raw), err)
+			}
+		}
+	}
+}
