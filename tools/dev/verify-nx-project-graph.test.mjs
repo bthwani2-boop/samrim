@@ -63,9 +63,9 @@ test("native test targets retain all admitted owner and surface suites", () => {
 test("owner contract, schema and serving ACL changes reach their complete native test consumer chain", () => {
   // Identity is consumed by all four surfaces, DSH and WLT. DSH also
   // supplies Identity's Captain standing and WLT's current Store authority.
-  // WLT has no Captain consumer; do not invent one to broaden selection.
-  const commonSurfaces = ["@bthwani/control-panel", "@bthwani/customer", "@bthwani/merchant"];
-  const dshConsumers = [...commonSurfaces, "@bthwani/captain", "@bthwani/dsh", "@bthwani/wlt", ...goProjects].sort();
+  // Captain now reads personal funding through the canonical WLT SDK.
+  const commonSurfaces = ["@bthwani/captain", "@bthwani/control-panel", "@bthwani/customer", "@bthwani/merchant"];
+  const dshConsumers = [...commonSurfaces, "@bthwani/dsh", "@bthwani/wlt", ...goProjects].sort();
   const identityConsumers = [...dshConsumers, "@bthwani/identity"].sort();
   const wltConsumers = [...commonSurfaces, "@bthwani/wlt", "wlt-backend"].sort();
   const cases = [
