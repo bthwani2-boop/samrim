@@ -1,4 +1,4 @@
-import { createMerchantCatalogDraft, DshPublicError, isPublicId, listMerchantCatalog, type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogDraftEditResult, type MerchantCatalogDraftHistoryPage, type MerchantCatalogDraftResult, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantInventorySummary, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit, prepareMerchantCatalogPage, readMerchantCatalogDraftHistory as readOwnerDraftHistory, readMerchantInventorySummary as readOwnerInventorySummary, updateMerchantCatalogDraft } from "@bthwani/dsh";
+import { attachMerchantSharedVariant, createMerchantCatalogDraft, DshPublicError, isPublicId, listMerchantCatalog, listMerchantSharedVariants, type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogDraftEditResult, type MerchantCatalogDraftHistoryPage, type MerchantCatalogDraftResult, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantInventorySummary, type MerchantSharedCatalogPage, type MerchantSharedOfferChange, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit, prepareMerchantCatalogPage, prepareMerchantSharedCatalogPage, prepareMerchantSharedOffer, readMerchantCatalogDraftHistory as readOwnerDraftHistory, readMerchantInventorySummary as readOwnerInventorySummary, updateMerchantCatalogDraft } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
@@ -101,4 +101,24 @@ export async function readMerchantCatalogDraftHistory(
   if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
   const { document } = await requestMerchantOwnerDocument({ query, actorId, method: "GET", signal });
   return parseMerchantCatalogDraftHistory(document.draftHistory, actorId, storeId, offerId, limit, beforeVersion);
+}
+
+// Shared selection uses direct owner transport only. Browser admission has
+// not yet been transferred to the owner, so do not expand the existing BFF.
+export async function readMerchantSharedCatalog(storeId: string, actorId: string, signal: AbortSignal,
+  options: { limit?: number; cursor?: string; query?: string } = {}): Promise<MerchantSharedCatalogPage> {
+  if (Platform.OS === "web") throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  if (signal.aborted) throw new DshPublicError(400, "INVALID_REQUEST");
+  const captured = prepareMerchantSharedCatalogPage(actorId, storeId, options);
+  return withNativeMerchantSession(signal, (bearer, origin) =>
+    listMerchantSharedVariants(origin, storeId, actorId, bearer, { ...captured, signal }), actorId);
+}
+
+export async function submitMerchantSharedOffer(storeId: string, actorId: string, change: MerchantSharedOfferChange,
+  signal: AbortSignal): Promise<MerchantCatalogDraftResult> {
+  if (Platform.OS === "web") throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  if (!isPublicId(storeId) || !actorId || signal.aborted) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  const command = prepareMerchantSharedOffer(change);
+  return withNativeMerchantSession(signal, (bearer, origin) =>
+    attachMerchantSharedVariant(origin, storeId, bearer, command, signal), actorId, true);
 }

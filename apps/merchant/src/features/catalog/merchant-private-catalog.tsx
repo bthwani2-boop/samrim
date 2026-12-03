@@ -1,7 +1,7 @@
 import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantDSHStanding, validMerchantCatalogSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
@@ -223,8 +223,13 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
       }} /> : null}
     {catalogVerified ? <CatalogExport visit={visit} actorId={actorId} storeId={storeId} query={searchQuery} status={status} /> : null}
     {catalogVerified ? <CatalogImport visit={visit} actorId={actorId} storeId={storeId} onChanged={() => setRetry(value => value + 1)} /> : null}
-    {catalogVerified && !priceStockOnly ? <MerchantCatalogDraftForm visit={visit} key={storeScope} actorId={actorId} storeId={storeId}
-      onCreated={() => setRetry(value => value + 1)} /> : null}
+    {catalogVerified && !priceStockOnly ? <>
+      {Platform.OS !== "web" ? <MerchantCatalogDraftForm shared visit={visit} key={storeScope+":shared"} actorId={actorId} storeId={storeId}
+        onCreated={() => setRetry(value => value + 1)} /> :
+        <Text style={{ color: theme.colorSecondary }}>إضافة عرض من المنتج المشترك على الويب لم تُفعّل بعد.</Text>}
+      <MerchantCatalogDraftForm visit={visit} key={storeScope} actorId={actorId} storeId={storeId}
+        onCreated={() => setRetry(value => value + 1)} />
+    </> : null}
     {visible.loading ? <ActivityIndicator accessibilityLabel="جارٍ قراءة كتالوج المتجر" /> : null}
     {visible.error ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
       {visible.error}
