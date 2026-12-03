@@ -251,13 +251,24 @@ jobs:
           base="$(git merge-base refs/remotes/origin/main "$CI_SOURCE_SHA")"
           test -n "$base"
           printf 'Affected diagnostic: %s -> %s\n' "$base" "$CI_SOURCE_SHA"
+          source_changed() {
+            local result=0
+            git diff --quiet "$base" "$CI_SOURCE_SHA" -- "$@" || result=$?
+            case "$result" in
+              0) return 1 ;;
+              1) return 0 ;;
+              *) exit "$result" ;;
+            esac
+          }
+          # App identity, RTL and boundary guards span the workspace.
+          if source_changed apps packages ':(glob)services/*/package.json' ':(glob)services/*/clients/**' \
+            tools/mobile tools/security/verify-secrets.mjs governance/platform.md \
+            package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version patches; then
+            pnpm check:apps:source
+          fi
           pnpm exec nx affected -t typecheck,test --base="$base" --head="$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache
           # CI orchestration tests live outside the Nx project graph.
-          if git diff --quiet "$base" "$CI_SOURCE_SHA" -- .github/workflows tools/dev/ci-workflow.test.mjs; then
-            :
-          else
-            status=$?
-            test "$status" = 1
+          if source_changed .github/workflows tools/dev/ci-workflow.test.mjs; then
             node --test tools/dev/ci-workflow.test.mjs
           fi
       - *source

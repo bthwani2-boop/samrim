@@ -526,3 +526,20 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   assert.equal(Object.hasOwn(scan, "continue-on-error"), false);
   assert.ok(scan.steps.every(item => !Object.hasOwn(item, "continue-on-error")));
 });
+
+test("affected development preserves the canonical application source check when its inputs change", () => {
+  const command = step("affected", "Run native affected project checks");
+  const fixture = (appDiff, check) => run(
+    'git() { case "$1" in merge-base) echo base;; diff) case " $* " in *" -- apps packages "*) return "$APP_DIFF";; *) return 0;; esac;; *) return 99;; esac; }\n' +
+    'pnpm() { printf "%s\\n" "$*"; if [ "$1" = "check:apps:source" ]; then return "$APP_CHECK"; fi; }\n' +
+    'node() { return 97; }', command,
+    { env: { ...process.env, CI_SOURCE_SHA: "head", APP_DIFF: String(appDiff), APP_CHECK: String(check) } });
+  assert.equal(fixture(0, 0).status, 0);
+  assert.doesNotMatch(fixture(0, 0).output, /check:apps:source/);
+  assert.equal(fixture(1, 0).status, 0);
+  assert.match(fixture(1, 0).output, /^check:apps:source$/m);
+  assert.equal(fixture(2, 0).status, 2);
+  const failure = fixture(1, 19);
+  assert.equal(failure.status, 19);
+  assert.doesNotMatch(failure.output, /exec nx affected/);
+});
