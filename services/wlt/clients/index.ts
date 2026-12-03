@@ -12,6 +12,6 @@ export {
   WltDecisionError, WltProposalError,
 } from "./isolated-agreement-command.ts";
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
-export type { CustomerFundingHistory, CustomerFundingTransaction, CustomerWalletBalance } from "./types.ts";
+export type { CaptainPersonalFundingBalance, CustomerFundingHistory, CustomerFundingTransaction, CustomerWalletBalance } from "./types.ts";
 export { isolatedNativeWltOrigin } from "./validation.ts";
-export { parseCustomerWalletBalance, readCurrentCustomerWallet } from "./wallet-balance.ts";
+export { parseCaptainPersonalFundingBalance, parseCustomerWalletBalance, readCurrentCaptainPersonalFunding, readCurrentCustomerWallet } from "./wallet-balance.ts";

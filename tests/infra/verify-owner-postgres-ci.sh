@@ -686,7 +686,9 @@ verify_wlt_restoration() {
        FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
-    wlt_expect_denied bthwani_wlt_runtime "$db" private-captain-balance 'SELECT * FROM wlt.captain_personal_funding_balances;'
+    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'wallet-two:29' \
+      "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect_denied bthwani_wlt_runtime "$db" private-role-balances 'SELECT * FROM wlt.wallet_funding_balances;'
     wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.wallet_funding_journal;'
     wlt_expect bthwani_wlt_owner "$db" balanced-reversal-journal '8:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)

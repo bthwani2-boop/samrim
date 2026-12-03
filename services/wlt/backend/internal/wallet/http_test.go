@@ -1320,7 +1320,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	mux, err := newHandlerWithHistoryMode(owner.URL, func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unauthenticated request reached financial balance")
 		return walletAmounts{}, nil
-	}, nil, nil, nil, false)
+	}, nil, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1337,6 +1337,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	handler := canonicalWalletPaths(mux)
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/wallets/me", ""},
+		{http.MethodGet, "/v1/captains/me/personal-funding", ""},
 		{http.MethodGet, "/v1/wallets/me/transactions", ""},
 		{http.MethodGet, "/v1/wallets/me/order-payment-allocations/checkout-0001", ""},
 		{http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", ""},
@@ -1421,11 +1422,11 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, false)
+	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"/v1/wallets/me", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
+	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
 		t.Run(route, func(t *testing.T) {
 			for _, tc := range []struct {
 				name   string

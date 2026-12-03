@@ -42,7 +42,7 @@ WITH
       ('wallet_funding_journal','r',false),
       ('wallet_funding_entries','v',false),
       ('wallet_funding_balances','v',false),
-      ('captain_personal_funding_balances','v',false),
+      ('captain_personal_funding_balances','v',true),
       ('customer_wallet_balances','v',true),
       ('customer_wallet_availability','v',true),
       ('customer_funding_history','v',true),

@@ -475,6 +475,8 @@ func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, read
 	before := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me", 200))
 	beforeHistory := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me/transactions", 200))
 	readWallet(t, ctx, walletOrigin, captain, "/v1/wallets/me", 403)
+	readWallet(t, ctx, walletOrigin, customer, "/v1/captains/me/personal-funding", 403)
+	readWallet(t, ctx, walletOrigin, captain, "/v1/captains/me/personal-funding?actorId=wallet-one", 400)
 	const ref = "captain-personal-proof"
 	for _, denied := range []struct{ command, token string }{
 		{"post-sandbox-captain-funding", customer},
@@ -519,6 +521,9 @@ func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, read
 		}
 	}
 	checkBalance("100")
+	if got := string(readWallet(t, ctx, walletOrigin, captain, "/v1/captains/me/personal-funding", 200)); !strings.Contains(got, `"actorId":"wallet-two"`) || !strings.Contains(got, `"postedPersonalFundingYer":"100"`) || strings.Contains(got, "available") {
+		t.Fatalf("Captain personal funding HTTP result=%s", got)
+	}
 	var legs string
 	if err := owner.QueryRowContext(ctx, `SELECT string_agg(account||':'||side||':'||amount_yer, ',' ORDER BY account)
 		FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-captain-personal-proof'`).Scan(&legs); err != nil ||
@@ -554,7 +559,10 @@ func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, read
 		t.Fatalf("second Captain posting=%q err=%v", got, err)
 	}
 	checkBalance("29")
-	_, err = reader.ExecContext(ctx, "SELECT * FROM wlt.captain_personal_funding_balances")
+	if got := string(readWallet(t, ctx, walletOrigin, captain, "/v1/captains/me/personal-funding", 200)); !strings.Contains(got, `"postedPersonalFundingYer":"29"`) {
+		t.Fatalf("Captain personal funding HTTP result=%s", got)
+	}
+	_, err = reader.ExecContext(ctx, "SELECT * FROM wlt.wallet_funding_balances")
 	assertSQLState(t, err, "42501")
 	var count, unbalanced int
 	if err := owner.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE legs<>2 OR net<>0)

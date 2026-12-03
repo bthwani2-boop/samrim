@@ -497,7 +497,7 @@ test("all WLT reads require primitive connection fields without coercion or disp
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("all eight WLT financial operations require the owner's authentication challenge", async () => {
+test("all nine WLT financial operations require the owner's authentication challenge", async () => {
   const sdk = await import("./index.ts");
   let challenge;
   let requests = 0;
@@ -522,6 +522,7 @@ test("all eight WLT financial operations require the owner's authentication chal
     proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
   const operations = [
     [() => sdk.readCurrentCustomerWallet(url, token, signal()), false],
+    [() => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCustomerWalletTransactions(url, token, signal()), false],
     [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
     [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
@@ -554,7 +555,7 @@ test("all eight WLT financial operations require the owner's authentication chal
   }
 });
 
-test("all five WLT read operations require exact admitted rejection evidence", async () => {
+test("all six WLT read operations require exact admitted rejection evidence", async () => {
   const sdk = await import("./index.ts");
   let current;
   let requests = 0;
@@ -576,6 +577,7 @@ test("all five WLT read operations require exact admitted rejection evidence", a
   const signal = () => AbortSignal.timeout(2000);
   const reads = [
     () => sdk.readCurrentCustomerWallet(url, token, signal()),
+    () => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCustomerWalletTransactions(url, token, signal()),
     () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
     () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
@@ -783,4 +785,22 @@ test("WLT refuses replies after the elapsed deadline even before the timer callb
       assert.deepEqual(await readAgreement(caller.signal),agreement);
     });
   }
+});
+test("Captain funding read binds exact actor and excludes spendability", async t => {
+  const { readCurrentCaptainPersonalFunding } = await import("./index.ts");
+  const valid = { actorId: "wallet-one", currency: "YER", postedPersonalFundingYer: "9223372036854775808" };
+  let reply = valid;
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(String(url), origin + "/v1/captains/me/personal-funding");
+    return Response.json(reply, opts);
+  });
+  const read = (actor = "wallet-one") => readCurrentCaptainPersonalFunding(origin, token, actor, AbortSignal.timeout(2000));
+  assert.deepEqual(await read(), valid);
+  for (const bad of [{...valid, actorId:"wallet-two"}, {...valid, postedPersonalFundingYer: 1}, {...valid, postedPersonalFundingYer:"-1"}, {...valid, availableYer:"1"}, {...valid, currency:"USD"}]) {
+    reply = bad;
+    await assert.rejects(read, {status:502});
+  }
+  const calls = fetch.mock.callCount();
+  await assert.rejects(() => read(""), {status:400});
+  assert.equal(fetch.mock.callCount(), calls);
 });

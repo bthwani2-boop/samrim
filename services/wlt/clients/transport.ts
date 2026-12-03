@@ -70,7 +70,8 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
     const agreement = isPublicId(readStore) &&
       (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
        path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
-    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path && !allocation && !agreement) {
+    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path &&
+        path !== wltOperations.getCurrentCaptainPersonalFundingBalance.path && !allocation && !agreement) {
       throw new WltReadError(503);
     }
   } else {

@@ -207,6 +207,7 @@ const retainedOperations = {
   wlt: [
     ["getCurrentCustomerOrderPaymentAllocation", "GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}"],
     ["getCurrentCustomerWalletBalance", "GET", "/v1/wallets/me"],
+    ["getCurrentCaptainPersonalFundingBalance", "GET", "/v1/captains/me/personal-funding"],
     ["getOperatorCommercialAgreementReview", "GET", "/v1/operators/stores/{storeID}/commercial-agreement"],
     ["getOwnedMerchantCommercialAgreementReview", "GET", "/v1/merchants/stores/{storeID}/commercial-agreement"],
     ["getWltDevelopmentHealth", "GET", "/health"],
