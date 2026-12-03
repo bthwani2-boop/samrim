@@ -4,6 +4,7 @@ export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; 
 type Content = { kind: "list"; page: CustomerOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
 export type OrderReceipt = { value: { actorId: string; content: Content }; expiresAt: number };
 type Ready = Readonly<{ kind: "ready"; actorId: string; content: Content; expiresAt: number; busy: boolean }>;
+
 export type OrderView = Ready | { kind: "loading" | "unavailable" | "hidden" };
 export const hiddenOrderView: OrderView = Object.freeze({ kind: "hidden" });
 type Readers = {
@@ -12,15 +13,17 @@ type Readers = {
   read: (target: OrderTarget, signal: AbortSignal, actor?: string, after?: string) => Promise<OrderReceipt>;
   verify: (signal: AbortSignal, actor: string) => Promise<{ actorId: string; sessionExpiresAt: string }>;
 };
+type Work = { kind: "read" | "verify"; controller: AbortController };
 
 const live = (at: number) => Number.isFinite(at) && at > Date.now();
+const cursor = (view: Ready) => view.content.kind === "list" ? view.content.page.nextCursor : undefined;
 
-// This controller owns only the transient display of confirmed DSH facts.
-// Identity/DSH retain all session, Order and Store admission.
+// Only transient presentation belongs here. Owner reads verify Identity and
+// DSH scope independently; a periodic session check cannot grant a new read.
 export function createOrderView(readers: Readers, publish: (state: OrderView) => void) {
   let state = hiddenOrderView;
   let stopped = false;
-  let work: AbortController | undefined;
+  let work: Work | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
 
@@ -34,10 +37,10 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     work = undefined;
     clearTimeout(expiry);
     expiry = undefined;
-    try { update(next); } finally { previous?.abort(); }
+    try { update(next); } finally { previous?.controller.abort(); }
   }
-  function current(controller: AbortController) {
-    return !stopped && readers.active() && work === controller && !controller.signal.aborted;
+  function current(operation: Work) {
+    return !stopped && readers.active() && work === operation && !operation.controller.signal.aborted;
   }
   function ready(expected: OrderView): expected is Ready {
     return !stopped && readers.active() && expected === state && expected.kind === "ready" && live(expected.expiresAt);
@@ -53,20 +56,24 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     expiry = setTimeout(expire, Math.min(2147483647, Math.max(0, next.expiresAt - Date.now())));
     update(next);
   }
+  function start(kind: Work["kind"]): Work {
+    const operation: Work = { kind, controller: new AbortController() };
+    work = operation;
+    return operation;
+  }
+
   function load(previous?: Ready) {
     if (stopped || !readers.active() || work) return;
-    const after = previous?.content.kind === "list" ? previous.content.page.nextCursor : undefined;
+    const after = previous ? cursor(previous) : undefined;
     if (previous && (!ready(previous) || previous.busy || !after)) return;
-    const controller = new AbortController();
-    work = controller;
-    if (previous) update({ ...previous, busy: true });
-    else update({ kind: "loading" });
+    const operation = start("read");
+    update(previous ? { ...previous, busy: true } : { kind: "loading" });
     void (async () => {
       try {
-        if (!current(controller)) return;
+        if (!current(operation)) return;
         if (previous && !live(previous.expiresAt)) { hide({ kind: "unavailable" }); return; }
-        const receipt = await readers.read(readers.target, controller.signal, previous?.actorId, after);
-        if (!current(controller)) return;
+        const receipt = await readers.read(readers.target, operation.controller.signal, previous?.actorId, after);
+        if (!current(operation)) return;
         const { actorId, content } = receipt.value;
         const expiresAt = Math.min(receipt.expiresAt, previous?.expiresAt ?? Infinity);
         if (!live(expiresAt) || (previous && previous.actorId !== actorId) ||
@@ -89,26 +96,34 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
         work = undefined;
         show({ kind: "ready", actorId, content: combined, expiresAt, busy: false });
       } catch {
-        if (current(controller)) hide({ kind: "unavailable" });
+        if (current(operation)) hide({ kind: "unavailable" });
       }
     })();
   }
+
   async function revalidate() {
     const previous = state;
     if (!ready(previous) || work) return;
-    const controller = new AbortController();
-    work = controller;
+    const operation = start("verify");
     try {
-      const verified = await readers.verify(controller.signal, previous.actorId);
-      if (!current(controller)) return;
+      const verified = await readers.verify(operation.controller.signal, previous.actorId);
+      if (!current(operation)) return;
       const expiresAt = Math.min(previous.expiresAt, Date.parse(verified.sessionExpiresAt));
       if (verified.actorId !== previous.actorId || !live(expiresAt)) throw new Error("ORDER_SCOPE_INVALID");
+      // During verification, busy means exactly one continuation was requested.
+      // No request escapes a failed check, expiry, refresh or retired scope.
+      const continuePage = state.kind === "ready" && state.busy;
       work = undefined;
-      if (expiresAt < previous.expiresAt) show({ ...previous, expiresAt });
+      if (continuePage || expiresAt < previous.expiresAt) {
+        const next = { ...previous, expiresAt, busy: false };
+        show(next);
+        if (continuePage) load(next);
+      }
     } catch {
-      if (current(controller)) hide({ kind: "unavailable" });
+      if (current(operation)) hide({ kind: "unavailable" });
     }
   }
+
   const poll = setInterval(() => { void revalidate(); }, 15000);
   return {
     visible(expected: OrderView): OrderView {
@@ -124,7 +139,11 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
       return ready(expected) && expected.content.kind === "list" &&
         expected.content.page.orders.some(row => row.orderId === orderId && row.storeId === storeId);
     },
-    more(expected: OrderView) { if (ready(expected)) load(expected); },
+    more(expected: OrderView) {
+      if (!ready(expected) || expected.busy || !cursor(expected)) return;
+      if (work?.kind === "verify") update({ ...expected, busy: true });
+      else load(expected);
+    },
     hide: () => hide(),
     stop() { if (!stopped) { stopped = true; clearInterval(poll); hide(); } },
   };

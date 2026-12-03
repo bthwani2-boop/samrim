@@ -214,3 +214,154 @@ test("pagination admits only rows older than the owner cursor boundary", async t
   await settle();
   assert.deepEqual(h.state().content.page.orders, [boundary, older]);
 });
+
+test("pagination requested during session verification is retained exactly once", async t => {
+  const pending = deferred();
+  const h = harness(t, { verify: () => pending.promise });
+  h.focus(true);
+  await settle();
+  const first = h.state();
+  h.tick(15000);
+  await settle();
+  h.queue.push(receipt([row(1)], undefined));
+  h.view.more(first);
+  h.view.more(first);
+  assert.equal(h.calls.length, 1);
+  pending.resolve(session());
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].after, id(2));
+  assert.deepEqual(h.state().content.page.orders, [row(2), row(1)]);
+});
+
+test("queued pagination is retired on revocation, expiry or foreground loss", async t => {
+  for (const interruption of ["revocation", "expiry", "foreground"]) {
+    const pending = deferred();
+    const h = harness(t, { verify: () => pending.promise });
+    h.focus(true);
+    await settle();
+    h.tick(15000);
+    await settle();
+    h.view.more(h.state());
+    if (interruption === "foreground") h.focus(false);
+    if (interruption === "expiry") h.tick(45000);
+    pending.resolve(session(interruption === "revocation" ? "customer-b" : actor));
+    await settle();
+    assert.equal(h.calls.length, 1);
+    assert.notEqual(h.state().kind, "ready");
+    h.view.stop();
+    t.mock.timers.reset();
+  }
+});
+
+test("queued continuation uses the shortened verified expiry and survives no stale callback", async t => {
+  const pending = deferred();
+  const h = harness(t, { verify: () => pending.promise });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  await settle();
+  h.queue.push(receipt([row(1)]));
+  h.view.more(h.state());
+  assert.equal(h.state().busy, true);
+  pending.resolve(session(actor, now + 20000));
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.state().expiresAt, now + 20000);
+  h.view.more(h.state());
+  assert.equal(h.calls.length, 2);
+  h.tick(5000);
+  await settle();
+  assert.equal(h.state().kind, "unavailable");
+});
+
+test("refresh retires a queued continuation and ignores its late verification", async t => {
+  const pending = deferred();
+  const h = harness(t, { verify: () => pending.promise });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  await settle();
+  h.view.more(h.state());
+  h.queue.push(receipt([row(4)], undefined, "customer-b"));
+  h.view.refresh();
+  await settle();
+  const successor = h.state();
+  pending.resolve(session());
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].after, undefined);
+  assert.equal(h.state(), successor);
+  assert.equal(successor.actorId, "customer-b");
+});
+
+test("verification and continuation transport failures never publish private results", async t => {
+  const h = harness(t, { verify: () => Promise.reject(new Error("unavailable")) });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.state().kind, "unavailable");
+  h.view.refresh();
+  await settle();
+  h.queue.push(Promise.reject(new Error("unavailable")));
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.state().kind, "unavailable");
+});
+
+test("initial read rejects conflicting actor, target kind and invalid lifetime", async t => {
+  const h = harness(t);
+  const foreign = receipt([row(2)]);
+  foreign.value.content.page.actorId = "customer-b";
+  for (const invalid of [foreign, detail(), receipt([row(2)], undefined, actor, Infinity)]) {
+    h.queue.push(invalid);
+    h.focus(true);
+    await settle();
+    assert.equal(h.state().kind, "unavailable");
+    h.focus(false);
+  }
+});
+
+test("continuation cannot escape an invalid owner cursor", async t => {
+  const h = harness(t);
+  h.queue.push(receipt([], id(2)));
+  h.focus(true);
+  await settle();
+  h.queue.push(receipt([row(1)]));
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.state().kind, "unavailable");
+});
+
+test("explicit hide cancels the work and stopped view admits no further requests", async t => {
+  const pending = deferred();
+  const h = harness(t);
+  h.queue.push(pending.promise);
+  h.focus(true);
+  await settle();
+  h.view.hide();
+  assert.equal(h.calls[0].signal.aborted, true);
+  pending.resolve(receipt([row(2)]));
+  await settle();
+  assert.equal(h.state(), hiddenOrderView);
+  h.view.stop();
+  h.view.refresh();
+  h.view.sync();
+  h.view.stop();
+  assert.equal(h.calls.length, 1);
+});
+
+test("a shortened session without pagination retires at the verified time", async t => {
+  const h = harness(t, { verify: async () => session(actor, now + 17000) });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  await settle();
+  assert.equal(h.state().expiresAt, now + 17000);
+  h.tick(2000);
+  await settle();
+  assert.equal(h.state().kind, "unavailable");
+});
