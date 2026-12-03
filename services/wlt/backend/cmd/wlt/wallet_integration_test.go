@@ -618,7 +618,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			} {
 				projection := "SELECT store_id,version,operation_id,store_relation,fee_model,collector,currency," +
 					"commission_basis_points,subscription_amount_yer,subscription_period_days,fulfillment_modes," +
-					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state FROM (" + definition + ") AS original"
+					"CASE WHEN store_id='store-a' THEN TIMESTAMPTZ '" + stamp + "' ELSE proposed_effective_at END AS proposed_effective_at,review_state,merchant_consent_actor_id FROM (" + definition + ") AS original"
 				executeFixture(t, ctx, owner, replaceView+projection)
 				body := readWallet(t, ctx, server.URL, finance, path, http.StatusServiceUnavailable)
 				var failure map[string]string

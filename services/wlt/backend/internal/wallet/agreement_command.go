@@ -285,8 +285,13 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 		return "", err
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (string, error) {
-		var storedRelation string
-		err := tx.QueryRowContext(ctx, "SELECT store_relation FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1", d.StoreID).Scan(&storedRelation)
+		// Under the same Store lock as the decision writer, reconcile the
+		// current owner with the immutable consent on the pending proposal.
+		// Completed decisions are historical; SQL alone admits exact replays.
+		var version int64
+		var storedRelation, reviewState string
+		var consentActor sql.NullString
+		err := tx.QueryRowContext(ctx, "SELECT version,store_relation,review_state,merchant_consent_actor_id FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1", d.StoreID).Scan(&version, &storedRelation, &reviewState, &consentActor)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrAgreementConflict
 		}
@@ -295,6 +300,14 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 		}
 		if storedRelation != standing.Relation {
 			return "", ErrAgreementForbidden
+		}
+		if stage == financeStage && version == d.Version && reviewState == "AWAITING_FINANCE_REVIEW" {
+			if !consentActor.Valid || consentActor.String == "" {
+				return "", ErrAgreementUnconfirmed
+			}
+			if consentActor.String != standing.OwnerActorID {
+				return "", ErrAgreementForbidden
+			}
 		}
 		var state string
 		err = tx.QueryRowContext(ctx, "SELECT wlt.record_commercial_agreement_decision($1,$2,$3,$4,$5,$6,$7)", d.StoreID, d.Version, d.ProposalOperationID, d.OperationID, d.Decision, actor.ActorID, d.Reason).Scan(&state)

@@ -228,7 +228,8 @@ SELECT p.store_id,p.version,p.operation_id AS proposal_operation_id,
          WHEN f.decision='FINANCE_REJECTED' THEN 'FINANCE_REJECTED'
          WHEN f.decision='FINANCE_APPROVED' THEN 'REVIEW_APPROVED_PENDING_ACTIVATION'
          WHEN m.decision='ACCEPTED' THEN 'AWAITING_FINANCE_REVIEW'
-         ELSE 'AWAITING_MERCHANT_CONSENT' END AS review_state
+         ELSE 'AWAITING_MERCHANT_CONSENT' END AS review_state,
+    CASE WHEN m.decision='ACCEPTED' THEN m.actor_id END AS merchant_consent_actor_id
 FROM wlt.store_commercial_agreement_proposals p
 LEFT JOIN wlt.store_commercial_agreement_decisions m ON m.store_id=p.store_id AND m.version=p.version AND m.stage='MERCHANT'
 LEFT JOIN wlt.store_commercial_agreement_decisions f ON f.store_id=p.store_id AND f.version=p.version AND f.stage='FINANCE';
@@ -236,13 +237,14 @@ LEFT JOIN wlt.store_commercial_agreement_decisions f ON f.store_id=p.store_id AN
 REVOKE ALL ON wlt.store_commercial_agreement_decisions,wlt.commercial_agreement_review_states FROM PUBLIC;
 REVOKE ALL ON FUNCTION wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text) FROM PUBLIC;
 
--- Read-only latest terms, deliberately excludes private decision actors/reasons.
--- WLT transport checks the live Identity finance grant before and after reading.
+-- Runtime-internal latest terms and pending consent authority evidence.
+-- Public read projections omit decision actors and reasons; the command boundary
+-- uses the consent actor to reconcile the current DSH owner before Finance review.
 CREATE VIEW wlt.latest_commercial_agreement_reviews WITH (security_barrier=true) AS
 SELECT DISTINCT ON (p.store_id) p.store_id,p.version,p.operation_id,p.store_relation,
     p.fee_model,p.collector,p.currency,p.commission_basis_points,
     p.subscription_amount_yer,p.subscription_period_days,p.fulfillment_modes,
-    p.proposed_effective_at,s.review_state
+    p.proposed_effective_at,s.review_state,s.merchant_consent_actor_id
 FROM wlt.store_commercial_agreement_proposals p
 JOIN wlt.commercial_agreement_review_states s USING (store_id,version)
 ORDER BY p.store_id,p.version DESC;

@@ -211,6 +211,10 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	case <-ctx.Done():
 		t.Fatal("finance ownership transfer proof timed out")
 	}
+	// A completed transfer also invalidates the former owner's pending consent
+	// when a new Finance request starts after the transfer has committed.
+	check(executor, finance, decision("finance-transfer", "FINANCE_APPROVED"), "", wallet.ErrAgreementForbidden)
+	check(executor, finance, decision("finance-transfer", "FINANCE_REJECTED"), "", wallet.ErrAgreementForbidden)
 	var count int
 	if err = owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'finance-%' AND stage='FINANCE'").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("durable finance decision count %d %v", count, err)

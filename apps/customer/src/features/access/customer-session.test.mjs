@@ -732,3 +732,88 @@ test("foreign-environment and legacy browser cookies never reach the selected Id
   assert.equal(result.headers.getSetCookie().length, 0);
   assert.equal(owner.calls.length, 0);
 });
+
+test("browser session receipts cannot establish outcomes after the dispatch deadline", async t => {
+  const { signOutCustomer, readCustomerAdmission, requestCustomerCode, verifyCustomerCode } =
+    await import("./customer-session-transport.web.ts");
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name, _options, run) => run(),
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "locks", previous);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  let response;
+  t.mock.method(globalThis, "fetch", async () => {
+    now += 15001;
+    return response;
+  });
+  const json = (status, document) => Response.json(document, { status, headers: { "Cache-Control": "no-store" } });
+  const cases = [
+    ["read", () => readCustomerAdmission(signal()), () => json(200, { enabled: true, session: session(), renewalRequired: false }), "OWNER_NETWORK_UNAVAILABLE"],
+    ["challenge", () => requestCustomerCode("+967770000001", signal()), () => json(201, { ticket }), "OPERATION_RESULT_UNKNOWN"],
+    ["verification", () => verifyCustomerCode(ticket, "123456", signal()), () => json(200, { session: session() }), "OPERATION_RESULT_UNKNOWN"],
+    ["logout", () => signOutCustomer(signal(), actor), () => new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }), "OPERATION_RESULT_UNKNOWN"],
+    ["denial", () => signOutCustomer(signal(), actor), () => json(409, { code: "CUSTOMER_CONTEXT_CHANGED" }), "OPERATION_RESULT_UNKNOWN"],
+  ];
+  for (const [name, call, reply, code] of cases) {
+    await t.test(name, async () => {
+      response = reply();
+      await assert.rejects(call(), { code });
+    });
+  }
+});
+
+
+test("browser session lifetime bounds stalled headers and discards late bodies", async t => {
+  const { signOutCustomer, readCustomerAdmission } = await import("./customer-session-transport.web.ts");
+  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+  let active = 0;
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name, _options, run) => {
+      active++;
+      try { return await run(); } finally { active--; }
+    },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "locks", previous);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const nativeTimer = globalThis.setTimeout;
+  let expire;
+  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+    if (delay === 15000) expire = callback;
+    return nativeTimer(callback, delay, ...args);
+  });
+  let release;
+  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { release = resolve; }));
+  const pending = signOutCustomer(signal(), actor);
+  assert.equal(active, 1);
+  expire();
+  await assert.rejects(pending, { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(active, 0);
+  let discarded = false;
+  release(new Response(new ReadableStream({ cancel() { discarded = true; } }), {
+    status: 409, headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
+  }));
+  await Promise.resolve();
+  assert.equal(discarded, true);
+
+  const caller = new AbortController();
+  const reading = readCustomerAdmission(caller.signal);
+  caller.abort();
+  await assert.rejects(reading, { code: "OWNER_NETWORK_UNAVAILABLE" });
+  assert.equal(active, 0);
+  release(Response.json({ enabled: true, session: null, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } }));
+
+  const leaving = new AbortController();
+  const writing = signOutCustomer(leaving.signal, actor);
+  leaving.abort();
+  assert.equal(active, 1);
+  release(new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }));
+  await assert.rejects(writing, { name: "AbortError" });
+  assert.equal(active, 0);
+});

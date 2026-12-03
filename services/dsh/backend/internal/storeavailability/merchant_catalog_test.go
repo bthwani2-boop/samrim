@@ -244,6 +244,72 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 }
 
 func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
+	t.Run("OneOfferPerStoreVariant", func(t *testing.T) {
+		db, ctx, schema, _ := orderabilityFixture(t, "offer_unique", 30*time.Second)
+		for _, q := range []string{
+			"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
+			"INSERT INTO " + schema + ".verticals(id,active) VALUES('grocery',true)",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('unique-a','merchant-a','sanaa','grocery','MARKETPLACE','First',false),('unique-b','merchant-b','sanaa','grocery','DIRECT','Second',false)",
+			"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES('shared-p','grocery','Shared',true)",
+			"INSERT INTO " + schema + ".products(id,store_id,name,active) VALUES('private-p','unique-a','Private',true)",
+			"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('shared-v','shared-p',true,true),('shared-v2','shared-p',true,true),('private-v','private-p',true,true)",
+		} {
+			if _, err := db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		insert := func(id, store, product, variant, scope string, vertical any, price, stock int) error {
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", id, store, product, variant, scope, vertical, price, stock)
+			return err
+		}
+		isDuplicate := func(err error) bool {
+			var pg *pq.Error
+			return errors.As(err, &pg) && pg.Code == "23505" && pg.Constraint == "offers_store_variant_unique"
+		}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, id := range []string{"shared-first", "shared-second"} {
+			go func(id string) {
+				<-start
+				results <- insert(id, "unique-a", "shared-p", "shared-v", "SHARED", "grocery", 100, 5)
+			}(id)
+		}
+		close(start)
+		successes, duplicates := 0, 0
+		for range 2 {
+			err := <-results
+			switch {
+			case err == nil:
+				successes++
+			case isDuplicate(err):
+				duplicates++
+			default:
+				t.Fatalf("unexpected offer insert result: %v", err)
+			}
+		}
+		if successes != 1 || duplicates != 1 {
+			t.Fatalf("concurrent same-store variant writes: successes=%d duplicates=%d; want 1 each", successes, duplicates)
+		}
+		if err := insert("shared-other-store", "unique-b", "shared-p", "shared-v", "SHARED", "grocery", 250, 9); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("shared-other-variant", "unique-a", "shared-p", "shared-v2", "SHARED", "grocery", 300, 6); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("private-first", "unique-a", "private-p", "private-v", "STORE_SCOPED", nil, 90, 2); err != nil {
+			t.Fatal(err)
+		}
+		if err := insert("private-duplicate", "unique-a", "private-p", "private-v", "STORE_SCOPED", nil, 91, 3); !isDuplicate(err) {
+			t.Fatalf("same-store private variant duplicate: %v", err)
+		}
+		var count, price, stock int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".offers").Scan(&count); err != nil || count != 4 {
+			t.Fatalf("durable offer count=%d err=%v", count, err)
+		}
+		if err := db.QueryRowContext(ctx, "SELECT price_yer,stock_units FROM "+schema+".offers WHERE store_id='unique-b' AND variant_id='shared-v'").Scan(&price, &stock); err != nil || price != 250 || stock != 9 {
+			t.Fatalf("independent store terms: price=%d stock=%d err=%v", price, stock, err)
+		}
+	})
 	db, ctx, schema, dsn := orderabilityFixture(t, "catalog", 30*time.Second)
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES('sanaa',true)",
