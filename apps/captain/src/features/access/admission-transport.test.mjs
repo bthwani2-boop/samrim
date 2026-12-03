@@ -15,7 +15,7 @@ const pendingKey = accessKey + ".pending.v1";
 const session = { actorId: "fixture-actor", role: "captain", sessionExpiresAt: "2099-01-01T00:00:00Z" };
 
 function fixture(options = {}) {
-  const stored = new Map(options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
+  const stored = new Map(options.installed ? [[accessKey, bearer], [refreshKey, refresh]] : options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
   const calls = [];
   const count = name => calls.filter(item => item === name).length;
   const issued = { accessToken: bearer, sessionExpiresAt: session.sessionExpiresAt };
@@ -25,7 +25,7 @@ function fixture(options = {}) {
       async readVerifiedIdentitySession(_origin, token) {
         if (token !== customer) options.beforeOwnerRead?.(stored);
         if (token !== customer && options.ownerError) throw options.ownerError;
-        return token === customer ? { ...session, role: "customer" } : { ...session, actorId: options.actor ?? session.actorId };
+        return token === customer ? { ...session, role: "customer" } : options.ownerSession?.() ?? { ...session, actorId: options.actor ?? session.actorId };
       },
       async admitCurrentCustomerAsCaptain() {
         calls.push("admit");
@@ -44,6 +44,7 @@ function fixture(options = {}) {
       },
       async revokePersistentIdentitySession() { calls.push("revoke-refresh"); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
+        if (options.installed) return { session, bearer };
         assert.equal(options.rotate, true);
         assert.equal(role, "captain");
         await prepare();
@@ -58,7 +59,7 @@ function fixture(options = {}) {
       async requestCaptainApplication() { throw new Error("unexpected application mutation"); },
     },
     secureStorage: {
-      async get(key) { return stored.get(key) ?? null; },
+      async get(key) { options.beforeStorageRead?.(key); return stored.get(key) ?? null; },
       async put(key, value) { stored.set(key, value); },
       async remove(key) {
         if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
@@ -531,6 +532,42 @@ test("Captain admission revalidates Identity after the DSH standing receipt", as
       }
       assert.deepEqual(reads, [false, true]);
       assert.deepEqual([...stored], before);
+    });
+  }
+});
+
+test("Captain owner receipt expires or cancels during asynchronous storage readback", async t => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  for (const scenario of ["before-abort", "after-abort", "after-expiry", "mutation-abort", "mutation-expiry"]) {
+    await t.test(scenario, async child => {
+      let now = Date.parse("2026-12-03T00:00:00Z");
+      child.mock.method(Date, "now", () => now);
+      const controller = new AbortController();
+      let dispatched = false;
+      let arm = false;
+      const latest = { ...session, sessionExpiresAt: new Date(now + 1000).toISOString() };
+      const h = fixture({
+        installed: true,
+        standing: () => {
+          if (scenario === "before-abort" && !dispatched) arm = true;
+          return standing;
+        },
+        ownerSession: () => { arm = true; return latest; },
+        beforeStorageRead: key => {
+          if (!arm || key !== accessKey) return;
+          arm = false;
+          if (scenario.endsWith("expiry")) now += 1001;
+          else controller.abort();
+        },
+      });
+      const before = [...h.stored];
+      const mutation = scenario.startsWith("mutation");
+      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, mutation, async () => {
+        dispatched = true;
+        return { actorId: session.actorId };
+      }), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
+      assert.equal(dispatched, scenario !== "before-abort");
+      assert.deepEqual([...h.stored], before);
     });
   }
 });

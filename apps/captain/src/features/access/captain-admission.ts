@@ -394,27 +394,36 @@ export function createCaptainAdmission(binding: Binding) {
         expected.status !== "APPROVED" || !Number.isSafeInteger(expected.version) || expected.version < 1) throw stale();
     const bearer = current.bearer;
     const version = expected.version;
-    const firstExpiry = Date.parse(current.session.sessionExpiresAt);
+    const firstExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
+    if (firstExpiry === null) throw stale();
     const matches = (standing: CaptainStanding) => standing.actorId === actor &&
       standing.status === "APPROVED" && standing.version === version;
-    async function requireCurrent() {
+    function requireLifetime(expiry: number) {
+      if (signal.aborted || admissionBusy || expiry <= Date.now()) throw stale();
+    }
+    async function requireCurrent(expiry: number) {
+      requireLifetime(expiry);
       await storage.run(async () => {
-        if (signal.aborted || admissionBusy || await get(pendingKey) ||
-            await get(accessKey) !== bearer || firstExpiry <= Date.now() ||
-            !Number.isFinite(firstExpiry)) throw stale();
+        const marker = await get(pendingKey);
+        const installedBearer = await get(accessKey);
+        if (marker || installedBearer !== bearer) throw stale();
+        requireLifetime(expiry);
       });
     }
+
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
-    await requireCurrent();
+    await requireCurrent(firstExpiry);
+    requireLifetime(firstExpiry);
     try {
       const value = await action(dshOrigin, bearer, actor, signal);
       if (value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
       const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
-      if (latest.role !== "captain" || latest.actorId !== actor) throw stale();
-      const expiresAt = Math.min(firstExpiry, Date.parse(latest.sessionExpiresAt));
-      if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw stale();
-      await requireCurrent();
+      const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
+      if (latest.role !== "captain" || latest.actorId !== actor || latestExpiry === null) throw stale();
+      const expiresAt = Math.min(firstExpiry, latestExpiry);
+      await requireCurrent(expiresAt);
+      requireLifetime(expiresAt);
       return { value, expiresAt };
     } catch (error) {
       // Once dispatched, an interruption or lost/rejected receipt does not
