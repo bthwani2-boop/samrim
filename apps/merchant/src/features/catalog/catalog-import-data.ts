@@ -8,14 +8,19 @@ const rowLimit = 5000;
 export async function readCatalogCsv(
   file: Pick<Blob, "size" | "stream">,
   signal: AbortSignal,
+  checkpoint?: () => void,
 ): Promise<{ source: string; bytes: Uint8Array<ArrayBuffer> }> {
+  const current = () => {
+    signal.throwIfAborted();
+    checkpoint?.();
+  };
   const size = file.size;
   if (!Number.isSafeInteger(size) || size <= 0 || size > csvPreviewByteLimit) {
     throw new Error("CSV_LIMIT");
   }
-  signal.throwIfAborted();
-  // Native File.slice reads the complete file synchronously; use one bounded
-  // stream instead. The caller owns the review deadline.
+  current();
+  // Use one bounded stream. The enclosing review owns the budget; check it
+  // during file reads too, not only after a stream finally reaches EOF.
   const reader = file.stream().getReader();
   let completed = false;
   let cancellationStarted = false;
@@ -30,9 +35,9 @@ export async function readCatalogCsv(
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (;;) {
-      signal.throwIfAborted();
+      current();
       const chunk = await reader.read();
-      signal.throwIfAborted();
+      current();
       if (chunk.done) {
         completed = true;
         break;
@@ -42,14 +47,16 @@ export async function readCatalogCsv(
       offset += chunk.value.byteLength;
     }
     if (offset !== size) throw new Error("CSV_FORMAT");
+    let source: string;
     try {
       // Preserve the decoded code points and original bytes. CSV framing,
       // including its single optional leading BOM, belongs to the parser.
-      const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      return { source, bytes };
+      source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
       throw new Error("CSV_FORMAT");
     }
+    current();
+    return { source, bytes };
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();

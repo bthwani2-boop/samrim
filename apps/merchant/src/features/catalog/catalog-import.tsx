@@ -169,7 +169,7 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
         check();
         const file = fs ? new fs.File(asset.uri) : asset.file;
         if (!file) throw new Error("CSV_FORMAT");
-        const { source: inputText, bytes } = await readCatalogCsv(file, signal);
+        const { source: inputText, bytes } = await readCatalogCsv(file, signal, check);
         check();
         const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)), b => b.toString(16).padStart(2, "0")).join("");
         check();

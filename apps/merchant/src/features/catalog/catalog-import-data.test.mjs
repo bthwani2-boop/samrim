@@ -282,3 +282,25 @@ test("import preview rejects a vanished advertised continuation rather than appr
   await assert.rejects(reviewCatalogImportRows(rows, "merchant-a", "store-a", signal, read), /CATALOG_EXPORT_SCOPE/);
   assert.equal(rows[0].reason, "owner-review");
 });
+
+test("CSV preflight stops before a further file read once the catalog deadline has elapsed", async (t) => {
+  const { runCatalogRead } = await import("./catalog-pages.ts");
+  let now = 0;
+  let pulls = 0;
+  let cancelled = 0;
+  t.mock.method(performance, "now", () => now);
+  const controller = new AbortController();
+  const file = { size: 2, stream: () => new ReadableStream({
+    pull(stream) {
+      pulls++;
+      stream.enqueue(new Uint8Array([65]));
+      if (pulls === 1) now = 120000;
+      else stream.close();
+    },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 }) };
+  await assert.rejects(runCatalogRead(controller, async () => assert.fail("unexpected owner read"),
+    ({ check }) => readCatalogCsv(file, controller.signal, check)), /CATALOG_READ_TIMEOUT/);
+  assert.equal(pulls, 1);
+  assert.equal(cancelled, 1);
+});
