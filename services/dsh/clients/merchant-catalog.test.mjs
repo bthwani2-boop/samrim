@@ -501,3 +501,52 @@ test("draft writers reject accessor and extra-field inputs without dispatch", as
   assert.equal(reads, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("catalog read binds receipt to dispatched selectors despite caller mutation", async t => {
+  const options = { limit: 20, status: "published" };
+  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+    assert.match(url, /status=published/);
+    options.status = "unpublished";
+    return Response.json(page, { headers: { "Cache-Control": "no-store" } });
+  });
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, options), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+test("catalog read rejects accessor selectors without evaluating or dispatching them", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid selector dispatched"));
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, {
+    get status() { reads++; return "unpublished"; },
+  }), { code: "INVALID_REQUEST" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("prepared catalog selectors and draft commands retain the admitted request across session waits", async () => {
+  const { prepareMerchantCatalogPage, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit,
+    parseMerchantCatalogDraftResult, parseMerchantCatalogDraftEditResult } = await import("./merchant-catalog.ts");
+  const options = { status: "published", limit: 20 };
+  const create = { ...draftCommand };
+  const edit = { ...edited };
+  const captured = prepareMerchantCatalogPage("merchant-a", "store-a", options);
+  const createCommand = prepareMerchantCatalogDraft(create);
+  const editCommand = prepareMerchantCatalogDraftEdit(edit);
+  options.status = "unpublished";
+  create.priceYer = "999";
+  edit.expectedVersion = 9;
+  assert.ok(Object.isFrozen(captured) && Object.isFrozen(createCommand) && Object.isFrozen(editCommand));
+  assert.throws(() => parseMerchantCatalogPage(page, "merchant-a", "store-a", captured), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(parseMerchantCatalogDraftResult({ offer: draftOffer, replay: false }, "store-a", createCommand), { offer: draftOffer, replay: false });
+  assert.deepEqual(parseMerchantCatalogDraftEditResult({ offer: editedOffer, replay: false }, "store-a", "of-new", editCommand), { offer: editedOffer, replay: false });
+  assert.throws(() => prepareMerchantCatalogDraft({ ...create, unexpected: true }), { code: "INVALID_STORE_DRAFT" });
+  assert.throws(() => prepareMerchantCatalogDraftEdit({ ...edit, expectedVersion: 0 }), { code: "INVALID_STORE_DRAFT" });
+});
+test("catalog history rejects changing or unexpected options before owner dispatch", async t => {
+  let reads = 0;
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid history options dispatched"));
+  for (const options of [{ get limit() { reads++; return 20; } }, { actorId: "merchant-b" }]) {
+    await assert.rejects(readMerchantCatalogDraftHistory("http://127.0.0.1:3202", "store-a", "of-a", "merchant-a", fixtureBearer, options), { code: "INVALID_REQUEST" });
+  }
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});

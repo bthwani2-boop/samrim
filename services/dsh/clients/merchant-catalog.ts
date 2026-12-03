@@ -96,18 +96,34 @@ function validCatalogPageScope(actorId: string, storeId: string, options: Catalo
     (options.limit === undefined || (Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= maxCatalogPageSize));
 }
 
+type CatalogRequestOptions = CatalogPageOptions & { signal?: AbortSignal };
+
+function captureCatalogPageOptions(actorId: string, storeId: string, options: unknown): Readonly<CatalogRequestOptions> | undefined {
+  const fields = ownerRecord(options);
+  if (!fields || Object.keys(fields).some(key => !["cursor", "limit", "query", "status", "signal"].includes(key))) return;
+  const captured = { ...fields } as CatalogRequestOptions;
+  return validCatalogPageScope(actorId, storeId, captured) ? Object.freeze(captured) : undefined;
+}
+
+export function prepareMerchantCatalogPage(actorId: string, storeId: string, options: CatalogRequestOptions = {}): Readonly<CatalogRequestOptions> {
+  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
+  return captured;
+}
+
 export function parseMerchantCatalogPage(
   payload: unknown, actorId: string, storeId: string, options: CatalogPageOptions = {},
 ): MerchantCatalogPage {
   const value = ownerRecord(payload);
-  const limit = options.limit ?? defaultCatalogPageSize;
-  const { cursor, status } = options;
-  if (!validCatalogPageScope(actorId, storeId, options) || !value ||
+  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  if (!captured || !value ||
     !exactOwnerKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
       ["actorId", "storeId", "items"]) ||
     value.actorId !== actorId || value.storeId !== storeId) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
+  const limit = captured.limit ?? defaultCatalogPageSize;
+  const { cursor, status } = captured;
   const rows = ownerList(value.items, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const items: MerchantCatalogOffer[] = [];
@@ -127,20 +143,18 @@ export function parseMerchantCatalogPage(
 
 export async function listMerchantCatalog(
   origin: string, storeId: string, actorId: string, bearer: string,
-  options: CatalogPageOptions & { signal?: AbortSignal } = {},
+  options: CatalogRequestOptions = {},
 ): Promise<MerchantCatalogPage> {
-  if (!validCatalogPageScope(actorId, storeId, options)) {
-    throw new DshPublicError(400, "INVALID_REQUEST");
-  }
+  const captured = prepareMerchantCatalogPage(actorId, storeId, options);
   const path = dshOperations.listCurrentMerchantStoreCatalog.path.replace("{storeID}", storeId);
   const params = new URLSearchParams();
-  if (options.limit !== undefined) params.set("limit", String(options.limit));
-  if (options.cursor !== undefined) params.set("cursor", options.cursor);
-  if (options.query?.trim()) params.set("q", options.query);
-  if (options.status !== undefined) params.set("status", options.status);
+  if (captured.limit !== undefined) params.set("limit", String(captured.limit));
+  if (captured.cursor !== undefined) params.set("cursor", captured.cursor);
+  if (captured.query?.trim()) params.set("q", captured.query);
+  if (captured.status !== undefined) params.set("status", captured.status);
   const body = await privateOwnerRequest(origin, path + (params.size ? "?" + params.toString() : ""),
-    bearer, "GET", undefined, options.signal, [200], catalogPageByteLimit);
-  return parseMerchantCatalogPage(body, actorId, storeId, options);
+    bearer, "GET", undefined, captured.signal, [200], catalogPageByteLimit);
+  return parseMerchantCatalogPage(body, actorId, storeId, captured);
 }
 
 export type MerchantCatalogDraftChange = Readonly<{
@@ -177,6 +191,11 @@ function captureDraft(input: unknown): MerchantCatalogDraftChange | undefined {
   const value = ownerRecord(input);
   return value && exactOwnerKeys(value, draftKeys) ? draftFields(value) : undefined;
 }
+export function prepareMerchantCatalogDraft(input: MerchantCatalogDraftChange): MerchantCatalogDraftChange {
+  const captured = captureDraft(input);
+  if (!captured) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  return Object.freeze(captured);
+}
 export function validMerchantCatalogDraft(input: MerchantCatalogDraftChange): boolean {
   return captureDraft(input) !== undefined;
 }
@@ -201,10 +220,8 @@ export async function createMerchantCatalogDraft(
   origin: string, storeId: string, bearer: string, change: MerchantCatalogDraftChange,
   signal?: AbortSignal,
 ): Promise<MerchantCatalogDraftResult> {
-  const command = captureDraft(change);
-  if (!isPublicId(storeId) || !command) {
-    throw new DshPublicError(400, "INVALID_STORE_DRAFT");
-  }
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  const command = prepareMerchantCatalogDraft(change);
   const path = dshOperations.createCurrentMerchantCatalogDraft.path.replace("{storeID}", storeId);
   const body = await privateOwnerRequest(origin, path, bearer, "POST", command, signal, [200, 201]);
   return parseMerchantCatalogDraftResult(body, storeId, command);
@@ -223,6 +240,11 @@ function captureDraftEdit(input: unknown): MerchantCatalogDraftEditChange | unde
   if (!command || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 1 || expectedVersion >= Number.MAX_SAFE_INTEGER) return;
   return { ...command, expectedVersion };
+}
+export function prepareMerchantCatalogDraftEdit(input: MerchantCatalogDraftEditChange): MerchantCatalogDraftEditChange {
+  const captured = captureDraftEdit(input);
+  if (!captured) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  return Object.freeze(captured);
 }
 export function validMerchantCatalogDraftEdit(input: MerchantCatalogDraftEditChange): boolean {
   return captureDraftEdit(input) !== undefined;
@@ -251,10 +273,8 @@ export async function updateMerchantCatalogDraft(
   origin: string, storeId: string, offerId: string, bearer: string,
   change: MerchantCatalogDraftEditChange, signal?: AbortSignal,
 ): Promise<MerchantCatalogDraftEditResult> {
-  const command = captureDraftEdit(change);
-  if (!isPublicId(storeId) || !isPublicId(offerId) || !command) {
-    throw new DshPublicError(400, "INVALID_STORE_DRAFT");
-  }
+  if (!isPublicId(storeId) || !isPublicId(offerId)) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  const command = prepareMerchantCatalogDraftEdit(change);
   const path = dshOperations.updateCurrentMerchantCatalogDraft.path
     .replace("{storeID}", storeId).replace("{offerID}", offerId);
   const body = await privateOwnerRequest(origin, path, bearer, "PATCH", command, signal);
@@ -380,14 +400,19 @@ export async function readMerchantCatalogDraftHistory(
   origin: string, storeId: string, offerId: string, actorId: string, bearer: string,
   options: { limit?: number; beforeVersion?: string; signal?: AbortSignal } = {},
 ): Promise<MerchantCatalogDraftHistoryPage> {
-  const limit = options.limit ?? 20;
-  const before = options.beforeVersion;
+  const fields = ownerRecord(options);
+  if (!fields || Object.keys(fields).some(key => !["limit", "beforeVersion", "signal"].includes(key))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const captured = fields as typeof options;
+  const limit = captured.limit ?? 20;
+  const before = captured.beforeVersion;
   if (!validHistoryScope(actorId, storeId, offerId, limit, before)) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const path = dshOperations.readCurrentMerchantCatalogDraftHistory.path.replace("{storeID}", storeId).replace("{offerID}", offerId);
   const query = new URLSearchParams({ limit: String(limit) });
   if (before !== undefined) query.set("beforeVersion", before);
-  const payload = await privateOwnerRequest(origin, path + "?" + query.toString(), bearer, "GET", undefined, options.signal);
+  const payload = await privateOwnerRequest(origin, path + "?" + query.toString(), bearer, "GET", undefined, captured.signal);
   return parseMerchantCatalogDraftHistory(payload, actorId, storeId, offerId, limit, before);
 }
