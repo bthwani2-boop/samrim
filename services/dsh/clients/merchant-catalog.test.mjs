@@ -473,3 +473,31 @@ test("catalog owner projection admits only exact database stock and revision dom
   const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [terminal] }, "merchant-a", "store-a").items, [terminal]);
 });
+
+test("catalog history rejects sparse arrays instead of reporting incomplete owner history as valid", () => {
+  const history = { actorId: "merchant-a", storeId: "store-a", offerId: "of-a", entries: Array(1) };
+  assert.throws(() => parseMerchantCatalogDraftHistory(history, "merchant-a", "store-a", "of-a"), { code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("merchant catalog wire admission never invokes accessors or accepts changing owner fields", () => {
+  let reads = 0;
+  const row = { ...offer, get storeId() { reads++; return "store-a"; } };
+  assert.throws(() => parseMerchantCatalogPage({ ...page, items: [row] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(reads, 0);
+  const raw = clone(page);
+  const admitted = parseMerchantCatalogPage(raw, "merchant-a", "store-a");
+  raw.items[0].storeId = "store-b";
+  assert.equal(admitted.items[0].storeId, "store-a");
+});
+
+test("draft writers reject accessor and extra-field inputs without dispatch", async t => {
+  let reads = 0;
+  const input = { ...draftCommand, get name() { reads++; return draftCommand.name; } };
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid wire input dispatched"));
+  for (const bad of [input, { ...draftCommand, actorId: "foreign" }]) {
+    assert.equal(validMerchantCatalogDraft(bad), false);
+    await assert.rejects(createMerchantCatalogDraft("http://127.0.0.1:3202", "store-a", fixtureBearer, bad), { code: "INVALID_STORE_DRAFT" });
+  }
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
