@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createOrderView, hiddenOrderView } from "./order-view.ts";
+
+const now = Date.parse("2026-12-03T00:00:00Z");
+const actor = "customer-a";
+const id = n => "order-".concat(n.toString(16).padStart(32, "0"));
+const row = n => ({ orderId: id(n), storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" });
+const receipt = (rows, cursor, actorId = actor, expiresAt = now + 60000) => ({
+  value: { actorId, content: { kind: "list", page: { actorId, orders: rows,
+    ...(cursor ? { nextCursor: cursor } : {}) } } }, expiresAt,
+});
+const detail = (orderId = id(1), storeId = "store-a") => ({ value: {
+  actorId: actor, content: { kind: "detail", preparation: { orderId, storeId, fulfillmentMode: "CUSTOMER_PICKUP",
+    stage: "READY_FOR_PICKUP", version: 4 } },
+}, expiresAt: now + 60000 });
+const session = (actorId = actor, expiresAt = now + 60000) => ({ actorId, sessionExpiresAt: new Date(expiresAt).toISOString() });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
+
+function harness(t, overrides = {}) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  let active = false;
+  let state = hiddenOrderView;
+  let observer;
+  const calls = [], verifies = [], queue = [];
+  const view = createOrderView({
+    target: { kind: "list" }, active: () => active,
+    read(target, signal, expected, after) {
+      calls.push({ target, signal, expected, after });
+      return Promise.resolve(queue.shift() ?? receipt([row(2)], id(2)));
+    },
+    verify(signal, expected) { verifies.push({ signal, expected }); return Promise.resolve(session()); },
+    ...overrides,
+  }, next => { state = next; observer?.(next); });
+  t.after(view.stop);
+  return { view, calls, verifies, queue, state: () => state,
+    observe(fn) { observer = fn; }, focus(value) { active = value; view.sync(); },
+    tick(ms) { t.mock.timers.tick(ms); },
+  };
+}
+
+test("foreground admission, pagination and account-bound cursor", async t => {
+  const h = harness(t);
+  h.view.sync();
+  h.view.refresh();
+  assert.equal(h.calls.length, 0);
+  h.focus(true);
+  h.view.sync();
+  await settle();
+  assert.equal(h.calls.length, 1);
+  const first = h.state();
+  assert.equal(first.kind, "ready");
+  assert.equal(h.view.visible(first), first);
+  h.queue.push(receipt([row(1)], undefined, actor, now + 45000));
+  h.view.more(first);
+  h.view.more(first);
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].expected, actor);
+  assert.equal(h.calls[1].after, id(2));
+  assert.deepEqual(h.state().content.page.orders, [row(2), row(1)]);
+  assert.equal(h.state().expiresAt, now + 45000);
+  assert.equal(h.view.visible(first), hiddenOrderView);
+  h.focus(false);
+  assert.deepEqual(h.state(), hiddenOrderView);
+  h.view.more(first);
+  assert.equal(h.calls.length, 2);
+});
+
+test("late response cannot escape a retired foreground scope or replace its successor", async t => {
+  const h = harness(t);
+  const pending = deferred();
+  h.queue.push(pending.promise);
+  h.focus(true);
+  await settle();
+  h.focus(false);
+  assert.equal(h.calls[0].signal.aborted, true);
+  h.queue.push(receipt([row(3)], undefined, "customer-b"));
+  h.focus(true);
+  await settle();
+  const successor = h.state();
+  pending.resolve(receipt([row(1)]));
+  await settle();
+  assert.equal(h.state(), successor);
+  assert.equal(successor.actorId, "customer-b");
+  assert.deepEqual(successor.content.page.orders, [row(3)]);
+});
+
+test("expired or foreign continuation and repeated rows remove all private display", async t => {
+  for (const next of [receipt([row(2)]), receipt([row(1)], id(2)),
+    receipt([row(1)], undefined, "customer-b"), receipt([row(1)], undefined, actor, now)]) {
+    const h = harness(t);
+    h.focus(true);
+    await settle();
+    h.queue.push(next);
+    h.view.more(h.state());
+    await settle();
+    assert.deepEqual(h.state(), { kind: "unavailable" });
+    h.view.stop();
+    t.mock.timers.reset();
+  }
+});
+
+test("revocation, expiry and polling never extend an admitted receipt", async t => {
+  const h = harness(t, { verify: async () => session("customer-b") });
+  h.focus(true);
+  await settle();
+  const old = h.state();
+  h.tick(15000);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  assert.equal(h.view.visible(old), hiddenOrderView);
+  h.view.stop();
+  t.mock.timers.reset();
+  const e = harness(t, { verify: async () => session(actor, now + 120000) });
+  e.focus(true);
+  await settle();
+  e.tick(15000);
+  await settle();
+  assert.equal(e.state().expiresAt, now + 60000);
+  e.tick(45000);
+  await settle();
+  assert.notEqual(e.state().kind, "ready");
+});
+
+test("detail requires exact Store and Order response and is never a payment receipt", async t => {
+  const h = harness(t, { target: { kind: "detail", storeId: "store-a", orderId: id(1) } });
+  h.queue.push(detail());
+  h.focus(true);
+  await settle();
+  assert.equal(h.state().content.preparation.stage, "READY_FOR_PICKUP");
+  h.queue.push(detail(id(2)));
+  h.view.refresh();
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  h.queue.push(detail(id(1), "store-b"));
+  h.view.refresh();
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+});
+
+test("reentrant concealment prevents dispatch after loading publication", async t => {
+  const h = harness(t);
+  h.observe(next => { if (next.kind === "loading") { h.observe(undefined); h.focus(false); } });
+  h.focus(true);
+  await settle();
+  assert.equal(h.calls.length, 0);
+  assert.deepEqual(h.state(), hiddenOrderView);
+  h.focus(true);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  h.observe(next => { if (next.kind === "ready" && next.busy) { h.observe(undefined); h.focus(false); } });
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.state(), hiddenOrderView);
+});
+
+test("a page that expires during busy publication cannot dispatch a continuation", async t => {
+  const h = harness(t);
+  h.focus(true);
+  await settle();
+  h.observe(next => {
+    if (next.kind === "ready" && next.busy) {
+      h.observe(undefined);
+      t.mock.timers.setTime(next.expiresAt);
+    }
+  });
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.state().kind, "unavailable");
+});
