@@ -265,7 +265,10 @@ before its consumer starts:
    installs its packaged SQL only into an admitted fresh isolated schema;
    choose this native owner path or its canonical SQL application, never both
    against the same namespace. `verify-development-db` checks the dedicated
-   role; verify complete baseline and owner behavior separately. Start DSH
+   role. To preflight Customer Cart storage, set
+   `DSH_ENABLE_ISOLATED_CUSTOMER_CART=true` for the verification process and
+   require `DSH_CUSTOMER_CART_DATABASE_PASS` alongside the general database
+   marker. Verify current image provenance and owner behavior separately. Start DSH
    after Identity readiness and prove authorized and rejected calls through
    the actual verifier. `isolated-seed` is an explicit synthetic operation,
    not an implicit startup side effect. See the [DSH guide](../services/dsh/README.md).

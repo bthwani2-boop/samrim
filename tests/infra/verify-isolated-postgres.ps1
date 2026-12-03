@@ -67,7 +67,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','DSH_ENABLE_ISOLATED_CUSTOMER_CART=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -76,7 +76,9 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     $exitCode = $LASTEXITCODE
     $output = ($result -join [Environment]::NewLine).Trim()
     if ($Expected -eq 'admit') {
-        if ($exitCode -ne 0 -or $output -cne ($Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS')) {
+        $expectedOutput = $Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS'
+        if ($Owner -eq 'dsh') { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
+        if ($exitCode -ne 0 -or $output -cne $expectedOutput) {
             throw "Owner runtime did not admit: $Owner"
         }
     } elseif ($Expected -eq 'deny') {

@@ -291,10 +291,14 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 			return err
 		}
-		if err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
+		if err != nil {
 			return err
 		}
 		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
+		if cartVerified {
+			fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
+		}
 	case "bootstrap":
 		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
 			return fmt.Errorf("fresh DSH baseline denied: %w", err)
@@ -322,7 +326,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 				return err
 			}
 		}
-		if err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+		if _, err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
 			return err
 		}
 		origins := map[string]bool{}
@@ -376,14 +380,14 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 	return nil
 }
 
-func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string) error {
+func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string) (bool, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
-		return nil
+		return false, nil
 	}
 	if err := customercart.VerifyRuntime(ctx, db, schema); err != nil {
-		return fmt.Errorf("DSH Customer Cart cannot start: %w", err)
+		return false, fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 	}
-	return nil
+	return true, nil
 }
 
 func main() {
