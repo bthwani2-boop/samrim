@@ -52,12 +52,17 @@ func TestMerchantStandingMountAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, path := range []string{"/v1/stores/mine", "/v1/stores/store-a/profile", "/v1/stores/store-a/catalog"} {
+			for _, path := range []string{"/v1/stores/mine", "/v1/stores/store-a/profile", "/v1/stores/store-a/catalog", "/v1/stores/store-a/catalog/shared-variants"} {
 				rec := httptest.NewRecorder()
 				h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 				if rec.Code != 401 {
 					t.Fatalf("%s status=%d want=401", path, rec.Code)
 				}
+			}
+			mutation := httptest.NewRecorder()
+			h.ServeHTTP(mutation, httptest.NewRequest("POST", "/v1/stores/store-a/catalog/shared-offers", nil))
+			if mutation.Code != 401 {
+				t.Fatalf("shared offer mount status=%d want=401", mutation.Code)
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))

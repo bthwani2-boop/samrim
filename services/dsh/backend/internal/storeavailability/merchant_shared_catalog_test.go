@@ -14,6 +14,66 @@ import (
 )
 
 const sharedVariantPath = "/v1/stores/{storeID}/catalog/shared-variants"
+const sharedOfferPath = "/v1/stores/{storeID}/catalog/shared-offers"
+
+func sharedOfferRequest(t *testing.T, h http.Handler, path, token, body, origin string) *httptest.ResponseRecorder {
+	t.Helper()
+	router := http.NewServeMux()
+	router.Handle("POST "+sharedOfferPath, h)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	reply := httptest.NewRecorder()
+	router.ServeHTTP(reply, req)
+	if reply.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("private creation cacheable")
+	}
+	return reply
+}
+
+func TestMerchantSharedOfferHTTPAdmission(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	merchant := catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}
+	base := "/v1/stores/store-a/catalog/shared-offers"
+	const valid = `{"operationId":"attach-shared-0001","variantId":"variant-a","name":"Rice","priceYer":"100","stockUnits":0}`
+	for _, tc := range []struct {
+		name, path, token, body, origin string
+		identity                        IdentitySessions
+		want                            int
+	}{
+		{"anonymous", base, "", valid, "", merchant, 401},
+		{"query", base + "?q=x", "test", valid, "", merchant, 400},
+		{"browser origin", base, "test", valid, "https://foreign.invalid", merchant, 400},
+		{"missing quantity", base, "test", strings.Replace(valid, `,"stockUnits":0`, "", 1), "", merchant, 400},
+		{"duplicate", base, "test", strings.Replace(valid, `"stockUnits":0`, `"stockUnits":0,"stockUnits":1`, 1), "", merchant, 400},
+		{"unknown", base, "test", strings.Replace(valid, `"stockUnits":0`, `"stockUnits":0,"productId":"shared-p"`, 1), "", merchant, 400},
+		{"negative", base, "test", strings.Replace(valid, `"stockUnits":0`, `"stockUnits":-1`, 1), "", merchant, 400},
+		{"revoked", base, "test", valid, "", catalogTestIdentity{denied: true}, 401},
+		{"operator", base, "test", valid, "", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
+		{"identity unavailable", base, "test", valid, "", catalogTestIdentity{failure: ErrIdentityUnavailable}, 503},
+		{"database unavailable", base, "test", valid, "", merchant, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := NewMerchantSharedOfferHandler(&MerchantStoreRegistrar{identity: tc.identity, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_shared_http"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := sharedOfferRequest(t, h, tc.path, tc.token, tc.body, tc.origin)
+			if reply.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", reply.Code, tc.want, reply.Body.String())
+			}
+		})
+	}
+}
 
 func sharedVariantRequest(t *testing.T, h http.Handler, path, token string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -208,9 +268,28 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 	if current := get(merchant, base, 200); len(current.Items) != 1 || current.Items[0].VariantID != "variant-a" {
 		t.Fatalf("retired product still selectable %+v", current)
 	}
-	replay, err := registrar.AttachSharedCatalogVariant(ctx, "test", "store-a", winner.command)
-	if err != nil || !replay.Replay || replay.Offer != created {
-		t.Fatalf("original replay %+v err=%v", replay, err)
+	h, err := NewMerchantSharedOfferHandler(registrar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(winner.command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := sharedOfferRequest(t, h, "/v1/stores/store-a/catalog/shared-offers", "test", string(payload), "")
+	var replay MerchantCatalogDraftResult
+	if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &replay) != nil || !replay.Replay || replay.Offer != created {
+		t.Fatalf("original HTTP replay %d %s", reply.Code, reply.Body.String())
+	}
+	newCommand := winner.command
+	newCommand.OperationID = "shared-offer-0003"
+	payload, err = json.Marshal(newCommand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply = sharedOfferRequest(t, h, "/v1/stores/store-a/catalog/shared-offers", "test", string(payload), "")
+	if reply.Code != 409 || !strings.Contains(reply.Body.String(), ErrSharedVariantUnavailable.Error()) {
+		t.Fatalf("retired shared candidate %d %s", reply.Code, reply.Body.String())
 	}
 	var count, receipts, products, variants int
 	if err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+schema+".offers),(SELECT count(*) FROM "+schema+".catalog_draft_commands),(SELECT count(*) FROM "+schema+".products),(SELECT count(*) FROM "+schema+".variants)").Scan(&count, &receipts, &products, &variants); err != nil || count != 3 || receipts != 1 || products != 7 || variants != 9 {

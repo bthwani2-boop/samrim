@@ -90,6 +90,79 @@ paths:
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
 
+  /v1/stores/{storeID}/catalog/shared-variants:
+    get:
+      operationId: listCurrentMerchantSharedVariants
+      summary: Select eligible shared Variants for one owned Store
+      description: >
+        Current Merchant and DSH Store ownership required. Includes active shared Products
+        and eligible Variants in the Store's active vertical. The existing Offer identity
+        is Store-local. This is not publication, orderability, or mutation authorization.
+        Bounded literal case-insensitive name search and exclusive Variant ID keyset.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: cursor, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+        - { name: q, in: query, schema: { type: string, maxLength: 80 } }
+      responses:
+        '200':
+          description: Current actor and Store-bound shared Variant page
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantSharedCatalogPage' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+  /v1/stores/{storeID}/catalog/shared-offers:
+    post:
+      operationId: attachCurrentMerchantSharedVariant
+      summary: Attach an eligible shared Variant as one unpublished Store Offer
+      description: >
+        Current Merchant and DSH Store ownership are required. Rechecks the selected
+        Product name and eligible shared Variant within the owner transaction.
+        Creates only the Store-local Offer and immutable operation record, never
+        a Product or Variant, publication, stock reservation, or financial effect.
+        Exact replay returns the original receipt, even after subsequent retirement.
+        A different operation cannot create another Offer for the same Store and Variant.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantSharedOfferChange' }
+      responses:
+        '200':
+          description: Original committed attachment replay
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
+        '201':
+          description: Newly committed unpublished shared Offer
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
+        '409':
+          description: Changed or ineligible selection, existing Store Offer, or reused operation identity
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code]
+                properties:
+                  code: { enum: [SHARED_VARIANT_UNAVAILABLE, SHARED_OFFER_EXISTS, IDEMPOTENCY_KEY_REUSED] }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
   /v1/stores/{storeID}/catalog/{offerID}:
     patch:
       operationId: updateCurrentMerchantCatalogDraft

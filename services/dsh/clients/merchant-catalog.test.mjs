@@ -578,3 +578,72 @@ test("draft creation rejects contradictory HTTP success receipts without retry",
   await assert.rejects(create, { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test("shared variants use owner-bound keyset, never a Store peer's offer", async t => {
+  const { listMerchantSharedVariants, parseMerchantSharedCatalogPage } = await import("./merchant-catalog.ts");
+  const row = { productId:"shared-a", variantId:"variant-a", name:"Rice", offerId:null };
+  const first = { actorId:"merchant-a",storeId:"store-a",items:[row],nextCursor:"variant-a" };
+  const parse = (value,options={limit:1}) => parseMerchantSharedCatalogPage(value,"merchant-a","store-a",options);
+  const parsed = parse(first);
+  assert.deepEqual(parsed,first);
+  row.name="changed after read";
+  assert.equal(parsed.items[0].name,"Rice");
+  row.name="Rice";
+  for (const invalid of [
+    {...first,actorId:"merchant-b"}, {...first,storeId:"store-b"}, {...first,nextCursor:"other"},
+    {...first,items:[{...row,offerId:"../bad"}]}, {...first,items:[{...row,priceYer:"100"}]},
+    {...first,items:[{...row,variantId:"INVALID"}]}, {...first,items:[{...row,name:" Rice"}]},
+    {...first,items:[{...row,productId:""}]},
+    {...first,items:[{...row,offerId:"offer-a"},{...row,variantId:"variant-b",offerId:"offer-a"}],nextCursor:"variant-b"},
+  ]) assert.throws(()=>parse(invalid,{limit:invalid.items.length}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(first,{limit:1,cursor:"variant-a"}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(first,{limit:1,status:"published"}),{code:"OWNER_RESPONSE_INVALID"});
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    calls++;
+    assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-variants");
+    assert.equal(new URL(url).searchParams.get("q"),"Rice%_");
+    assert.equal(init.credentials,"omit");
+    return Response.json(first,{headers:{"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{query:"Rice%_",limit:1}),first);
+  await assert.rejects(()=>listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{status:"published"}),{code:"INVALID_REQUEST"});
+  assert.equal(calls,1);
+});
+
+test("shared attachment accepts only the original owner receipt and exact status",async t=>{
+  const {attachMerchantSharedVariant,parseMerchantSharedOfferResult,prepareMerchantSharedOffer}=await import("./merchant-catalog.ts");
+  const command={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
+  const item={...offer,productId:"shared-a",variantId:command.variantId,name:command.name,priceYer:command.priceYer,
+    stockUnits:command.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+  const body={offer:item,replay:false};
+  const parse=(v)=>parseMerchantSharedOfferResult(v,"store-a",command);
+  assert.deepEqual(parse(body),body);
+  for (const changed of [{productScope:"STORE_SCOPED"},{storeId:"store-b"},{variantId:"other"},{name:"Other"},{priceYer:"101"},
+    {stockUnits:8},{draftVersion:2},{published:true},{available:true},{productActive:false},{variantSellable:false},
+    {requiredAttributesValid:false},{productId:"INVALID"}]){
+    assert.throws(()=>parse({...body,offer:{...item,...changed}}),{code:"OPERATION_RESULT_UNKNOWN"});
+  }
+  for(const invalid of [{...command,variantId:"../x"},{...command,name:" Rice"},{...command,priceYer:"0"},{...command,extra:true}]){
+    assert.throws(()=>prepareMerchantSharedOffer(invalid),{code:"INVALID_STORE_DRAFT"});
+  }
+  let status=201,replay=false,calls=0;
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    calls++;
+    assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-offers");
+    assert.equal(init.method,"POST");
+    assert.deepEqual(JSON.parse(init.body),command);
+    return Response.json(status===409?{code:"SHARED_OFFER_EXISTS"}:{offer:item,replay},{status,headers:{"Cache-Control":"no-store"}});
+  });
+  const send=()=>attachMerchantSharedVariant("http://127.0.0.1:3202","store-a",fixtureBearer,command);
+  assert.deepEqual(await send(),body);
+  status=200;
+  await assert.rejects(send,{code:"OPERATION_RESULT_UNKNOWN"});
+  replay=true;
+  assert.deepEqual(await send(),{offer:item,replay:true});
+  status=201;
+  await assert.rejects(send,{code:"OPERATION_RESULT_UNKNOWN"});
+  status=409;
+  await assert.rejects(send,{code:"SHARED_OFFER_EXISTS"});
+  assert.equal(calls,5);
+});

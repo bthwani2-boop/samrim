@@ -2,6 +2,7 @@ import { isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -111,11 +112,11 @@ export function prepareMerchantCatalogPage(actorId: string, storeId: string, opt
   return captured;
 }
 
-export function parseMerchantCatalogPage(
-  payload: unknown, actorId: string, storeId: string, options: CatalogPageOptions = {},
-): MerchantCatalogPage {
+function parseCatalogPage<T>(
+  payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions> | undefined,
+  admit: (raw: unknown) => { item: T; key: string } | undefined,
+): Readonly<{ actorId: string; storeId: string; items: T[]; nextCursor?: string }> {
   const value = ownerRecord(payload);
-  const captured = captureCatalogPageOptions(actorId, storeId, options);
   if (!captured || !value ||
     !exactOwnerKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
       ["actorId", "storeId", "items"]) ||
@@ -123,22 +124,40 @@ export function parseMerchantCatalogPage(
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const limit = captured.limit ?? defaultCatalogPageSize;
-  const { cursor, status } = captured;
   const rows = ownerList(value.items, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  const items: MerchantCatalogOffer[] = [];
-  let last = cursor ?? "";
+  const items: T[] = [];
+  let last = captured.cursor ?? "";
   for (const row of rows) {
-    const item = parseOffer(row, storeId);
-    if (!item || item.id <= last || (status !== undefined && !matchesStatus(item, status))) {
-      throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-    }
-    last = item.id;
-    items.push(item);
+    const entry = admit(row);
+    if (!entry || entry.key <= last) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+    last = entry.key;
+    items.push(entry.item);
   }
   if (!Object.hasOwn(value, "nextCursor")) return { actorId, storeId, items };
   if (items.length !== limit || value.nextCursor !== last) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return { actorId, storeId, items, nextCursor: last };
+}
+
+export function parseMerchantCatalogPage(
+  payload: unknown, actorId: string, storeId: string, options: CatalogPageOptions = {},
+): MerchantCatalogPage {
+  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  return parseCatalogPage(payload, actorId, storeId, captured, raw => {
+    const item = parseOffer(raw, storeId);
+    if (!item || (captured?.status !== undefined && !matchesStatus(item, captured.status))) return;
+    return { item, key: item.id };
+  });
+}
+
+function catalogPagePath(template: string, storeId: string, captured: Readonly<CatalogRequestOptions>): string {
+  const path = template.replace("{storeID}", storeId);
+  const params = new URLSearchParams();
+  if (captured.limit !== undefined) params.set("limit", String(captured.limit));
+  if (captured.cursor !== undefined) params.set("cursor", captured.cursor);
+  if (captured.query !== undefined) params.set("q", captured.query);
+  if (captured.status !== undefined) params.set("status", captured.status);
+  return path + (params.size ? "?" + params.toString() : "");
 }
 
 export async function listMerchantCatalog(
@@ -146,15 +165,43 @@ export async function listMerchantCatalog(
   options: CatalogRequestOptions = {},
 ): Promise<MerchantCatalogPage> {
   const captured = prepareMerchantCatalogPage(actorId, storeId, options);
-  const path = dshOperations.listCurrentMerchantStoreCatalog.path.replace("{storeID}", storeId);
-  const params = new URLSearchParams();
-  if (captured.limit !== undefined) params.set("limit", String(captured.limit));
-  if (captured.cursor !== undefined) params.set("cursor", captured.cursor);
-  if (captured.query !== undefined) params.set("q", captured.query);
-  if (captured.status !== undefined) params.set("status", captured.status);
-  const body = await privateOwnerRequest(origin, path + (params.size ? "?" + params.toString() : ""),
+  const body = await privateOwnerRequest(origin, catalogPagePath(dshOperations.listCurrentMerchantStoreCatalog.path, storeId, captured),
     bearer, "GET", undefined, captured.signal, [200], catalogPageByteLimit);
   return parseMerchantCatalogPage(body, actorId, storeId, captured);
+}
+
+export type MerchantSharedCatalogVariant = Readonly<{ productId: string; variantId: string; name: string; offerId: string | null }>;
+export type MerchantSharedCatalogPage = Readonly<{ actorId: string; storeId: string; items: MerchantSharedCatalogVariant[]; nextCursor?: string }>;
+type SharedCatalogOptions = Omit<CatalogRequestOptions, "status">;
+
+function captureSharedCatalogOptions(actorId: string, storeId: string, input: unknown): Readonly<SharedCatalogOptions> | undefined {
+  const captured = captureCatalogPageOptions(actorId, storeId, input);
+  return captured && !Object.hasOwn(captured, "status") ? captured : undefined;
+}
+export function prepareMerchantSharedCatalogPage(actorId: string, storeId: string, options: SharedCatalogOptions = {}): Readonly<SharedCatalogOptions> {
+  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
+  return captured;
+}
+
+export function parseMerchantSharedCatalogPage(payload: unknown, actorId: string, storeId: string, options: SharedCatalogOptions = {}): MerchantSharedCatalogPage {
+  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  const offers = new Set<string>();
+  return parseCatalogPage(payload, actorId, storeId, captured, raw => {
+    const row = ownerRecord(raw);
+    if (!row || !exactOwnerKeys(row, ["productId", "variantId", "name", "offerId"]) ||
+      !isPublicId(row.productId) || !isPublicId(row.variantId) || !catalogText(row.name, 160) ||
+      (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId)))) return;
+    if (row.offerId !== null) offers.add(row.offerId);
+    return { item: { productId: row.productId, variantId: row.variantId, name: row.name, offerId: row.offerId }, key: row.variantId };
+  });
+}
+
+export async function listMerchantSharedVariants(origin: string, storeId: string, actorId: string, bearer: string, options: SharedCatalogOptions = {}): Promise<MerchantSharedCatalogPage> {
+  const captured = prepareMerchantSharedCatalogPage(actorId, storeId, options);
+  const body = await privateOwnerRequest(origin, catalogPagePath(dshOperations.listCurrentMerchantSharedVariants.path, storeId, captured),
+    bearer, "GET", undefined, captured.signal, [200], catalogPageByteLimit);
+  return parseMerchantSharedCatalogPage(body, actorId, storeId, captured);
 }
 
 export type MerchantCatalogDraftChange = Readonly<{
@@ -415,4 +462,43 @@ export async function readMerchantCatalogDraftHistory(
   if (before !== undefined) query.set("beforeVersion", before);
   const payload = await privateOwnerRequest(origin, path + "?" + query.toString(), bearer, "GET", undefined, captured.signal);
   return parseMerchantCatalogDraftHistory(payload, actorId, storeId, offerId, limit, before);
+}
+
+export type MerchantSharedOfferChange = MerchantCatalogDraftChange & Readonly<{ variantId: string }>;
+
+function captureSharedOffer(input: unknown): MerchantSharedOfferChange | undefined {
+  const value = ownerRecord(input);
+  if (!value || !exactOwnerKeys(value, [...draftKeys, "variantId"]) ||
+    !isPublicId(value.variantId) || !catalogText(value.name, 160)) return;
+  const draft = draftFields(value);
+  if (!draft) return;
+  return { ...draft, variantId: value.variantId };
+}
+
+export function prepareMerchantSharedOffer(input: MerchantSharedOfferChange): MerchantSharedOfferChange {
+  const command = captureSharedOffer(input);
+  if (!command) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  return Object.freeze(command);
+}
+
+export function parseMerchantSharedOfferResult(payload: unknown, storeId: string, input: MerchantSharedOfferChange): MerchantCatalogDraftResult {
+  const value = ownerRecord(payload);
+  const command = captureSharedOffer(input);
+  const offer = parseOffer(value?.offer, storeId);
+  if (!command || !value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
+    !offer || offer.productScope !== "SHARED" || !isPublicId(offer.productId) || offer.variantId !== command.variantId ||
+    offer.name !== command.name || offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
+    offer.draftVersion !== 1 || offer.published || offer.available ||
+    !offer.productActive || !offer.variantSellable || !offer.requiredAttributesValid) {
+    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+  }
+  return { offer, replay: value.replay };
+}
+
+export async function attachMerchantSharedVariant(origin: string, storeId: string, bearer: string, change: MerchantSharedOfferChange, signal?: AbortSignal): Promise<MerchantCatalogDraftResult> {
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "INVALID_STORE_DRAFT");
+  const command = prepareMerchantSharedOffer(change);
+  const path = dshOperations.attachCurrentMerchantSharedVariant.path.replace("{storeID}", storeId);
+  const body = await privateOwnerRequest(origin, path, bearer, "POST", command, signal, [200, 201]);
+  return parseMerchantSharedOfferResult(body, storeId, command);
 }

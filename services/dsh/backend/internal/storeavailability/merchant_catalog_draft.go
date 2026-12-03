@@ -237,7 +237,49 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 	}, Replay: false}, nil
 }
 
+type catalogCreationCommand func(context.Context, string, string) (MerchantCatalogDraftResult, error)
+type catalogCreationDecoder func(http.ResponseWriter, *http.Request) (catalogCreationCommand, error)
+
 func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+		var wire struct {
+			OperationID string `json:"operationId"`
+			Name        string `json:"name"`
+			PriceYER    string `json:"priceYer"`
+			StockUnits  *int64 `json:"stockUnits"`
+		}
+		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
+			return nil, ErrRegistrationInvalid
+		}
+		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
+		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.CreateCatalogDraft(ctx, token, store, command)
+		}, nil
+	})
+}
+
+func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+		var wire struct {
+			OperationID string `json:"operationId"`
+			VariantID   string `json:"variantId"`
+			Name        string `json:"name"`
+			PriceYER    string `json:"priceYer"`
+			StockUnits  *int64 `json:"stockUnits"`
+		}
+		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
+			return nil, ErrRegistrationInvalid
+		}
+		command := MerchantSharedOfferChange{OperationID: wire.OperationID, VariantID: wire.VariantID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
+		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.AttachSharedCatalogVariant(ctx, token, store, command)
+		}, nil
+	})
+}
+
+// One HTTP mutation boundary for both creation commands: identical current
+// bearer, origin, bounded decode, deadline, and creation/replay semantics.
+func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, decode catalogCreationDecoder) (http.Handler, error) {
 	if registrar == nil || registrar.identity == nil || registrar.grants == nil || registrar.grants.db == nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
@@ -249,8 +291,7 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if !publicid.Valid(r.PathValue("storeID")) ||
-			r.URL.RawQuery != "" || r.URL.ForceQuery ||
+		if !publicid.Valid(r.PathValue("storeID")) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 			r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
@@ -260,28 +301,27 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			writeRegistrationFailure(w, ErrUnauthorized)
 			return
 		}
-		var wire struct {
-			OperationID string `json:"operationId"`
-			Name        string `json:"name"`
-			PriceYER    string `json:"priceYer"`
-			StockUnits  *int64 `json:"stockUnits"`
-		}
-		if decodeUniqueJSON(w, r, 8192, &wire) != nil || wire.StockUnits == nil {
-			writeRegistrationFailure(w, ErrRegistrationInvalid)
-			return
-		}
-		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-		defer cancel()
-		result, err := registrar.CreateCatalogDraft(ctx, token, r.PathValue("storeID"), command)
+		command, err := decode(w, r)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return
 		}
-		status := http.StatusCreated
-		if result.Replay {
-			status = http.StatusOK
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		result, err := command(ctx, token, r.PathValue("storeID"))
+		switch {
+		case errors.Is(err, ErrSharedVariantUnavailable):
+			writeJSON(w, http.StatusConflict, map[string]string{"code": ErrSharedVariantUnavailable.Error()})
+		case errors.Is(err, ErrSharedOfferExists):
+			writeJSON(w, http.StatusConflict, map[string]string{"code": ErrSharedOfferExists.Error()})
+		case err != nil:
+			writeRegistrationFailure(w, err)
+		default:
+			status := http.StatusCreated
+			if result.Replay {
+				status = http.StatusOK
+			}
+			writeJSON(w, status, result)
 		}
-		writeJSON(w, status, result)
 	}), nil
 }

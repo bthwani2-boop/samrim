@@ -1,10 +1,11 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: 6a86eb35d10046c189798be1deb63e7b8033fc1ca57c3d34ec49ca71423ec117
+// Normalized OpenAPI SHA-256: c0b2df65ba5864e71a9df8785a2cd1e35fa917ab7cf69e075a23d94ec637f505
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
+  attachCurrentMerchantSharedVariant: { method: "POST", path: "/v1/stores/{storeID}/catalog/shared-offers" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
   changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
   changeMerchantEmployeeProfile: { method: "PATCH", path: "/v1/stores/{storeID}/employees/{id}" },
@@ -48,6 +49,7 @@ export const dshOperations = {
   listCurrentCustomerCarts: { method: "GET", path: "/v1/carts" },
   listCurrentCustomerCheckoutIntents: { method: "GET", path: "/v1/carts/{storeID}/checkout-intents" },
   listCurrentCustomerFavoriteStores: { method: "GET", path: "/v1/customers/me/favorite-stores" },
+  listCurrentMerchantSharedVariants: { method: "GET", path: "/v1/stores/{storeID}/catalog/shared-variants" },
   listCurrentMerchantStoreCatalog: { method: "GET", path: "/v1/stores/{storeID}/catalog" },
   listCurrentMerchantStores: { method: "GET", path: "/v1/stores/mine" },
   listMarketplaceOffers: { method: "GET", path: "/v1/public/offers" },
