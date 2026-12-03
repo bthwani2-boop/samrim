@@ -94,9 +94,24 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         if (!isIdentitySessionDenied(error)) throw error;
       }
     }
-    if (refresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), refresh, signal));
-    if (access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    // The installed binding only narrows the owner operation. Never use
+    // unbound refresh revocation to recover an installed Merchant family.
+    let familyEnded = false;
+    if (refresh && binding) {
+      try {
+        await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "merchant" });
+        familyEnded = true;
+      } catch (error) {
+        if (error instanceof IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") {
+          throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+        }
+        if (!isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    if (!familyEnded && access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
     signal.throwIfAborted();
+    const after = await snapshot();
+    if (saved.pending !== after.pending || !sameCredentials(saved, after)) throw stale();
     await clear();
   }
   async function release(access: string, refresh: string, actor: string, marker: Pending) {

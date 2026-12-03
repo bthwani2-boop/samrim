@@ -44,6 +44,7 @@ async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
   let availabilityReceipt, catalogDraftReply, onPeer, onVerified, onCustomerRevoke;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
+  let familyActor = activeActor, familyRole = "merchant";
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204, issuedMerchantSeconds;
   function json(res, status, value) {
@@ -88,6 +89,8 @@ async function fixture(t, activeActor = actor) {
         if (bearer !== family || !family) return denied();
         if (req.method === "DELETE") {
           if (revokeFailure) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
+          const expected = req.headers["x-session-context"];
+          if (expected && expected !== familyRole + ":" + encodeURIComponent(familyActor)) return json(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
           family = null; live = null; return empty(res);
         }
         live = nextAccess; family = nextRefresh; verified = session("merchant", rotatedActor);
@@ -124,7 +127,7 @@ async function fixture(t, activeActor = actor) {
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
-    revokeFailure: v => { revokeFailure = v; }, live: () => live, family: () => family };
+    revokeFailure: v => { revokeFailure = v; }, familyContext: (id, role) => { familyActor = id; familyRole = role; }, live: () => live, family: () => family };
 }
 
 test("role exchange never retries ambiguous first admission as reentry", async t => {
@@ -1095,4 +1098,39 @@ test("browser cannot convert a contradictory DSH creation receipt into success",
     else assert.deepEqual(body, { draft: { offer, replay } });
   }
   assert.equal(f.commerce.length, 4);
+});
+
+test("Merchant installed retirement refuses another actor or role at Identity without clearing credentials", async t => {
+  const f = await fixture(t);
+  const nativeKey = key + ".refresh.v1";
+  for (const [id, role] of [[other, "merchant"], [actor, "customer"]]) {
+    f.familyContext(id, role);
+    const saved = storage([[key, access], [nativeKey, refresh],
+      [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+    const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+    const result = await DELETE(request("DELETE", "", undefined, pair(f.origin), actor));
+    assert.equal(result.status, 409);
+    assert.deepEqual(await result.json(), { code: "MERCHANT_CONTEXT_CHANGED" });
+    assert.equal(result.headers.getSetCookie().length, 0);
+    await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
+    assert.equal(saved.values.get(nativeKey), refresh);
+    assert.equal(saved.values.get(key), access);
+    assert.equal(f.family(), refresh);
+    assert.equal(f.live(), access);
+    assert.equal(f.calls.filter(c => c.method === "DELETE" && c.path === ids.getVerifiedIdentitySession.path).length, 0);
+  }
+});
+
+test("Merchant refresh-only installed recovery refuses a mismatched owner family", async t => {
+  const f = await fixture(t);
+  f.familyContext(other, "merchant");
+  const saved = storage([[key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  const result = await DELETE(request("DELETE", "recovery=installed", undefined, name() + ".refresh=" + cookie(f.origin, refresh)));
+  assert.equal(result.status, 409);
+  assert.equal(result.headers.getSetCookie().length, 0);
+  await assert.rejects(native.signOut(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
+  assert.equal(f.family(), refresh);
 });

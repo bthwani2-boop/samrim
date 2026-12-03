@@ -216,8 +216,21 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
       }
     }
     signal.throwIfAborted();
-    if (refresh) await identity.confirmIdentityRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
-    if (access) await identity.confirmIdentityRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
+    // A local binding is an expectation, not authority over a refresh family.
+    // Identity checks the role and actor atomically with family retirement.
+    let familyEnded = false;
+    if (refresh && actorId) {
+      try {
+        await identity.revokePersistentIdentitySession(target.identity, refresh, signal, { actorId, role: "merchant" });
+        familyEnded = true;
+      } catch (error) {
+        if (error instanceof identity.IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") {
+          return failure("MERCHANT_CONTEXT_CHANGED", 409);
+        }
+        if (!identity.isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    if (!familyEnded && access) await identity.confirmIdentityRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
     return credentials(new Response(null, { status: 204, headers }), target);
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
