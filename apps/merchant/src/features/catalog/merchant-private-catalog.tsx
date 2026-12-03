@@ -1,7 +1,7 @@
 import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantDSHStanding, validMerchantCatalogSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
@@ -9,6 +9,8 @@ import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
 import { isEditableCatalogDraft } from "./catalog-import-data";
 import { readMerchantCatalogPage } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
+import CatalogVisitBoundary from "./catalog-visit-boundary";
 import InventorySummary from "./inventory-summary";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
@@ -44,16 +46,51 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
   initialStatus?: MerchantCatalogStatus | undefined;
 }>) {
   const { theme } = useMobileAppearance();
-  const [selectedId, setSelectedId] = useState(initialStoreId);
+  const [selection, setSelection] = useState({ id: initialStoreId, initial: true });
+  const selected = selection.id ? stores.find(store => store.id === selection.id) : stores[0];
+  const button = { minHeight: 44, borderWidth: 1, borderColor: theme.borderColor,
+    borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center" as const };
+  return <View testID="merchant-private-catalog" style={{ gap: 14 }}>
+    <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>
+      يعرض DSH منتجات وعروض متجرك. يمكن تعديل المسودات المؤهلة، أما العروض المنشورة فتظل للقراءة فقط.
+    </Text>
+    {selection.id && !selected ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+      المتجر المحدد غير متاح في حسابك الآن.
+    </Text> : null}
+    {stores.length === 0 ? <Text style={{ color: theme.color }}>سجّل متجرًا لعرض كتالوجه.</Text> :
+      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+        {stores.map(store => <Pressable key={store.id} accessibilityRole="button"
+          accessibilityLabel={`كتالوج ${store.name}`}
+          accessibilityState={{ selected: store.id === selected?.id }}
+          onPress={() => setSelection(previous => store.id === selected?.id ? previous : { id: store.id, initial: false })}
+          style={{ ...button, backgroundColor: store.id === selected?.id ? theme.actionSoft : theme.surface }}>
+          <Text style={{ color: theme.color }}>{store.name}</Text>
+        </Pressable>)}
+      </View>}
+    {selected && actorId ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>
+      {visit => <StoreCatalog access={access} visit={visit} actorId={actorId} selected={selected}
+        initialPriceStockOnly={selection.initial && initialPriceStockOnly} inventoryOnly={inventoryOnly}
+        initialStatus={selection.initial ? initialStatus : undefined} />}
+    </CatalogVisitBoundary> : null}
+  </View>;
+}
+
+function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly, inventoryOnly, initialStatus }: Readonly<{
+  access: MerchantWorkspaceAccess; visit: CatalogVisit; actorId: string;
+  selected: MerchantDSHStanding["stores"][number]; initialPriceStockOnly: boolean; inventoryOnly: boolean;
+  initialStatus: MerchantCatalogStatus | undefined;
+}>) {
+  const { theme } = useMobileAppearance();
+  const storeId = selected.id;
   const [search, setSearch] = useState({ scope: "", draft: "", query: "" });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ scope: string; offerId: string } | null>(null);
   const [publicLink, setPublicLink] = useState<{ scope: string; offerId: string } | null>(null);
   const [priceScope, setPriceScope] = useState<string | null>(
-    initialPriceStockOnly && initialStoreId ? JSON.stringify([actorId, initialStoreId]) : null,
+    initialPriceStockOnly ? JSON.stringify([actorId, storeId]) : null,
   );
   const [filter, setFilter] = useState<{ scope: string; status: MerchantCatalogStatus | undefined }>({
-    scope: initialStoreId ? JSON.stringify([actorId, initialStoreId]) : "", status: initialStatus,
+    scope: JSON.stringify([actorId, storeId]), status: initialStatus,
   });
   const [retry, setRetry] = useState(0);
   const [verifiedStoreScope, setVerifiedStoreScope] = useState<string | null>(null);
@@ -62,61 +99,43 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
   });
   const generation = useRef(0);
   const active = useRef<AbortController | null>(null);
-  const selected = selectedId ? stores.find(store => store.id === selectedId) : stores[0];
-  const storeId = selected?.id ?? "";
   const storeScope = JSON.stringify([actorId, storeId]);
   const priceStockOnly = inventoryOnly || priceScope === storeScope;
   const catalogVerified = Boolean(storeId && actorId && verifiedStoreScope === storeScope);
-  // Products reset optional focus on scope changes; the dedicated Inventory destination stays focused.
-  useEffect(() => {
-    setPriceScope(previous => previous === storeScope ? previous : null);
-    setVerifiedStoreScope(previous => previous === storeScope ? previous : null);
-    setFilter(previous => previous.scope === storeScope ? previous : { scope: "", status: undefined });
-  }, [storeScope]);
   const draftSearch = search.scope === storeScope ? search.draft : "";
   const searchQuery = search.scope === storeScope ? search.query : "";
   const status = filter.scope === storeScope ? filter.status : undefined;
   const scope = JSON.stringify([actorId, storeId, searchQuery, status]);
   const historyScope = JSON.stringify([scope, retry]);
-  useEffect(() => {
-    const reload = () => setRetry(value => value + 1);
-    if (Platform.OS === "web") {
-      window.addEventListener("focus", reload);
-      return () => window.removeEventListener("focus", reload);
-    }
-    const listener = AppState.addEventListener("change", status => {
-      if (status === "active") reload();
-    });
-    return () => listener.remove();
-  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry intentionally refreshes the current DSH catalog page.
   useEffect(() => {
     const epoch = ++generation.current;
     active.current?.abort();
     setEditingId(null);
     setHistory(null);
-    if (!actorId || !storeId) {
+    if (!visit.current()) {
       setState({ scope, loading: false, more: false, items: [] });
       return;
     }
-    const controller = new AbortController();
+    const controller = visit.request();
+    if (controller.signal.aborted) return;
     active.current = controller;
     setState({ scope, loading: true, more: false, items: [] });
     void readMerchantCatalogPage(storeId, actorId, controller.signal, { limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) })
       .then(page => {
-        if (controller.signal.aborted || epoch !== generation.current) return;
+        if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
         setVerifiedStoreScope(storeScope);
         setState({ scope, loading: false, more: false, items: page.items,
           ...(page.nextCursor ? { cursor: page.nextCursor } : {}) });
       })
       .catch(() => {
-        if (controller.signal.aborted || epoch !== generation.current) return;
+        if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
         setVerifiedStoreScope(null);
         setState({ scope, loading: false, more: false, items: [],
           error: "تعذّر التحقق من كتالوج هذا المتجر لدى DSH. تأكد من الصلاحية والاتصال." });
       });
     return () => { active.current?.abort(); active.current = null; generation.current++; };
-  }, [scope, storeId, actorId, storeScope, searchQuery, status, retry]);
+  }, [scope, storeId, actorId, storeScope, searchQuery, status, retry, visit]);
 
   const visible: CatalogState = state.scope === scope ? state : {
     scope, loading: true, more: false, items: [],
@@ -128,17 +147,18 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
   const renderedGeneration = generation.current;
   async function more() {
     // Consume the rendered continuation before it can abort a newer owner read.
-    if (!storeId || !visible.cursor || visible.loading || visible.more || renderedGeneration !== generation.current) return;
+    if (!visit.current() || !visible.cursor || visible.loading || visible.more || renderedGeneration !== generation.current) return;
     const cursor = visible.cursor;
     const epoch = ++generation.current;
-    const controller = new AbortController();
+    const controller = visit.request();
+    if (controller.signal.aborted) return;
     active.current?.abort();
     active.current = controller;
     setState(previous => previous.scope === scope ? { ...previous, more: true } : previous);
     try {
       const page: MerchantCatalogPage = await readMerchantCatalogPage(storeId, actorId, controller.signal,
         { cursor, limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) });
-      if (controller.signal.aborted || epoch !== generation.current) return;
+      if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
       if (page.items.some(item => item.id <= cursor) || (page.nextCursor && page.nextCursor <= cursor)) {
         throw new Error("CATALOG_CURSOR_INVALID");
       }
@@ -148,7 +168,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
           cursor: page.nextCursor, error: undefined };
       });
     } catch {
-      if (controller.signal.aborted || epoch !== generation.current) return;
+      if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
       // A failed owner read cannot extend the verified scope of the previous page.
       // Discard that projection and its subordinate controls until a fresh read.
       setVerifiedStoreScope(null);
@@ -158,23 +178,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
     }
   }
 
-  return <View testID="merchant-private-catalog" style={{ gap: 14 }}>
-    <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>
-      يعرض DSH منتجات وعروض متجرك. يمكن تعديل المسودات المؤهلة، أما العروض المنشورة فتظل للقراءة فقط.
-    </Text>
-    {selectedId && !selected ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
-      المتجر المحدد غير متاح في حسابك الآن.
-    </Text> : null}
-    {stores.length === 0 ? <Text style={{ color: theme.color }}>سجّل متجرًا لعرض كتالوجه.</Text> :
-      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-        {stores.map(store => <Pressable key={store.id} accessibilityRole="button"
-          accessibilityLabel={`كتالوج ${store.name}`}
-          accessibilityState={{ selected: store.id === storeId }}
-          onPress={() => setSelectedId(store.id)}
-          style={{ ...button, backgroundColor: store.id === storeId ? theme.actionSoft : theme.surface }}>
-          <Text style={{ color: theme.color }}>{store.name}</Text>
-        </Pressable>)}
-      </View>}
+  return <View style={{ gap: 14 }}>
     {storeId && actorId && !inventoryOnly ? <Pressable accessibilityRole="button"
       accessibilityLabel="الأسعار والمخزون للمسودات"
       accessibilityState={{ selected: priceStockOnly }}
@@ -210,22 +214,22 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
         <Text style={{ color: theme.interactiveText }}>{item.label}</Text>
       </Pressable>)}
     </View> : null}
-    {catalogVerified ? <InventorySummary key={JSON.stringify([actorId, storeId, retry])}
+    {catalogVerified ? <InventorySummary visit={visit} key={JSON.stringify([actorId, storeId, retry])}
       actorId={actorId} storeId={storeId} onShowStatus={nextStatus => {
-        if (renderedGeneration !== generation.current) return;
+        if (!visit.current() || renderedGeneration !== generation.current) return;
         setSearch({ scope: storeScope, draft: "", query: "" });
         setFilter({ scope: storeScope, status: nextStatus });
         if (status === nextStatus && !searchQuery) setRetry(value => value + 1);
       }} /> : null}
-    {catalogVerified ? <CatalogExport actorId={actorId} storeId={storeId} query={searchQuery} status={status} /> : null}
-    {catalogVerified ? <CatalogImport actorId={actorId} storeId={storeId} onChanged={() => setRetry(value => value + 1)} /> : null}
-    {catalogVerified && !priceStockOnly ? <MerchantCatalogDraftForm key={storeScope} actorId={actorId} storeId={storeId}
+    {catalogVerified ? <CatalogExport visit={visit} actorId={actorId} storeId={storeId} query={searchQuery} status={status} /> : null}
+    {catalogVerified ? <CatalogImport visit={visit} actorId={actorId} storeId={storeId} onChanged={() => setRetry(value => value + 1)} /> : null}
+    {catalogVerified && !priceStockOnly ? <MerchantCatalogDraftForm visit={visit} key={storeScope} actorId={actorId} storeId={storeId}
       onCreated={() => setRetry(value => value + 1)} /> : null}
     {visible.loading ? <ActivityIndicator accessibilityLabel="جارٍ قراءة كتالوج المتجر" /> : null}
     {visible.error ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
       {visible.error}
     </Text> : null}
-    {!visible.loading && !visible.error && stores.length > 0 && visible.items.length === 0 ?
+    {!visible.loading && !visible.error && visible.items.length === 0 ?
       <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
         {searchQuery || status ? "لا توجد عروض مطابقة للبحث أو المرشح." : "لا توجد عروض مسجلة لهذا المتجر حتى الآن."}
       </Text> : null}
@@ -246,7 +250,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
           <Pressable accessibilityRole="button" accessibilityLabel={`رابط العرض ${offer.name}`}
             accessibilityState={{ expanded: publicLink?.scope === historyScope && publicLink.offerId === offer.id }}
             style={button} onPress={() => {
-              if (renderedGeneration !== generation.current) return;
+              if (!visit.current() || renderedGeneration !== generation.current) return;
               setPublicLink(previous => previous?.scope === historyScope && previous.offerId === offer.id
                 ? null : { scope: historyScope, offerId: offer.id });
             }}>
@@ -266,7 +270,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
           </Text>
         </Pressable> : null}
       {editingId === offer.id && canEditDraft(offer) ?
-        <MerchantCatalogDraftForm key={`${storeScope}:${offer.id}:${offer.draftVersion}:${priceStockOnly}`}
+        <MerchantCatalogDraftForm visit={visit} key={`${storeScope}:${offer.id}:${offer.draftVersion}:${priceStockOnly}`}
           actorId={actorId} storeId={storeId} draft={offer} priceStockOnly={priceStockOnly}
           onCreated={() => { setEditingId(null); setRetry(value => value + 1); }} /> : null}
       {catalogVerified && !visible.loading && canEditDraft(offer) ? <>
@@ -274,7 +278,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
           accessibilityLabel={`عرض سجل تعديلات ${offer.name}`}
           accessibilityState={{ expanded: history?.scope === historyScope && history.offerId === offer.id }}
           style={button} onPress={() => {
-            if (renderedGeneration !== generation.current) return;
+            if (!visit.current() || renderedGeneration !== generation.current) return;
             setHistory(previous => previous?.scope === historyScope && previous.offerId === offer.id
               ? null : { scope: historyScope, offerId: offer.id });
           }}>
@@ -283,7 +287,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
           </Text>
         </Pressable>
         {history?.scope === historyScope && history.offerId === offer.id ?
-          <CatalogDraftHistory key={JSON.stringify([historyScope, offer.id])}
+          <CatalogDraftHistory visit={visit} key={JSON.stringify([historyScope, offer.id])}
             actorId={actorId} storeId={storeId} offerId={offer.id} /> : null}
       </> : null}
       {!offer.productActive || !offer.variantSellable || !offer.requiredAttributesValid ?

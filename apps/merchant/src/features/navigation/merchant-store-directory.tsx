@@ -3,6 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import CatalogVisitBoundary from "../catalog/catalog-visit-boundary";
 import InventorySummary from "../catalog/inventory-summary";
 import EmployeesScreen from "../employees/employees-screen";
 import CommercialAgreement from "../finance/commercial-agreement";
@@ -100,7 +101,9 @@ export default function MerchantStoreDirectory({
             <Text style={{ color: theme.interactiveText }}>{preparationOpen ? "إغلاق بيانات تجهيز المتجر" : "عرض بيانات تجهيز المتجر"}</Text>
           </Pressable>
           {preparationOpen ? <>
-            <InventorySummary key={currentTeamScope} actorId={actorId} storeId={selected.id} />
+            <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>
+              {visit => <InventorySummary visit={visit} actorId={actorId} storeId={selected.id} />}
+            </CatalogVisitBoundary>
             <CommercialAgreement access={access} key={JSON.stringify([actorId, selected.id, "agreement"])} actorId={actorId} storeId={selected.id} />
           </> : null}
         </View>

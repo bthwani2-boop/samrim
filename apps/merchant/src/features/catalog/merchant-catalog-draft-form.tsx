@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
 
 // An uncertain write retains the ORIGINAL payload and operationId. Never
 // construct a fresh id until the previous outcome has been confirmed.
@@ -56,8 +57,8 @@ function clearAttempt(key: string, editing: boolean, operationId: string) {
   });
 }
 
-export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, draft, priceStockOnly = false, initialPriceStock, onSaved }: Readonly<{
-  actorId: string; storeId: string; onCreated: () => void;
+export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCreated, draft, priceStockOnly = false, initialPriceStock, onSaved }: Readonly<{
+  visit: CatalogVisit; actorId: string; storeId: string; onCreated: () => void;
   draft?: MerchantCatalogOffer;
   priceStockOnly?: boolean;
   initialPriceStock?: Readonly<{ priceYer: string; stockUnits: number }>;
@@ -89,24 +90,25 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
     setSaving(false);
     setNeedsRefresh(false);
     setMessage("");
-    const controller = new AbortController();
+    const controller = visit.request();
     session.current = controller;
+    if (controller.signal.aborted || !visit.current()) return;
     void (async () => {
       try {
         const key = "bthwani.merchant.catalog-attempt." +
           await digest(JSON.stringify([actorId, storeId, draft?.id ?? null]));
         const attempt = await readAttempt(key, Boolean(draft));
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !visit.current()) return;
         setRecovery({ key, attempt });
         if (attempt) setMessage(focused
           ? "توجد محاولة سابقة غير مؤكدة. أدخل السعر والكمية نفسيهما، أو عد إلى تعديل المسودة الكامل إذا تغيّر الاسم."
           : "توجد محاولة سابقة غير مؤكدة. أدخل القيم نفسها لإعادة التأكيد لدى DSH.");
       } catch {
-        if (!controller.signal.aborted) setMessage("تعذّر قراءة سجل الاسترداد. أعد فتح النموذج للمحاولة.");
+        if (visit.current() && !controller.signal.aborted) setMessage("تعذّر قراءة سجل الاسترداد. أعد فتح النموذج للمحاولة.");
       }
     })();
     return () => { controller.abort(); };
-  }, [actorId, storeId, draft?.id, draft?.draftVersion, focused, initialPriceStock?.priceYer, initialPriceStock?.stockUnits]);
+  }, [actorId, storeId, draft?.id, draft?.draftVersion, focused, initialPriceStock?.priceYer, initialPriceStock?.stockUnits, visit]);
   const rawStock = digits(quantity).trim();
   const normalizedPrice = digits(price).trim();
   const parsedStock = /^[0-9]{1,10}$/.test(rawStock) ? Number(rawStock) : -1;
@@ -118,7 +120,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
   const valid = proposedEdit ? validMerchantCatalogDraftEdit(proposedEdit) : validMerchantCatalogDraft(proposed);
   async function submit() {
     if (priceStockOnly && !draft) return;
-    if (!actorId || !storeId || !recovery || needsRefresh || inFlight.current || session.current?.signal.aborted ||
+    if (!visit.current() || !actorId || !storeId || !recovery || needsRefresh || inFlight.current || session.current?.signal.aborted ||
       (!pending && !valid)) return;
     if (draft && (draft.productScope === "SHARED" || draft.storeId !== storeId || draft.published || draft.available ||
       draft.productActive || draft.variantSellable || draft.requiredAttributesValid)) return;
@@ -133,11 +135,12 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
     let dispatchedId: string | undefined;
     try {
       const claim = await withMutationRecoveryLock(Platform.OS, key, async () => {
+        if (!visit.current() || controller.signal.aborted) return null;
         const stored = await readAttempt(key, editing);
         const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
         const fingerprintFor = (candidate: string) => digest(JSON.stringify([candidate, values.priceYer, values.stockUnits, expectedVersion]));
         const fingerprint = await fingerprintFor(values.name);
-        if (controller.signal.aborted) return null;
+        if (controller.signal.aborted || !visit.current()) return null;
         // If another tab already cleared our restored attempt, refresh the
         // catalogue instead of issuing a new ID for the same uncertain write.
         if (recovery.attempt && stored?.operationId !== recovery.attempt.operationId) {
@@ -154,7 +157,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
         await writeAttempt(key, attempt);
         return { attempt, matchedName: values.name };
       });
-      if (controller.signal.aborted || !claim) return;
+      if (controller.signal.aborted || !visit.current() || !claim) return;
       const { attempt, matchedName } = claim;
       setRecovery({ key, attempt });
       if (!attempt || matchedName === null) {
@@ -171,6 +174,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
       };
       const edit = attempt.expectedVersion === null ? null : { ...change, expectedVersion: attempt.expectedVersion };
       setPending(edit ?? change);
+      if (!visit.current() || controller.signal.aborted) return;
       dispatchedId = attempt.operationId;
       if (draft && edit) {
         await submitMerchantCatalogDraftEdit(storeId, draft.id, actorId, edit, controller.signal);
@@ -178,7 +182,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
         await submitMerchantCatalogDraft(storeId, actorId, change, controller.signal);
       }
       await clearAttempt(key, editing, attempt.operationId);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !visit.current()) return;
       setRecovery({ key, attempt: null });
       setPending(null);
       setName("");
@@ -188,7 +192,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
       onSaved?.();
       onCreated();
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !visit.current()) return;
       const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
       if (!dispatchedId) {
         setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE"
@@ -200,13 +204,13 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
         // confirms there is no committed edit for the submitted operation.
         try {
           await clearAttempt(key, editing, dispatchedId);
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !visit.current()) return;
           setRecovery({ key, attempt: null });
           setPending(null);
           setNeedsRefresh(true);
           setMessage("تغيّرت المسودة لدى DSH. حدّث بياناتها قبل إجراء تعديل آخر.");
         } catch {
-          if (!controller.signal.aborted) setMessage("تعذّر تحديث سجل الاسترداد. أعد التأكيد بالمفتاح نفسه.");
+          if (visit.current() && !controller.signal.aborted) setMessage("تعذّر تحديث سجل الاسترداد. أعد التأكيد بالمفتاح نفسه.");
         }
       } else if (status === 400 || status === 409) {
         // A conflict is not a successful create; new requests must first
@@ -218,7 +222,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
         setMessage("نتيجة الكتابة غير مؤكدة. أعد المحاولة بمفتاح العملية نفسه؛ لن يُنشأ معرّف جديد.");
       }
     } finally {
-      if (!controller.signal.aborted) {
+      if (visit.current() && !controller.signal.aborted) {
         inFlight.current = false;
         setSaving(false);
       }
@@ -253,7 +257,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
       keyboardType="number-pad" onChangeText={setQuantity} editable={editable} />
     <Pressable accessibilityRole="button" accessibilityLabel={actionLabel}
       disabled={!recovery || saving || (!needsRefresh && !pending && !valid)}
-      onPress={needsRefresh ? onCreated : () => void submit()}
+      onPress={needsRefresh ? () => { if (visit.current()) onCreated(); } : () => void submit()}
       style={{ borderRadius: 10, minHeight: 48, justifyContent: "center",
         paddingHorizontal: 16, backgroundColor: theme.actionBackground, opacity: saving ? 0.6 : 1 }}>
       <Text style={{ color: theme.onAction, fontWeight: "700", textAlign: "center" }}>

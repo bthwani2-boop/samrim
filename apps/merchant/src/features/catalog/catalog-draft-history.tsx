@@ -3,11 +3,13 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { readMerchantCatalogDraftHistory } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
 
 type PageRequest = { beforeVersion?: string };
 type Result = { scope: string; request: PageRequest; page?: MerchantCatalogDraftHistoryPage; error?: true };
 
-export default function CatalogDraftHistory({ actorId, storeId, offerId }: Readonly<{
+export default function CatalogDraftHistory({ visit, actorId, storeId, offerId }: Readonly<{
+  visit: CatalogVisit;
   actorId: string;
   storeId: string;
   offerId: string;
@@ -18,16 +20,17 @@ export default function CatalogDraftHistory({ actorId, storeId, offerId }: Reado
   const scope = JSON.stringify([actorId, storeId, offerId]);
 
   useEffect(() => {
-    const controller = new AbortController();
+    const controller = visit.request();
+    if (controller.signal.aborted) return;
     void readMerchantCatalogDraftHistory(storeId, offerId, actorId, controller.signal, request.beforeVersion)
       .then(page => {
-        if (!controller.signal.aborted) setResult({ scope, request, page });
+        if (visit.current() && !controller.signal.aborted) setResult({ scope, request, page });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setResult({ scope, request, error: true });
+        if (visit.current() && !controller.signal.aborted) setResult({ scope, request, error: true });
       });
     return () => controller.abort();
-  }, [actorId, storeId, offerId, scope, request]);
+  }, [actorId, storeId, offerId, scope, request, visit]);
 
   const current = result?.scope === scope && result.request === request ? result : undefined;
   const cursor = current?.page?.nextBeforeVersion;

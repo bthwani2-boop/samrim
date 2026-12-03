@@ -7,16 +7,18 @@ import MerchantCapabilityScreen from "../../components/merchant-capability-scree
 import { collectCatalogExport } from "./catalog-export-data";
 import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
 
 type ExportMode = "full" | "filtered" | "draft-edit";
 type ExportPhase = "idle" | "collecting" | "delivering";
 type ExportAttempt = { controller: AbortController; phase: "collecting" | "delivering" };
 type ExportScope = Readonly<{
-  actorId: string; storeId: string; query?: string | undefined; status?: MerchantCatalogStatus | undefined;
+  visit: CatalogVisit; actorId: string; storeId: string; query?: string | undefined; status?: MerchantCatalogStatus | undefined;
 }>;
 
-async function deliverCsv(csv: string, signal: AbortSignal): Promise<void> {
+async function deliverCsv(csv: string, signal: AbortSignal, visit: CatalogVisit): Promise<void> {
   signal.throwIfAborted();
+  if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
   const filename = `bthwani-catalog-${randomUUID()}.csv`;
   if (Platform.OS === "web") {
     // Acquire the DOM element before allocating a browser-managed object URL.
@@ -27,6 +29,7 @@ async function deliverCsv(csv: string, signal: AbortSignal): Promise<void> {
       link.download = filename;
       document.body.appendChild(link);
       signal.throwIfAborted();
+      if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
       link.click();
     } finally {
       // A failed DOM removal must not prevent release of the URL.
@@ -42,6 +45,7 @@ async function deliverCsv(csv: string, signal: AbortSignal): Promise<void> {
   const [fs, sharing] = await Promise.all([import("expo-file-system"), import("expo-sharing")]);
   if (!await sharing.isAvailableAsync()) throw new Error("CATALOG_SHARE_UNAVAILABLE");
   signal.throwIfAborted();
+  if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
   const file = new fs.File(fs.Paths.cache, filename);
   // Never claim or overwrite a file that predates this attempt.
   if (file.exists) throw new Error("CATALOG_EXPORT_FILE_EXISTS");
@@ -49,6 +53,7 @@ async function deliverCsv(csv: string, signal: AbortSignal): Promise<void> {
     file.create();
     await file.write(csv);
     signal.throwIfAborted();
+    if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
     await sharing.shareAsync(file.uri, { mimeType: "text/csv", dialogTitle: "تصدير كتالوج المتجر" });
   } finally {
     // The unique, previously absent path is ours even when creation throws
@@ -71,7 +76,7 @@ function exportFailure(error: unknown): string {
   return "تعذّر إكمال التصدير. تحقّق من الاتصال والصلاحية ثم أعد المحاولة.";
 }
 
-function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
+function CatalogExportAction({ visit, actorId, storeId, query, status }: ExportScope) {
   const { theme } = useMobileAppearance();
   const [phase, setPhase] = useState<ExportPhase>("idle");
   const [message, setMessage] = useState("");
@@ -94,8 +99,9 @@ function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
   }
 
   async function start(mode: ExportMode = "full") {
-    if (active.current) return;
-    const controller = new AbortController();
+    if (active.current || !visit.current()) return;
+    const controller = visit.request();
+    if (controller.signal.aborted) return;
     const operation: ExportAttempt = { controller, phase: "collecting" };
     active.current = operation;
     setPhase("collecting");
@@ -107,20 +113,22 @@ function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
         mode === "draft-edit" ? "draft-edit" : "report",
       ));
       controller.signal.throwIfAborted();
+      if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
       operation.phase = "delivering";
       // The read deadline does not govern the user's native share dialog.
       setPhase("delivering");
-      await deliverCsv(result.csv, controller.signal);
-      if (active.current === operation && !controller.signal.aborted) {
+      await deliverCsv(result.csv, controller.signal, visit);
+      if (visit.current() && active.current === operation && !controller.signal.aborted) {
         const notice = mode === "draft-edit"
           ? ["تم تجهيز", result.count, "مسودة للمراجعة؛ استُبعد", result.excluded ?? 0, "عرض غير مؤهل. أعد معاينة الملف قبل اعتماد أي تعديل."].join(" ")
           : `تم تجهيز ملف CSV بعدد ${result.count} عرض. تحقّق من التنزيل أو المشاركة.`;
         setMessage(notice);
       }
     } catch (error) {
-      if (active.current === operation) setMessage(exportFailure(error));
+      if (visit.current() && active.current === operation) setMessage(exportFailure(error));
     } finally {
-      if (active.current === operation) {
+      controller.abort();
+      if (visit.current() && active.current === operation) {
         active.current = null;
         setPhase("idle");
       }
@@ -159,9 +167,9 @@ function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
 }
 
 // The protected route without an admitted Store cannot invoke export.
-export default function CatalogExport({ actorId, storeId, query, status }: Partial<ExportScope> = {}) {
-  if (!actorId || !storeId) return <MerchantCapabilityScreen title="تصدير الكتالوج"
+export default function CatalogExport({ visit, actorId, storeId, query, status }: Partial<ExportScope> = {}) {
+  if (!visit || !actorId || !storeId) return <MerchantCapabilityScreen title="تصدير الكتالوج"
     message="افتح الكتالوج من مساحة التاجر الموثقة وحدد متجرك للتصدير." />;
   return <CatalogExportAction key={JSON.stringify([actorId, storeId, query, status])}
-    actorId={actorId} storeId={storeId} query={query} status={status} />;
+    visit={visit} actorId={actorId} storeId={storeId} query={query} status={status} />;
 }

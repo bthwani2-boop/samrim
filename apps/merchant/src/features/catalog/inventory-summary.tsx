@@ -3,12 +3,14 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { readMerchantInventorySummary } from "./catalog-transport";
+import type { CatalogVisit } from "./catalog-visit";
 
 type SummaryState = { scope: string; summary?: MerchantInventorySummary; error?: boolean };
 
 const formatPercent = new Intl.NumberFormat("ar-YE", { style: "percent", maximumFractionDigits: 1 });
 
-export default function InventorySummary({ actorId, storeId, onShowStatus }: Readonly<{
+export default function InventorySummary({ visit, actorId, storeId, onShowStatus }: Readonly<{
+  visit: CatalogVisit;
   actorId: string;
   storeId: string;
   onShowStatus?: (status: MerchantCatalogStatus | undefined) => void;
@@ -18,17 +20,18 @@ export default function InventorySummary({ actorId, storeId, onShowStatus }: Rea
   const [state, setState] = useState<SummaryState>({ scope: "" });
   const scope = JSON.stringify([actorId, storeId, attempt]);
   useEffect(() => {
-    const controller = new AbortController();
+    const controller = visit.request();
+    if (controller.signal.aborted) return;
     setState({ scope });
     void readMerchantInventorySummary(storeId, actorId, controller.signal)
       .then(summary => {
-        if (!controller.signal.aborted) setState({ scope, summary });
+        if (visit.current() && !controller.signal.aborted) setState({ scope, summary });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setState({ scope, error: true });
+        if (visit.current() && !controller.signal.aborted) setState({ scope, error: true });
       });
     return () => controller.abort();
-  }, [actorId, storeId, scope]);
+  }, [actorId, storeId, scope, visit]);
 
   const visible = state.scope === scope ? state : undefined;
   const summary = visible?.summary;
@@ -73,7 +76,7 @@ export default function InventorySummary({ actorId, storeId, onShowStatus }: Rea
           <Text style={{ color: theme.colorSecondary }}>{label}</Text>
           <Text style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>{count.toLocaleString("ar-YE")}</Text>
           {count > 0 && action && onShowStatus ? <Pressable accessibilityRole="button"
-            accessibilityLabel={action} onPress={() => onShowStatus(status)}
+            accessibilityLabel={action} onPress={() => { if (visit.current()) onShowStatus(status); }}
             style={{ minHeight: 44, justifyContent: "center" }}>
             <Text style={{ color: theme.interactiveText }}>{action}</Text>
           </Pressable> : null}
