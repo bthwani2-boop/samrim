@@ -205,6 +205,8 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	if err != nil {
 		return empty, err
 	}
+	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return empty, ErrAgreementUnconfirmed
@@ -222,12 +224,8 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
 		return empty, outcome
 	}
-	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome, func() error {
-		if err := confirmAgreementRuntime(ctx, tx); err != nil {
-			return err
-		}
-		return tx.Commit()
-	})
+	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome,
+		func(ctx context.Context) error { return confirmAgreementRuntime(ctx, tx) }, tx.Commit)
 }
 
 // Proposal, consent and Finance review share one receipt boundary. Before
@@ -236,7 +234,7 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 // assert a definite rejection. Recovery retains the original operation ID.
 func completeAgreementCommand[T any](ctx context.Context,
 	observe func(context.Context) (principal, financialStanding, error),
-	actor principal, standing financialStanding, result T, outcome error, commit func() error) (T, error) {
+	actor principal, standing financialStanding, result T, outcome error, verify func(context.Context) error, commit func() error) (T, error) {
 	var empty T
 	confirm := func() error {
 		current, currentStanding, err := observe(ctx)
@@ -259,7 +257,7 @@ func completeAgreementCommand[T any](ctx context.Context,
 	if outcome != nil {
 		return empty, outcome
 	}
-	if ctx.Err() != nil || commit() != nil {
+	if commitFinancialTransaction(ctx, actor, verify, commit) != nil {
 		return empty, ErrAgreementUnconfirmed
 	}
 	if err := confirm(); err != nil {

@@ -37,6 +37,36 @@ func scanUniqueOwnerRow(ctx context.Context, tx *sql.Tx, query string, args []an
 	return rows.Err()
 }
 
+// Financial writes may commit only within the narrowest observed authority
+// lifetime. The transaction itself is bound to the first observation; a
+// later, shorter observation also bounds the final owner-catalog check.
+// This is admission before dispatch, not atomic cross-owner revocation.
+// Once COMMIT is dispatched, an uncertain result requires owner readback.
+func commitFinancialTransaction(ctx context.Context, actor principal, verify func(context.Context) error, commit func() error) error {
+	bounded, cancel := context.WithDeadline(ctx, actor.Expires)
+	defer cancel()
+	deadline, _ := bounded.Deadline()
+	current := func() error {
+		if err := bounded.Err(); err != nil {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	if err := current(); err != nil {
+		return err
+	}
+	if err := verify(bounded); err != nil {
+		return err
+	}
+	if err := current(); err != nil {
+		return err
+	}
+	return commit()
+}
+
 // Financial instants must be exact PostgreSQL microseconds and nonzero
 // UTC RFC 3339 dates. Rounding changes replay and keyset identity.
 func validFinancialInstant(at time.Time) bool {

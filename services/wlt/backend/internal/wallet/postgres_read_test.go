@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // Exercise database/sql row handling only; the disposable PostgreSQL owner
@@ -50,6 +52,58 @@ func (r *ownerFixtureRows) Next(dest []driver.Value) error {
 	}
 	dest[0], r.values = r.values[0], r.values[1:]
 	return nil
+}
+
+func TestFinancialCommitAdmission(t *testing.T) {
+	denied := errors.New("owner admission denied")
+	unknown := errors.New("commit result unknown")
+	for _, tc := range []struct {
+		name                       string
+		expiry, parent, delay      time.Duration
+		cancelBefore, cancelDuring bool
+		verifyErr, commitErr, want error
+		verifies, commits          int
+	}{
+		{name: "live", expiry: time.Second, parent: time.Hour, verifies: 1, commits: 1},
+		{name: "expired before admission", expiry: 0, parent: time.Hour, want: context.DeadlineExceeded},
+		{name: "cancelled before admission", expiry: time.Second, parent: time.Hour, cancelBefore: true, want: context.Canceled},
+		{name: "expires during admission", expiry: time.Second, parent: time.Hour, delay: time.Second, want: context.DeadlineExceeded, verifies: 1},
+		{name: "earlier caller deadline", expiry: time.Hour, parent: time.Second, delay: time.Second, want: context.DeadlineExceeded, verifies: 1},
+		{name: "cancelled during admission", expiry: time.Hour, parent: time.Hour, cancelDuring: true, want: context.Canceled, verifies: 1},
+		{name: "owner denies", expiry: time.Second, parent: time.Hour, verifyErr: denied, want: denied, verifies: 1},
+		{name: "commit acknowledgement lost", expiry: time.Second, parent: time.Hour, commitErr: unknown, want: unknown, verifies: 1, commits: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), tc.parent)
+				defer cancel()
+				if tc.cancelBefore {
+					cancel()
+				}
+				actor := principal{Expires: start.Add(tc.expiry)}
+				verifies, commits := 0, 0
+				err := commitFinancialTransaction(ctx, actor, func(bound context.Context) error {
+					verifies++
+					deadline, ok := bound.Deadline()
+					if !ok || !deadline.Equal(start.Add(min(tc.expiry, tc.parent))) {
+						t.Fatalf("unexpected admission deadline: %v", deadline)
+					}
+					time.Sleep(tc.delay)
+					if tc.cancelDuring {
+						cancel()
+					}
+					return tc.verifyErr
+				}, func() error {
+					commits++
+					return tc.commitErr
+				})
+				if !errors.Is(err, tc.want) || verifies != tc.verifies || commits != tc.commits {
+					t.Fatalf("err=%v verifies=%d commits=%d", err, verifies, commits)
+				}
+			})
+		})
+	}
 }
 
 func TestUniqueOwnerRowAdmission(t *testing.T) {

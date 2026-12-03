@@ -171,6 +171,8 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	if db == nil {
 		return "", errSandboxUnconfirmed
 	}
+	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return "", errSandboxUnconfirmed
@@ -192,11 +194,18 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	}
 	// Identity verification can outlive the initial ACL observation. Recheck
 	// the actual owner catalog before any durable synthetic financial effect.
-	if err := checkSandboxDatabase(ctx, tx); err != nil {
+	if err := commitFinancialTransaction(ctx, current,
+		func(ctx context.Context) error { return checkSandboxDatabase(ctx, tx) },
+		func() error {
+			if err := tx.Commit(); err != nil {
+				return errSandboxUnconfirmed
+			}
+			return nil
+		}); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "", errSandboxUnconfirmed
+		}
 		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", errSandboxUnconfirmed
 	}
 	if _, err := confirmSandboxPrincipal(ctx, identity, auth, current); err != nil {
 		return "", errSandboxUnconfirmed
