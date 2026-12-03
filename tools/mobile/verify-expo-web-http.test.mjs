@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertPublicRedirect, documentAssets } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, assertPublicRedirect, documentAssets, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -19,6 +19,60 @@ const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
 const origin = "http://127.0.0.1:32123";
 const script = "/_expo/static/js/web/index-abc.js";
 const preload = ref => '<link rel="preload" href="' + ref + '" as="script"/>';
+
+test("Expo loopback returns the verified receipt only after actual server closure", { timeout: 5000 }, async () => {
+  let server;
+  let closed = false;
+  const expected = { routes: 1, assets: 0 };
+  const fixture = { client: "synthetic-export", middleware(request, response) {
+    server = request.socket.server;
+    server.once("close", () => { closed = true; });
+    response.end("verified");
+  }};
+  const receipt = await withLoopback(fixture, async (address, client) => {
+    assert.equal(client, "synthetic-export");
+    const response = await fetch(address);
+    assert.equal(await response.text(), "verified");
+    assert.equal(closed, false);
+    return expected;
+  });
+  assert.equal(closed, true);
+  assert.equal(server.listening, false);
+  assert.deepEqual(receipt, expected);
+});
+
+test("Expo loopback preserves verification failure and closes its actual listener", { timeout: 5000 }, async () => {
+  let server;
+  let closed = false;
+  const failure = new Error("isolated verification rejected");
+  const fixture = { client: "synthetic-export", middleware(request, response) {
+    server = request.socket.server;
+    server.once("close", () => { closed = true; });
+    response.end("verified");
+  }};
+  await assert.rejects(() => withLoopback(fixture, async address => {
+    assert.equal(await (await fetch(address)).text(), "verified");
+    throw failure;
+  }), error => error === failure);
+  assert.equal(closed, true);
+  assert.equal(server.listening, false);
+});
+
+test("Expo loopback rejects unexpected closure instead of certifying a receipt", { timeout: 5000 }, async () => {
+  let server;
+  const fixture = { client: "synthetic-export", middleware(request, response) {
+    server = request.socket.server;
+    response.end("verified");
+  }};
+  await assert.rejects(() => withLoopback(fixture, async address => {
+    assert.equal(await (await fetch(address)).text(), "verified");
+    await new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+      server.closeAllConnections();
+    });
+    return { routes: 1, assets: 0 };
+  }), /Server is not running/);
+});
 
 test("SSR requires actual product body independently of metadata", () => {
   assert.doesNotThrow(() => assertHtmlDocument(document("<main>" + page.body + "</main>"), page));
