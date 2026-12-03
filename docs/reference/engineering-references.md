@@ -62,6 +62,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | [IEEE SWEBOK](https://www.computer.org/education/bodies-of-knowledge/software-engineering) — body of knowledge | Requirements, design, construction, testing, maintenance; select accepted practices. | Not every practice is mandatory; not certification. |
 | [Software Engineering at Google](https://abseil.io/resources/swe-book) — book | Maintainability, testing, dependency management, review, tooling and engineering at scale; reduce complexity and feedback latency. | Adapt to product/team scale; no Google infrastructure requirement. |
 | [Building Evolutionary Architectures](https://www.oreilly.com/library/view/building-evolutionary-architectures/9781492097532/) — book | Architecture evolution, fitness functions, change boundaries and trade-offs. | Reuse existing checks; no additional architecture platform or duplicate gates. |
+| [DORA Test automation](https://dora.dev/capabilities/test-automation/) + [Playwright Best Practices](https://playwright.dev/docs/best-practices) — research and official tool guidance | Continuous fast feedback, developer-owned tests, exploratory testing, user-visible outcomes and independent reproducible browser contexts. | Select applicable behavior/risk and installed tool versions; no universal E2E mandate, separate testing bureaucracy or arbitrary coverage quota. |
 
 ## P1 Agentic development
 
@@ -77,6 +78,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | Source / type | When and practical value | Boundary |
 | --- | --- | --- |
 | [Google SRE Books](https://sre.google/books/) — books | SLOs, toil, incidents, monitoring, capacity, release and recovery. | Appropriate service objectives and mechanisms; no mandatory SRE organization. |
+| [Docker Compose Watch](https://docs.docker.com/compose/how-tos/file-watch/) + [Compose volumes](https://docs.docker.com/reference/compose-file/volumes/) — official docs | Native selective source updates and actual named/external volume identity for disposable test isolation. | Use applicable Compose version; project names alone do not isolate explicitly named resources. No parallel launcher or production admission. |
 | [OpenTelemetry](https://opentelemetry.io/docs/concepts/) — specification/docs | Correlate traces, metrics and logs; diagnose latency, failures and handoffs. | Use existing telemetry paths; protect sensitive data; no duplicate stack. |
 | [DORA AI Capabilities Model](https://dora.dev/ai/capabilities-model/report/) — research/guide | Engineering productivity, delivery outcomes and enabling capabilities. | Measure actual outcomes; no quotas or extra reporting system. |
 
