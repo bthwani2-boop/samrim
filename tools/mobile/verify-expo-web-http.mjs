@@ -197,6 +197,11 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
         assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
         routes++;
       }
+      const composition = await request("/api/customer-auth/checkout-composition?operationId=synthetic-multi-store-operation");
+      assert.equal(composition.status, 503, "checkout composition requires the isolated preview");
+      assert.equal(composition.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await composition.json(), { error: "OWNER_UNAVAILABLE" });
+      routes++;
     }
     for (const route of protectedRoutes) {
       const response = await request(route);

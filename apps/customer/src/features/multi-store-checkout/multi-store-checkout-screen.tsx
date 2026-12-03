@@ -1,11 +1,12 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { type CustomerCartDirectory, DshPublicError } from "@bthwani/dsh";
+import { type CustomerCartDirectory, type CustomerCheckoutIntentReceipt, DshPublicError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import MultiStoreComposition from "./multi-store-composition";
 
 type Context = { after: string | undefined; actor: string | undefined };
 type State =
@@ -15,10 +16,12 @@ type State =
 
 const SESSION_POLL_INTERVAL = 15_000;
 const MAX_TIMER = 2_147_483_647;
+const emptySelection: ReadonlyMap<string, CustomerCheckoutIntentReceipt> = new Map();
 
 type ReadLease = {
   controller: AbortController;
   expiresAt: number;
+  admitExpiry: (expiresAt: number) => boolean;
   schedule: (action: () => void, delay: number) => ReturnType<typeof setTimeout>;
   cancelTimer: (timer: ReturnType<typeof setTimeout>) => void;
 };
@@ -33,6 +36,7 @@ function newReadLease(): ReadLease {
   return {
     controller,
     expiresAt: 0,
+    admitExpiry: () => false,
     schedule(action, delay) {
       const timer = setTimeout(() => {
         timers.delete(timer);
@@ -52,6 +56,7 @@ function newReadLease(): ReadLease {
 export default function MultiStoreCheckoutScreen() {
   const { theme } = useMobileAppearance();
   const [state, setState] = useState<State>({ kind: "hidden" });
+  const [selection, setSelection] = useState<{ actorId: string; expiresAt: number; receipts: ReadonlyMap<string, CustomerCheckoutIntentReceipt> } | null>(null);
   const current = useRef<State>({ kind: "hidden" });
   const active = useRef<ReadLease | null>(null);
   const focused = useRef(false);
@@ -68,15 +73,17 @@ export default function MultiStoreCheckoutScreen() {
   }, []);
   const conceal = useCallback(() => {
     stop();
+    setSelection(null);
     publish({ kind: "hidden" });
   }, [publish, stop]);
 
-  const load = useCallback((after?: string, actor?: string) => {
+  const load = useCallback((after?: string, actor?: string, selectionExpiry?: number) => {
     if (!focused.current || !foreground.current()) {
       conceal();
       return;
     }
     stop();
+    if (actor === undefined) setSelection(null);
     const lease = newReadLease();
     const signal = lease.controller.signal;
     active.current = lease;
@@ -101,7 +108,11 @@ export default function MultiStoreCheckoutScreen() {
       }
     }
     const unavailable = () => end({ kind: "unavailable", context });
-    const expired = () => end({ kind: "signed-out" });
+    const expired = () => {
+      if (!ownsLease()) return;
+      setSelection(null);
+      end({ kind: "signed-out" });
+    };
     function reject(error: unknown) {
       if (!canPublish()) return;
       if (error instanceof DshPublicError && error.status === 401) expired();
@@ -119,7 +130,16 @@ export default function MultiStoreCheckoutScreen() {
         expired();
         return;
       }
-      lease.expiresAt = result.expiresAt;
+      if (selectionExpiry !== undefined && selectionExpiry <= Date.now()) setSelection(null);
+      lease.expiresAt = selectionExpiry !== undefined && selectionExpiry > Date.now()
+        ? Math.min(result.expiresAt, selectionExpiry) : result.expiresAt;
+      lease.admitExpiry = expiresAt => {
+        if (!canPublish()) return false;
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) { expired(); return false; }
+        lease.expiresAt = Math.min(lease.expiresAt, expiresAt);
+        armExpiry();
+        return ownsLease();
+      };
       publish({ kind: "ready", page: result.value, after });
 
       // Keep every timer and pending operation under the same cancellable
@@ -149,9 +169,7 @@ export default function MultiStoreCheckoutScreen() {
             expired();
             return;
           }
-          lease.expiresAt = Math.min(lease.expiresAt, until);
-          armExpiry();
-          if (ownsLease()) lease.schedule(poll, SESSION_POLL_INTERVAL);
+          if (lease.admitExpiry(until)) lease.schedule(poll, SESSION_POLL_INTERVAL);
         }).catch(reject);
       }
       armExpiry();
@@ -184,15 +202,15 @@ export default function MultiStoreCheckoutScreen() {
   }
   function next() {
     if (state.kind === "ready" && currentReady() && state.page.nextCursor) {
-      load(state.page.nextCursor, state.page.actorId);
+      load(state.page.nextCursor, state.page.actorId, selection?.expiresAt);
     }
   }
   function restart() {
-    if (state.kind === "ready" && currentReady()) load(undefined, state.page.actorId);
+    if (state.kind === "ready" && currentReady()) load(undefined, state.page.actorId, selection?.expiresAt);
   }
   function retry() {
     if (state.kind === "unavailable" && current.current === state) {
-      load(state.context.after, state.context.actor);
+      load(state.context.after, state.context.actor, selection?.expiresAt);
     }
   }
 
@@ -205,18 +223,14 @@ export default function MultiStoreCheckoutScreen() {
         <Text style={{ color: theme.colorSecondary }}>راجع سلة كل متجر على حدة.</Text>
         {state.kind === "ready" ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
-          {state.page.carts.map(cart => (
-            <View key={cart.storeId} style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 }}>
-              <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>{cart.storeName || "متجر غير متاح"}</Text>
-              <Text style={{ color: theme.colorSecondary }}>عدد الأصناف: {cart.lineCount}</Text>
-              <Link href={{ pathname: "/cart/[storeId]", params: { storeId: cart.storeId } }} asChild
-                onPress={event => { if (!currentReady()) event.preventDefault(); }}>
-                <Pressable accessibilityRole="link" style={button}>
-                  <Text style={{ color: theme.interactiveText }}>مراجعة سلة المتجر</Text>
-                </Pressable>
-              </Link>
-            </View>
-          ))}
+          <MultiStoreComposition page={state.page} current={currentReady}
+            selected={selection?.actorId === state.page.actorId && selection.expiresAt > Date.now() ? selection.receipts : emptySelection}
+            onSelect={receipts => {
+              const lease = active.current;
+              if (lease && currentReady()) setSelection({ actorId: state.page.actorId, receipts, expiresAt: lease.expiresAt });
+            }}
+            admitExpiry={expiresAt => currentReady() && active.current?.admitExpiry(expiresAt) === true}
+            onSignedOut={() => { if (currentReady()) { stop(); setSelection(null); publish({ kind: "signed-out" }); } }} />
           {state.page.nextCursor ? <Pressable accessibilityRole="button" onPress={next} style={button}><Text style={{ color: theme.interactiveText }}>المزيد من السلال</Text></Pressable> : null}
           {state.after ? <Pressable accessibilityRole="button" onPress={restart} style={button}><Text style={{ color: theme.interactiveText }}>العودة إلى البداية</Text></Pressable> : null}
         </> : state.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/multi-store-checkout" } }} style={{ color: theme.interactiveText }}>سجّل الدخول لعرض سلالك</Link>
