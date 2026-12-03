@@ -44,20 +44,14 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id`+sharedVariantSelection+`
-		LEFT JOIN offers o ON o.store_id=s.id AND o.variant_id=v.id
-		WHERE s.id=$1 AND v.id COLLATE "C">$2 COLLATE "C"
-		AND ($3='' OR strpos(lower(p.name),lower($3))>0)
-		ORDER BY v.id COLLATE "C" LIMIT $4`, store, cursor, query, limit+1)
+	rows, err := querySharedVariants(ctx, tx, store, cursor, query, "", limit+1)
 	if err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item MerchantSharedCatalogVariant
-		if err := rows.Scan(&item.ProductID, &item.VariantID, &item.Name, &item.OfferID); err != nil ||
-			!publicid.Valid(item.ProductID) || !publicid.Valid(item.VariantID) || !catalogText(item.Name, 160) ||
-			(item.OfferID != nil && !publicid.Valid(*item.OfferID)) {
+		item, err := scanSharedVariant(rows)
+		if err != nil {
 			return page, ErrStoreOwnerUnavailable
 		}
 		if len(page.Items) == limit {
@@ -72,11 +66,64 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 	return page, nil
 }
 
-// Shared lookup and attachment use exactly the same candidate predicate.
-const sharedVariantSelection = ` FROM stores s
+// Shared lookup and attachment use one complete, fixed candidate query.
+func querySharedVariants(ctx context.Context, tx *sql.Tx, store, cursor, query, variant string, limit int) (*sql.Rows, error) {
+	return tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id FROM stores s
 		JOIN verticals cv ON cv.id=s.vertical_id AND cv.active
 		JOIN products p ON p.shared_vertical_id=cv.id AND p.active
-		JOIN variants v ON v.product_id=p.id AND v.sellable AND v.required_attributes_valid`
+		JOIN variants v ON v.product_id=p.id AND v.sellable AND v.required_attributes_valid
+		LEFT JOIN offers o ON o.store_id=s.id AND o.variant_id=v.id
+		WHERE s.id=$1 AND v.id COLLATE "C">$2 COLLATE "C"
+		  AND ($3='' OR strpos(lower(p.name),lower($3))>0)
+		  AND ($4='' OR v.id=$4)
+		ORDER BY v.id COLLATE "C" LIMIT $5`, store, cursor, query, variant, limit)
+}
+
+func scanSharedVariant(rows *sql.Rows) (MerchantSharedCatalogVariant, error) {
+	var item MerchantSharedCatalogVariant
+	if err := rows.Scan(&item.ProductID, &item.VariantID, &item.Name, &item.OfferID); err != nil ||
+		!publicid.Valid(item.ProductID) || !publicid.Valid(item.VariantID) || !catalogText(item.Name, 160) ||
+		(item.OfferID != nil && !publicid.Valid(*item.OfferID)) {
+		return MerchantSharedCatalogVariant{}, ErrStoreOwnerUnavailable
+	}
+	return item, nil
+}
+
+// Attachment takes the eligibility rows' locks before running the same query
+// as lookup. A separate statement reads the fresh snapshot after a lock wait.
+func lockedSharedVariant(ctx context.Context, tx *sql.Tx, store, variant, name string) (string, string, error) {
+	var productID, vertical string
+	err := tx.QueryRowContext(ctx, `SELECT p.id,cv.id FROM stores s
+		JOIN verticals cv ON cv.id=s.vertical_id
+		JOIN products p ON p.shared_vertical_id=cv.id
+		JOIN variants v ON v.product_id=p.id
+		WHERE s.id=$1 AND v.id=$2 FOR SHARE OF cv,p,v`, store, variant).Scan(&productID, &vertical)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrSharedVariantUnavailable
+	}
+	if err != nil || !publicid.Valid(productID) || !publicid.Valid(vertical) {
+		return "", "", ErrStoreOwnerUnavailable
+	}
+	rows, err := querySharedVariants(ctx, tx, store, "", "", variant, 1)
+	if err != nil {
+		return "", "", ErrStoreOwnerUnavailable
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if rows.Err() != nil {
+			return "", "", ErrStoreOwnerUnavailable
+		}
+		return "", "", ErrSharedVariantUnavailable
+	}
+	item, err := scanSharedVariant(rows)
+	if err != nil || rows.Close() != nil || rows.Err() != nil || item.ProductID != productID || item.VariantID != variant {
+		return "", "", ErrStoreOwnerUnavailable
+	}
+	if item.Name != name {
+		return "", "", ErrSharedVariantUnavailable
+	}
+	return productID, vertical, nil
+}
 
 var ErrSharedVariantUnavailable = errors.New("SHARED_VARIANT_UNAVAILABLE")
 var ErrSharedOfferExists = errors.New("SHARED_OFFER_EXISTS")
@@ -163,16 +210,9 @@ func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *
 		offer.Published, offer.Available = false, false
 		return MerchantCatalogDraftResult{Offer: offer, Replay: true}, nil
 	}
-	var productID, vertical, name string
-	// Hold the same Product, Variant and vertical eligibility rows until
-	// commit so retirement cannot race the new attachment.
-	err = tx.QueryRowContext(ctx, `SELECT p.id,cv.id,p.name`+sharedVariantSelection+`
-		WHERE s.id=$1 AND v.id=$2 FOR SHARE OF cv,p,v`, storeID, input.VariantID).Scan(&productID, &vertical, &name)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && name != input.Name) {
-		return MerchantCatalogDraftResult{}, ErrSharedVariantUnavailable
-	}
-	if err != nil || !publicid.Valid(productID) || !publicid.Valid(vertical) {
-		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	productID, vertical, err := lockedSharedVariant(ctx, tx, storeID, input.VariantID, input.Name)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
 	}
 	suffix, err := catalogCreationSuffix()
 	if err != nil {

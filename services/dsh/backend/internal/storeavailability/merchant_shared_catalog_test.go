@@ -1,6 +1,7 @@
 package storeavailability
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -236,6 +237,59 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 			t.Fatalf("attachment denial %s/%s: %v, want %v", tc.store, tc.variant, err, tc.want)
 		}
 	}
+	t.Run("AttachmentRechecksCandidateAfterWaitingForOwnerLock", func(t *testing.T) {
+		pool, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatal("failed to open disposable contender pool")
+		}
+		defer pool.Close()
+		pool.SetMaxOpenConns(1)
+		var pid int
+		if err = pool.QueryRowContext(ctx, "SELECT pg_catalog.pg_backend_pid()").Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		writer, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback()
+		if _, err = writer.ExecContext(ctx, "UPDATE "+schema+".products SET name=$1 WHERE id=$2", "Retired display name", "shared-b"); err != nil {
+			t.Fatal(err)
+		}
+		contender := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: pool, schema: schema}}
+		attempt := command
+		attempt.OperationID = "shared-offer-lock"
+		waiting := make(chan error, 1)
+		attemptCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		go func() {
+			_, e := contender.AttachSharedCatalogVariant(attemptCtx, "test", "store-a", attempt)
+			waiting <- e
+		}()
+		for {
+			var blocked bool
+			if err := db.QueryRowContext(attemptCtx, "SELECT cardinality(pg_catalog.pg_blocking_pids($1)) > 0", pid).Scan(&blocked); err != nil {
+				t.Fatalf("contender never reached owner lock: %v", err)
+			}
+			if blocked {
+				break
+			}
+			select {
+			case premature := <-waiting:
+				t.Fatalf("attachment finished before owner decision: %v", premature)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if err = writer.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err = <-waiting; !errors.Is(err, ErrSharedVariantUnavailable) {
+			t.Fatalf("stale displayed name was not rejected: %v", err)
+		}
+		if _, err = db.ExecContext(ctx, "UPDATE "+schema+".products SET name=$1 WHERE id=$2", "Rice 2kg", "shared-b"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	revoked := &MerchantStoreRegistrar{identity: &changingMerchantIdentity{}, grants: registrar.grants}
 	if _, err := revoked.AttachSharedCatalogVariant(ctx, "test", "store-a", command); !errors.Is(err, ErrUnknownResult) {
 		t.Fatalf("revoked attachment: %v", err)
