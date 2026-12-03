@@ -127,7 +127,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	renewed, err := owner.RotatePersistent(ctx, firstRefresh)
+	renewed, err := owner.RotatePersistent(ctx, firstRefresh, nil)
 	if err != nil {
 		t.Fatalf("logout prevented renewal on the other Customer device: %v", err)
 	}

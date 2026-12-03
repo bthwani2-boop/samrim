@@ -85,16 +85,17 @@ async function fixture(t, activeActor = actor) {
       case ids.establishPersistentIdentitySession.path:
         if (bearer !== live) return denied();
         family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
-      case ids.rotatePersistentIdentitySession.path:
+      case ids.rotatePersistentIdentitySession.path: {
         if (bearer !== family || !family) return denied();
+        const expected = req.headers["x-session-context"];
+        if (expected && expected !== familyRole + ":" + encodeURIComponent(familyActor)) return json(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
         if (req.method === "DELETE") {
           if (revokeFailure) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
-          const expected = req.headers["x-session-context"];
-          if (expected && expected !== familyRole + ":" + encodeURIComponent(familyActor)) return json(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
           family = null; live = null; return empty(res);
         }
         live = nextAccess; family = nextRefresh; verified = session("merchant", rotatedActor);
         return json(res, 200, { accessToken: live, refreshToken: family, sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
+      }
       default: return json(res, 404, { error: "NOT_FOUND" });
     }
   });
@@ -1133,4 +1134,28 @@ test("Merchant refresh-only installed recovery refuses a mismatched owner family
   await assert.rejects(native.signOut(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
   assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
   assert.equal(f.family(), refresh);
+});
+
+test("Merchant renewal rejects a foreign refresh family before rotation in browser and installed transport", async t => {
+  const f = await fixture(t);
+  f.short();
+  for (const [id, role] of [[other, "merchant"], [actor, "customer"]]) {
+    f.familyContext(id, role);
+    for (const cookies of [pair(f.origin), name() + ".refresh=" + cookie(f.origin, refresh)]) {
+      const result = await POST(request("POST", "", { refresh: true }, cookies));
+      assert.equal(result.status, 409);
+      assert.deepEqual(await result.json(), { code: "MERCHANT_CONTEXT_CHANGED" });
+      assert.equal(result.headers.getSetCookie().length, 0);
+    }
+    const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+      [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+    const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+    await assert.rejects(native.read(signal()), { code: "SESSION_CONTEXT_CHANGED" });
+    assert.equal(saved.values.get(key), access);
+    assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
+    assert.equal(saved.values.get(key + ".pending.v1"), "refreshing");
+    assert.equal(f.family(), refresh);
+    assert.equal(f.live(), access);
+    assert.equal(f.calls.filter(c => c.method === "DELETE").length, 0);
+  }
 });

@@ -430,7 +430,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		}
 	}
 	for _, d := range [][32]byte{oldRefresh, maxRefresh} {
-		if _, err = owner.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+		if _, err = owner.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("old refresh survived recovery: %v", err)
 		}
 	}

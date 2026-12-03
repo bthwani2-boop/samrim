@@ -178,9 +178,11 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
   if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)), target);
   if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
   signal.throwIfAborted();
+  if (!saved.actorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
   let rotated: identity.RotatedIdentitySession;
-  try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
+  try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh, undefined, { actorId: saved.actorId, role: "merchant" }); }
   catch (error) {
+    if (error instanceof identity.IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") return failure("MERCHANT_CONTEXT_CHANGED", 409);
     if (identity.isIdentitySessionDenied(error)) return credentials(json(state(true, null)), target);
     throw error;
   }

@@ -12,6 +12,7 @@ type CredentialHandoff = (
   credentials: PersistedIdentityCredentials, previousBearer: string, rotated: boolean,
 ) => Promise<boolean>;
 type VerifiedRead = { session: VerifiedIdentitySession; bearer: string };
+type FamilyContext = Readonly<{ actorId: string; role: IdentityRole }>;
 
 const unknownResult = () => new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
 const staleView = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
@@ -37,11 +38,19 @@ export async function establishPersistentIdentitySession(
     accessToken, "POST", 201, signal));
 }
 
+function encodeFamilyContext(expected?: FamilyContext): string | undefined {
+  if (expected === undefined) return undefined;
+  if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+  return expected.role + ":" + encodeURIComponent(expected.actorId);
+}
+
 export async function rotatePersistentIdentitySession(
-  baseUrl: string, refreshToken: string, signal?: AbortSignal,
+  baseUrl: string, refreshToken: string, signal?: AbortSignal, expected?: FamilyContext,
 ): Promise<RotatedIdentitySession> {
   const value = receipt(await ownerRequest(baseUrl, identityOperations.rotatePersistentIdentitySession.path,
-    refreshToken, "POST", 200, signal), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
+    refreshToken, "POST", 200, signal, undefined, false, encodeFamilyContext(expected)), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
   return {
     ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }),
     ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }),
@@ -50,22 +59,15 @@ export async function rotatePersistentIdentitySession(
 
 async function revokeFamily(
   origin: string, refreshToken: string, caller?: AbortSignal, cleanup = false,
-  expected?: Readonly<{ actorId: string; role: IdentityRole }>,
+  expected?: FamilyContext,
 ): Promise<void> {
-  let context: string | undefined;
-  if (expected !== undefined) {
-    if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
-      throw new IdentityClientError(400, "INVALID_REQUEST");
-    }
-    context = expected.role + ":" + encodeURIComponent(expected.actorId);
-  }
   await ownerRequest(origin, identityOperations.revokePersistentIdentitySession.path,
-    refreshToken, "DELETE", 204, caller, undefined, cleanup, context);
+    refreshToken, "DELETE", 204, caller, undefined, cleanup, encodeFamilyContext(expected));
 }
 
 export async function revokePersistentIdentitySession(
   baseUrl: string, refreshToken: string, signal?: AbortSignal,
-  expected?: Readonly<{ actorId: string; role: IdentityRole }>,
+  expected?: FamilyContext,
 ): Promise<void> {
   await revokeFamily(baseUrl, refreshToken, signal, false, expected);
 }
@@ -134,7 +136,8 @@ async function rotateVerified(
   // Quarantine precedes dispatch. After preparation, reconcile the receipt
   // independently of the view; a lost/unknown rotation is never replayed.
   await prepare();
-  const received = await rotatePersistentIdentitySession(origin, refreshToken);
+  const received = await rotatePersistentIdentitySession(origin, refreshToken, undefined,
+    expectedActorId === undefined ? undefined : { actorId: expectedActorId, role });
   const session = await acknowledgeGrant(origin, received, received, bearer, true, async () => {
     const verified = await readVerifiedIdentitySession(origin, received.accessToken);
     if (verified.role !== role || (expectedActorId !== undefined && verified.actorId !== expectedActorId)) {

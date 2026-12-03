@@ -500,7 +500,10 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		err   error
 	}
 	race := make(chan concurrentRotation, 1)
-	go func() { value, e := reader.RotatePersistent(ctx, maxRefresh); race <- concurrentRotation{value, e} }()
+	go func() {
+		value, e := reader.RotatePersistent(ctx, maxRefresh, nil)
+		race <- concurrentRotation{value, e}
+	}()
 	epochReceipt := call(rootBearer, epochRevoke, 200)
 	outcome := <-race
 	if outcome.err != nil && !errors.Is(outcome.err, ErrUnauthorized) {
@@ -514,7 +517,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, err = reader.RotatePersistent(ctx, d); !errors.Is(err, ErrUnauthorized) {
+		if _, err = reader.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("racing refresh survived invalidation: %v", err)
 		}
 	}
@@ -527,7 +530,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		}
 	}
 	for _, digest := range [][32]byte{staleRefresh, maxRefresh} {
-		if _, err = reader.RotatePersistent(ctx, digest); !errors.Is(err, ErrUnauthorized) {
+		if _, err = reader.RotatePersistent(ctx, digest, nil); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("old refresh survived role epoch reset: %v", err)
 		}
 	}

@@ -34,8 +34,11 @@ func (f *persistentHTTPFixture) StartPersistent(_ context.Context, digest [32]by
 	f.check("start", digest)
 	return f.grant, f.err
 }
-func (f *persistentHTTPFixture) RotatePersistent(_ context.Context, digest [32]byte) (PersistentRotation, error) {
+func (f *persistentHTTPFixture) RotatePersistent(_ context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
 	f.check("rotate", digest)
+	if !reflect.DeepEqual(expected, f.expected) {
+		f.t.Fatalf("unexpected session context: %+v", expected)
+	}
 	return f.rotation, f.err
 }
 func (f *persistentHTTPFixture) EndPersistent(_ context.Context, digest [32]byte, expected *SessionContext) error {
@@ -167,7 +170,7 @@ func TestPersistentLifetimeRoleBoundary(t *testing.T) {
 	}
 }
 
-func TestPersistentEndContextAdmission(t *testing.T) {
+func TestPersistentFamilyContextAdmission(t *testing.T) {
 	token, digest := testToken(110)
 	for _, tc := range []struct {
 		name, method string
@@ -184,10 +187,16 @@ func TestPersistentEndContextAdmission(t *testing.T) {
 		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb"}, &SessionContext{"a,b", "customer"}, nil, 204},
 		{"invalid role", "DELETE", []string{"unknown:a"}, nil, nil, 400},
 		{"empty actor", "DELETE", []string{"customer:"}, nil, nil, 400},
-		{"no authority on rotation", "POST", []string{"customer:a"}, nil, nil, 400},
+		{"rotation is narrowed by actor and role", "POST", []string{"customer:a"}, &SessionContext{"a", "customer"}, ErrPersistentContextChanged, 409},
+		{"rotation rejects duplicate context", "POST", []string{"customer:a", "customer:b"}, nil, nil, 400},
+		{"rotation rejects malformed context", "POST", []string{"customer:%FF"}, nil, nil, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &persistentHTTPFixture{t: t, digest: digest, operation: "end", expected: tc.expected, err: tc.ownerErr}
+			operation := "end"
+			if tc.method == "POST" {
+				operation = "rotate"
+			}
+			f := &persistentHTTPFixture{t: t, digest: digest, operation: operation, expected: tc.expected, err: tc.ownerErr}
 			r := httptest.NewRequest(tc.method, PersistentRefreshPath, nil)
 			r.Header.Set("Authorization", "Bearer "+token)
 			for _, v := range tc.headers {

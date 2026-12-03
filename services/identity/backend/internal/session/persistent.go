@@ -25,7 +25,7 @@ type PersistentRotation struct {
 }
 type PersistentOwner interface {
 	StartPersistent(context.Context, [32]byte) (PersistentGrant, error)
-	RotatePersistent(context.Context, [32]byte) (PersistentRotation, error)
+	RotatePersistent(context.Context, [32]byte, *SessionContext) (PersistentRotation, error)
 	EndPersistent(context.Context, [32]byte, *SessionContext) error
 }
 
@@ -123,7 +123,10 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	return PersistentGrant{token, refreshExpiry}, nil
 }
 
-func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) (PersistentRotation, error) {
+func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
+	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return PersistentRotation{}, err
@@ -179,6 +182,11 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte) 
 	// issuance and rotation, while current-session logout can retire the family.
 	if !bytes.Equal(currentAccess, observedAccess) && !consumed.Valid {
 		return PersistentRotation{}, ErrUnauthorized
+	}
+	// Check the caller's narrowing condition before consumption, issuance,
+	// or replay-driven revocation. The credential itself remains authority.
+	if !familyRevoked.Valid && expected != nil && (expected.ActorID != actor || expected.Role != role) {
+		return PersistentRotation{}, ErrPersistentContextChanged
 	}
 	// A consumed refresh token is a confirmed replay. Revoke the whole family
 	// including the replacement access token; do not expose the new credential.

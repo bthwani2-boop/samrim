@@ -2030,6 +2030,26 @@ test("persistent logout narrows the exact presented refresh family without suppl
     ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
 });
 
+test("rotation narrows the installed refresh family before any receipt or handoff", async () => {
+  const context = { actorId: "fixture-\u0639", role: "merchant" };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    assert.equal(options.headers["X-Session-Context"], "merchant:" + encodeURIComponent(context.actorId));
+    assert.equal("body" in options, false);
+    return response({error:"SESSION_CONTEXT_CHANGED"},409);
+  }, async () => {
+    await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    for (const invalid of [null, {actorId:"",role:"merchant"}, {actorId:"a",role:"unknown"}]) {
+      await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+    }
+  });
+  assert.equal(calls,1);
+});
+
 test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
   const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
   const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
