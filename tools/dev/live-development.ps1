@@ -32,27 +32,61 @@ function Get-AppDefinitions {
     foreach ($folder in 'customer', 'merchant', 'captain', 'control-panel') {
         $directory = Join-Path $root "apps/$folder"
         $manifest = Get-Content (Join-Path $directory 'package.json') -Raw | ConvertFrom-Json
-        if ($manifest.scripts.dev -notmatch '(?:--port|-p)\s+(\d+)(?:\s|$)') { throw "Missing native dev port: $folder" }
-        $port = [int]$Matches[1]
         $mobile = $folder -ne 'control-panel'
+        $pattern = if ($mobile) { '^expo (start --dev-client --localhost --port (\d+))$' } else { '^next (dev -H 127\.0\.0\.1 -p (\d+))$' }
+        if ($manifest.scripts.dev -cnotmatch $pattern) { throw "Unexpected native dev invocation: $folder" }
+        $arguments = $Matches[1]
+        $port = [int]$Matches[2]
         $appId = if ($mobile) {
             (Get-Content (Join-Path $directory 'mobile.config.json') -Raw | ConvertFrom-Json).androidPackage
         }
-        [pscustomobject]@{ Folder = $folder; Name = $manifest.name; Port = $port; Mobile = $mobile; AppId = $appId; Directory = $directory }
+        $cli = if ($mobile) { 'node_modules/expo/bin/cli' } else { 'node_modules/next/dist/bin/next' }
+        $child = if (!$mobile) {
+            $package = Join-Path $directory 'node_modules/next'
+            if (Test-Path -LiteralPath $package -PathType Container) {
+                $target = [IO.Directory]::ResolveLinkTarget($package, $true)
+                if ($target) { $package = $target.FullName }
+                Join-Path $package 'dist/server/lib/start-server.js'
+            }
+        }
+        [pscustomobject]@{
+            Folder = $folder; Name = $manifest.name; Port = $port; Mobile = $mobile
+            AppId = $appId; Directory = $directory; CliScript = Join-Path $directory $cli
+            DevArguments = $arguments; ChildScript = $child
+        }
     }
 }
 
-function Get-AppProcess($App, $Processes) {
-    $path = [regex]::Escape((Join-Path $App.Directory 'node_modules'))
-    $cli = if ($App.Mobile) { 'expo[\\/]bin[\\/]cli"?\s+start\s+--dev-client\s+--localhost' } else { 'next[\\/]dist[\\/]bin[\\/]next"?\s+dev\s+-H\s+127\.0\.0\.1' }
-    @($Processes | Where-Object {
-        $_.Name -eq 'node.exe' -and $_.CommandLine -match $path -and
-        $_.CommandLine -match $cli -and $_.CommandLine -match "(?:--port|-p)\s+$($App.Port)(?:\s|$)"
-    })
+function Get-NodeInvocation($Process, [string]$ExpectedScript) {
+    if (!$ExpectedScript -or $Process.Name -ine 'node.exe') { return }
+    $command = [regex]::Match([string]$Process.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$')
+    if (!$command.Success) { return }
+    $tail = $command.Groups[1].Value
+    # Only the direct pnpm invocation is admitted. Recognize a related
+    # invocation after Node flags as a conflict even before it binds a port.
+    $tokens = [regex]::Matches($tail, '(?:"([^"]+)"|(\S+))')
+    for ($i = 0; $i -lt $tokens.Count; $i++) {
+        $token = $tokens[$i]
+        $path = if ($token.Groups[1].Success) { $token.Groups[1].Value } else { $token.Groups[2].Value }
+        if ([IO.Path]::IsPathFullyQualified($path)) {
+            try {
+                if ([IO.Path]::GetFullPath($path) -ieq $ExpectedScript) {
+                    return [pscustomobject]@{ Direct = $i -eq 0; Arguments = $tail.Substring($token.Index + $token.Length).TrimStart() }
+                }
+            } catch { return }
+        }
+        if ($i -eq 0 -and !$path.StartsWith('-')) { return }
+    }
 }
 
-function Get-AppState($App, $Processes, $Listeners) {
-    $owners = @(Get-AppProcess $App $Processes)
+function Get-AppState($App, $Processes, $Listeners, [string]$Node) {
+    $owners = @()
+    foreach ($process in $Processes) {
+        $invocation = Get-NodeInvocation $process $App.CliScript
+        if (!$invocation) { continue }
+        if (!$invocation.Direct -or !$Node -or $process.ExecutablePath -ine $Node -or $invocation.Arguments -cne $App.DevArguments) { return 'conflict' }
+        $owners += $process
+    }
     $bound = @($Listeners | Where-Object LocalPort -eq $App.Port)
     if ($owners.Count -gt 1) { return 'conflict' }
     if ($bound.Count -eq 0) {
@@ -65,8 +99,10 @@ function Get-AppState($App, $Processes, $Listeners) {
         $process = @($Processes | Where-Object ProcessId -eq $listener.OwningProcess)
         if ($process.Count -ne 1) { return 'conflict' }
         if ($process[0].ProcessId -eq $owners[0].ProcessId) { continue }
-        if (!$App.Mobile -and $process[0].ParentProcessId -eq $owners[0].ProcessId -and
-            $process[0].CommandLine -match 'next[\\/]dist[\\/]server[\\/]lib[\\/]start-server\.js') { continue }
+        $invocation = Get-NodeInvocation $process[0] $App.ChildScript
+        if (!$App.Mobile -and $invocation.Direct -and
+            $process[0].ExecutablePath -ieq $Node -and
+            $process[0].ParentProcessId -eq $owners[0].ProcessId -and !$invocation.Arguments) { continue }
         return 'conflict'
     }
     return 'ready'
@@ -200,6 +236,7 @@ function Start-LiveDevelopment {
     $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
     $pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
+    $node = (Get-Command node.exe -ErrorAction Stop).Source
     $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
     $acquired = $false
     try {
@@ -223,7 +260,7 @@ function Start-LiveDevelopment {
             $states = @{}
             $missing = @()
             foreach ($app in $apps) {
-                $state = Get-AppState $app $processes $listeners
+                $state = Get-AppState $app $processes $listeners $node
                 $states[$app.Folder] = $state
                 Report-State $app.Folder $state
                 $launcher = $launchers[$app.Folder]
