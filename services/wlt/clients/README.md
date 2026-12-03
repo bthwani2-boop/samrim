@@ -10,7 +10,7 @@ agreements or settle payments.
 
 | Module | Responsibility |
 | --- | --- |
-| `wallet-balance.ts` | Current Customer posted and available exact-YER balance |
+| `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
 | `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
@@ -84,7 +84,7 @@ also bind the proposal operation. Receipts return `RECORDED` or `REPLAYED`.
 `WltProposalError` and `WltDecisionError` distinguish
 `NOT_SENT` (local admission), `REJECTED` (the current request's verified owner
 rejection) and `UNCONFIRMED` (including lost, malformed or mismatched replies).
-All five reads and three commands require the exact owner 401 challenge
+All protected financial reads and agreement commands require the exact owner 401 challenge
 `WWW-Authenticate: Bearer realm="wlt"` in addition to private JSON and the
 matching error code. Missing, duplicated or foreign challenges are invalid
 owner evidence, not confirmed session rejection. A subsequent rejection
