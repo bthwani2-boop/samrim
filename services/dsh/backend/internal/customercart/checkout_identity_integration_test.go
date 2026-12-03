@@ -208,10 +208,25 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 		t.Fatal("actor-scoped operation or global Checkout identity failed")
 	}
 
+	const directory = "/v1/carts/store-a/checkout-intents"
+	for _, pair := range []struct {
+		token    string
+		expected checkoutIntentReceipt
+	}{{tokenA, receipt}, {tokenB, foreign}} {
+		raw := request(server.URL, "GET", directory, pair.token, "", 200)
+		var page checkoutIntentPage
+		if json.Unmarshal(raw, &page) != nil || page.ActorID != pair.expected.ActorID || page.StoreID != "store-a" ||
+			len(page.Intents) != 1 || page.Intents[0] != pair.expected || page.NextCursor != "" {
+			t.Fatal("directory leaked or omitted scope")
+		}
+	}
+	request(server.URL, "GET", directory, tokenMerchant, "", 403)
+
 	// Real Identity logout, not a fake verifier or manual mutation. Durable
 	// DSH state is preserved, but the old bearer can no longer read or write.
 	request(identityOrigin, "DELETE", "/v1/sessions/current", tokenA, "", 204)
 	request(server.URL, "GET", path, tokenA, "", 401)
+	request(server.URL, "GET", directory, tokenA, "", 401)
 	request(server.URL, "POST", path, tokenA, intentSelection, 401)
 	var revoked bool
 	if err := identityDB.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+identitySchema+".auth_sessions WHERE token_digest=$1", digestA[:]).Scan(&revoked); err != nil || !revoked {
@@ -223,7 +238,7 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	stopIdentity()
 	const outagePath = "/v1/carts/store-a/checkout-intents/outage-checkout"
 	for _, attempt := range []struct{ method, path, body string }{
-		{"GET", path, ""}, {"POST", path, intentSelection},
+		{"GET", path, ""}, {"GET", directory, ""}, {"POST", path, intentSelection},
 		{"POST", outagePath, intentSelection},
 	} {
 		got := request(server.URL, attempt.method, attempt.path, successor, attempt.body, 503)
@@ -236,6 +251,7 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	startIdentity(successor)
 	request(server.URL, "GET", outagePath, successor, "", 404)
 	request(server.URL, "GET", path, tokenA, "", 401)
+	request(server.URL, "GET", directory, tokenA, "", 401)
 	server.Close()
 	reopened := openDSH()
 	defer reopened.Close()
@@ -248,6 +264,11 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 		if !bytes.Equal(first, got) {
 			t.Fatal("same verified actor cannot recover original receipt after HTTP restart")
 		}
+	}
+	var restored checkoutIntentPage
+	if json.Unmarshal(request(reopened.URL, "GET", directory, successor, "", 200), &restored) != nil ||
+		len(restored.Intents) != 1 || restored.Intents[0] != receipt {
+		t.Fatal("cross-session directory failed")
 	}
 	independent, err := sql.Open("postgres", dsn)
 	if err != nil {

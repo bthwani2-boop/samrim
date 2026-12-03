@@ -80,3 +80,44 @@ test("readback and public receipt admission reject invalid selector scopes befor
   assert.throws(() => checkout.parseCustomerCheckoutIntentReceipt(receipt, actor, store, operation, { ...input, totalYer: 1 }),
     { status: 502, code: "OWNER_RESPONSE_INVALID" });
 });
+
+test("intent directory is bounded, ordered, private and never selects an active attempt", async t => {
+  const entries = Array.from({length: 20}, (_, i) => ({
+    ...receipt, checkoutId: "checkout-" + i.toString(16).padStart(32, "0"),
+    operationId: "operation-" + String(i).padStart(2, "0"),
+  }));
+  const page = { actorId: actor, storeId: store, intents: entries, nextCursor: entries.at(-1).operationId };
+  const empty = { actorId: actor, storeId: store, intents: [] };
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).pathname, "/v1/carts/store-a/checkout-intents");
+    assert.equal(init.method, "GET");
+    assert.equal(init.body, undefined);
+    return json(new URL(url).searchParams.has("after") ? empty : page);
+  });
+  assert.deepEqual(await checkout.listCurrentCustomerCheckoutIntents(origin, bearer, actor, store), page);
+  assert.deepEqual(await checkout.listCurrentCustomerCheckoutIntents(origin, bearer, actor, store, page.nextCursor), empty);
+  for (const after of ["", "short", "invalid/cursor", null]) {
+    await assert.rejects(checkout.listCurrentCustomerCheckoutIntents(origin, bearer, actor, store, after), { status: 400 });
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+  for (const raw of [
+    null, { ...page, actorId: "customer-b" }, { ...page, storeId: "store-b" },
+    { ...page, active: entries[0] }, { ...page, nextCursor: "operation-00" },
+    { ...page, intents: entries.slice(0, 1) }, { ...page, intents: [...entries, entries[0]] },
+    { ...empty, intents: [entries[1], entries[0]] }, { ...empty, intents: [entries[0], entries[0]] },
+    { ...empty, intents: [entries[0], { ...entries[1], checkoutId: entries[0].checkoutId }] },
+    { ...empty, intents: [{ ...entries[0], actorId: "customer-b" }] },
+    { ...empty, intents: [{ ...entries[0], storeId: "store-b" }] },
+    { ...empty, intents: [{ ...entries[0], recipientPhone: "+967700000001" }] },
+    { ...empty, intents: [{ ...entries[0], operationId: "short" }] },
+  ]) {
+    assert.throws(() => checkout.parseCustomerCheckoutIntentPage(raw, actor, store), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => checkout.parseCustomerCheckoutIntentPage(empty, "", store), { code: "OWNER_RESPONSE_INVALID" });
+  assert.throws(() => checkout.parseCustomerCheckoutIntentPage(empty, actor, "bad/store"), { code: "OWNER_RESPONSE_INVALID" });
+  assert.throws(() => checkout.parseCustomerCheckoutIntentPage(empty, actor, store, "short"), { code: "OWNER_RESPONSE_INVALID" });
+  assert.throws(() => checkout.parseCustomerCheckoutIntentPage({ ...empty, intents: [entries[0]] }, actor, store, entries[0].operationId), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(checkout.parseCustomerCheckoutIntentPage({ ...empty, intents: [entries[0]] }, actor, store), { ...empty, intents: [entries[0]] });
+  fetch.mock.mockImplementation(async () => json({ error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE" }, 401));
+  await assert.rejects(checkout.listCurrentCustomerCheckoutIntents(origin, bearer, actor, store), { status: 401 });
+});

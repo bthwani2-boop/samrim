@@ -83,6 +83,7 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 	read("GET /v1/carts/{storeID}/merchandise-estimate", h.merchandiseEstimate)
 	read("GET /v1/carts/{storeID}/serviceability", h.deliveryServiceability)
 	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", h.checkoutReview)
+	read("GET /v1/carts/{storeID}/checkout-intents", h.listCheckoutIntents)
 	read("GET /v1/carts/{storeID}/checkout-intents/{operationID}", h.getCheckoutIntent)
 	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-intents/{operationID}", h.createCheckoutIntent)
 	mux.HandleFunc("PUT /v1/carts/{storeID}", h.put)

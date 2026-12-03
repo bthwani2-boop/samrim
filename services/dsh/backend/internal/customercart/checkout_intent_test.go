@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,5 +166,88 @@ func verifyCheckoutIntentOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 	var stored string
 	if err := db.QueryRowContext(ctx, "SELECT checkout_id FROM "+schema+".checkout_intents WHERE actor_id='customer-a' AND operation_id=$1", operation).Scan(&stored); err != nil || stored != checkout {
 		t.Fatalf("durable identity mismatch: %s %v", stored, err)
+	}
+	verifyCheckoutIntentDirectory(t, h)
+}
+
+func TestCheckoutIntentDirectoryAdmission(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		suffix, actor, body string
+		status              int
+	}{
+		{"", "", "", 401}, {"", "merchant-a", "", 403}, {"", "customer-a", "", 503},
+		{"?after=short", "customer-a", "", 400}, {"?after=", "customer-a", "", 400},
+		{"?after=operation-a&after=operation-b", "customer-a", "", 400},
+		{"?actorId=customer-b", "customer-a", "", 400},
+		{"?after=operation-a&storeId=store-b", "customer-a", "", 400},
+		{"?", "customer-a", "", 400}, {"", "customer-a", "{}", 400},
+	} {
+		req := httptest.NewRequest("GET", "/v1/carts/store-a/checkout-intents"+tc.suffix, strings.NewReader(tc.body))
+		if tc.actor != "" {
+			req.Header.Set("Authorization", "Bearer "+cartTestBearer(tc.actor))
+		}
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		if r.Code != tc.status || r.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%+v: %d %s", tc, r.Code, r.Body.String())
+		}
+	}
+}
+
+func verifyCheckoutIntentDirectory(t *testing.T, h http.Handler) {
+	t.Helper()
+	for i := range 21 {
+		r := intentRequest(h, "POST", "store-a", fmt.Sprintf("directory-proof-%02d", i), "customer-a", intentSelection)
+		if r.Code != 200 {
+			t.Fatalf("seed intent through owner: %d %s", r.Code, r.Body.String())
+		}
+	}
+	page := func(actor, store, suffix string) checkoutIntentPage {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/v1/carts/"+store+"/checkout-intents"+suffix, nil)
+		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		var result checkoutIntentPage
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &result) != nil || result.ActorID != actor || result.StoreID != store || result.Intents == nil {
+			t.Fatalf("invalid directory: %d %s", r.Code, r.Body.String())
+		}
+		if strings.Contains(r.Body.String(), "request_hash") || strings.Contains(r.Body.String(), "recipientPhone") {
+			t.Fatal("private fields leaked")
+		}
+		return result
+	}
+	a := page("customer-a", "store-a", "?after=directory-proof-00")
+	if len(a.Intents) != 20 || a.Intents[0].OperationID != "directory-proof-01" || a.Intents[19].OperationID != "directory-proof-20" || a.NextCursor != "" {
+		t.Fatalf("exclusive directory cursor incorrect: %+v", a)
+	}
+	first := page("customer-a", "store-a", "")
+	if len(first.Intents) != 20 || first.NextCursor != first.Intents[19].OperationID {
+		t.Fatal("directory missing continuation")
+	}
+	next := page("customer-a", "store-a", "?after="+first.NextCursor)
+	if len(next.Intents) != 4 || next.NextCursor != "" {
+		t.Fatalf("remaining page: %+v", next)
+	}
+	seen := map[string]bool{}
+	for _, item := range append(first.Intents, next.Intents...) {
+		if item.ActorID != "customer-a" || item.StoreID != "store-a" || seen[item.CheckoutID] {
+			t.Fatal("scope or cardinality violation")
+		}
+		seen[item.CheckoutID] = true
+	}
+	for _, result := range []checkoutIntentPage{page("customer-b", "store-a", ""), page("customer-a", "store-b", "")} {
+		if len(result.Intents) != 0 || result.NextCursor != "" {
+			t.Fatal("foreign scope exposed")
+		}
 	}
 }

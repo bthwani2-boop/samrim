@@ -246,3 +246,46 @@ export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: 
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId);
 }
+
+export type CustomerCheckoutIntentPage = Readonly<{
+  actorId: string; storeId: string; intents: CustomerCheckoutIntentReceipt[]; nextCursor?: string;
+}>;
+const intentPageLimit = 20;
+export const customerCheckoutIntentPageMaxBytes = 64 * 1024;
+
+export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, storeId: string, after = ""): CustomerCheckoutIntentPage {
+  const page = ownerRecord(raw);
+  if (!page || !isIdentityActorId(actorId) || !isPublicId(storeId) || (after !== "" && !intentOperation(after))) invalid();
+  const hasCursor = Object.hasOwn(page, "nextCursor");
+  if (!exactOwnerKeys(page, hasCursor ? ["actorId", "storeId", "intents", "nextCursor"] : ["actorId", "storeId", "intents"]) ||
+      page.actorId !== actorId || page.storeId !== storeId) invalid();
+  const rows = ownerList(page.intents, intentPageLimit);
+  if (!rows) invalid();
+  let previous = after;
+  const intents: CustomerCheckoutIntentReceipt[] = [];
+  const checkoutIds = new Set<string>();
+  for (const row of rows) {
+    const value = ownerRecord(row);
+    if (!value || !intentOperation(value.operationId) || value.operationId <= previous) invalid();
+    const receipt = intentReceipt(value, actorId, storeId, value.operationId);
+    if (checkoutIds.has(receipt.checkoutId)) invalid();
+    checkoutIds.add(receipt.checkoutId);
+    intents.push(receipt);
+    previous = receipt.operationId;
+  }
+  if (!hasCursor) return { actorId, storeId, intents };
+  if (intents.length !== intentPageLimit || page.nextCursor !== previous) invalid();
+  return { actorId, storeId, intents, nextCursor: previous };
+}
+
+export async function listCurrentCustomerCheckoutIntents(origin: string, bearer: string, actorId: string,
+  storeId: string, after?: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentPage> {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || (after !== undefined && !intentOperation(after))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.listCurrentCustomerCheckoutIntents;
+  const path = operation.path.replace("{storeID}", storeId) + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
+  const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCheckoutIntentPageMaxBytes);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseCustomerCheckoutIntentPage(value, actorId, storeId, after);
+}

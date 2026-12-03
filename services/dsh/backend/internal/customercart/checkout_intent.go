@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"time"
 
@@ -56,15 +57,16 @@ func (h *Handler) intentTable() string {
 	return pq.QuoteIdentifier(h.schema) + ".checkout_intents"
 }
 
-func (h *Handler) readIntent(ctx context.Context, tx *sql.Tx, actor, operation string) (checkoutIntentReceipt, []byte, error) {
+const intentColumns = "checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash"
+
+func scanIntent(row interface{ Scan(...any) error }, actor string) (checkoutIntentReceipt, []byte, error) {
 	var result checkoutIntentReceipt
 	var digest []byte
-	err := tx.QueryRowContext(ctx, "SELECT checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash FROM "+h.intentTable()+" WHERE actor_id=$1 AND operation_id=$2", actor, operation).
-		Scan(&result.CheckoutID, &result.OperationID, &result.ActorID, &result.StoreID, &result.CartVersion, &result.SalesChannel, &result.RecipientPurpose, &result.FulfillmentMode, &digest)
+	err := row.Scan(&result.CheckoutID, &result.OperationID, &result.ActorID, &result.StoreID, &result.CartVersion, &result.SalesChannel, &result.RecipientPurpose, &result.FulfillmentMode, &digest)
 	if err != nil {
 		return checkoutIntentReceipt{}, nil, err
 	}
-	if !checkoutIDRule.MatchString(result.CheckoutID) || result.ActorID != actor || result.OperationID != operation ||
+	if !checkoutIDRule.MatchString(result.CheckoutID) || result.ActorID != actor || !operationRule.MatchString(result.OperationID) ||
 		!publicid.Valid(result.StoreID) || result.CartVersion < 1 || result.CartVersion > maxJSONSafeInteger || len(digest) != sha256.Size ||
 		(result.SalesChannel != "DIRECT" && result.SalesChannel != "MARKETPLACE") ||
 		(result.RecipientPurpose != "SELF" && result.RecipientPurpose != "OTHER") ||
@@ -73,6 +75,87 @@ func (h *Handler) readIntent(ctx context.Context, tx *sql.Tx, actor, operation s
 	}
 	result.Status = intentRecorded
 	return result, digest, nil
+}
+
+func (h *Handler) readIntent(ctx context.Context, tx *sql.Tx, actor, operation string) (checkoutIntentReceipt, []byte, error) {
+	result, digest, err := scanIntent(tx.QueryRowContext(ctx, "SELECT "+intentColumns+" FROM "+h.intentTable()+" WHERE actor_id=$1 AND operation_id=$2", actor, operation), actor)
+	if err == nil && result.OperationID != operation {
+		return checkoutIntentReceipt{}, nil, errors.New("invalid checkout operation binding")
+	}
+	return result, digest, err
+}
+
+const checkoutIntentPageLimit = 20
+
+type checkoutIntentPage struct {
+	ActorID    string                  `json:"actorId"`
+	StoreID    string                  `json:"storeId"`
+	Intents    []checkoutIntentReceipt `json:"intents"`
+	NextCursor string                  `json:"nextCursor,omitempty"`
+}
+
+// List only immutable receipts belonging to the current Customer and Store.
+// A page is historical evidence, not an active attempt selection or a verdict
+// about an in-flight command. No receipt grants financial authority.
+func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
+	store := r.PathValue("storeID")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if r.URL.RawPath != "" || r.URL.ForceQuery || !publicid.Valid(store) || err != nil ||
+		len(query) > 1 || (len(query) != 0 && (len(query["after"]) != 1 || !operationRule.MatchString(query.Get("after")))) {
+		fail(w, 400, "INVALID_REQUEST")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	token, _ := identityaccess.Bearer(r.Header)
+	actor, status := h.actor(ctx, token)
+	if status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	tx, err := h.begin(ctx, false)
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	defer tx.Rollback()
+	after := query.Get("after")
+	rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM "+h.intentTable()+
+		" WHERE actor_id=$1 AND store_id=$2 AND operation_id COLLATE \"C\">$3 ORDER BY operation_id COLLATE \"C\" LIMIT $4", actor, store, after, checkoutIntentPageLimit+1)
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	page := checkoutIntentPage{ActorID: actor, StoreID: store, Intents: []checkoutIntentReceipt{}}
+	for rows.Next() {
+		receipt, _, scanErr := scanIntent(rows, actor)
+		if scanErr != nil || receipt.StoreID != store || receipt.OperationID <= after {
+			rows.Close()
+			fail(w, 503, "OWNER_UNAVAILABLE")
+			return
+		}
+		page.Intents = append(page.Intents, receipt)
+		after = receipt.OperationID
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	if len(page.Intents) > checkoutIntentPageLimit {
+		page.Intents = page.Intents[:checkoutIntentPageLimit]
+		page.NextCursor = page.Intents[checkoutIntentPageLimit-1].OperationID
+	}
+	if tx.Commit() != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	reply(w, page)
 }
 
 func (h *Handler) getCheckoutIntent(w http.ResponseWriter, r *http.Request) {

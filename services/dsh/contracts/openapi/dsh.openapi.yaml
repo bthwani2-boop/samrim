@@ -40,6 +40,8 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1merchandise-estimate'
   /v1/carts/{storeID}/checkout-review:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
+  /v1/carts/{storeID}/checkout-intents:
+    $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents'
   /v1/carts/{storeID}/checkout-intents/{operationID}:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
   /v1/stores/mine:
@@ -665,6 +667,18 @@ components:
                 - required: [deliveryInstructions]
           else:
             required: [addressId, expectedAddressVersion]
+    CustomerCheckoutIntentPage:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, intents]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '#/components/schemas/PublicId' }
+        intents:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
+        nextCursor: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
     CustomerCheckoutIntentReceipt:
       type: object
       additionalProperties: false
