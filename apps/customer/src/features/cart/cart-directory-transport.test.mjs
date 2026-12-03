@@ -541,3 +541,27 @@ test("browser discards a verified cart page when same-actor readback outlives it
   elapsed = 0;
   assert.deepEqual((await readVerifiedCartDirectory(signal())).value, page);
 });
+
+
+for (const [stage, advance, ownerReads, identityReads] of [
+  ["initial Identity", f => [f.identity, 1], 0, 1],
+  ["DSH", f => [f.owner, 1], 1, 1],
+  ["Identity readback", f => [f.identity, 2], 1, 2],
+]) {
+  test(`directory route rejects elapsed ${stage} without starting a later stage`, async t => {
+    const f = await owners(t);
+    const [endpoint, hit] = advance(f);
+    let elapsed = 0;
+    let matches = 0;
+    t.mock.method(performance, "now", () => elapsed);
+    const fetchOwner = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const reply = await fetchOwner(url, init);
+      if (new URL(url).origin === endpoint && ++matches === hit) elapsed = 10000;
+      return reply;
+    });
+    const reply = await GET(request());
+    assert.deepEqual([reply.status, f.calls.length, f.identityCalls.length], [503, ownerReads, identityReads]);
+    assert.deepEqual(await reply.json(), { error: "OWNER_UNAVAILABLE" });
+  });
+}
