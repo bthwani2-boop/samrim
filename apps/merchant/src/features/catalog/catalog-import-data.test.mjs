@@ -77,6 +77,21 @@ test("owner comparison preserves invalid and local duplicate reasons and does no
   assert.equal(rows[0].reason, "owner-review");
 });
 
+test("review preserves non-ASCII name edges and cannot select a different draft by trimming them", async () => {
+  const name = "قهوة\uFEFF";
+  const signal = new AbortController().signal;
+  const csv = await readCatalogCsv(new Blob([`${header}${name},50,1\nشاي\uFFFD,60,1`]), signal);
+  const rows = previewCatalogCsv(csv.source);
+  assert.deepEqual(rows.map(row => row.name), [name, "شاي\uFFFD"]);
+  const offer = { id:"of-a",storeId:"store-a",name:"قهوة",priceYer:"25",stockUnits:0,draftVersion:1,
+    published:false,available:false,productActive:false,variantSellable:false,requiredAttributesValid:false };
+  const reviewed = await reviewCatalogImportRows(rows, "merchant-a", "store-a", signal, async () => ({
+    actorId:"merchant-a",storeId:"store-a",items:[offer,{...offer,id:"of-b",name:"شاي\uFFFD"}],
+  }));
+  assert.equal(reviewed[0].editableDraft, undefined);
+  assert.equal(reviewed[1].editableDraft?.id, "of-b");
+});
+
 test("owner review rejects incomplete, foreign, repeated and aborted pagination without publishing partial matches", async () => {
   const rows = previewCatalogCsv(header + "قهوة,1,1");
   const page = (items, nextCursor) => ({actorId:"merchant-a",storeId:"store-a",items,...(nextCursor ? {nextCursor} : {})});

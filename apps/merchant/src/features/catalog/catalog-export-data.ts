@@ -1,5 +1,5 @@
 import { validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { catalogImportNameKey, isCatalogImportDraft } from "./catalog-import-data.ts";
+import { catalogImportNameKey, isCatalogImportDraft, trimCatalogLookupName } from "./catalog-import-data.ts";
 import { type CatalogReader, type CatalogSelectors, collectMerchantCatalogOffers } from "./catalog-pages.ts";
 
 // Treat spreadsheet formula prefixes as text; quoting alone does not prevent
@@ -30,8 +30,8 @@ export async function collectCatalogExport(
       names.set(key, (names.get(key) ?? 0) + 1);
     }
     const drafts = offers.filter(offer => isCatalogImportDraft(offer) &&
-      names.get(catalogImportNameKey(offer.name)) === 1 && offer.name === offer.name.trim() &&
-      !formulaLike(offer.name) && !offer.name.includes("\uFFFD") &&
+      names.get(catalogImportNameKey(offer.name)) === 1 && offer.name === trimCatalogLookupName(offer.name) &&
+      !formulaLike(offer.name) &&
       validMerchantCatalogDraftEdit({ operationId: "draft-export-0001", name: offer.name,
         priceYer: offer.priceYer, stockUnits: offer.stockUnits, expectedVersion: offer.draftVersion }));
     if (drafts.length === 0) throw new Error("CATALOG_IMPORT_TEMPLATE_EMPTY");

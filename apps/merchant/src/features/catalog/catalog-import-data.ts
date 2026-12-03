@@ -72,13 +72,18 @@ type PreviewRow = Readonly<{
   editableDraft?: MerchantCatalogOffer;
 }>;
 
+export function trimCatalogLookupName(name: string): string {
+  // DSH looks up names with PostgreSQL btrim, which removes only spaces.
+  return name.replace(/^ +| +$/gu, "");
+}
+
 export function catalogImportNameKey(name: string): string {
-  return name.trim().normalize("NFC").toLowerCase();
+  return trimCatalogLookupName(name).normalize("NFC").toLowerCase();
 }
 
 export function previewCatalogCsv(input: string): PreviewRow[] {
   if (input.length > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
-  if (input.includes("\u0000") || input.includes("\uFFFD")) throw new Error("CSV_FORMAT");
+  if (input.includes("\u0000")) throw new Error("CSV_FORMAT");
 
   const rows: string[][] = [];
   let row: string[] = [];
@@ -143,7 +148,7 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
     if (key) names.set(key, (names.get(key) ?? 0) + 1);
   }
   return records.map(([rawName = "", rawPrice = "", rawStock = ""], i) => {
-    const name = rawName.trim();
+    const name = trimCatalogLookupName(rawName);
     const priceYer = rawPrice.trim();
     const stockUnits = rawStock.trim();
     const valid = records[i]?.length === 3 && /^[0-9]{1,10}$/.test(stockUnits) &&
