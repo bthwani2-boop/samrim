@@ -32,6 +32,20 @@ CREATE INDEX idx_public_offers ON __SCHEMA__.offers(store_id,id) WHERE published
 CREATE UNIQUE INDEX customer_cart_offer_store_reference
     ON __SCHEMA__.offers(id, store_id);
 
+-- Customer discovery and cart use this decision from their own transactions.
+-- Keep ineligible rows so an existing cart can still show and remove them.
+CREATE VIEW __SCHEMA__.customer_offer_states WITH (security_invoker=true) AS
+SELECT o.id,o.store_id,p.name,o.variant_id,o.price_yer,o.stock_units,
+    s.name AS store_name,s.city_id,s.vertical_id,s.relation,
+    (s.published AND c.active AND sv.active AND p.active AND v.sellable AND v.required_attributes_valid
+        AND o.published AND o.available AND o.price_yer > 0 AND o.stock_units > 0) AS eligible
+FROM __SCHEMA__.offers o
+JOIN __SCHEMA__.products p ON p.id=o.product_id AND p.store_id=o.store_id
+JOIN __SCHEMA__.variants v ON v.id=o.variant_id AND v.product_id=o.product_id
+JOIN __SCHEMA__.stores s ON s.id=o.store_id
+JOIN __SCHEMA__.service_cities c ON c.id=s.city_id
+JOIN __SCHEMA__.verticals sv ON sv.id=s.vertical_id;
+
 
 CREATE TABLE __SCHEMA__.catalog_draft_commands (
     actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),

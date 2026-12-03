@@ -412,6 +412,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-DshCategoryHierarchy $dshDb 'bthwani_dsh_runtime'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.catalog_categories WHERE vertical_id='restore-other';" '0'
     Write-Output 'PG_DSH_CATEGORY_RESTORE_PASS depth=3 invalid_writes_rejected=3'
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.customer_offer_states WHERE eligible;" '0'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.customer_offer_states SET price_yer=1 WHERE false;"
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"

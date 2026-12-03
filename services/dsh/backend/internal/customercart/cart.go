@@ -179,17 +179,11 @@ func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
 }
 
 func (h *Handler) cartLinesSQL() string {
-	return `SELECT l.offer_id,o.variant_id,p.name,l.quantity,o.price_yer::text,
-    (s.published AND c.active AND vt.active AND p.active AND v.sellable AND
-       v.required_attributes_valid AND o.published AND o.available AND
-       o.price_yer > 0 AND o.stock_units >= l.quantity)
-    FROM ` + pq.QuoteIdentifier(h.schema) + `.customer_cart_lines l
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.offers o ON o.id=l.offer_id AND o.store_id=l.store_id
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.products p ON p.id=o.product_id
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.variants v ON v.id=o.variant_id
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.stores s ON s.id=l.store_id
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.service_cities c ON c.id=s.city_id
-    JOIN ` + pq.QuoteIdentifier(h.schema) + `.verticals vt ON vt.id=s.vertical_id
+	schema := pq.QuoteIdentifier(h.schema)
+	return `SELECT l.offer_id,o.variant_id,o.name,l.quantity,o.price_yer::text,
+    (o.eligible AND o.stock_units >= l.quantity)
+    FROM ` + schema + `.customer_cart_lines l
+    JOIN ` + schema + `.customer_offer_states o ON o.id=l.offer_id AND o.store_id=l.store_id
     WHERE l.actor_id=$1 AND l.store_id=$2 ORDER BY l.offer_id`
 }
 
@@ -406,24 +400,21 @@ func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store s
 		quantities = append(quantities, line.Quantity)
 	}
 	var allowed bool
+	schema := pq.QuoteIdentifier(h.schema)
 	err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (
-    SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.stores s
-    JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
-    JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+    SELECT 1 FROM `+schema+`.stores s
+    JOIN `+schema+`.service_cities c ON c.id=s.city_id
+    JOIN `+schema+`.verticals v ON v.id=s.vertical_id
     WHERE s.id=$2 AND s.published AND c.active AND v.active
 ) AND NOT EXISTS (
     SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
-    LEFT JOIN `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines previous
+    LEFT JOIN `+schema+`.customer_cart_lines previous
       ON previous.actor_id=$1 AND previous.store_id=$2 AND previous.offer_id=desired.offer_id
     WHERE desired.quantity > COALESCE(previous.quantity, 0)
       AND NOT EXISTS (
-        SELECT 1 FROM `+pq.QuoteIdentifier(h.schema)+`.offers o
-        JOIN `+pq.QuoteIdentifier(h.schema)+`.products p ON p.id=o.product_id
-        JOIN `+pq.QuoteIdentifier(h.schema)+`.variants v ON v.id=o.variant_id
-        WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.published AND o.available
-          AND o.price_yer>0 AND o.stock_units>=desired.quantity
-          AND p.active AND v.sellable AND v.required_attributes_valid
+        SELECT 1 FROM `+schema+`.customer_offer_states o
+        WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.eligible AND o.stock_units>=desired.quantity
       )
 )`, actor, store, pq.Array(offerIDs), pq.Array(quantities)).Scan(&allowed)
 	return allowed, err
