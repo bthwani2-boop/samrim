@@ -7,12 +7,14 @@ type Storage = Readonly<{
 }>;
 
 // Local owner endpoints are distinct credential contexts. Reject aliases.
-export function isolatedIdentityStorageOrigin(raw: string | null | undefined): string | null {
-  if (!raw) return null;
+export function isolatedIdentityStorageOrigin(
+  raw: unknown, transport: "http" | "http-or-https" = "http-or-https",
+): string | null {
+  if (typeof raw !== "string" || !raw) return null;
   try {
     const url = new URL(raw);
     return raw === url.origin && url.port &&
-      ["http:", "https:"].includes(url.protocol) &&
+      (url.protocol === "http:" || (transport === "http-or-https" && url.protocol === "https:")) &&
       ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) ? raw : null;
   } catch {
     return null;

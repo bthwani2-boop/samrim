@@ -38,12 +38,14 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
 }
 
 /** Exact isolated DSH HTTP origin; never coerce or normalize an input. */
-export function isIsolatedDshOrigin(value: unknown): value is string {
+export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local" = "ip-only"): value is string {
   if (typeof value !== "string") return false;
-  const match = /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(value);
-  if (!match || match[0] !== value) return false;
-  const port = Number(match[1]);
-  return port !== 80 && port <= 65535;
+  try {
+    const root = configuredOrigin(value);
+    return value === root.origin && root.protocol === "http:" && Boolean(root.port) &&
+      Number(root.port) > 0 && (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
+        (audience === "local" && root.hostname === "localhost"));
+  } catch { return false; }
 }
 
 /** Native emulator access requires distinct, canonical Identity and DSH origins. */

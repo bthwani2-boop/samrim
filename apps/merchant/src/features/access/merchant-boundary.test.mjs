@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
-import { identityOperations as ids, isolatedIdentityCredentialKey, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
+import { isIsolatedDshOrigin, dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
+import { identityOperations as ids, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
-import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
+import { createMerchantNativeSession } from "./merchant-native-session.ts";
 import { readBrowserStanding } from "./merchant-owner-web.ts";
 
 const browser = "http://localhost:18102";
@@ -303,7 +303,8 @@ test("native device binding preserves legacy credentials without sending them", 
   assert.equal(saved.values.get(key), access);
   assert.equal(f.calls.length, 0);
   for (const origin of ["https://localhost:1234", "http://foreign.invalid:1234", "http://localhost", "http://localhost:1234/"]) {
-    assert.equal(isolatedMerchantNativeOrigin(origin), null);
+    assert.equal(isolatedIdentityStorageOrigin(origin, "http"), null);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), false);
   }
 });
 
@@ -440,7 +441,8 @@ test("native owner dispatch rejects absent or malformed expected actor before an
 test("native isolated boundary admits only configured origins and starts signed out", async t => {
   const f = await fixture(t);
   for (const origin of [undefined, "", "not-an-origin", "http://localhost:1234/path", "http://localhost:1234?x=1"]) {
-    assert.equal(isolatedMerchantNativeOrigin(origin), null);
+    assert.equal(isolatedIdentityStorageOrigin(origin, "http"), null);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), false);
     const disabled = createMerchantNativeSession(storage(), origin, f.dsh);
     assert.deepEqual(await disabled.read(signal()), { enabled: false, session: null });
     await assert.rejects(disabled.requestCode("+967770000001", signal()), { code: "OWNER_UNAVAILABLE" });

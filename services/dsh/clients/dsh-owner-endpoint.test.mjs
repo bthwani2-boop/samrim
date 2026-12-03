@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { listOperatorCaptainInterest } from "./captain-interest.ts";
 import { readApprovedCaptainStanding, requestCaptainApplication } from "./captain-standing.ts";
-import { DshPublicError, endpoint } from "./client-core.ts";
+import { DshPublicError, endpoint, isIsolatedDshOrigin } from "./client-core.ts";
 import { readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { readMerchantDSHStanding } from "./merchant-standing.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -227,4 +227,20 @@ test("isolated owner operations reject noncanonical origins without coercion", a
   }
   assert.equal(coercions, 0);
   assert.equal(calls.mock.callCount(), 0);
+});
+
+test("isolated DSH origin has explicit narrower wire and local device audiences", () => {
+  for (const origin of ["http://127.0.0.1:3212", "http://10.0.2.2:3212"]) {
+    assert.equal(isIsolatedDshOrigin(origin), true);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), true);
+  }
+  assert.equal(isIsolatedDshOrigin("http://localhost:3212"), false);
+  assert.equal(isIsolatedDshOrigin("http://localhost:3212", "local"), true);
+  let coercions = 0;
+  const object = { toString() { coercions++; return "http://localhost:3212"; } };
+  for (const origin of [object, [object], "https://localhost:3212", "http://localhost:0", "http://localhost:80", "http://localhost:03212", "http://localhost:3212/", "http://localhost:3212\n", "http://foreign.invalid:3212"]) {
+    assert.equal(isIsolatedDshOrigin(origin), false);
+    assert.equal(isIsolatedDshOrigin(origin, "local"), false);
+  }
+  assert.equal(coercions, 0);
 });

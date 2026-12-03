@@ -1,6 +1,6 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, isIsolatedDshOrigin } from "@bthwani/dsh";
 import {
-  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentitySessionDenied, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentitySessionDenied, isolatedIdentityStorageOrigin, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyMerchantAdmission,
 } from "@bthwani/identity";
@@ -22,21 +22,11 @@ const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unverifiedBinding = () => new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
 type Pending = "issuing" | "refreshing" | "sign-out" | "owner-denied";
 
-export function isolatedMerchantNativeOrigin(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "http:" &&
-      ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) &&
-      url.port && raw === url.origin ? raw : null;
-  } catch { return null; }
-}
-
 // Device storage owns only credential handoff. Identity owns every verification,
 // role admission, expiry, rotation and revocation; DSH owns Store grants.
 export function createMerchantNativeSession(store: Store, rawOrigin: string | undefined, rawDsh: string | undefined) {
-  const identity = isolatedMerchantNativeOrigin(rawOrigin);
-  const dsh = isolatedMerchantNativeOrigin(rawDsh);
+  const identity = isolatedIdentityStorageOrigin(rawOrigin, "http");
+  const dsh = isIsolatedDshOrigin(rawDsh, "local") ? rawDsh : null;
   let tail: Promise<void> = Promise.resolve();
   function serial<T>(operation: () => Promise<T>): Promise<T> {
     const result = tail.then(operation);

@@ -55,3 +55,14 @@ test("credential key is canonical across web and installed storage", () => {
     assert.throws(() => isolatedIdentityCredentialKey(origin, key), { code: "OWNER_UNAVAILABLE" });
   }
 });
+
+test("isolated credential origin rejects non-text inputs without evaluating serializers", () => {
+  let coercions = 0;
+  const origin = "http://127.0.0.1:3211";
+  const object = { toString() { coercions++; return origin; } };
+  for (const raw of [object, [object], new URL(origin), 42]) {
+    assert.equal(isolatedIdentityStorageOrigin(raw), null);
+    assert.throws(() => isolatedIdentityCredentialKey(raw, "session"), { code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(coercions, 0);
+});
