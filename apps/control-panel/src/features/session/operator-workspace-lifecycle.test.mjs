@@ -122,6 +122,58 @@ test("an owner outage while hidden withdraws presentation and an explicit retry 
   assert.equal(h.calls, 2);
 });
 
+test("one tab return has one authoritative verification even when focus precedes visibility", async t => {
+  const h = harness(t);
+  const pending = Promise.withResolvers();
+  h.replies.push(receipt(), pending.promise, denied());
+  h.start();
+  await until(() => h.states.at(-1) === "verified");
+  h.setFocused(true);
+  h.window.dispatchEvent(new Event("focus"));
+  await until(() => h.calls === 2);
+  h.visibility("visible");
+  pending.resolve(receipt());
+  await withSettledLock();
+  assert.equal(h.calls, 2);
+  assert.deepEqual(h.states, ["verified", "checking", "verified"]);
+  assert.equal(h.invalidations, 0);
+});
+
+test("initial pageshow is not a second restoration of a newly loaded document", async t => {
+  const h = harness(t, "visible");
+  h.replies.push(receipt(), denied());
+  h.start();
+  await until(() => h.states.at(-1) === "verified");
+  h.window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+  await withSettledLock();
+  assert.equal(h.calls, 1);
+  assert.deepEqual(h.states, ["verified"]);
+  assert.equal(h.invalidations, 0);
+});
+
+test("a distinct departure during a pending return still requires a new owner receipt", async t => {
+  const h = harness(t);
+  const pending = Promise.withResolvers();
+  h.replies.push(receipt(), pending.promise, denied());
+  h.start();
+  await until(() => h.states.at(-1) === "verified");
+  h.setFocused(true);
+  h.window.dispatchEvent(new Event("focus"));
+  await until(() => h.calls === 2);
+  h.visibility("visible");
+  h.setFocused(false);
+  h.window.dispatchEvent(new Event("blur"));
+  h.visibility("hidden");
+  h.setFocused(true);
+  h.window.dispatchEvent(new Event("focus"));
+  h.visibility("visible");
+  pending.resolve(receipt());
+  await until(() => h.invalidations === 1);
+  assert.equal(h.calls, 3);
+  assert.equal(h.states.at(-1), "invalidated");
+  assert.equal(h.states.filter(s => s === "verified").length, 1);
+});
+
 test("a changed owner session while verification is pending invalidates the old receipt", async t => {
   const h = harness(t);
   const first = Promise.withResolvers();
