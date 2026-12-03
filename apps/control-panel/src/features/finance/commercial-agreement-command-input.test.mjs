@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { prepareAgreementCommand } from "./commercial-agreement-command-input.ts";
+import { agreementFingerprintInputs, prepareAgreementCommand, resolveAgreementRecovery } from "./commercial-agreement-command-input.ts";
 
 const scope = { actorId: "operator-finance-a", storeId: "store-a", kind: "proposals", version: 0 };
 const operation = "proposal-attempt-0001";
@@ -38,6 +39,50 @@ test("subscription uses exact whole YER text and integer calendar periods", () =
   assert.equal(command.subscriptionPeriodDays, 30);
   form.set("days", "3e1");
   assert.throws(() => prepareAgreementCommand(scope, form, operation), { outcome: "NOT_SENT" });
+});
+
+test("finance recovery fingerprint preserves the published v1 decision field order", () => {
+  const form = new FormData();
+  form.set("decision", "FINANCE_APPROVED");
+  form.set("reason", "reviewed exact terms");
+  const review = { ...scope, kind: "decisions", version: 7, proposalOperationId: "proposal-view-0007" };
+  const preview = prepareAgreementCommand(review, form, "proposal-input");
+  const persistedV1 = '{"version":7,"proposalOperationId":"proposal-view-0007","operationId":"proposal-input","decision":"FINANCE_APPROVED","reason":"reviewed exact terms"}';
+  const interimV1 = '{"version":7,"proposalOperationId":"proposal-view-0007","decision":"FINANCE_APPROVED","reason":"reviewed exact terms","operationId":"proposal-input"}';
+  assert.deepEqual(agreementFingerprintInputs(preview), [persistedV1, interimV1]);
+  const digest = text => createHash("sha256").update(text).digest("hex");
+  const fingerprints = agreementFingerprintInputs(preview).map(digest);
+  const original = "6408a285-10ac-4657-be4f-000000000001";
+  const create = () => assert.fail("existing recovery must never allocate a new operation ID");
+  for (const text of [persistedV1, interimV1]) {
+    const saved = `${digest(text)}:${original}`;
+    assert.deepEqual(resolveAgreementRecovery(saved, fingerprints, create), { operationId: original, record: null });
+    form.set("reason", "different terms");
+    const changed = agreementFingerprintInputs(prepareAgreementCommand(review, form, "proposal-input")).map(digest);
+    assert.equal(resolveAgreementRecovery(saved, changed, create), null);
+    form.set("reason", "reviewed exact terms");
+  }
+  for (const malformed of ["", "invalid", `${fingerprints[0]}:------------------------------------`]) {
+    assert.equal(resolveAgreementRecovery(malformed, fingerprints, create), null);
+  }
+  assert.deepEqual(resolveAgreementRecovery(null, fingerprints, () => original), {
+    operationId: original, record: `${digest(persistedV1)}:${original}`,
+  });
+});
+
+test("proposal recovery preserves both published fee-model byte formats", () => {
+  for (const model of ["COMMISSION", "SUBSCRIPTION"]) {
+    const form = terms(model);
+    form.set("commission", "12.05");
+    form.set("amount", "9223372036854775807");
+    form.set("days", "30");
+    const preview = prepareAgreementCommand(scope, form, "proposal-input");
+    const persisted = '{"expectedVersion":0,"operationId":"proposal-input","collector":"STORE_MANAGED","fulfillmentModes":["CUSTOMER_PICKUP"],"proposedEffectiveAt":"2026-12-05T15:20:00Z","reason":"شروط جديدة للمتجر","feeModel":"' + model + '"' +
+      (model === "COMMISSION" ? ',"commissionBasisPoints":1205}' : ',"subscriptionAmountYer":"9223372036854775807","subscriptionPeriodDays":30}');
+    assert.deepEqual(agreementFingerprintInputs(preview), [persisted]);
+    const reversed = Object.fromEntries(Object.entries(preview).reverse());
+    assert.deepEqual(agreementFingerprintInputs(reversed), [persisted]);
+  }
 });
 
 test("finance decision uses the displayed proposal identity and rejects Merchant decisions", () => {

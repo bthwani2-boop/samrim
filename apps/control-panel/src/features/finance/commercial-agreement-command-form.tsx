@@ -3,7 +3,7 @@
 import { Alert, Button } from "antd";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { type AgreementCommandScope, prepareAgreementCommand } from "./commercial-agreement-command-input";
+import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand, resolveAgreementRecovery } from "./commercial-agreement-command-input";
 
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
@@ -37,15 +37,16 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
       const key = "bthwani.operator.agreement.v1." + await digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprint = await digest(JSON.stringify(preview));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(digest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
       const outcome = await navigator.locks.request(key, { signal }, async () => {
-        const saved = localStorage.getItem(key);
-        const pending = saved?.match(/^([a-f0-9]{64}):([a-f0-9-]{36})$/u);
-        if (saved !== null && (!pending || pending[1] !== fingerprint)) return "uncertain";
-        const operationId = pending?.[2] ?? crypto.randomUUID();
         signal.throwIfAborted();
-        if (saved === null) localStorage.setItem(key, `${fingerprint}:${operationId}`);
+        const saved = localStorage.getItem(key);
+        const recovery = resolveAgreementRecovery(saved, fingerprints, () => crypto.randomUUID());
+        if (!recovery) return "uncertain";
+        const { operationId, record } = recovery;
+        signal.throwIfAborted();
+        if (record !== null) localStorage.setItem(key, record);
         const response = await fetch(`/api/finance/stores/${scope.storeId}/commercial-agreement/${scope.kind}`, {
           method: "POST", signal, credentials: "same-origin", cache: "no-store", redirect: "error",
           headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(scope.actorId) },

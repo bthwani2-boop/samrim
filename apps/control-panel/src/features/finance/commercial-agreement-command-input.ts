@@ -28,3 +28,36 @@ export function prepareAgreementCommand(scope: AgreementCommandScope, data: Form
   return prepareFinanceAgreementProposal({ ...common, feeModel: data.get("feeModel"),
     subscriptionAmountYer: text(data, "amount"), subscriptionPeriodDays: /^[0-9]+$/u.test(days) ? Number(days) : NaN });
 }
+
+type PreparedAgreement = ReturnType<typeof prepareAgreementCommand>;
+
+// The persisted v1 recovery identity must not depend on the insertion order
+// of SDK result properties. Explicitly preserve the published byte format.
+// The second decision format is read-compatible with the published SDK's
+// intervening field order; new records always use the original v1 format.
+export function agreementFingerprintInputs(preview: PreparedAgreement): readonly string[] {
+  if ("decision" in preview) {
+    return [
+      JSON.stringify(preview, ["version", "proposalOperationId", "operationId", "decision", "reason"]),
+      JSON.stringify(preview, ["version", "proposalOperationId", "decision", "reason", "operationId"]),
+    ];
+  }
+  return [JSON.stringify(preview, ["expectedVersion", "operationId", "collector", "fulfillmentModes",
+    "proposedEffectiveAt", "reason", "feeModel", "commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"])];
+}
+
+const storedRecovery = /^([a-f0-9]{64}):([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u;
+
+export function resolveAgreementRecovery(saved: string | null, fingerprints: readonly string[],
+  createOperationId: () => string): { operationId: string; record: string | null } | null {
+  if (saved !== null) {
+    const [matched, fingerprint, operationId] = storedRecovery.exec(saved) ?? [];
+    if (matched !== saved || !fingerprint || !operationId || !fingerprints.includes(fingerprint)) return null;
+    return { operationId, record: null };
+  }
+  const [canonical] = fingerprints;
+  if (!canonical || !/^[a-f0-9]{64}$/u.test(canonical)) return null;
+  const operationId = createOperationId();
+  const record = `${canonical}:${operationId}`;
+  return storedRecovery.test(record) ? { operationId, record } : null;
+}
