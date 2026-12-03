@@ -7,7 +7,9 @@ IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 ## One author, one engine, one effective truth
 
-Each business fact has one semantic owner, one authorized writer and one authoritative readback. Presentation, integration, cache and reporting are not alternative authorities.
+For every distinct business, technical or engineering responsibility, current or future, establish one accountable semantic owner and one canonical logical implementation. Each fact has one authoritative source and readback; each mutable fact has one authorized logical write authority; each rule or decision has one canonical definition and authoritative execution; each contract has one executable provenance; each effective configuration has one owner-defined resolution contract. A second independently maintained implementation, rule, writer, source, contract or configuration performing the same responsibility is prohibited, including inside the same service or database. A different actor, channel, platform, layer or implementation language does not establish distinct necessity.
+
+Logical unity is not a physical singleton or a demand for a universal engine. Cohesive internal modules, multiple authorized commands through the same owner, equivalent runtime replicas, generated contracts, bounded read projections, caches, historical snapshots and necessary independent enforcement at trust/persistence boundaries may coexist without competing authority. They must preserve owner semantics, provenance, authorization, consistency and failure/recovery behavior; derived or stale state cannot authorize a new effect. Different facts, contexts and independently necessary constraints must remain distinct. Follow [engineering refoundation and acceptance](engineering.md#mandatory-removal-and-clean-refoundation) to discover, eliminate and prove absence of competing responsibilities in the affected scope.
 
 | Owner | Exclusive facts and operations |
 | --- | --- |
@@ -66,7 +68,7 @@ An originating owner commits its lawful transition and a durable stable handoff 
 
 ## Runtime ownership and composition
 
-One canonical runtime owner per responsibility, process and mutable state in each environment; no parallel shadow runtime for the same responsibility. Readiness requires actually usable dependencies, configuration and owner state, not a configured endpoint, running process or healthy container alone. Recovery must establish canonical owner readback. Exact ports, executable versions, containers, configuration and environment composition remain with executable source and [infrastructure](../infra/README.md), not duplicated here. Use [engineering acceptance](engineering.md) and [safety](safety.md) for evidence and protected effects.
+One canonical runtime authority per responsibility and mutable state in each environment; no parallel shadow runtime or independent effective configuration for the same responsibility. Multiple instances of the same admitted implementation are not independent authorities when they preserve the owner contract and coordinate concurrent effects through the canonical state and invariants. Readiness requires actually usable dependencies, configuration and owner state, not a configured endpoint, running process or healthy container alone. Recovery must establish canonical owner readback. Exact ports, executable versions, containers, configuration and environment composition remain with executable source and [infrastructure](../infra/README.md), not duplicated here. Use [engineering acceptance](engineering.md) and [safety](safety.md) for evidence and protected effects.
 
 ## Search, reporting and analytics are authorized projections, not competing writers
 
