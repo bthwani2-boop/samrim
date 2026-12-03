@@ -1,3 +1,4 @@
+import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 
 // Admit one detached record of exact own enumerable data fields. Reading a
@@ -62,11 +63,16 @@ export function fundingIdValid(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
 }
 
-function emulatorPort(origin: string): number | null {
-  const match = /^http:\/\/10\.0\.2\.2:([1-9][0-9]{0,4})$/.exec(origin);
-  if (!match) return null;
-  const port = Number(match[1]);
-  return port <= 65535 ? port : null;
+/** One explicit isolated HTTP address contract for WLT selection and exchange.
+ * The valid default port is intentional; input is never coerced or repaired.
+ */
+export function isolatedWltAddress(origin: unknown): { host: "127.0.0.1" | "10.0.2.2"; port: number } | null {
+  if (typeof origin !== "string") return null;
+  const match = /^http:\/\/(127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
+  if (!match || match[0] !== origin) return null;
+  const host = match[1];
+  const port = Number(match[2]);
+  return (host === "127.0.0.1" || host === "10.0.2.2") && port <= 65535 ? { host, port } : null;
 }
 
 // Native finance is isolated development only. The approved USB/ADB reverse
@@ -85,9 +91,10 @@ export function isolatedNativeWltOrigin(
       identityOrigin === "http://127.0.0.1:3211" &&
       wltOrigin === "http://127.0.0.1:3213") return wltOrigin;
   if (isDevice !== false) return null;
-  const identity = emulatorPort(identityOrigin);
-  const wallet = emulatorPort(wltOrigin);
-  return identity !== null && wallet !== null && identity !== wallet ? wltOrigin : null;
+  const identity = isolatedIdentityStorageOrigin(identityOrigin, "http");
+  const wallet = isolatedWltAddress(wltOrigin);
+  if (!identity?.startsWith("http://10.0.2.2:") || wallet?.host !== "10.0.2.2") return null;
+  return Number(new URL(identity).port) !== wallet.port ? wltOrigin : null;
 }
 
 // Every persisted WLT read uses the same exact PostgreSQL UTC instant

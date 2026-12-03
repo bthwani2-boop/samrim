@@ -96,6 +96,11 @@ test("native financial admission distinguishes approved development transport fr
     "http://10.0.2.2:65536", "http://10.0.2.2:01", identity, "http://127.0.0.1:3213"]) {
     assert.equal(read("android", false, identity, candidate), null);
   }
+  // Identity's exact origin contract excludes serialized default-port aliases.
+  // WLT itself retains its explicitly admitted default port.
+  assert.equal(read("android", false, "http://10.0.2.2:80", wallet), null);
+  assert.equal(isolatedNativeWltOrigin("android", false, "http://10.0.2.2:80", wallet, true, "merchant-consent"), null);
+  assert.equal(read("android", false, identity, "http://10.0.2.2:80"), "http://10.0.2.2:80");
   assert.equal(read("android", false, [identity], wallet), null);
   assert.equal(read("ios", false, identity, wallet), null);
   assert.equal(read("android", true, identity, wallet), null);
