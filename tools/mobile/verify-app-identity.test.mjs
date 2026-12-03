@@ -79,29 +79,24 @@ test("Expo Router entry is admitted from the native package main", () => {
 test("retired entry wrappers cannot be reintroduced", () => {
   rejects(base => writeFileSync(join(base, app, "index.js"), 'import "expo-router/entry";'), /retired Expo entry wrapper/);
 });
-test("app config must use the registered imported factory and exact SSR options", () => {
+test("app config delegates all renderer configuration to its registered owner", () => {
   for (const [change, expected] of [
     [text => "/*\n" + text + "\n*/\nexport default {};", /app config must contain only its owner import and default export/],
     [text => text + "\nconst unexpected = true;", /app config must contain only its owner import and default export/],
-    [replace('...defineBthwaniExpoApp("customer", { locationMode: "foreground", maps: true, web: true })', '...defineBthwaniExpoApp("customer")'), /native config must use its registered owner/],
-    [replace('web: { bundler: "metro" as const, output: "server" as const },', ""), /native config must use its registered owner and explicit Web renderer/],
+    [replace('defineBthwaniExpoApp("customer", { locationMode: "foreground", maps: true, web: true })', 'defineBthwaniExpoApp("customer")'), /native config must use its registered owner/],
     [replace("../../tools/mobile/define-bthwani-expo-app.cjs", "./foreign-config"), /native config must/],
     [replace("import { defineBthwaniExpoApp }", "import type { defineBthwaniExpoApp }"), /native config must/],
     [replace("import { defineBthwaniExpoApp }", "import { type defineBthwaniExpoApp }"), /native config must/],
     [replace("import { defineBthwaniExpoApp }", "import { unrelated as defineBthwaniExpoApp }"), /native config must/],
-    [replace('...defineBthwaniExpoApp("customer"', '...defineBthwaniExpoApp("merchant"'), /native config must/],
+    [replace('defineBthwaniExpoApp("customer"', 'defineBthwaniExpoApp("merchant"'), /native config must/],
     [replace('{ locationMode: "foreground", maps: true, web: true }', "null"), /native config must/],
-    [replace("...defineBthwaniExpoApp", "...otherFactory"), /native config must/],
-    [replace("web: { bundler:", '["web"]: { bundler:'), /native config must/],
-    [replace('web: { bundler: "metro" as const, output: "server" as const }', "web: null"), /native config must/],
-    [replace('output: "server" as const', 'output: "server", extra: true'), /renderer keys drift/],
-    [replace('bundler: "metro"', 'bundler: "webpack"'), /lost Expo Web SSR/],
-    [replace('output: "server"', 'output: "static"'), /lost Expo Web SSR/],
-    [replace('output: "server"', 'bundler: "server"'), /lost Expo Web SSR/],
-    [replace('bundler: "metro" as const', "...other"), /lost Expo Web SSR/],
+    [replace("export default defineBthwaniExpoApp", "export default otherFactory"), /native config must/],
+    [replace('export default defineBthwaniExpoApp("customer", { locationMode: "foreground", maps: true, web: true });',
+      'export default { ...defineBthwaniExpoApp("customer", { locationMode: "foreground", maps: true, web: true }), web: { bundler: "metro", output: "server" } };'), /native config must use its registered owner/],
     [replace('locationMode: "foreground"', 'locationMode: "background"'), /protected native configuration options changed/],
     [replace("maps: true", "maps: false"), /protected native configuration options changed/],
     [replace("maps: true", "maps: true, maps: true"), /unadmitted app option/],
+    [replace("web: true", "web: false"), /protected native configuration options changed/],
   ]) mutate(app + "app.config.ts", change, expected);
 });
 test("Metro preserves native defaults and watches only application dependencies", () => {
@@ -232,7 +227,8 @@ function resolvedFixture(name) {
     extra: { eas: { projectId: manifest.projectId }, appKey: manifest.slug, sourceRepo: "samrim" },
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
     platforms: name === "captain" ? ["ios", "android"] : ["ios", "android", "web"],
-    ...(name === "captain" ? {} : { web: { bundler: "metro", output: "server" } }),
+    icon: "./assets/icon.png",
+    ...(name === "captain" ? {} : { web: { bundler: "metro", output: "server", favicon: "./assets/icon.png" } }),
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -259,6 +255,11 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     [c => { c.platforms = ["ios", "android", "android"]; }, /unapproved presentation platform/],
     [c => { c.web = null; }, /approved server renderer/],
     [c => { c.web.output = "static"; }, /approved server renderer/],
+    [c => { c.web.bundler = "webpack"; }, /approved server renderer/],
+    [c => { c.web.extra = true; }, /approved server renderer/],
+    [c => { delete c.web.favicon; }, /registered app icon/],
+    [c => { c.web.favicon = "./assets/other.png"; }, /registered app icon/],
+    [c => { c.icon = "./assets/other.png"; c.web.favicon = c.icon; }, /registered app icon/],
     [c => { c.plugins = null; }, /invalid plugins list/],
     [c => { c.plugins = []; }, /exactly one canonical/],
     [c => { c.plugins.push(c.plugins[0]); }, /exactly one canonical/],

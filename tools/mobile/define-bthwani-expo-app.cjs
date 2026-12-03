@@ -202,6 +202,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
   if (cameraMode !== undefined && cameraMode !== "barcode") {
     throw new Error("Invalid cameraMode for " + appKey + ": " + cameraMode);
   }
+  const icon = appAsset(appKey, "icon.png");
   const adaptiveIcon = appAsset(appKey, "adaptive-icon.png");
   const { android: androidMapsApiKey, ios: iosMapsApiKey } = options.maps ? mobileMapsApiKeys(appKey) : {};
   // Enforce the approved platform key independently. Android builds must not require
@@ -276,7 +277,8 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     platforms: options.web ? ["ios", "android", "web"] : ["ios", "android"],
     scheme: app.scheme,
     version: app.version,
-    icon: appAsset(appKey, "icon.png"),
+    icon,
+    ...(options.web ? { web: { bundler: "metro", output: "server", favicon: icon } } : {}),
     runtimeVersion: { policy: "appVersion" },
     updates: {
       url: "https://u.expo.dev/" + app.projectId,
