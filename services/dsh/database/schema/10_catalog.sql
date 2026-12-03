@@ -36,7 +36,8 @@ CREATE TABLE __SCHEMA__.offers (
         OR (product_scope='SHARED' AND shared_vertical_id IS NOT NULL)),
     FOREIGN KEY (product_id,product_scope,product_scope_id) REFERENCES __SCHEMA__.products(id,scope,scope_id),
     FOREIGN KEY (store_id,shared_vertical_id) REFERENCES __SCHEMA__.stores(id,vertical_id),
-    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id)
+    FOREIGN KEY (variant_id,product_id) REFERENCES __SCHEMA__.variants(id,product_id),
+    CONSTRAINT offers_store_variant_unique UNIQUE (store_id,variant_id)
 );
 CREATE INDEX idx_public_offers ON __SCHEMA__.offers(store_id,id) WHERE published AND available;
 
