@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { MerchantStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { createMerchantEntryAccess } from "./entry-access.ts";
+import { createMerchantEntryAccess, merchantEntryErrorMessage } from "./entry-access.ts";
 
 const start = Date.parse("2026-12-01T00:00:00Z");
 const guest = { enabled: true, session: null };
@@ -137,7 +137,7 @@ test("same-actor silent poll may be interrupted by verified logout, never by a s
   await settle();
   assert.equal(h.state().session, null);
   assert.equal(h.state().entryState !== "confirmed", true);
-  assert.equal(h.state().error.code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(h.state().error.cause.code, "MERCHANT_CONTEXT_CHANGED");
   assert.equal(h.standings.length, 1);
   h.owner.signOut(shown);
   assert.equal(h.leaves.length, 1);
@@ -161,6 +161,42 @@ test("owner receipt cannot restore a foreign or expired verified workspace", asy
   assert.equal(h.state().enabled, false);
   h.owner.requestCode(h.state());
   assert.equal(h.codes.length, 0);
+});
+
+test("invalid local phone is not an Identity denial and never dispatches", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  h.owner.setPhone(h.state(), "wrong");
+  h.owner.requestCode(h.state());
+  assert.equal(h.codes.length, 0);
+  assert.deepEqual(h.state().error, { kind: "input", field: "phone" });
+  assert.equal(merchantEntryErrorMessage(h.state().error), "أدخل رقم هاتف يمنيًا صالحًا.");
+  h.owner.setPhone(h.state(), "771234567");
+  assert.equal(h.state().error, null);
+  h.owner.requestCode(h.state());
+  h.codes.at(-1).reject(new IdentityClientError(400, "INVALID_REQUEST"));
+  await settle();
+  assert.equal(h.state().error.kind, "operation");
+  assert.equal(h.state().error.operation, "request");
+  assert.equal(h.state().error.cause.code, "INVALID_REQUEST");
+});
+
+test("invalid verification input is described without dispatch and correction clears it", async t => {
+  const h = harness(t);
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.setCode(h.state(), "abc");
+  h.owner.verify(h.state());
+  assert.equal(h.verifies.length, 0);
+  assert.deepEqual(h.state().error, { kind: "input", field: "code" });
+  assert.equal(merchantEntryErrorMessage(h.state().error), "أدخل رمز التحقق المكوّن من ستة أرقام.");
+  h.owner.setCode(h.state(), "123456");
+  assert.equal(h.state().error, null);
+  h.owner.verify(h.state());
+  h.verifies.at(-1).reject(new IdentityClientError(401, "UNAUTHORIZED"));
+  await settle();
+  assert.equal(h.state().error.operation, "verify");
+  assert.equal(h.state().error.cause.code, "UNAUTHORIZED");
 });
 
 test("guest proof and old input callbacks cannot cross focus loss or verification actor substitution", async t => {
@@ -188,7 +224,7 @@ test("guest proof and old input callbacks cannot cross focus loss or verificatio
   await settle();
   await h.answer(admitted("merchant-b"));
   assert.equal(h.state().session, null);
-  assert.equal(h.state().error.code, "MERCHANT_CONTEXT_CHANGED");
+  assert.equal(h.state().error.cause.code, "MERCHANT_CONTEXT_CHANGED");
   assert.equal(h.standings.length, 0);
 });
 
@@ -222,14 +258,14 @@ test("timeouts release route presentation without replaying credential operation
   assert.equal(h.reads[0].signal.aborted, true);
   h.reads[0].resolve(admitted());
   await settle();
-  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().error.cause.code, "OWNER_UNAVAILABLE");
   assert.equal(h.state().session, null);
   h.owner.refresh(h.state());
   await h.admit("merchant-a", 120_000);
   h.owner.signOut(h.state());
   t.mock.timers.tick(20_000);
   assert.equal(h.leaves[0].signal.aborted, true);
-  assert.equal(h.state().error.code, "OPERATION_RESULT_UNKNOWN");
+  assert.equal(h.state().error.cause.code, "OPERATION_RESULT_UNKNOWN");
   h.leaves[0].resolve();
   await settle();
   assert.equal(h.leaves.length, 1);
@@ -281,7 +317,7 @@ test("invalid issued role consumes the phone proof; a delayed deadline cannot ad
   h.verifies[0].resolve({ ...session(), role: "customer" });
   await settle();
   assert.equal(h.state().ticket, "");
-  assert.equal(h.state().error.code, "PHONE_CHALLENGE_CONSUMED");
+  assert.equal(h.state().error.cause.code, "PHONE_CHALLENGE_CONSUMED");
   assert.equal(h.state().entryState !== "confirmed", true);
   let clock = 0;
   t.mock.method(performance, "now", () => clock);
@@ -289,7 +325,7 @@ test("invalid issued role consumes the phone proof; a delayed deadline cannot ad
   clock = 20_000;
   h.reads.at(-1).reject(new Error("late failure"));
   await settle();
-  assert.equal(h.state().error.code, "OWNER_UNAVAILABLE");
+  assert.equal(h.state().error.cause.code, "OWNER_UNAVAILABLE");
   assert.equal(h.state().session, null);
 });
 
@@ -355,7 +391,7 @@ test("DSH Store denial drops the previous private projection without inventing I
   h.owner.refresh(h.state());
   await h.answer({ enabled: false, session: session() });
   assert.equal(h.state().session, null);
-  assert.equal(h.state().error.code, "OWNER_RESPONSE_INVALID");
+  assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
 });
 
 test("retiring the route during concealment cannot dispatch logout in the replacement visit", async t => {

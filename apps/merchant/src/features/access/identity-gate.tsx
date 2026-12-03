@@ -1,5 +1,4 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { IdentityClientError } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -13,24 +12,7 @@ import {
   signOutOfAdmission,
   submitAdmissionCode,
 } from "./admission-transport";
-import { createMerchantEntryAccess, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
-
-function errorMessage(error: unknown) {
-  if (error instanceof IdentityClientError) {
-    if (error.code === "PHONE_CHALLENGE_CONSUMED") return "انتهت صلاحية محاولة التحقق. أعد التحقق من الجلسة قبل طلب رمز جديد.";
-    if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
-      ? "انتظر قليلًا قبل طلب رمز آخر."
-      : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
-    if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا.";
-    if (error.code === "MERCHANT_NOT_ACTIVE") return "دخول التاجر غير متاح لهذا الحساب. تواصل مع الدعم.";
-    if (error.code === "SESSION_BINDING_UNVERIFIED") return "تعذّر إثبات ارتباط الجلسة المحفوظة بخدمة الهوية الحالية.";
-    if (error.code === "SIGN_OUT_REQUIRED") return "توجد جلسة سابقة غير مكتملة. استردّها قبل بدء دخول جديد.";
-    if (error.code === "MERCHANT_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق من الجلسة قبل إغلاقها.";
-    if (error.code === "INVALID_REQUEST") return "رفضت خدمة الهوية رقم الاختبار أو رمز التحقق.";
-    if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة. أعد فتح الدخول أو اطلب رمزًا جديدًا.";
-  }
-  return "تعذّر الاتصال بخدمة تسجيل الدخول. حاول مجددًا.";
-}
+import { createMerchantEntryAccess, merchantEntryErrorMessage, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
 
 export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode?: "login" | "join" }>) {
   const { theme } = useMobileAppearance();
@@ -41,7 +23,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, owner.open), [owner]));
   const { foreground, enabled, session, standing, busy, entryState, error, standingError, phone, ticket, code } = view;
-  const message = error ? errorMessage(error) : "";
+  const message = merchantEntryErrorMessage(error);
   const workspaceVisible = merchantWorkspaceAdmitted(view);
   const recoveryAvailable = merchantInstalledRecoveryAvailable(view);
   const refresh = () => owner.refresh(view);
@@ -142,7 +124,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
               <Text style={{ color: theme.color }}>أدخل الرمز المكوّن من ستة أرقام.</Text>
               <TextInput accessibilityLabel="رمز التحقق" value={code} onChangeText={value => owner.setCode(view, value)}
                 keyboardType="number-pad" autoComplete="one-time-code" editable={foreground && !busy} maxLength={6} style={fieldStyle} />
-              {button("دخول مساحة التاجر", () => owner.verify(view), busy || !/^\d{6}$/.test(code), true)}
+              {button("دخول مساحة التاجر", () => owner.verify(view), busy, true)}
               {button("طلب رمز جديد", () => owner.requestCode(view))}
               {button("تغيير الرقم", () => owner.editPhone(view))}
             </>

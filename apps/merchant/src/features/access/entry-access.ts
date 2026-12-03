@@ -10,10 +10,13 @@ type Port = Readonly<{
   leave: typeof signOutOfAdmission;
 }>;
 type Standing = Readonly<{ session: VerifiedIdentitySession; value: MerchantDSHStanding }>;
+type EntryOperation = "read" | "request" | "verify" | "leave";
+type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |
+  Readonly<{ kind: "operation"; operation: EntryOperation; cause: unknown }>;
 export type Entry = Readonly<{
   foreground: boolean; visit: object; enabled: boolean | null; session: VerifiedIdentitySession | null;
   standing: Standing | null; busy: boolean; entryState: "confirmed" | "unknown" | "recoverable" | "unbound";
-  error: unknown; standingError: boolean; phone: string; ticket: string; code: string;
+  error: EntryFailure | null; standingError: boolean; phone: string; ticket: string; code: string;
 }>;
 const emptyProof = { phone: "", ticket: "", code: "" };
 const initial: Entry = Object.freeze({
@@ -60,6 +63,34 @@ function guest(view: Entry) {
   return view.foreground && view.enabled === true && !view.session && view.entryState === "confirmed";
 }
 
+export function merchantEntryErrorMessage(error: Entry["error"]): string {
+  if (!error) return "";
+  if (error.kind === "input") return error.field === "phone"
+    ? "أدخل رقم هاتف يمنيًا صالحًا."
+    : "أدخل رمز التحقق المكوّن من ستة أرقام.";
+  const { cause, operation } = error;
+  if (cause instanceof IdentityClientError) {
+    switch (cause.code) {
+      case "PHONE_CHALLENGE_CONSUMED": return "انتهت صلاحية محاولة التحقق. أعد التحقق من الجلسة قبل طلب رمز جديد.";
+      case "PHONE_CHALLENGE_LIMIT": return cause.retryAfterSeconds === undefined
+        ? "انتظر قليلًا قبل طلب رمز آخر."
+        : `يمكنك طلب رمز جديد بعد ${cause.retryAfterSeconds} ثانية.`;
+      case "UNAUTHORIZED": return operation === "verify"
+        ? "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا."
+        : "تعذّر تأكيد صلاحية الجلسة. أعد التحقق من تسجيل الدخول.";
+      case "MERCHANT_NOT_ACTIVE": return "دخول التاجر غير متاح لهذا الحساب. تواصل مع الدعم.";
+      case "SESSION_BINDING_UNVERIFIED": return "تعذّر إثبات ارتباط الجلسة المحفوظة بخدمة الهوية الحالية.";
+      case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة غير مكتملة. استردّها قبل بدء دخول جديد.";
+      case "MERCHANT_CONTEXT_CHANGED": return "تغيّر سياق الحساب؛ أعد التحقق من الجلسة قبل إغلاقها.";
+      case "INVALID_REQUEST": return operation === "request" ? "تحقّق من رقم الهاتف وأعد المحاولة."
+        : operation === "verify" ? "تحقّق من رمز التحقق وأعد المحاولة."
+        : "تعذّر قبول طلب الجلسة. أعد التحقق من تسجيل الدخول.";
+      case "OPERATION_RESULT_UNKNOWN": return "تعذّر تأكيد النتيجة. أعد التحقق من حالة الدخول قبل تكرار العملية.";
+    }
+  }
+  return "تعذّر إتمام عملية تسجيل الدخول. حاول مجددًا.";
+}
+
 // Own only route presentation and ephemeral proof. The existing admission
 // transport owns serialization, credentials, recovery and Identity effects.
 export function createMerchantEntryAccess(port: Port) {
@@ -97,13 +128,13 @@ export function createMerchantEntryAccess(port: Port) {
     // until a fresh Identity and DSH admission. Do not lose its recovery ID.
     publish({ ...initial, visit: {}, enabled: view.enabled, standing: view.standing, entryState: view.entryState === "unbound" ? "unbound" : "unknown" });
   }
-  function timeout(request: Request, kind: string) {
+  function timeout(request: Request, kind: EntryOperation) {
     if (!retire(request, true)) return;
     const visit = view.visit;
     conceal(kind === "leave" || kind === "verify");
-    if (currentVisit(visit)) publish({ busy: false, error: new IdentityClientError(0, kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") });
+    if (currentVisit(visit)) publish({ busy: false, error: { kind: "operation", operation: kind, cause: new IdentityClientError(0, kind === "read" ? "OWNER_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN") } });
   }
-  async function run(kind: "read" | "request" | "verify" | "leave",
+  async function run(kind: EntryOperation,
     action: (signal: AbortSignal, check: () => void) => Promise<Partial<Entry>>, silent = false,
     reconcile?: () => string | undefined) {
     if (!active() || current) return;
@@ -132,7 +163,7 @@ export function createMerchantEntryAccess(port: Port) {
       if (kind === "read" || kind === "leave" || uncertain(error)) {
         conceal(kind === "leave" || denied(error) || uncertain(error), failedEntryState(view, error));
       }
-      if (currentVisit(visit)) publish({ error, busy: false });
+      if (currentVisit(visit)) publish({ error: { kind: "operation", operation: kind, cause: error }, busy: false });
     }
   }
   function arm(session: VerifiedIdentitySession) {
@@ -220,10 +251,10 @@ export function createMerchantEntryAccess(port: Port) {
       if (currentVisit(expected.visit)) void read();
     },
     setPhone(expected: Entry, phone: string) {
-      if (active() && !current && guest(view) && expected.visit === view.visit && !view.ticket) publish({ phone });
+      if (active() && !current && guest(view) && expected.visit === view.visit && !view.ticket) publish({ phone, error: null });
     },
     setCode(expected: Entry, code: string) {
-      if (active() && !current && guest(view) && expected.visit === view.visit && view.ticket && view.ticket === expected.ticket) publish({ code });
+      if (active() && !current && guest(view) && expected.visit === view.visit && view.ticket && view.ticket === expected.ticket) publish({ code, error: null });
     },
     editPhone(expected: Entry) {
       if (canAct(expected) && guest(view)) publish({ ticket: "", code: "", error: null });
@@ -231,11 +262,12 @@ export function createMerchantEntryAccess(port: Port) {
     requestCode(expected: Entry) {
       if (!canAct(expected) || !guest(view)) return;
       const phone = normalizeYemeniMobile(view.phone);
-      if (!phone) { publish({ error: new IdentityClientError(400, "INVALID_REQUEST") }); return; }
+      if (!phone) { publish({ error: { kind: "input", field: "phone" } }); return; }
       void run("request", async signal => ({ ticket: await port.requestCode(phone, signal), code: "" }));
     },
     verify(expected: Entry) {
-      if (!canAct(expected) || !guest(view) || !view.ticket || !/^\d{6}$/.test(view.code)) return;
+      if (!canAct(expected) || !guest(view) || !view.ticket) return;
+      if (!/^\d{6}$/.test(view.code)) { publish({ error: { kind: "input", field: "code" } }); return; }
       let actor: string | undefined;
       void run("verify", async (signal, check) => {
         const received = await port.verify(expected.ticket, expected.code, signal);
