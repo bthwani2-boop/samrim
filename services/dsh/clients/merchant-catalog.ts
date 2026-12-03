@@ -30,27 +30,33 @@ export type MerchantCatalogPage = Readonly<{
 }>;
 
 const money = /^(0|[1-9][0-9]{0,18})$/;
+
+// The private projection retains legacy Product/Variant text identities, not
+// just new ASCII PublicIds. OpenAPI bounds Unicode characters; PostgreSQL
+// UTF-8 text cannot contain NUL or an unpaired surrogate. Do not trim or
+// normalize identities or impose the stricter new-catalog authoring rules.
+function projectionText(value: unknown, maximum: number): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    value.length <= maximum * 2 && [...value].length <= maximum &&
+    !value.includes("\u0000") && !/\p{Cs}/u.test(value);
+}
+
 function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | undefined {
   const v = ownerRecord(value);
-  if (!isPublicId(storeId) || !v) return;
-  if (v.productScope !== undefined && v.productScope !== "SHARED" && v.productScope !== "STORE_SCOPED") return;
-  if (!exactOwnerKeys(v, [
+  if (!v || !isPublicId(storeId) || !exactOwnerKeys(v, [
     "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion",
     "productActive", "variantSellable", "requiredAttributesValid", "published", "available",
     ...(v.productScope === undefined ? [] : ["productScope"]),
   ])) return;
-  if (!(isPublicId(v.id) &&
-    v.storeId === storeId &&
-    typeof v.productId === "string" && v.productId.length > 0 && v.productId.length <= 128 &&
-    typeof v.variantId === "string" && v.variantId.length > 0 && v.variantId.length <= 128 &&
-    typeof v.name === "string" && normalizeMerchantCatalogDraftName(v.name).length > 0 &&
-    [...v.name].length <= 160 &&
-    typeof v.priceYer === "string" && money.test(v.priceYer) &&
-    BigInt(v.priceYer) <= 9223372036854775807n &&
-    typeof v.stockUnits === "number" && Number.isInteger(v.stockUnits) && v.stockUnits >= 0 && v.stockUnits <= 2147483647 &&
-    typeof v.draftVersion === "number" && Number.isSafeInteger(v.draftVersion) && v.draftVersion >= 1 &&
-    ["productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
-      .every(k => typeof v[k] === "boolean"))) return;
+  if (!isPublicId(v.id) || v.storeId !== storeId ||
+    (v.productScope !== undefined && v.productScope !== "SHARED" && v.productScope !== "STORE_SCOPED") ||
+    !projectionText(v.productId, 128) || !projectionText(v.variantId, 128) ||
+    !projectionText(v.name, 160) || normalizeMerchantCatalogDraftName(v.name).length === 0 ||
+    typeof v.priceYer !== "string" || !money.test(v.priceYer) || BigInt(v.priceYer) > 9223372036854775807n ||
+    typeof v.stockUnits !== "number" || !Number.isInteger(v.stockUnits) || v.stockUnits < 0 || v.stockUnits > 2147483647 ||
+    typeof v.draftVersion !== "number" || !Number.isSafeInteger(v.draftVersion) || v.draftVersion < 1 ||
+    !["productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
+      .every(k => typeof v[k] === "boolean")) return;
   return { ...v } as MerchantCatalogOffer;
 }
 export type MerchantCatalogStatus = "published" | "unpublished" | "available" | "unavailable" | "stockout";

@@ -439,7 +439,7 @@ test("catalog page admission binds owner rows and continuation to the requested 
 test("catalog transports a complete bounded fifty-row Unicode owner page", async () => {
   const body = { ...page, items: Array.from({ length: 50 }, (_, i) => ({
     ...offer, id: "of-" + String(i).padStart(2, "0"), name: "\u{1F600}".repeat(160),
-    productId: "p-" + "x".repeat(126), variantId: "v-" + "y".repeat(126),
+    productId: `p-${"\u{1F600}".repeat(126)}`, variantId: `v-${"\u{1F680}".repeat(126)}`,
   })) };
   assert.ok(Buffer.byteLength(JSON.stringify(body)) > 32 * 1024);
   const calls = [];
@@ -646,4 +646,25 @@ test("shared attachment accepts only the original owner receipt and exact status
   status=409;
   await assert.rejects(send,{code:"SHARED_OFFER_EXISTS"});
   assert.equal(calls,5);
+});
+
+
+test("catalog owner text accepts Unicode scalar bounds", () => {
+  const supplementary = String.fromCodePoint(0x1f600);
+  const valid = { ...offer, productId: supplementary.repeat(128), variantId: supplementary.repeat(128), name: supplementary.repeat(160) };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [valid] }, "merchant-a", "store-a").items, [valid]);
+});
+
+test("catalog owner text rejects impossible PostgreSQL text and over-limit fields", async (t) => {
+  const supplementary = String.fromCodePoint(0x1f600);
+  for (const field of ["productId", "variantId", "name"]) {
+    for (const [label, value] of [
+      ["empty", ""], ["NUL", "a\u0000b"], ["lone surrogate", "a\ud800b"],
+      ["over-limit", supplementary.repeat(field === "name" ? 161 : 129)],
+    ]) {
+      await t.test(`${field} ${label}`, () => {
+        assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, [field]: value }] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+      });
+    }
+  }
 });
