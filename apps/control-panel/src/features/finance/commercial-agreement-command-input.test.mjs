@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { agreementFingerprintInputs, prepareAgreementCommand, resolveAgreementRecovery } from "./commercial-agreement-command-input.ts";
+import { resolveAgreementRecovery } from "@bthwani/wlt";
+import { agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input.ts";
 
 const scope = { actorId: "operator-finance-a", storeId: "store-a", kind: "proposals", version: 0 };
 const operation = "proposal-attempt-0001";
@@ -26,6 +27,18 @@ test("finance proposal converts localized percentage text into exact basis point
   for (const invalid of ["100.01", "1.001", "", "1e2"]) {
     form.set("commission", invalid);
     assert.throws(() => prepareAgreementCommand(scope, form, operation), { outcome: "NOT_SENT" });
+  }
+});
+
+test("finance form admits whole percentages and refuses missing required terms", () => {
+  const form = terms("COMMISSION");
+  form.set("commission", "12");
+  assert.equal(prepareAgreementCommand(scope, form, operation).commissionBasisPoints, 1200);
+  for (const field of ["commission", "reason", "effectiveAt", "collector", "modes", "feeModel"]) {
+    const missing = terms("COMMISSION");
+    missing.set("commission", "12");
+    missing.delete(field);
+    assert.throws(() => prepareAgreementCommand(scope, missing, operation), { outcome: "NOT_SENT" });
   }
 });
 

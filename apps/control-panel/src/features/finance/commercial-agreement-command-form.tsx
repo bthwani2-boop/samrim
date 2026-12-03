@@ -1,9 +1,10 @@
 "use client";
 
+import { resolveAgreementRecovery } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand, resolveAgreementRecovery } from "./commercial-agreement-command-input";
+import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],

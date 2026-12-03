@@ -45,19 +45,3 @@ export function agreementFingerprintInputs(preview: PreparedAgreement): readonly
   return [JSON.stringify(preview, ["expectedVersion", "operationId", "collector", "fulfillmentModes",
     "proposedEffectiveAt", "reason", "feeModel", "commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"])];
 }
-
-const storedRecovery = /^([a-f0-9]{64}):([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u;
-
-export function resolveAgreementRecovery(saved: string | null, fingerprints: readonly string[],
-  createOperationId: () => string): { operationId: string; record: string | null } | null {
-  if (saved !== null) {
-    const [matched, fingerprint, operationId] = storedRecovery.exec(saved) ?? [];
-    if (matched !== saved || !fingerprint || !operationId || !fingerprints.includes(fingerprint)) return null;
-    return { operationId, record: null };
-  }
-  const [canonical] = fingerprints;
-  if (!canonical || !/^[a-f0-9]{64}$/u.test(canonical)) return null;
-  const operationId = createOperationId();
-  const record = `${canonical}:${operationId}`;
-  return storedRecovery.test(record) ? { operationId, record } : null;
-}

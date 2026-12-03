@@ -21,6 +21,26 @@ const proposal = Object.freeze({
 });
 const proposed = { storeId: store, version: 1, operationId: proposal.operationId, state: "RECORDED" };
 
+test("shared agreement recovery accepts only exact SHA256 and UUIDv4 records, never replaces an existing identity", () => {
+  const fingerprint = "a".repeat(64), previous = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const create = () => assert.fail("must not allocate");
+  for (const invalid of [null, 7, "", "a".repeat(63), "a".repeat(65), "A".repeat(64), fingerprint + "\n"]) {
+    assert.equal(sdk.isAgreementRecoveryFingerprint(invalid), false);
+    assert.equal(sdk.resolveAgreementRecovery(null, [invalid], create), null);
+  }
+  assert.equal(sdk.resolveAgreementRecovery(null, [], create), null);
+  assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint, "bad"], create), null);
+  for (const invalid of [undefined, 7, {}, "", `${fingerprint}:${id}\n`, `${"c".repeat(64)}:${id}`, `${fingerprint}:------------------------------------`]) {
+    assert.equal(sdk.resolveAgreementRecovery(invalid, [fingerprint, previous], create), null);
+  }
+  assert.deepEqual(sdk.resolveAgreementRecovery(`${previous}:${id}`, [fingerprint, previous], create), { operationId: id, record: null });
+  for (const invalid of [null, 7, {}, id + "\n", "------------------------------------"]) {
+    assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint], () => invalid), null);
+  }
+  assert.deepEqual(sdk.resolveAgreementRecovery(null, [fingerprint, previous], () => id), { operationId: id, record: `${fingerprint}:${id}` });
+});
+
 test("Merchant decision draft is detached, immutable and rejects noncanonical fields before recovery", () => {
   const { operationId, ...draft } = input;
   const frozen = sdk.prepareMerchantAgreementDecisionDraft(draft);

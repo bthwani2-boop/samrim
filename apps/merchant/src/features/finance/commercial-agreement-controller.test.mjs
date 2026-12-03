@@ -117,6 +117,56 @@ test("decision recovery persists the operation before dispatch and refuses chang
   assert.equal(stored.size, 2);
 });
 
+test("recovery rejects corrupted stored identity and invalid new identity before dispatch", async () => {
+  const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" };
+  const digest = value => createHash("sha256").update(value).digest("hex");
+  const fingerprint = digest(JSON.stringify([draft.decision, draft.reason]));
+  const uuid = "6408a285-10ac-4657-be4f-000000000001";
+  for (const [saved, generated, hash] of [
+    [`${fingerprint}:------------------------------------`, uuid, digest],
+    [`${fingerprint}:6408a285-10ac-1657-be4f-000000000001`, uuid, digest],
+    [`${fingerprint}:6408a285-10ac-4657-1e4f-000000000001`, uuid, digest],
+    [`${fingerprint}:${uuid}\n`, uuid, digest],
+    [null, "------------------------------------", digest],
+    [null, uuid, () => "invalid digest"],
+    [null, uuid, value => value.includes(actorId) ? "invalid scope digest" : digest(value)],
+  ]) {
+    let writes = 0, sends = 0, allocations = 0;
+    const port = {
+      read: async () => saved,
+      write: async () => { writes++; },
+      lock: (_key, run) => run(),
+      digest: async value => hash(value),
+      operationId: () => { allocations++; return generated; },
+    };
+    await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async () => { sends++; }));
+    assert.equal(writes, 0);
+    assert.equal(sends, 0);
+    if (saved !== null) assert.equal(allocations, 0);
+  }
+});
+
+test("recovery refuses invalid scope and revocation during digest, read and persistence without dispatch", async () => {
+  const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" };
+  for (const [actor, store, revokedAt] of [
+    ["", storeId, 0], [actorId, "invalid/store", 0],
+    [actorId, storeId, 1], [actorId, storeId, 2], [actorId, storeId, 3], [actorId, storeId, 4],
+  ]) {
+    let checks = 0, writes = 0, sends = 0;
+    const port = {
+      read: async () => null,
+      write: async () => { writes++; },
+      lock: (_key, run) => run(),
+      digest: async value => createHash("sha256").update(value).digest("hex"),
+      operationId: () => "6408a285-10ac-4657-be4f-000000000001",
+    };
+    await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => ++checks < revokedAt,
+      async () => { sends++; }), { outcome: "NOT_SENT", status: 403 });
+    assert.equal(writes, revokedAt === 4 ? 1 : 0);
+    assert.equal(sends, 0);
+  }
+});
+
 test("recovery binds scope, fingerprint and dispatch to the same immutable draft across async storage", async () => {
   const stored = new Map(), sent = [];
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "consented exact terms" };

@@ -1,6 +1,7 @@
 // WLT SDK: scoped financial reads and authenticated isolated agreement commands.
 // The owner alone selects and writes financial facts.
 
+export { isAgreementRecoveryFingerprint, resolveAgreementRecovery } from "./agreement-recovery.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltReadError } from "./errors.ts";
 export { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
