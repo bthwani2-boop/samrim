@@ -904,7 +904,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	t.Run("SharedProductOwnOffers", func(t *testing.T) {
 		for _, statement := range []string{
 			"INSERT INTO " + schema + ".verticals(id,active) VALUES('pharmacy',true)",
-			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES ('catalog-c','merchant-c','sanaa','pharmacy','DIRECT','Different vertical')",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES ('catalog-c','merchant-c','sanaa','pharmacy','DIRECT','Different vertical'),('catalog-d','merchant-d','sanaa','grocery','DIRECT','Reference probe')",
 			"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES('shared-p','grocery','دقيق مشترك',true)",
 			"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('shared-v','shared-p',true,true)",
 			"INSERT INTO " + schema + ".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units) VALUES ('shared-a','catalog-a','shared-p','shared-v','SHARED','grocery',true,true,275,9),('shared-b','catalog-b','shared-p','shared-v','SHARED','grocery',true,true,300,0)",
@@ -913,21 +913,29 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// Probe each owner reference with an unused Store/Variant pair, so a
+		// unique-identity rejection cannot conceal a broken foreign key.
 		for _, denied := range []struct {
-			caseName, store, product, variant, scope string
-			vertical                                 any
+			caseName, store, product, variant, scope, constraint string
+			vertical                                             any
 		}{
-			{"wrong vertical", "catalog-c", "shared-p", "shared-v", "SHARED", "grocery"},
-			{"wrong variant", "catalog-a", "shared-p", "v-a", "SHARED", "grocery"},
-			{"wrong private owner", "catalog-b", "p-a", "v-a", "STORE_SCOPED", nil},
-			{"wrong product scope", "catalog-a", "shared-p", "shared-v", "STORE_SCOPED", nil},
+			{"wrong vertical", "catalog-c", "shared-p", "shared-v", "SHARED", "offers_store_id_shared_vertical_id_fkey", "grocery"},
+			{"wrong variant", "catalog-d", "shared-p", "v-a", "SHARED", "offers_variant_id_product_id_fkey", "grocery"},
+			{"wrong private owner", "catalog-d", "p-a", "v-a", "STORE_SCOPED", "offers_product_id_product_scope_product_scope_id_fkey", nil},
+			{"wrong product scope", "catalog-d", "shared-p", "shared-v", "STORE_SCOPED", "offers_product_id_product_scope_product_scope_id_fkey", nil},
 		} {
-			_, e := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES('invalid-shared',$1,$2,$3,$4,$5,1,0)",
-				denied.store, denied.product, denied.variant, denied.scope, denied.vertical)
-			var violation *pq.Error
-			if !errors.As(e, &violation) || violation.Code != "23503" {
-				t.Fatalf("%s did not fail its owner reference: %v", denied.caseName, e)
-			}
+			t.Run(denied.caseName, func(t *testing.T) {
+				_, e := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES('invalid-shared',$1,$2,$3,$4,$5,1,0)",
+					denied.store, denied.product, denied.variant, denied.scope, denied.vertical)
+				var violation *pq.Error
+				if !errors.As(e, &violation) || violation.Code != "23503" || violation.Constraint != denied.constraint {
+					t.Fatalf("expected foreign key %s: %v", denied.constraint, e)
+				}
+			})
+		}
+		var invalidCount int
+		if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".offers WHERE id='invalid-shared' OR store_id='catalog-d'").Scan(&invalidCount); e != nil || invalidCount != 0 {
+			t.Fatalf("rejected offers persisted: %d %v", invalidCount, e)
 		}
 		for _, tc := range []struct {
 			store, actor, offer, price string
