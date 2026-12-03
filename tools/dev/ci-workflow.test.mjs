@@ -48,23 +48,43 @@ test("package-store admission rejects command failure and empty output", () => {
   assert.notEqual(fixture(0).status, 0);
 });
 
-test("required CI guard covers every independent CI job and rejects all non-success results", () => {
+test("CI separates integration acceptance from development and requires the exact applicable evidence", () => {
   const guard = workflow.jobs.required_ci;
-  assert.equal(guard.name, expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'fast-guard' || 'Full CI gate (not applicable)'"));
+  assert.equal(guard.name, expression("github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI'"));
   assert.equal(guard.if, expression("always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')"));
   const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic"].includes(name)).sort();
   assert.deepEqual([...guard.needs].sort(), expected);
   const [check] = guard.steps;
   assert.equal(check.env.RESULTS, expression("toJSON(needs)"));
   const results = Object.fromEntries(expected.map(name => [name, { result: "success" }]));
-  const shell = value => run("", check.run, { env: { ...process.env, RESULTS: JSON.stringify(value) } });
-  assert.equal(shell(results).status, 0);
-  assert.notEqual(shell({}).status, 0);
-  assert.notEqual(shell(undefined).status, 0);
-  for (const name of expected) {
-    for (const result of ["failure", "cancelled", "skipped", undefined]) {
-      assert.notEqual(shell({ ...results, [name]: { result } }).status, 0, name + ":" + result);
+  const contexts = [
+    ["pull_request", "refs/pull/203/merge", "success"],
+    ["push", "refs/heads/main", "success"],
+    ["workflow_dispatch", "refs/heads/main", "success"],
+    ["push", "refs/heads/codex/development", "skipped"],
+    ["workflow_dispatch", "refs/heads/codex/development", "skipped"],
+  ];
+  const shell = (event, ref, value) => run("", check.run, {
+    env: { ...process.env, GITHUB_EVENT_NAME: event, GITHUB_REF: ref, RESULTS: JSON.stringify(value) },
+  });
+  for (const [event, ref, sonar] of contexts) {
+    const valid = { ...results, sonar: { result: sonar } };
+    assert.equal(shell(event, ref, valid).status, 0, ref);
+    assert.notEqual(shell(event, ref, {}).status, 0);
+    assert.notEqual(shell(event, ref, undefined).status, 0);
+    assert.notEqual(shell(event, ref, { ...valid, unexpected: { result: "success" } }).status, 0);
+    for (const name of expected) {
+      for (const result of ["success", "failure", "cancelled", "skipped", undefined]) {
+        if (result === valid[name].result) continue;
+        assert.notEqual(shell(event, ref, { ...valid, [name]: { result } }).status, 0, ref + ":" + name + ":" + result);
+      }
+      const missing = { ...valid };
+      delete missing[name];
+      assert.notEqual(shell(event, ref, missing).status, 0, ref + ":missing:" + name);
     }
+  }
+  for (const [event, ref] of [["push", "refs/heads/unknown"], ["workflow_dispatch", "refs/tags/v1"], ["schedule", "refs/heads/main"], ["pull_request", "refs/heads/main"]]) {
+    assert.notEqual(shell(event, ref, results).status, 0, event + ":" + ref);
   }
 });
 
@@ -72,7 +92,7 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.equal(workflow.env.CI_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
   const checkoutRef = expression("env.CI_SOURCE_SHA");
   const sonar = workflow.jobs.sonar;
-  assert.equal(sonar.name, expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'SonarQube Cloud Quality Gate' || 'Full Sonar gate (not applicable)'"));
+  assert.equal(sonar.name, expression("github.event_name == 'pull_request' && 'SonarQube Cloud Quality Gate' || (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')) && 'Main SonarQube Cloud Quality Gate' || 'SonarQube Cloud (not applicable)'"));
   assert.equal(Object.hasOwn(workflow.jobs, "windows"), false);
   assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
   for (const job of [...sonar.needs, "sonar"]) {
@@ -385,7 +405,7 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
-    expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"));
+    expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.ref == 'refs/heads/main')"));
 });
 
 test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {

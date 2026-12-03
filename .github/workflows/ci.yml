@@ -255,10 +255,11 @@ jobs:
     uses: ./.github/workflows/security.yml
 
   sonar:
-    # Retain the exact required GitHub Actions check name.
-    name: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'SonarQube Cloud Quality Gate' || 'Full Sonar gate (not applicable)' }}
+    # The current Cloud entitlement supports main and PR analysis, not
+    # standalone development branches. Only PRs publish the protected context.
+    name: ${{ github.event_name == 'pull_request' && 'SonarQube Cloud Quality Gate' || (github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')) && 'Main SonarQube Cloud Quality Gate' || 'SonarQube Cloud (not applicable)' }}
     needs: [typescript_tests, backend]
-    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -300,15 +301,28 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
   required_ci:
-    # Stable protected check context until a separately verified ruleset cutover.
-    name: ${{ (github.event_name != 'workflow_dispatch' || inputs.check == 'full') && 'fast-guard' || 'Full CI gate (not applicable)' }}
+    # Only a PR can report the protected merge-acceptance check.
+    name: ${{ github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI' }}
     needs: [workspace, quality, typescript_tests, backend, security, sonar]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require all integration evidence
+      - name: Require exact applicable CI evidence
+        shell: bash
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$RESULTS"
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            pull_request:refs/pull/*/merge|push:refs/heads/main|workflow_dispatch:refs/heads/main)
+              sonar=success ;;
+            push:refs/heads/codex/*|workflow_dispatch:refs/heads/codex/*)
+              sonar=skipped
+              echo 'SonarQube Cloud branch analysis: NOT_APPLICABLE under the current entitlement; PR/main analysis remains mandatory.' ;;
+            *) echo 'Unsupported full CI context' >&2; exit 1 ;;
+          esac
+          jq -e --arg sonar "$sonar" '
+            keys == ["backend", "quality", "security", "sonar", "typescript_tests", "workspace"]
+            and all(to_entries[]; .value.result == (if .key == "sonar" then $sonar else "success" end))
+          ' <<< "$RESULTS"
